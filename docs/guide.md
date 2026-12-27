@@ -18,29 +18,49 @@ Commands are written `/planning` here. That is what you type in Antigravity, Cla
 
 You need a Mac or a Linux computer and at least one of the supported tools. Windows is coming.
 
-The kit's repository is private for now, so your GitHub account needs access to it. Sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
+The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs the script needs](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
 
 ```sh
 gh auth login
 gh auth setup-git
 ```
 
-Then install the kit in one of two ways.
+Then install the kit on your [Mac](#mac) or [Linux](#linux) computer.
 
-**Mac**, with [Homebrew](https://brew.sh). It also installs the programs the kit uses, `jq`, `gitleaks` and `node`:
+### Mac
+
+Use [Homebrew](https://brew.sh). It also installs the programs the kit uses, `jq`, `gitleaks` and `node`:
 
 ```sh
 brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
 brew install AI-Crew-team/agent-kit/agent-kit
 ```
 
-**Mac and Linux**, with a script. It needs `git`, `jq`, `perl` and `shasum`. A Mac already has the last two:
+Without Homebrew, use the [install script](#linux) from the Linux part. On a Mac it needs only `git` and `jq`.
+
+### Linux
+
+Install the programs the script needs. On Ubuntu or Debian:
+
+```sh
+sudo apt install git jq perl
+```
+
+On Fedora:
+
+```sh
+sudo dnf install git jq perl perl-Digest-SHA
+```
+
+On another Linux, install `git`, `jq`, `perl` and `shasum` with its own package manager. Then run the install script:
 
 ```sh
 gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
 ```
 
-Then:
+The script does not install `gitleaks` and `node`, which `agent-kit check` needs. [Troubleshooting](reference/troubleshooting.md#agent-kit-check-says-that-a-program-is-missing) has the commands for each system.
+
+### First start
 
 1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
 2. The kit lists the coding tools it finds. Type the numbers of the ones that should use it, or press Enter for all. It also makes a brain in `~/brain` if you have none.

@@ -2,7 +2,7 @@
 
 ## v0.0.1
 
-The first version, for internal testing on a Mac.
+The first version, for internal testing on Mac and Linux.
 
 - Works with Claude Code, Codex and Grok. Antigravity is included, but we have not tested it in a real session.
 - Brings the brain, the skills, the four steps from idea to release, and the refusals.

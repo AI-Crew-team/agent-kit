@@ -36,14 +36,16 @@ Mac and Linux are supported. Windows is coming.
 
 ## Install
 
-The kit's repository is private for now, so your GitHub account needs access to it. Sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
+The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs the script needs](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
 
 ```sh
 gh auth login
 gh auth setup-git
 ```
 
-**Mac**, with [Homebrew](https://brew.sh):
+### Mac
+
+With [Homebrew](https://brew.sh):
 
 ```sh
 brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
@@ -52,13 +54,33 @@ brew install AI-Crew-team/agent-kit/agent-kit
 
 Then type `agent-kit`, which downloads the kit on the first start.
 
-**Mac and Linux**, with a script. It needs `git`, `jq`, `perl` and `shasum`; a Mac already has the last two. If one is missing, the script says so and changes nothing:
+Without Homebrew, use the [install script](#linux) from the Linux part. On a Mac it needs only `git` and `jq`.
+
+### Linux
+
+Install the programs the script needs. On Ubuntu or Debian:
+
+```sh
+sudo apt install git jq perl
+```
+
+On Fedora:
+
+```sh
+sudo dnf install git jq perl perl-Digest-SHA
+```
+
+On another Linux, install `git`, `jq`, `perl` and `shasum` with its own package manager. Then run the install script:
 
 ```sh
 gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
 ```
 
-Both ways list the coding tools they find and ask which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
+If a program is missing, the script says so and changes nothing.
+
+### After the install
+
+On both systems the kit lists the coding tools it finds and asks which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
 
 ## What you still decide
 
