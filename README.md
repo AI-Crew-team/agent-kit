@@ -1,0 +1,105 @@
+# agent-kit
+
+> **v0.0.1 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
+
+agent-kit is a free set of plain files for working with coding agents. It adds three things:
+
+- **A memory.** You explain how you like to work once. Sessions in every project start from the same notes on your computer.
+- **A routine.** A change goes from idea to release in four steps. One agent writes the tests, a second writes the code, a third reviews it, and another uses the result like a person would.
+- **Limits.** Small programs look at a command before it runs and refuse some risky ones, such as a push to the main branch.
+
+![You start a session in your coding tool. The session reads the brain and the rules, uses skills and helpers, and its commands pass the refusals before they reach your project.](docs/images/kit-parts.svg)
+
+The brain and most skills also work without the four steps.
+
+## Does it work with my tool?
+
+<!-- generated: tools -->
+
+| Tool | Status | You type |
+| --- | --- | --- |
+| Antigravity | Ready, not tested by us in a real session | `/planning` |
+| Claude Code | Supported | `/planning` |
+| Codex | Supported | `$planning` |
+| Grok | Supported | `/planning` |
+| Muse | Coming | - |
+
+<!-- end generated -->
+
+"Supported" means that the kit installs there and its automatic tests pass. We have not run all four steps in every tool yet. Claude Code has all of the kit. In Antigravity, Codex and Grok some skills and checks are missing. [Tools](docs/reference/tools.md) lists every gap.
+
+<!-- generated: systems -->
+
+Mac and Linux are supported. Windows is coming.
+
+<!-- end generated -->
+
+## Install
+
+The kit's repository is private for now, so your GitHub account needs access to it. Sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
+
+```sh
+gh auth login
+gh auth setup-git
+```
+
+**Mac**, with [Homebrew](https://brew.sh):
+
+```sh
+brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
+brew install AI-Crew-team/agent-kit/agent-kit
+```
+
+Then type `agent-kit`, which downloads the kit on the first start.
+
+**Mac and Linux**, with a script. It needs `git`, `jq`, `perl` and `shasum`; a Mac already has the last two. If one is missing, the script says so and changes nothing:
+
+```sh
+gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
+```
+
+Both ways list the coding tools they find and ask which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
+
+## What you still decide
+
+- **What gets built.** A medium or larger change can't be built before you approve its goal.
+- **What merges.** The agent merges after you type "merge", unless you turn on automatic merging for a project or type `/auto-ship` in Claude Code, which merges the one change you give it.
+- **What gets released.** You see the list first, and the release waits for your word. If your project goes live straight from its development branch, the merge is what makes a change live.
+- **What it remembers.** A note becomes a rule in the brain only with your yes.
+
+## What changes on your computer
+
+- `~/brain` holds your notes. It is made if you have none.
+- `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
+- Each tool you set up gets a new settings folder, such as `~/.claude-main`, where you log in once more. Your current settings stay as they are. Antigravity is the exception: it has only one folder, `~/.gemini`, so the kit goes into that one.
+- A project stays as it is until you type `/scaffold` in it.
+
+`agent-kit remove` takes the kit out. Your brain and your settings folders stay. The guide lists [everything that is left](docs/guide.md#remove-it).
+
+## What it costs
+
+- **Money:** the kit is free. You pay for your coding tool as before.
+- **Tokens:** more than a plain prompt. Every session reads the rules and the brain's index, and the four steps start at least four agents for a typical change.
+- **Setup:** a few lines to install, then one session of questions for each project that should use the four steps.
+- **Habits:** you keep a task list, open a new session for each step and answer questions before any code is written.
+
+## When not to use it
+
+- **For a small one-off script.** A plain prompt does the job.
+- **When speed or tokens matter most.** The four steps use more of both.
+- **As protection from an attack.** The refusals stop accidents and habits. An agent that runs a script can get around them.
+
+## Read on
+
+- [Guide](docs/guide.md): one change from idea to release, then the brain, accounts, updating and removing.
+- Look something up: [skills](docs/reference/skills.md), [refusals](docs/reference/refusals.md), [tools](docs/reference/tools.md), [commands and settings](docs/reference/commands.md), [troubleshooting](docs/reference/troubleshooting.md).
+- Report a bug: write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). For a security problem, read [SECURITY.md](SECURITY.md) first.
+- Change the kit: read [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Commands are written `/planning` in these docs. Codex uses `$planning`; Antigravity, Claude Code and Grok use `/planning`.
+
+## Who makes this
+
+AI Crew is a small team that builds software with AI agents, shares its tools and helps other teams do the same. See [our site](https://ai-crew.dev), [SEO Checker](https://ai-crew.dev/projects/seo-checker), [Lanify](https://ai-crew.dev/projects/lanify) and [the lessons](https://ai-crew.dev/learn), or write to [welcome@ai-crew.dev](mailto:welcome@ai-crew.dev).
+
+The kit is under the [MIT licence](LICENSE).

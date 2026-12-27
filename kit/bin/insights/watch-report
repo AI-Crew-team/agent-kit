@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Summarise the watch hook's log (kit/hooks/watch): per rule, how many calls were attempted,
+# ran, failed, or never ran (denied or interrupted), then the folders and inputs behind each.
+# Usage: kit/bin/insights/watch-report [--since YYYY-MM-DD] [--top N] [LOG]
+set -euo pipefail
+readonly DEFAULT_TOP=5
+readonly FLAG_AND_VALUE=2
+readonly HELP_LINES='2,4p'
+readonly OPT_SINCE=--since
+readonly OPT_TOP=--top
+readonly DEFAULT_LOG="$HOME/.local/state/agent-kit/watch.jsonl"
+readonly RULE_WIDTH=16
+readonly ATTEMPTED_WIDTH=11
+readonly RAN_WIDTH=5
+readonly FAILED_WIDTH=8
+since="" top="$DEFAULT_TOP"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_SINCE") since="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_TOP") top="$2"; shift "$FLAG_AND_VALUE" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) break ;;
+  esac
+done
+log="${1:-${AGENT_KIT_WATCH_LOG:-$DEFAULT_LOG}}"
+[ -f "$log" ] || { echo "watch-report: no log at $log"; exit 0; }
+jq -rs --arg since "$since" --argjson top "$top" --argjson rule_w "$RULE_WIDTH" --argjson attempted_w "$ATTEMPTED_WIDTH" \
+  --argjson ran_w "$RAN_WIDTH" --argjson failed_w "$FAILED_WIDTH" '
+  def pad($n): tostring | . + (" " * $n) | .[0:$n];
+  map(select(.ts >= $since)) as $all
+  | ($all | map(select(.event != "PreToolUse") | .tool_use_id) | unique) as $done
+  | ($all | map(.rules[]) | unique) as $rules
+  | "watch-report: \($all | length) lines, \($all | map(.session) | unique | length) sessions, \($all | first.ts // "-") to \($all | last.ts // "-")",
+    "",
+    "rule            attempted  ran  failed  never-ran",
+    ($rules[] as $r | $all | map(select(.rules | index($r))) as $l
+      | ($l | map(select(.event == "PreToolUse"))) as $pre
+      | ($r | pad($rule_w)) + ($pre | length | pad($attempted_w)) + ($l | map(select(.event == "PostToolUse")) | length | pad($ran_w))
+        + ($l | map(select(.event == "PostToolUseFailure")) | length | pad($failed_w))
+        + ($pre | map(select(.tool_use_id as $t | $t != "" and ($done | index($t)) == null)) | length | tostring)),
+    ($rules[] as $r | $all | map(select(.event == "PreToolUse" and (.rules | index($r)))) as $pre
+      | "", "## \($r)",
+        "  folders: " + ($pre | group_by(.cwd) | map({k: .[0].cwd, n: length}) | sort_by(-.n) | .[0:$top] | map("\(.k) (\(.n))") | join(", ")),
+        ($pre | group_by(.input) | map({k: .[0].input, n: length}) | sort_by(-.n) | .[0:$top][] | "  \(.n)x  \(.k)"))
+' "$log"

@@ -1,0 +1,3 @@
+{"hooks": {
+  "SessionStart": [{"hooks": [{"type": "command", "command": "bash @KIT@/hooks/session-sweep/run.sh", "timeout": 5}]}]
+}}

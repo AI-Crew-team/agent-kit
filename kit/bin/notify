@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# notify: shows a notification.
+# Usage: kit/bin/notify TITLE TEXT
+#   The Mac shows it with osascript, Linux with notify-send; osascript wins when both are there. The texts are arguments, never part
+#   of a script. On Linux the text is escaped for the markup notify-send reads in the body (& < >), and a `--` keeps a text that starts
+#   with a dash from being an option. The tool gets stdin from /dev/null and is ended after $AGENT_KIT_NOTIFY_SECONDS (a positive whole
+#   number, default 10; anything else gives the default).
+#   Exit 0: the tool ran and said yes. Exit 1: it failed or ran out of time. Exit 2: not two arguments. Exit 3: neither tool is
+#   installed; nothing is printed then, so a caller on a machine with no desktop stays quiet.
+set -uo pipefail
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly EXIT_NO_TOOL=3
+readonly ARG_COUNT=2
+readonly NOTIFY_VAR=AGENT_KIT_NOTIFY_SECONDS
+readonly NOTIFY_SECONDS_DEFAULT=10
+readonly TOOL_MAC=osascript
+readonly TOOL_LINUX=notify-send
+readonly NOTIFY_SCRIPT_RUN='on run argv'
+readonly NOTIFY_SCRIPT_SHOW='display notification (item 2 of argv) with title (item 1 of argv)'
+readonly NOTIFY_SCRIPT_END='end run'
+[ "$#" -eq "$ARG_COUNT" ] || { echo "usage: notify TITLE TEXT" >&2; exit "$EXIT_USAGE"; }
+title="$1"; text="$2"
+secs="${!NOTIFY_VAR:-}"
+case "$secs" in '' | *[!0-9]* | 0*) secs="$NOTIFY_SECONDS_DEFAULT" ;; esac
+if command -v "$TOOL_MAC" >/dev/null 2>&1; then
+  cmd=("$TOOL_MAC" -e "$NOTIFY_SCRIPT_RUN" -e "$NOTIFY_SCRIPT_SHOW" -e "$NOTIFY_SCRIPT_END" "$title" "$text")
+elif command -v "$TOOL_LINUX" >/dev/null 2>&1; then
+  text="$(printf '%s' "$text" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
+  cmd=("$TOOL_LINUX" -- "$title" "$text")
+else
+  exit "$EXIT_NO_TOOL"
+fi
+# The time limit: perl's alarm where there is perl (the Mac), else timeout.
+if command -v perl >/dev/null 2>&1; then limit=(perl -e 'alarm shift; exec @ARGV' "$secs")
+elif command -v timeout >/dev/null 2>&1; then limit=(timeout "$secs")
+else limit=(); fi
+"${limit[@]+"${limit[@]}"}" "${cmd[@]}" </dev/null >/dev/null 2>&1 3>&- || exit "$EXIT_FAILED"

@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+# Every mutant on lines a change added or changed is killed, or excluded with the owner's approval.
+# Usage: kit/bin/gates/mutation-gate [--base REF] [--handoff DIR]    (run in the change's worktree, HEAD committed)
+#        kit/bin/gates/mutation-gate --last    prints the last run's seconds and mutant count and the background timeout to set:
+#   1.5 times the last run, with a warning past the 7200 s cap on a background command. Each run that reads a report
+#   appends `<epoch> <head> <seconds> <mutants> <load_start> <load_end> <cpus>` (tabs) to
+#   <git common dir>/agent-kit/mutation/runs.tsv, and prints the last run before it starts. The last three are the 1-minute
+#   load average when the run started and ended and the CPUs online (machine-load), `null` when unread. With --handoff, DIR/mutation-progress.log gets one line every AGENT_KIT_MUTATION_PROGRESS
+#   seconds (default 60) while mutation.tool runs, with its PID and elapsed seconds, so the loop's stall check sees the run.
+#   Adapter keys (docs/project-adapter.md): mutation.tool, mutation.reader (stryker|gremlins|mutmut|cargo-mutants), mutation.test.
+#   `mutation` is an object (on), the same with "enabled": false (set up, off by default), false (never set up) or absent
+#   (nobody decided: prints nothing, exit 0). DIR/item.md may hold `Mutation: on` or `Mutation: off`, the
+#   owner's choice for one item, which beats the project's. An off gate prints one "Mutation gate: off" line, exit 0.
+#   `on` for a project with false or no key is exit 2, as is any other word after `Mutation:`.
+#   Runs mutation.test twice (exit 2 on baseline red or flaky), then mutation.tool with MUTATION_REPORT=<out>/raw,
+#   MUTATION_BASE=<base> and MUTATION_RANGES=<out>/ranges.txt (one path:start-end line per changed hunk, for the tool
+#   to mutate only those); the command writes its report to $MUTATION_REPORT. The tool's own exit code is ignored.
+#   <out> is <git common dir>/agent-kit/mutation/<HEAD sha>/, outside the worktree: raw, report.txt, the logs.
+#   BASE: --base, adapter `base`, else origin/<environments.dev.branch>, else origin/main (the local branch when the repo has no origin remote and no origin refs).
+#   Keeps rows on lines in `git diff -U0 BASE...HEAD`; drops claims in DIR/mutation-exclusions.md
+#   (`- path:line mutator: reason`, matched on path, line and mutator). Rows: `path line mutator status replacement`.
+#   A mutant that never ran (Stryker Pending, gremlins RUNNABLE or ERRORED, mutmut exit code null, 2 or a signal) on a
+#   changed line is exit 2 "incomplete run", after the summary line. A not-killed row whose path is not a file at HEAD
+#   is exit 2 naming the path. A name git prints C-quoted (a double quote, backslash, tab or newline in it) is read back to
+#   the real name when it holds no tab or newline (a name with a backslash, tab or newline still exits 2: the report reader
+#   escapes it, so the path is not a file at HEAD). A not-killed row in a file for which `git diff --numstat -z` reports
+#   added lines but the gate has no changed line (a safety net: reading the diff fell short) is exit 2 naming the path,
+#   after the summary line, never a dropped survivor. A file with no added line (a pure rename, a mode change) or a binary
+#   one has no line to judge: its rows are dropped as for any unchanged line. A name with non-ASCII letters is read as is
+#   (the diff runs with core.quotepath=false). An agent-kit.json that is not valid JSON is exit 2, and so is a --handoff DIR that is not a folder.
+#   Exit 0 no survivor, 1 any survivor, 2 tool or input error or incomplete run.
+#   Readers: the Stryker and gremlins formats follow their current docs. The mutmut reader is built from docs, not
+#   from a real run: it reads {"files": {"<source path>": <that file's mutants/*.meta JSON>}} and takes each mutant's
+#   line from source_span_by_key, whose presence in a real 3.x run is unconfirmed (docs/project-adapter.md). The
+#   cargo-mutants reader reads mutants.out/outcomes.json as 27.1.0 writes it; its paths must be repo-relative.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_ERROR=2
+readonly EXIT_SURVIVOR=1
+readonly HELP_LINES='2,35p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_BASE=--base
+readonly OPT_HANDOFF=--handoff
+readonly ITEM_FILE=item.md
+readonly EXCLUSIONS_FILE=mutation-exclusions.md
+readonly ITEM_LINE='^Mutation:'
+readonly ITEM_LABEL=Mutation:
+readonly ITEM_ON=on
+readonly ITEM_OFF=off
+readonly SETUP_OFF=false
+readonly ENABLED_BAD="bad "
+readonly KEY_MUTATION=.mutation
+readonly KEY_TOOL=.mutation.tool
+readonly KEY_READER=.mutation.reader
+readonly KEY_TEST=.mutation.test
+readonly READER_STRYKER=stryker
+readonly READER_GREMLINS=gremlins
+readonly READER_MUTMUT=mutmut
+readonly READER_CARGO=cargo-mutants
+readonly STATE_SUBDIR=agent-kit/mutation
+readonly RAW_REPORT=raw
+readonly REPORT_FILE=report.txt
+readonly FIRST_TEST_LOG=test-1.log
+readonly SECOND_TEST_LOG=test-2.log
+readonly DIFF_FILE=diff.txt
+readonly CHANGED_FILE=changed.tsv
+readonly TABLE_PATHS_FILE=table-paths.txt
+readonly UNTABLED_PATHS_FILE=untabled-paths.txt
+readonly NOT_KILLED_PATHS_FILE=not-killed-paths.txt
+readonly RANGES_FILE=ranges.txt
+readonly TOOL_LOG=tool.log
+readonly ROWS_FILE=rows.tsv
+readonly READER_ERRORS=reader.err
+readonly UNKNOWN_PATHS_FILE=unknown-paths.txt
+readonly KEPT_FILE=kept.tsv
+readonly CLAIMS_FILE=claims.tsv
+readonly SUMMARY_FILE=summary.txt
+readonly LOG_TAIL_LINES=20
+readonly GIT_BLOB=blob
+readonly SURVIVOR_LINE='^survivor '
+readonly MUTMUT_NO_COVERAGE=33
+readonly MUTMUT_TIMEOUT_CODES='[36, 24, -24, 152, 255]'
+readonly MUTMUT_KILLED_CODES='[1, 3, 37]'
+readonly MUTMUT_UNRUN_CODE=2
+readonly OPT_LAST=--last
+readonly PROGRESS_FILE=mutation-progress.log
+readonly DEFAULT_PROGRESS_SECONDS=60
+readonly PROGRESS_POLL=0.2
+readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
+readonly RUNS_FILE=runs.tsv
+readonly TIMEOUT_FACTOR_NUM=3
+readonly TIMEOUT_FACTOR_DEN=2
+readonly BACKGROUND_CAP_SECONDS=7200
+readonly QUOTE_CHARS=2
+readonly OCTAL_DIGITS=3
+readonly OCTAL_BASE=8
+readonly TAB=$'\t'
+readonly RENAME_EXTRA_RECORDS=2
+readonly EXCLUSION_TO_CLAIM='s/^- ([^ :]+):([0-9]+) ([^ :]+):.*/\1\t\2\t\3/p'
+base="" handoff="" last=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_LAST") last=1; shift ;;
+    "$OPT_BASE") base="${2:?--base needs a ref}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_HANDOFF") handoff="${2:?--handoff needs a folder}"; shift "$FLAG_AND_VALUE" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "mutation-gate: unknown argument: $1 (try --help)" >&2; exit "$EXIT_ERROR" ;;
+  esac
+done
+die() { echo "mutation-gate: $*" >&2; exit "$EXIT_ERROR"; }
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree"
+runs="$(git rev-parse --path-format=absolute --git-common-dir)/$STATE_SUBDIR/$RUNS_FILE"
+# last_run: the last recorded run, the background timeout to set for the next, and a warning past the cap.
+last_run() {
+  local rec secs mutants want
+  rec="$(tail -n 1 "$runs" 2>/dev/null)"
+  if [ -z "$rec" ]; then echo "mutation-gate: no run recorded in this repository"; return 0; fi
+  secs="$(cut -f3 <<<"$rec")" mutants="$(cut -f4 <<<"$rec")"
+  want=$(( (secs * TIMEOUT_FACTOR_NUM + TIMEOUT_FACTOR_DEN - 1) / TIMEOUT_FACTOR_DEN ))
+  echo "mutation-gate: last run took $secs s for $mutants mutants; give a background run a timeout of at least $want s (1.5 times the last run)"
+  [ "$want" -le "$BACKGROUND_CAP_SECONDS" ] || echo "mutation-gate: warning: $want s is past Claude Code's 2-hour cap on a background command ($BACKGROUND_CAP_SECONDS s); a run this long is stopped before it ends"
+}
+if [ "$last" -eq 1 ]; then last_run; exit 0; fi
+[ -z "$handoff" ] || [ -d "$handoff" ] || die "--handoff $handoff is not a folder"
+cfg="$(project_config)"
+if [ -n "$cfg" ] && ! jq empty "$cfg" >/dev/null 2>&1; then die "$cfg is not valid JSON"; fi
+# The owner's choice for this item: the first `Mutation:` line of item.md in the handoff folder.
+item="" item_file="${handoff%/}/$ITEM_FILE"
+if [ -n "$handoff" ] && [ -f "$item_file" ] && line="$(grep -m 1 "$ITEM_LINE" "$item_file")"; then
+  read -r item _ <<<"$(tr -d '\r' <<<"${line#"$ITEM_LABEL"}")"
+  case "$item" in "$ITEM_ON"|"$ITEM_OFF") ;; *) die "item.md says 'Mutation: $item': use on or off" ;; esac
+fi
+if [ "$item" = "$ITEM_OFF" ]; then echo "Mutation gate: off for this item (Mutation: off in $item_file)"; exit 0; fi
+setup="$(project_key "$KEY_MUTATION")"
+if [ "$item" = "$ITEM_ON" ] && { [ -z "$setup" ] || [ "$setup" = "$SETUP_OFF" ]; }; then
+  die "this item asks for mutation testing (Mutation: on in $item_file) and the project has none set up: put tool, reader and test under \"mutation\" in agent-kit.json (docs/project-adapter.md)"
+fi
+[ "$setup" != "$SETUP_OFF" ] || { echo 'Mutation gate: off ("mutation": false in agent-kit.json)'; exit 0; }
+[ -n "$setup" ] || exit 0   # nobody decided: say nothing
+enabled="$(jq -r '.mutation | objects | select(has("enabled")) | .enabled | if type == "boolean" then tostring else "bad \(tojson)" end' "$cfg" 2>/dev/null)"
+case "$enabled" in "$ENABLED_BAD"*) die "mutation.enabled is ${enabled#"$ENABLED_BAD"} in agent-kit.json: use true or false" ;; esac
+tool="$(project_key "$KEY_TOOL")" reader="$(project_key "$KEY_READER")" tests="$(project_key "$KEY_TEST")"
+[ -n "$reader" ] || die "no mutation.reader: put stryker, gremlins, mutmut or cargo-mutants under \"mutation\" in agent-kit.json (docs/project-adapter.md)"
+[ -n "$tests" ] || die "no mutation.test: put the command that runs the project's tests once under \"mutation\" in agent-kit.json"
+[ -n "$tool" ] || die "no mutation.tool: put the command that runs the mutation tool under \"mutation\" in agent-kit.json"
+case "$reader" in "$READER_STRYKER"|"$READER_GREMLINS"|"$READER_MUTMUT"|"$READER_CARGO") ;; *) die "mutation.reader is '$reader': use stryker, gremlins, mutmut or cargo-mutants" ;; esac
+if [ "$enabled" = "$SETUP_OFF" ] && [ "$item" != "$ITEM_ON" ]; then echo "Mutation gate: off (mutation.enabled is false in agent-kit.json)"; exit 0; fi
+
+base="$(project_base "$base")"
+git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "base $base is not a commit here"
+
+head="$(git rev-parse HEAD)"
+out="$(git rev-parse --path-format=absolute --git-common-dir)/$STATE_SUBDIR/$head"
+mkdir -p "$out" || die "cannot create $out"
+rm -f "$out/$RAW_REPORT" "$out/$REPORT_FILE"
+# resolved before the cd, which would lose a relative path to this script. LIB_ names here and at the start sample, so a
+# variable the caller exported reaches mutation.test and mutation.tool unchanged
+LIB_SAMPLER_PATH="$(kit_tool "$LIB_LOAD_SAMPLER")"
+cd "$top" || exit "$EXIT_ERROR"
+
+[ ! -s "$runs" ] || last_run
+read -r started LIB_LOAD_START LIB_CPUS_START <<<"$(load_sample_start "$LIB_SAMPLER_PATH")"
+sh -c "$tests" >"$out/$FIRST_TEST_LOG" 2>&1; rc1=$?
+sh -c "$tests" >"$out/$SECOND_TEST_LOG" 2>&1; rc2=$?
+if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+  if [ "$rc1" -ne 0 ]; then tail -n "$LOG_TAIL_LINES" "$out/$FIRST_TEST_LOG" >&2; else tail -n "$LOG_TAIL_LINES" "$out/$SECOND_TEST_LOG" >&2; fi
+  if [ "$rc1" -ne 0 ] && [ "$rc2" -ne 0 ]; then die "baseline red: mutation.test fails on this commit (logs in $out)"; fi
+  die "baseline flaky: mutation.test passed once and failed once (logs in $out)"
+fi
+
+git -c core.quotepath=false diff -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" >"$out/$DIFF_FILE" \
+  || die "git diff $base...HEAD failed"
+# Both come from the same hunks: changed.tsv filters the report, ranges.txt tells the tool what to mutate.
+# git prints a name with a double quote, backslash, tab or newline C-quoted ("b/we\"ird.ts"); unq() undoes that.
+# git ends a header line with a tab when the name holds a space, quoted or not: unq() gets the line without it. A name
+# with a tab or newline is left out of both files (it would break their one-line rows); the check on added lines below catches it.
+: >"$out/$CHANGED_FILE"; : >"$out/$RANGES_FILE"
+awk -v changed="$out/$CHANGED_FILE" -v ranges="$out/$RANGES_FILE" \
+  -v quotes="$QUOTE_CHARS" -v octlen="$OCTAL_DIGITS" -v oct1="$OCTAL_BASE" '
+  function unq(q,   r, i, c, o, k, v) {
+    q = substr(q, 1 + 1, length(q) - quotes); r = ""
+    for (i = 1; i <= length(q); i++) {
+      c = substr(q, i, 1)
+      if (c != "\\") { r = r c; continue }
+      c = substr(q, ++i, 1)
+      if (c == "t") r = r "\t"; else if (c == "n") r = r "\n"; else if (c == "r") r = r "\r"
+      else if (c == "a") r = r "\007"; else if (c == "b") r = r "\010"; else if (c == "f") r = r "\014"; else if (c == "v") r = r "\013"
+      else if (c ~ /[0-7]/) { o = substr(q, i, octlen); v = 0; i += octlen - 1; for (k = 1; k <= octlen; k++) v = v * oct1 + substr(o, k, 1); r = r sprintf("%c", v) }
+      else r = r c
+    }
+    return r
+  }
+  /^diff --git /{ hdr = 1; p = ""; next }
+  hdr && /^\+\+\+ /{ p = $0; sub(/^\+\+\+ /, "", p)
+          if (substr(p, 1, 1) == "\"") { sub(/\t$/, "", p); p = unq(p) } else sub(/\t.*$/, "", p)
+          if (p == "/dev/null") p = ""; else sub(/^b\//, "", p)
+          if (p ~ /[\t\n]/) p = ""
+          hdr = 0; next }
+  /^@@ /{ if (p == "") next; s = $3; sub(/^\+/, "", s); n = split(s, a, ","); c = (n > 1 ? a[n] : 1)
+          if (c > 0) print p ":" a[1] "-" a[1] + c - 1 >ranges
+          for (i = 0; i < c; i++) print p "\t" a[1] + i >changed }' "$out/$DIFF_FILE"
+
+MUTATION_REPORT="$out/$RAW_REPORT" MUTATION_BASE="$base" MUTATION_RANGES="$out/$RANGES_FILE" sh -c "$tool" >"$out/$TOOL_LOG" 2>&1 &
+toolpid=$!
+# A headless session writes nothing to its stream while it waits on a background command, so with --handoff the gate
+# writes one line a minute into the handoff folder while the tool runs. The loop's stall check then sees a working run.
+if [ -n "$handoff" ]; then
+  progress="${handoff%/}/$PROGRESS_FILE" every="${AGENT_KIT_MUTATION_PROGRESS:-$DEFAULT_PROGRESS_SECONDS}"
+  toolstart="$(date +%s)"; next=$((toolstart + every)); : >"$progress"
+  while kill -0 "$toolpid" 2>/dev/null; do
+    sleep "$PROGRESS_POLL"; now="$(date +%s)"
+    if [ "$now" -ge "$next" ] && kill -0 "$toolpid" 2>/dev/null; then
+      echo "$(date -u "$UTC_STAMP") mutation.tool pid $toolpid has run $((now - toolstart)) s" >>"$progress"; next=$((next + every))
+    fi
+  done
+fi
+wait "$toolpid"; toolrc=$?
+if [ ! -s "$out/$RAW_REPORT" ]; then
+  tail -n "$LOG_TAIL_LINES" "$out/$TOOL_LOG" >&2
+  die "mutation.tool (exit $toolrc) wrote no report to \$MUTATION_REPORT ($out/$RAW_REPORT)"
+fi
+
+case "$reader" in
+  "$READER_STRYKER") prog='
+    .files | to_entries[] | .key as $p | .value.mutants[]
+    | ({Survived:"survived", NoCoverage:"no-coverage", Timeout:"timeout", Killed:"killed", Pending:"unrun"}[.status]) as $s
+    | select($s != null)
+    | [$p, .location.start.line, .mutatorName, $s, (.replacement // "-")]' ;;
+  "$READER_GREMLINS") prog='
+    (.files // [])[] | .file_name as $p | .mutations[]
+    | ({"LIVED":"survived", "NOT COVERED":"no-coverage", "TIMED OUT":"no-verdict", "KILLED":"killed",
+        "RUNNABLE":"unrun", "ERRORED":"unrun"}[.status]) as $s
+    | select($s != null)
+    | [$p, .line, .type, $s, "-"]' ;;
+  "$READER_MUTMUT") prog='
+    def status: if . == 0 then "survived" elif . == $no_coverage then "no-coverage"
+      elif IN($timeout_codes[]) then "timeout" elif IN($killed_codes[]) then "killed"
+      elif . == null or . == $unrun_code or . < 0 then "unrun" else null end;
+    .files | to_entries[] | .key as $p | .value as $m
+    | $m.exit_code_by_key | to_entries[] | (.value | status) as $s | select($s != null)
+    | .key as $k
+    | (($m.source_span_by_key // {})[$k][0]) as $line
+    | if $line == null and $s != "killed" then error("no source_span_by_key line for mutant " + $k) else . end
+    | select($line != null)
+    | [$p, $line, $k, $s, "-"]' ;;
+  "$READER_CARGO") prog='
+    if .end_time == null then error("the cargo-mutants run did not finish (end_time is null in outcomes.json); rerun the tool") else . end
+    | if any(.outcomes[]; .scenario == "Baseline" and .summary != "Success")
+      then error("the cargo-mutants baseline failed (it could not build or test the unmutated tree), so no mutant ran; see mutants.out/log/baseline.log")
+      else . end
+    | .outcomes[] | select(.scenario | type == "object") | .scenario.Mutant as $m
+    | ({MissedMutant:"survived", Timeout:"timeout", CaughtMutant:"killed"}[.summary]) as $s
+    | select($s != null)
+    | [$m.file, $m.span.start.line, $m.genre, $s, ($m.replacement // "-")]' ;;
+esac
+jq -r --argjson no_coverage "$MUTMUT_NO_COVERAGE" --argjson timeout_codes "$MUTMUT_TIMEOUT_CODES" \
+  --argjson killed_codes "$MUTMUT_KILLED_CODES" --argjson unrun_code "$MUTMUT_UNRUN_CODE" \
+  "$prog | .[0] |= ltrimstr(\"./\") | @tsv" "$out/$RAW_REPORT" >"$out/$ROWS_FILE" 2>"$out/$READER_ERRORS" \
+  || { cat "$out/$READER_ERRORS" >&2; die "cannot read the $reader report $out/$RAW_REPORT"; }
+read -r ended load_end cpus <<<"$(load_sample_end "$LIB_SAMPLER_PATH")"
+case "$cpus" in ''|"$LIB_LOAD_UNKNOWN") cpus="$LIB_CPUS_START" ;; esac
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ended" "$head" "$(( ended - started ))" "$(wc -l <"$out/$ROWS_FILE" | tr -d ' ')" \
+  "${LIB_LOAD_START:-$LIB_LOAD_UNKNOWN}" "${load_end:-$LIB_LOAD_UNKNOWN}" "${cpus:-$LIB_LOAD_UNKNOWN}" >>"$runs"
+
+awk -F'\t' '$4 != "killed" { print $1 }' "$out/$ROWS_FILE" | sort -u | while IFS= read -r p; do
+  [ "$(git cat-file -t "HEAD:$p" 2>/dev/null)" = "$GIT_BLOB" ] || echo "$p"
+done >"$out/$UNKNOWN_PATHS_FILE"
+if [ -s "$out/$UNKNOWN_PATHS_FILE" ]; then
+  while IFS= read -r p; do echo "mutation-gate: the report names '$p', which is not a file at HEAD (paths are relative to the repo root)" >&2; done <"$out/$UNKNOWN_PATHS_FILE"
+  exit "$EXIT_ERROR"
+fi
+awk -F'\t' 'FILENAME == ARGV[1] { ch[$1 "\t" $2] = 1; next } ($1 "\t" $2) in ch' "$out/$CHANGED_FILE" "$out/$ROWS_FILE" >"$out/$KEPT_FILE"
+# A Stryker range runs only mutants that fit inside it, so any row outside the changed lines means the ranges were not passed.
+if [ "$reader" = "$READER_STRYKER" ]; then
+  ran="$(wc -l <"$out/$ROWS_FILE" | tr -d ' ')" kept="$(wc -l <"$out/$KEPT_FILE" | tr -d ' ')"
+  [ "$ran" -eq "$kept" ] || echo "mutation-gate: $((ran - kept)) of $ran mutants ran outside the changed lines; pass \$MUTATION_RANGES to mutation.tool" >&2
+fi
+
+: >"$out/$CLAIMS_FILE"
+if [ -n "$handoff" ] && [ -f "$handoff/$EXCLUSIONS_FILE" ]; then
+  sed -nE "$EXCLUSION_TO_CLAIM" "$handoff/$EXCLUSIONS_FILE" >"$out/$CLAIMS_FILE"
+fi
+awk -F'\t' '$4 != "killed"' "$out/$KEPT_FILE" >"$out/$REPORT_FILE"
+awk -F'\t' '
+  FILENAME == ARGV[1] { claim[$1 "\t" $2 "\t" $3]++; next }
+  $4 == "killed" { killed++; next }
+  $4 == "no-verdict" { nov++; next }
+  $4 == "unrun" { next }
+  { k = $1 "\t" $2 "\t" $3; if (!(k in sv)) { order[++nk] = k; where[k] = $1 ":" $2 " " $3 } sv[k]++; n++; row[n] = $1 ":" $2 " " $3 " " $4 " " $5; rowkey[n] = k }
+  END {
+    for (i = 1; i <= n; i++) {
+      if (claim[rowkey[i]] >= sv[rowkey[i]]) { excluded++; continue }
+      print "survivor " row[i]; surv++
+    }
+    for (i = 1; i <= nk; i++) {
+      k = order[i]
+      if (claim[k] > 0 && claim[k] < sv[k]) {
+        print "mutation-gate: ambiguous exclusion " where[k] ": " claim[k] " claims for " sv[k] " survivors"
+      }
+    }
+    printf "mutation-gate: %d survivors, %d killed, %d excluded, %d no-verdict\n", surv, killed, excluded, nov
+  }' \
+  "$out/$CLAIMS_FILE" "$out/$KEPT_FILE" | tee "$out/$SUMMARY_FILE"
+unrun="$(awk -F'\t' '$4 == "unrun"' "$out/$KEPT_FILE" | wc -l | tr -d ' ')"
+if [ "$unrun" -gt 0 ]; then
+  echo "mutation-gate: incomplete run: $unrun mutants never ran on changed lines (Pending, RUNNABLE, ERRORED or no exit code); rerun the tool" >&2
+  exit "$EXIT_ERROR"
+fi
+# A path git reports added lines for, with a not-killed row and no entry in changed.tsv, could not be judged: fail closed.
+# A path with no added line (a pure rename, a mode change) or a binary one (numstat prints "-") has no line to judge: dropped.
+# --numstat -z prints "ADDED<TAB>DELETED<TAB>PATH<NUL>", and for a rename "ADDED<TAB>DELETED<TAB><NUL>OLD<NUL>NEW<NUL>".
+awk -F'\t' '$4 != "killed" { print $1 }' "$out/$ROWS_FILE" | sort -u >"$out/$NOT_KILLED_PATHS_FILE"
+cut -f1 "$out/$CHANGED_FILE" | sort -u >"$out/$TABLE_PATHS_FILE"
+: >"$out/$UNTABLED_PATHS_FILE"
+skip=0
+git diff --numstat -z "$base...HEAD" | while IFS= read -r -d '' rec; do
+  if [ "$skip" -gt 0 ]; then
+    skip=$((skip - 1)); [ "$skip" -eq 0 ] && cand="$rec" || continue
+  else
+    added="${rec%%"$TAB"*}"; rest="${rec#*"$TAB"}"; cand="${rest#*"$TAB"}"
+    if [ -z "$cand" ]; then skip="$RENAME_EXTRA_RECORDS"; continue; fi
+  fi
+  case "$added" in ''|*[!0-9]*) continue ;; esac
+  [ "$added" -gt 0 ] || continue
+  if grep -qxF -- "$cand" "$out/$NOT_KILLED_PATHS_FILE" && ! grep -qxF -- "$cand" "$out/$TABLE_PATHS_FILE"; then echo "$cand"; fi
+done >"$out/$UNTABLED_PATHS_FILE"
+if [ -s "$out/$UNTABLED_PATHS_FILE" ]; then
+  while IFS= read -r p; do echo "mutation-gate: git reports added lines in '$p' and the report has a mutant that was not killed there, but the gate has no changed line for it; a survivor there cannot be judged" >&2; done <"$out/$UNTABLED_PATHS_FILE"
+  exit "$EXIT_ERROR"
+fi
+grep -q "$SURVIVOR_LINE" "$out/$SUMMARY_FILE" && exit "$EXIT_SURVIVOR"
+exit 0

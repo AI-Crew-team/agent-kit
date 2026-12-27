@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Prove a slice went test first, in the slice worktree you are standing in. Reads `test_paths` and `check` from agent-kit.json.
+# Usage: kit/bin/gates/test-first --red --base REF                    after the test author, before the builder
+#        kit/bin/gates/test-first --base REF [--no-tests REASON]         after the builder and a passing check-commit on HEAD
+#        kit/bin/gates/test-first --msg FILE                             the test author, before `git commit -F FILE`
+#   --msg exits 0 when FILE's trailers (`git interpret-trailers --parse`, comment lines dropped) hold `Stage: test`. It exits 1
+#   when they do not, saying so, and names the cause when a `Stage:` line sits above the last paragraph. 2 for a missing FILE.
+#   REF is the ref the slice branch was cut from. Both forms exit 2 on a dirty tree (untracked files count).
+#   Order, on the non-merge commits of REF..HEAD (exit 1, one line per offending commit): the first commit has the trailer
+#   `Stage: test`; a commit without it touches no `test_paths` file; a commit with it touches only `test_paths` files.
+#   --red first runs the adapter's optional `static_checks` (one command, `sh -c` in the worktree): when it fails, exit 1,
+#   result static-failed, the message names the key, no red record. Without the key nothing changes.
+#   --red then runs `check` with `sh -c`, under the same one-check-at-a-time kernel file lock as check-commit (lib.sh, check_lock_run;
+#   exit 2 when the wait passes AGENT_KIT_CHECK_LOCK_TIMEOUT, or when Perl is missing or the lock file cannot be opened). It fails: red, recorded at <git common dir>/agent-kit/red/<T>, exit 0. It passes:
+#   exit 1, "false pass". T is the last commit of the leading run of `Stage: test` commits and must be HEAD. When every file
+#   of that run (at least one) is under .claude/skills/verify-*/features/, `check` does not run them: red-skipped, recorded,
+#   exit 0. An empty test commit is not that case: the check runs.
+#   A red run also records the failure of that tree and check in `check-ledger` (lib.sh check_fail_record), so no earlier pass of
+#   the same tree counts.
+#   Without --red it runs nothing: it needs the record for T and a valid pass of the declared check for HEAD, the evidence
+#   check-commit leaves (lib.sh check_pass_valid: a marker or a tree pass in `check-ledger` made for the same check, its
+#   inputs and this platform, under a week old, with no later failure); a legacy marker with no identity is not one. Exit 2
+#   otherwise.
+#   --no-tests REASON, for a slice whose brief says `Tests: none (<reason>)`: that slice has no test author and no red run, so
+#   it applies only after the build (with --red it exits 2), needs that pass for HEAD, and drops the first-commit rule.
+#   Limits: it proves the check was red at T, not why; only the first round's tests get a red proof.
+#   Every run past the argument checks appends one JSON line {ts, repo, sha, base, result, reason, ran_s, load_start,
+#   load_end, cpus} to test-first.jsonl in the folder of $AGENT_KIT_CHECK_LOG, else ~/.local/state/agent-kit/. A --red run
+#   that gets as far as the check lock also logs waited_s: whole seconds waited for the lock, 0 when it did not wait, the
+#   seconds waited on a lock timeout too; other rows have no waited_s. ran_s, load_start, load_end and cpus say how long the
+#   --red run of `check` took (lock wait left out), the 1-minute load average right before and after it and the CPUs online;
+#   null in every other row or when a number cannot be read. Results: red, red-skipped, false-pass, static-failed,
+#   order-ok, order-broken, no-tests, refused. A write failure changes nothing else. Exit 2 also: no commits, no
+#   `test_paths`, no `check`.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_REFUSED=2
+readonly HELP_LINES='2,35p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_RED=--red
+readonly OPT_BASE=--base
+readonly OPT_NO_TESTS=--no-tests
+readonly OPT_MSG=--msg
+readonly EXIT_MSG_BAD=1
+readonly STAGE_LINE='^stage:'
+readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
+readonly TEST_FIRST_LOG=test-first.jsonl
+readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
+readonly STATE_DIR=agent-kit
+readonly RED_DIR="$STATE_DIR/red"
+readonly KEY_TEST_PATHS='.test_paths[]?'
+readonly KEY_CHECK=.check
+readonly KEY_STATIC_CHECKS=.static_checks
+readonly FEATURE_GLOB='.claude/skills/verify-*/features/**'
+readonly STAGE_TEST_TRAILER='^stage:[[:space:]]*test[[:space:]]*$'
+readonly RESULT_REFUSED=refused
+readonly RESULT_ORDER_BROKEN=order-broken
+readonly RESULT_ORDER_OK=order-ok
+readonly RESULT_NO_TESTS=no-tests
+readonly RESULT_RED=red
+readonly RESULT_RED_SKIPPED=red-skipped
+readonly RESULT_FALSE_PASS=false-pass
+readonly RESULT_STATIC_FAILED=static-failed
+usage() { echo "usage: test-first --red --base REF | test-first --base REF [--no-tests REASON] | test-first --msg FILE" >&2; exit "$EXIT_REFUSED"; }
+red=0 base="" notests=0 reason="" msg=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "$OPT_RED") red=1; shift ;;
+    "$OPT_BASE") [ $# -ge "$FLAG_AND_VALUE" ] || usage; base="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_NO_TESTS") { [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ]; } || usage; notests=1; reason="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_MSG") [ $# -ge "$FLAG_AND_VALUE" ] || usage; msg="$2"; shift "$FLAG_AND_VALUE" ;;
+    *) usage ;;
+  esac
+done
+# --msg: the same trailer parse as the order check below, run on a message before the commit exists.
+if [ -n "$msg" ]; then
+  [ -f "$msg" ] || { echo "test-first: no message file $msg" >&2; exit "$EXIT_REFUSED"; }
+  body="$(git stripspace --strip-comments <"$msg")"
+  printf '%s\n' "$body" | git interpret-trailers --parse | grep -Eiq "$STAGE_TEST_TRAILER" && exit 0
+  if printf '%s\n' "$body" | grep -Eiq "$STAGE_LINE"; then
+    echo "test-first: the Stage: line in $msg is not in the last paragraph, so git does not read it as a trailer. Put 'Stage: test' in the same paragraph as Co-Authored-By, with no blank line between." >&2
+  else
+    echo "test-first: $msg has no 'Stage: test' trailer. Add it to the last paragraph, next to Co-Authored-By." >&2
+  fi
+  exit "$EXIT_MSG_BAD"
+fi
+[ -n "$base" ] || usage
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "test-first: not in a git worktree" >&2; exit "$EXIT_REFUSED"; }
+head="$(git rev-parse HEAD 2>/dev/null)" || { echo "test-first: no commits here" >&2; exit "$EXIT_REFUSED"; }
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+waited_s=""
+tlog="$(dirname "${AGENT_KIT_CHECK_LOG:-$DEFAULT_CHECK_LOG}")/$TEST_FIRST_LOG"
+log() {
+  { mkdir -p "$(dirname "$tlog")" && jq -nc --arg ts "$(date -u "$UTC_STAMP")" --arg repo "$(basename "$(dirname "$common")")" \
+      --arg sha "$head" --arg base "$base" --arg result "$1" --arg reason "${2:-}" --arg waited "$waited_s" --argjson load "$(load_fields)" \
+      '{ts: $ts, repo: $repo, sha: $sha, base: $base, result: $result, reason: (if $reason == "" then null else $reason end)}
+       + (if $waited == "" then {} else {waited_s: ($waited | tonumber)} end) + $load' >>"$tlog"; } 2>/dev/null || true
+}
+refuse() { log "$RESULT_REFUSED" "$1"; echo "test-first: $1" >&2; exit "$EXIT_REFUSED"; }
+NO_PASS_REASON="no valid pass of the declared check for $head (a pass is for this check, its check_inputs and this platform, under a week old, with no later failure): run check-commit first"
+record() { mkdir -p "$common/$RED_DIR" && printf '%s %s\n' "$1" "$(date -u "$UTC_STAMP")" >"$common/$RED_DIR/$2"; }
+
+[ "$red" -eq 0 ] || [ "$notests" -eq 0 ] || refuse "--no-tests applies only after the build: a Tests: none slice has no test author and no red run; run test-first --base REF --no-tests REASON after check-commit"
+tree_clean || refuse "the tree is not clean, or git status failed (untracked files count); commit or remove the changes first"
+git rev-parse --verify --quiet "$base^{commit}" >/dev/null || refuse "$base is not a commit here"
+globs="$(project_key "$KEY_TEST_PATHS")"
+[ -n "$globs" ] || refuse "no \`test_paths\` key (an array of globs): put the project's test file globs under \"test_paths\" in agent-kit.json (docs/project-adapter.md)"
+test_regex=""
+while IFS= read -r g; do
+  [ -n "$g" ] || continue
+  test_regex="${test_regex:+$test_regex|}$(glob_to_regex "$g")"
+done <<GLOBS
+$globs
+GLOBS
+feature_regex="$(glob_to_regex "$FEATURE_GLOB")"
+
+shas=()
+while IFS= read -r s; do [ -z "$s" ] || shas+=("$s"); done < <(git rev-list --topo-order --reverse --no-merges "$base..HEAD")
+[ "${#shas[@]}" -gt 0 ] || refuse "no commits in $base..HEAD"
+
+broken="" last_test="" inrun=1 only_features=1 run_files=0 n=0
+for s in "${shas[@]}"; do
+  trailers="$(git log -1 --format=%B "$s" | git stripspace --strip-comments | git interpret-trailers --parse 2>/dev/null)"
+  stage_test=0
+  printf '%s\n' "$trailers" | grep -Eiq "$STAGE_TEST_TRAILER" && stage_test=1
+  tests="" others="" reasons=""
+  while IFS= read -r -d '' f; do
+    if [[ "$f" =~ $test_regex ]]; then tests="${tests:+$tests, }$f"; else others="${others:+$others, }$f"; fi
+    if [ "$inrun" -eq 1 ] && [ "$stage_test" -eq 1 ]; then
+      run_files=$((run_files + 1))
+      [[ "$f" =~ $feature_regex ]] || only_features=0
+    fi
+  done < <(git diff-tree -r --root --no-commit-id --no-renames --name-only -z "$s")
+  if [ "$n" -eq 0 ] && [ "$stage_test" -eq 0 ] && [ "$notests" -eq 0 ]; then reasons="the first commit has no 'Stage: test' trailer"; fi
+  if [ "$stage_test" -eq 0 ] && [ -n "$tests" ]; then reasons="${reasons:+$reasons; }changes test files without a 'Stage: test' trailer ($tests)"; fi
+  if [ "$stage_test" -eq 1 ] && [ -n "$others" ]; then reasons="${reasons:+$reasons; }'Stage: test' commit changes non-test files ($others)"; fi
+  [ -z "$reasons" ] || broken="${broken:+$broken$'\n'}$(git rev-parse --short "$s") $reasons"
+  if [ "$inrun" -eq 1 ] && [ "$stage_test" -eq 1 ]; then last_test="$s"; else inrun=0; fi
+  n=$((n + 1))
+done
+if [ -n "$broken" ]; then
+  printf '%s\n' "$broken" >&2
+  log "$RESULT_ORDER_BROKEN" "$(printf '%s' "$broken" | head -n 1)"
+  echo "test-first: the commit order is broken: tests first, and only test commits touch tests" >&2
+  exit 1
+fi
+
+if [ "$notests" -eq 1 ]; then
+  check_pass_valid "$head" || refuse "$NO_PASS_REASON"
+  log "$RESULT_NO_TESTS" "$reason"
+  echo "test-first: no tests for this slice: $reason"
+  exit 0
+fi
+
+if [ "$red" -eq 1 ]; then
+  [ "$head" = "$last_test" ] || refuse "HEAD is not the last test commit: run test-first --red before the builder commits"
+  cmd="$(project_key "$KEY_CHECK")"
+  [ -n "$cmd" ] || refuse "no \`check\` key: put the project's full check command under \"check\" in agent-kit.json (docs/project-adapter.md)"
+  if [ "$only_features" -eq 1 ] && [ "$run_files" -gt 0 ]; then
+    record "$RESULT_RED_SKIPPED" "$head"
+    log "$RESULT_RED_SKIPPED"
+    echo "test-first: $head changes only feature files, which the check does not run; red run skipped"
+    exit 0
+  fi
+  cd "$top" || exit "$EXIT_REFUSED"
+  static="$(project_key "$KEY_STATIC_CHECKS")"
+  if [ -n "$static" ] && ! sh -c "$static"; then
+    log "$RESULT_STATIC_FAILED"
+    echo "test-first: the \`static_checks\` command of agent-kit.json failed on the test commit: fix the tests (types, lint, unused exports, format) before the builder starts. No red record was written." >&2
+    exit 1
+  fi
+  check_lock_run "$cmd"; check_rc=$?
+  waited_s="$LIB_LOCK_WAITED"
+  [ "$LIB_LOCK_FAILED" -eq 0 ] || refuse "$LIB_LOCK_REASON"
+  if [ "$check_rc" -eq 0 ]; then
+    log "$RESULT_FALSE_PASS"
+    echo "test-first: false pass: the check passes on the tests alone, before any code. Rewrite the tests so one fails for the missing behaviour." >&2
+    exit 1
+  fi
+  identity="$(check_identity)" && check_fail_record "$head" "$identity"
+  record "$RESULT_RED" "$head"
+  log "$RESULT_RED"
+  echo "test-first: $head is red; recorded"
+  exit 0
+fi
+
+[ -s "$common/$RED_DIR/$last_test" ] || refuse "no red record for $last_test: run test-first --red after the test author, before the builder"
+check_pass_valid "$head" || refuse "$NO_PASS_REASON"
+log "$RESULT_ORDER_OK"
+echo "test-first: $head went test first (red at $last_test, then green)"

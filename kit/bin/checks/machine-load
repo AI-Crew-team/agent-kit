@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# How busy the machine is, for the check logs. The only kit code that reads these numbers.
+# Usage: kit/bin/checks/machine-load
+#   Prints one line, `<load> <cpus>`: the 1-minute load average and the CPUs online, each a number or the word null when
+#   it cannot be read or is not a number. Always exits 0 and prints nothing on stderr.
+#   Load: the first field of /proc/loadavg (AGENT_KIT_LOADAVG_FILE names another file) when it is a readable file, else
+#   `sysctl -n vm.loadavg` (macOS), looked for on PATH and then in /usr/sbin and /sbin. CPUs: `getconf _NPROCESSORS_ONLN`.
+set -uo pipefail
+readonly HELP_LINES='2,7p'
+readonly DEFAULT_LOADAVG_FILE=/proc/loadavg
+readonly SYSCTL_DIRS=/usr/sbin:/sbin
+readonly LOAD_RE='^[0-9]+(\.[0-9]+)?$'
+readonly CPUS_RE='^[1-9][0-9]*$'
+readonly UNKNOWN=null
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+file="${AGENT_KIT_LOADAVG_FILE:-$DEFAULT_LOADAVG_FILE}"
+load=""
+if [ -f "$file" ] && [ -r "$file" ]; then
+  read -r load _ 2>/dev/null <"$file"
+else
+  # macOS prints `{ 1.23 1.10 1.00 }`
+  read -r _ load _ <<<"$(PATH="$PATH:$SYSCTL_DIRS" LC_ALL=C sysctl -n vm.loadavg 2>/dev/null)"
+fi
+cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
+[[ $load =~ $LOAD_RE ]] || load="$UNKNOWN"
+[[ $cpus =~ $CPUS_RE ]] || cpus="$UNKNOWN"
+printf '%s %s\n' "$load" "$cpus"
+exit 0

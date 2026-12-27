@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# wait: block until a process is gone or a file holds a matching line, so an agent never sleeps a fixed time.
+# Usage: kit/bin/stages/wait --pid PID [--timeout SECONDS]
+#        kit/bin/stages/wait --file FILE --line REGEX [--timeout SECONDS]
+#        kit/bin/stages/wait --pid PID --file FILE --line REGEX [--timeout SECONDS]
+#   --pid: met when no process has that PID. --file with --line: met when a line of FILE matches the extended regex
+#   (grep -E); FILE may not exist yet, and a line already there counts. With both forms it returns when either is met.
+#   Prints one line: `met: pid after <N>s`, `met: file after <N>s` or `timeout after <N>s` (default timeout 600 seconds).
+#   Exit 0 met, 1 timeout, 2 usage error (an invalid regex is one, found before any wait). It polls every 2 seconds at most (AGENT_KIT_WAIT_POLL sets a shorter
+#   interval) and never signals or kills anything.
+set -uo pipefail
+readonly EXIT_TIMEOUT=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,10p'
+readonly OPTION_WORDS=2
+readonly DEFAULT_TIMEOUT=600
+readonly GREP_BAD_REGEX=2
+readonly POLL_SECONDS="${AGENT_KIT_WAIT_POLL:-2}"
+die() { echo "wait: $*" >&2; exit "$EXIT_USAGE"; }
+pid="" file="" line="" timeout="$DEFAULT_TIMEOUT"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --pid) [ $# -ge "$OPTION_WORDS" ] || die "--pid needs a PID"; pid="$2"; shift "$OPTION_WORDS" ;;
+    --file) [ $# -ge "$OPTION_WORDS" ] || die "--file needs a path"; file="$2"; shift "$OPTION_WORDS" ;;
+    --line) [ $# -ge "$OPTION_WORDS" ] || die "--line needs a regex"; line="$2"; shift "$OPTION_WORDS" ;;
+    --timeout) [ $# -ge "$OPTION_WORDS" ] || die "--timeout needs seconds"; timeout="$2"; shift "$OPTION_WORDS" ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+case "$pid" in *[!0-9]*) die "--pid is a number" ;; esac
+case "$timeout" in '' | *[!0-9]*) die "--timeout is a whole number of seconds" ;; esac
+[ -n "$pid" ] || [ -n "$file" ] || [ -n "$line" ] || die "give --pid, or --file with --line (try --help)"
+{ [ -n "$file" ] && [ -n "$line" ]; } || { [ -z "$file" ] && [ -z "$line" ]; } || die "--file and --line go together"
+if [ -n "$line" ]; then
+  printf "" | grep -E -- "$line" >/dev/null 2>&1
+  [ "$?" -ne "$GREP_BAD_REGEX" ] || die "--line is not a valid extended regex: $line"
+fi
+SECONDS=0
+while :; do
+  if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then echo "met: pid after ${SECONDS}s"; exit 0; fi
+  if [ -n "$file" ] && [ -f "$file" ] && grep -Eq -- "$line" "$file" 2>/dev/null; then echo "met: file after ${SECONDS}s"; exit 0; fi
+  if [ "$SECONDS" -ge "$timeout" ]; then echo "timeout after ${SECONDS}s"; exit "$EXIT_TIMEOUT"; fi
+  sleep "$POLL_SECONDS"
+done

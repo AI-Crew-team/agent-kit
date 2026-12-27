@@ -1,0 +1,719 @@
+#!/usr/bin/env bash
+# loop: the autoloop driver. Runs the stages of one item as headless sessions, from the files on disk, and stops before "merge".
+# Usage: kit/bin/stages/loop N [--provider claude|codex] [--dry-run]
+#   Codex uses codex exec (AGENT_KIT_LOOP_CODEX overrides the command), workspace-write and JSONL.
+#   Claude is the default provider. Each session runs on the strong tier for its provider (kit-bin/models/tier strong --tool P:
+#   a model and, for Codex, a reasoning effort passed as -c model_reasoning_effort) and gets AGENT_KIT_TOOL=P.
+#   Needs an adapter, `autoloop-on N` saying on, a handoff folder for N and, for size M or L, `Spec: approved`; else one
+#   line `loop: ...` and exit 2, with nothing started. --dry-run prints `would run: <stage> N` for each session it would
+#   start in order (build, then playtest) and starts nothing. A second driver for an item that is already running
+#   refuses with `loop: #N is already running (pid P)`; the lock is <handoff>/loop/lock/pid. Run it from any folder of the project; /planning and /build start it in the background.
+#   An XL is refused like that too, before the autoloop and folder checks: each child is planned on its own, so the line says to run /planning for the first `## Build order` entry.
+#   Each pass picks the stage from the item's handoff folder: a playtest.md that `playtest-verdict` passes for the
+#   integration branch's head ends the loop (`loop: #N ready for merge`, State: ready, one notification, exit 0; it never
+#   lands). Exit 3 of the verdict (the item's `After:` line, `may-merge`) is ready too: the last line adds `; the merge
+#   waits: <line>`, loop-status.md adds `Merge waits: <line>`, and the notification says so instead of "say merge";
+#   else a playtest-handoff.md that `next-step playtest` passes is the playtest stage; else the build stage
+#   (`next-step build`). A stage is `claude -p "/<stage> N" --model --permission-mode auto --output-format stream-json --verbose --tools
+#   --disallowedTools --append-system-prompt` (read agent-kit.json with the Read tool) run with AGENT_KIT_LOOP=1 in the loop's own detached worktree <repo>.worktrees/loop-N (cut from the
+#   dev branch tip, moved to the tip again on a rerun when it is clean and behind it; removed when the loop ends ready,
+#   kept on a stop). A stopped stage's recorded processes are stopped with `started stop --item N`. The session's output goes to <handoff>/loop/stage-<k>.json while it runs, one JSON object a line.
+#   A stop is: a non-zero exit or is_error, a run past AGENT_KIT_LOOP_STAGE_TIMEOUT seconds (default 5400) or with no change
+#   under the handoff folder for AGENT_KIT_LOOP_STALL seconds (default 1200), killed by PID, a stage that ends without its
+#   handoff (playtest-handoff.md, playtest.md), or `Verdict: not ready`. On a stop a critic session writes stop-<n>.md
+#   (Cause, Verdict, Recommendation, Question; kit/agents/critic.md). `resolve` counts only for the causes environment and
+#   brief gap: a resolver session carries it out, `tracker-moment autoloop-resumed` is announced and the stage runs again,
+#   at most AGENT_KIT_LOOP_MAX_RESOLVES times (default 2). A kit defect is the owner's, as a project-side workaround spends
+#   resolves and hides the defect. Anything else is the owner's too: State: stopped (owner),
+#   `tracker-moment autoloop-stopped`, one notification `#N: <question>`, exit 5. A run past AGENT_KIT_LOOP_MAX_STAGES stage
+#   sessions (default 12) ends the same way. Running loop again after an owner stop announces autoloop-resumed and goes on
+#   from the files on disk. State is in <handoff>/loop-status.md (State:, Updated:, Question:, See:).
+#   Environment: AGENT_KIT_LOOP_CLAUDE (the claude command), AGENT_KIT_LOOP_NOTIFY (CMD "<message>"; default a macOS
+#   notification), AGENT_KIT_LOOP_MODEL and AGENT_KIT_LOOP_CRITIC_MODEL (default the strong tier; a set one gets no effort), AGENT_KIT_LOOP_AUX_TIMEOUT (seconds for
+#   a critic or resolver session, default 1800; they have no stall check). The optional `loop` object in agent-kit.json sets
+#   stage_timeout, stall (seconds) and max_resolves; the environment variable wins over the key. The build session runs with
+#   --strict-mcp-config; tracker.mcp_server names the one MCP server it gets through --mcp-config, found in the project's
+#   .mcp.json or the profile's .claude.json. When /build has to carry out an `agent:` line of the tracker (show, size, or with writes auto
+#   the moments build-started, build-finished and sent-back) and that server is not set or not found, the driver refuses with exit 2; the
+#   value none says these lines need no MCP server. A Codex session has no MCP server, so there only none lets such a project start.
+#   A build session that ends between slices is no stop: it wrote build-progress.md, and a branch on its `Integration branch:` or
+#   `Slice branch:` line has a new commit. The next build session starts, within AGENT_KIT_LOOP_MAX_STAGES.
+#   Claude sessions get CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0, so claude -p waits for its background subagents.
+#   Live in Lanify (Claude only): a stage is a headless Claude session, which the Lanify connector shows by itself, so the loop reports
+#   nothing. Before each Claude session (stage, critic, resolver) the loop writes a note with its role and the item under the session's id
+#   (claude --session-id; the connector writes <id>.stopped only for a session that has a note), and a child sees only its own tool's session
+#   id. When a session ends, or runs past its limit, the loop asks `stages/live-note stopped ID` whether a person stopped it from Lanify. If
+#   so: the stage's processes (by recorded PID and start time) and `started stop` end what it left, then State: stopped (owner) with Stopped
+#   by, Work and no Question, tracker moment autoloop-stopped, no critic, no resolver, exit 5; uncommitted work stays. A stopped session
+#   exits 0 in both tools, so only a stage whose own gate passed counts as finished (and then no further stage starts). When the loop itself
+#   ends a session (time limit, stall, a signal) that nobody stopped, it writes `end FAILED` to its note first. Codex runs with the user config
+#   and hooks off (--ignore-user-config --disable hooks, on purpose: a headless session runs nothing of the owner's), so the connector's hooks
+#   never run there: a Codex stage neither shows in Lanify nor can be stopped from it, and the loop writes and asks nothing for Codex. Without
+#   the connector's folder nothing is asked or written, and the build goes on as before.
+#   Exit 0 ready for merge; 1 the driver failed (State: failed); 2 refusal or usage; 5 stopped for the owner or by a stop request.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+readonly EXIT_FAILED=1
+readonly TOOL_RETIRE=retire-worktree
+readonly EXIT_USAGE=2
+readonly EXIT_OWNER_STOP=5
+readonly EXIT_INTERRUPT=130 EXIT_TERMINATED=143
+readonly PROVIDER_ARGS=2
+readonly HELP_LINES='2,54p'
+readonly DEFAULT_CLAUDE=claude
+readonly DEFAULT_TIER=strong
+readonly CODEX_EFFORT_KEY=model_reasoning_effort
+readonly CRITIC_MODEL_NAME=opus
+readonly DEFAULT_STAGE_TIMEOUT=5400
+readonly DEFAULT_STALL_SECONDS=1200
+readonly DEFAULT_AUX_TIMEOUT=1800
+readonly DEFAULT_MAX_RESOLVES=2
+readonly DEFAULT_MAX_STAGES=12
+readonly DEFAULT_DEV_BRANCH=main
+readonly KEY_DEV_BRANCH=.environments.dev.branch
+readonly KEY_STAGE_TIMEOUT=.loop.stage_timeout
+readonly KEY_STALL=.loop.stall
+readonly KEY_MAX_RESOLVES=.loop.max_resolves
+readonly WHOLE_NUMBER_RE='^[0-9]+$'
+readonly KEY_TRACKER_MCP=.tracker.mcp_server
+readonly MCP_PROJECT_FILE=.mcp.json
+readonly MCP_PROFILE_FILE=.claude.json
+readonly MCP_CONFIG_FILE=tracker-mcp.json
+readonly FAST_POLLS=40
+readonly FAST_POLL_INTERVAL=0.05
+readonly POLL_INTERVAL=0.2
+readonly ERR_TAIL_LINES=3
+readonly ERROR_TEXT_CHARS=300
+readonly WHY_CHARS=200
+readonly HEADS_PREFIX=refs/heads/
+readonly WORKTREES_SUFFIX=.worktrees
+readonly LOOP_DIR=loop
+readonly LOCK_DIR=lock
+readonly PID_FILE=pid
+readonly ITEM_FILE=item.md
+readonly PLAN_FILE=planning-handoff.md
+readonly BUILD_ORDER_RE='^##[ \t]+Build order[ \t\r]*$'
+readonly SIZE_XL=XL
+readonly STATUS_FILE=loop-status.md
+readonly PLAYTEST_FILE=playtest.md
+readonly HANDOFF_FILE=playtest-handoff.md
+readonly PROGRESS_FILE=build-progress.md
+readonly CRITIC_FILE=critic.md
+readonly WT_OUT_FILE=wt.out
+readonly MARKER_FILE=marker
+readonly LAUNCH_FILE=launch
+readonly TIPS_FILE=tips
+readonly JSON_EXT=.json
+readonly ERR_EXT=.err
+readonly STOP_PREFIX=stop-
+readonly MD_EXT=.md
+readonly INTEGRATION_LABEL="Integration branch: "
+readonly SLICE_LABEL="Slice branch: "
+readonly NOT_READY_LINE="verdict: not ready"
+readonly STAGE_READY=ready
+readonly STAGE_PLAYTEST=playtest
+readonly STAGE_BUILD=build
+readonly SESSION_STAGE=stage
+readonly SESSION_CRITIC=critic
+readonly SESSION_RESOLVER=resolver
+readonly LIMITS_AUX=aux
+readonly STRICT_YES=yes
+readonly STRICT_NO=no
+readonly STATE_READY=ready
+readonly STATE_RUNNING=running
+readonly STATE_FAILED=failed
+readonly STATE_OWNER_STOP="stopped (owner)"
+readonly MOMENT_RESUMED=autoloop-resumed
+readonly MOMENT_STOPPED=autoloop-stopped
+readonly CAUSE_ENVIRONMENT=environment
+readonly CAUSE_BRIEF_GAP="brief gap"
+readonly CAUSE_KIT_DEFECT="kit defect"
+readonly CAUSE_PRODUCT="product decision"
+readonly CAUSE_RISK=risk
+readonly VERDICT_RESOLVE=resolve
+readonly VERDICT_OWNER=owner
+readonly PERMISSION_MODE=auto
+readonly NO_BG_WAIT_CEILING=0   # claude -p else stops background subagents 10 minutes after its last turn; the loop has its own limits
+readonly OUTPUT_FORMAT=stream-json
+readonly NOTIFY_NAME=loop-notify
+readonly NOTIFY_TITLE="agent-kit loop"
+readonly HANDOFF_TOOL=loop
+readonly TOOL_AUTOLOOP_ON=autoloop-on
+readonly TOOL_SPEC_APPROVED=spec-approved
+readonly TOOL_TRACKER_MOMENT=tracker-moment
+readonly TOOL_PLAYTEST_VERDICT=playtest-verdict
+readonly TOOL_MAY_MERGE=may-merge
+readonly EXIT_MERGE_WAITS=3
+readonly TOOL_NEXT_STEP=next-step
+readonly TOOL_STARTED=started
+readonly STARTED_STOP=stop
+readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
+readonly TOOL_LIVE_NOTE=live-note
+readonly NOTE_STOPPED=stopped NOTE_END=end NOTE_FAILED=FAILED NOTE_SESSION_OPT=--session NOTE_ROLE=role
+readonly ROLE_BUILD=Build ROLE_PLAYTEST=Playtest ROLE_CRITIC=Critic ROLE_RESOLVER=Resolver
+# The session ids of the other tools: a child of one tool must not see another's (live-note would write on the wrong session).
+readonly FOREIGN_IDS_CLAUDE="CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID" FOREIGN_IDS_CODEX="CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID"
+readonly STOP_MARKER_FILE=stop-requested
+readonly SESSION_ID_OPT=--session-id
+readonly KERNEL_UUID_FILE=/proc/sys/kernel/random/uuid   # Debian has uuidgen only with the uuid-runtime package
+readonly STOP_REQUEST_LINE="Stopped by: a stop request in Lanify"
+readonly TREE_GRACE_SECONDS=3
+readonly TREE_POLL=0.1
+readonly REAP_POLLS=20
+readonly TREE_TAB=$'\t'
+readonly SPEC_SIZES_RE='^(M|L)$'
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+source "$here/tracker-lib.sh"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "loop: $*" >&2; exit "$EXIT_USAGE"; }
+# first_child PLAN: the id of the first list entry under `## Build order`, read as landing/handoff-archive reads it.
+# Nothing when that entry has no id with a digit in it.
+first_child() {
+  awk -v heading="$BUILD_ORDER_RE" '
+    /^#/ { if (on) exit; on = ($0 ~ heading); next }
+    on && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/ {
+      sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "")
+      gsub(/^[*_`#\[]+/, "")
+      id = match($0, /^[A-Za-z0-9._-]+/) ? substr($0, 1, RLENGTH) : ""
+      sub(/[._]+$/, "", id)
+      if (id ~ /[0-9]/) print id
+      exit
+    }' "$1"
+}
+
+dry=0; n=""; provider=claude
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --provider)
+      case "${2:-}" in
+        claude|codex) provider="$2"; shift "$PROVIDER_ARGS" ;;
+        *) die "--provider '${2:-missing}' must be claude or codex" ;;
+      esac ;;
+    --dry-run) dry=1; shift ;;
+    -*) die "unknown argument: $1 (usage: loop N [--provider claude|codex] [--dry-run])" ;;
+    *) [ -z "$n" ] || die "one item id only (usage: loop N [--provider claude|codex] [--dry-run])"; n="${1#\#}"; shift ;;
+  esac
+done
+[ -n "$n" ] || die "usage: loop N [--provider claude|codex] [--dry-run]"
+case "$n" in .* | *[!A-Za-z0-9._-]*) die "'$n' is not an item id (letters, digits, '.', '_' and '-')" ;; esac
+if [ "$provider" = codex ]; then
+  agent_command="${AGENT_KIT_LOOP_CODEX:-codex}"
+  agent_command="$(command -v -- "$agent_command")" || die "codex executable not found"
+  case "$agent_command" in /*) ;; *) agent_command="$PWD/$agent_command" ;; esac
+  [ -f "$agent_command" ] && [ -x "$agent_command" ] || die "codex executable not found"
+fi
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
+[ -n "$(project_config)" ] || die "no agent-kit.json: this project has no adapter (docs/project-adapter.md)"
+H="$(handoff_dir "$HANDOFF_TOOL" "$n" 2>/dev/null)" || H=""
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+main="$(dirname "$common")"
+sz=""; [ -z "$H" ] || sz="$(sed -n 's/^Size:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$H/$ITEM_FILE" 2>/dev/null | tail -n 1)"
+if [ "$sz" = "$SIZE_XL" ]; then
+  child_id=""; plan="$(handoff_file "$H" "$PLAN_FILE")" && child_id="$(first_child "$plan")"
+  run="/planning $child_id"
+  [ -n "$child_id" ] || run="/planning <first child>; if the item is not split into children yet, /planning $n first"
+  die "#$n is $SIZE_XL: the loop runs one item, and each child of an $SIZE_XL is planned on its own. Run $run"
+fi
+"$here/$TOOL_AUTOLOOP_ON" "$n" >/dev/null 2>&1 || die "autoloop is off for #$n (Autoloop: on in item.md, or the autoloop key in agent-kit.json)"
+[ -n "$H" ] || die "no handoff folder for #$n (features/$n-* in the main folder)"
+if [[ "$sz" =~ $SPEC_SIZES_RE ]]; then
+  out="$("$(kit_tool "$TOOL_SPEC_APPROVED")" "$n" 2>&1)" || die "#$n is size $sz and its spec is not approved: ${out#"$TOOL_SPEC_APPROVED": }"
+fi
+
+# Model and effort: the strong tier for the provider, unless an AGENT_KIT_LOOP_*MODEL variable names a model (then no effort).
+tier_model="$("$(kit_tool tier)" "$DEFAULT_TIER" --tool "$provider")" || die "no $DEFAULT_TIER tier for $provider (kit-bin/models/tier)"
+tier_effort="$("$(kit_tool tier)" "$DEFAULT_TIER" --tool "$provider" --effort)" || die "no $DEFAULT_TIER tier for $provider (kit-bin/models/tier)"
+model="${AGENT_KIT_LOOP_MODEL:-$tier_model}"; stage_effort=""; [ -n "${AGENT_KIT_LOOP_MODEL:-}" ] || stage_effort="$tier_effort"
+# The critic asks for CRITIC_MODEL_NAME, with the strong tier as the fallback (kit-bin/models/model); an empty answer leaves --model out.
+cmodel="${AGENT_KIT_LOOP_CRITIC_MODEL:-}"; critic_effort=""
+if [ -z "$cmodel" ]; then
+  cmodel="$("$(kit_tool model)" "$CRITIC_MODEL_NAME" --tier "$DEFAULT_TIER" --tool "$provider")" || die "no critic model for $provider (kit-bin/models/model)"
+  critic_effort="$("$(kit_tool model)" "$CRITIC_MODEL_NAME" --tier "$DEFAULT_TIER" --tool "$provider" --effort)" || die "no critic model for $provider (kit-bin/models/model)"
+fi
+if [ "$provider" = codex ]; then
+  skill_prefix='$'
+else
+  agent_command="${AGENT_KIT_LOOP_CLAUDE:-$DEFAULT_CLAUDE}"
+  skill_prefix=/
+fi
+# A limit comes from its environment variable, else the optional `loop` object in agent-kit.json, else the default.
+limit() {   # limit ENV-VALUE KEY DEFAULT
+  local v="$1"; [ -n "$v" ] || v="$(project_key "$2")"; [ -n "$v" ] || v="$3"
+  [[ "$v" =~ $WHOLE_NUMBER_RE ]] || die "${2#.} is '$v' in agent-kit.json or its environment variable: use a whole number"
+  echo "$v"
+}
+stage_timeout="$(limit "${AGENT_KIT_LOOP_STAGE_TIMEOUT:-}" "$KEY_STAGE_TIMEOUT" "$DEFAULT_STAGE_TIMEOUT")" || exit "$EXIT_USAGE"
+stall="$(limit "${AGENT_KIT_LOOP_STALL:-}" "$KEY_STALL" "$DEFAULT_STALL_SECONDS")" || exit "$EXIT_USAGE"
+aux_timeout="${AGENT_KIT_LOOP_AUX_TIMEOUT:-$DEFAULT_AUX_TIMEOUT}"
+max_resolves="$(limit "${AGENT_KIT_LOOP_MAX_RESOLVES:-}" "$KEY_MAX_RESOLVES" "$DEFAULT_MAX_RESOLVES")" || exit "$EXIT_USAGE"
+max_stages="${AGENT_KIT_LOOP_MAX_STAGES:-$DEFAULT_MAX_STAGES}"
+dev="$(project_key "$KEY_DEV_BRANCH")"; dev="${dev:-$DEFAULT_DEV_BRANCH}"
+wt="$main$WORKTREES_SUFFIX/$LOOP_DIR-$n"
+status="$H/$STATUS_FILE"
+STAGE_TOOLS="Bash,Read,Edit,Write,Glob,Grep,Agent,Skill,ToolSearch"
+CRITIC_TOOLS="Read,Glob,Grep,Write"
+# git push is not on the list: the push-guard hook refuses a push to a long-lived branch, and a stage pushes its own
+# short-lived branch (the integration branch, through code_host.open_item).
+DENIED=('Bash(*agent-kit.json*)' 'Edit(**/agent-kit.json)' 'Write(**/agent-kit.json)')
+# The Bash deny above also blocks `cat agent-kit.json` and `jq ... agent-kit.json`, so a session with Bash is told the way in.
+READ_ADAPTER_NOTE="Read agent-kit.json with the Read tool. A Bash command that names agent-kit.json is denied in this session."
+tmp="$(mktemp -d)"
+child=""; child_start=""; child_sid=""; lock=""; session_stopped=0; session_sid=""
+hold_signals=0; pending_exit=""
+note_tool="$(kit_tool "$TOOL_LIVE_NOTE")"; stop_marker="$tmp/$STOP_MARKER_FILE"
+# Any exit with a session running (a signal, a refusal, a crash) ends it FAILED in its note first; the recorded processes are reached by PID and start time.
+cleanup() {
+  hold_signals=1
+  [ -z "$child" ] || { end_failed; kill_tree "$child" "$child_start"; }
+  [ -z "$lock" ] || rm -rf "$lock"; rm -rf "$tmp"
+}
+trap cleanup EXIT
+# While processes are being stopped a signal waits: an exit half way would forget the ones that ignored the TERM.
+on_signal() { if [ "$hold_signals" -eq 1 ]; then pending_exit="$1"; else exit "$1"; fi; }
+release_signals() { hold_signals=0; [ -z "$pending_exit" ] || exit "$pending_exit"; }
+trap 'on_signal "$EXIT_INTERRUPT"' INT
+trap 'on_signal "$EXIT_TERMINATED"' TERM
+
+now() { date -u "$UTC_STAMP"; }
+state_line() { sed -n 1p "$status" 2>/dev/null; }
+write_status() {   # write_status STATE [QUESTION SEE EXTRA-LINES]
+  local t; t="$(mktemp "$status.XXXXXX")" || return 1
+  { printf 'State: %s\nUpdated: %s\n' "$1" "$(now)"; [ -z "${2:-}" ] || printf 'Question: %s\n' "$2"; [ -z "${3:-}" ] || printf 'See: %s\n' "$3"; [ -z "${4:-}" ] || printf '%s\n' "$4"; } >"$t" && mv "$t" "$status"
+}
+notify() {
+  if [ -n "${AGENT_KIT_LOOP_NOTIFY:-}" ]; then
+    sh -c "$AGENT_KIT_LOOP_NOTIFY \"\$1\"" "$NOTIFY_NAME" "$1" >/dev/null 2>&1 || true
+  else
+    "$here/../notify" "$NOTIFY_TITLE" "$1" >/dev/null 2>&1 || true
+  fi
+}
+moment() {   # a failure never stops the loop; its message is printed, since it names the file a failed write is saved in
+  local said
+  said="$(cd "$main" && "$here/$TOOL_TRACKER_MOMENT" "$1" "$n" 2>&1 >/dev/null)" || echo "loop: the tracker did not take $1 for #$n: $said"
+}
+fail_driver() { echo "loop: $*" >&2; write_status "$STATE_FAILED" >/dev/null 2>&1; exit "$EXIT_FAILED"; }
+
+# --- process tree: a process is a PID with its start time, so a reused PID is never signalled. Times are in UTC:
+# in local time a changed time zone would make every recorded start time look like another process.
+proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+ps_rows() {   # one snapshot: PID, parent PID and start time, tab separated
+  LC_ALL=C TZ=UTC0 ps -axo pid=,ppid=,lstart= 2>/dev/null | awk -v t="$TREE_TAB" '{ s = $0; sub(/^ *[0-9]+ +[0-9]+ +/, "", s); sub(/ *$/, "", s); print $1 t $2 t s }'
+}
+tree_rows() {   # tree_rows PIDS: from a snapshot on stdin, PID<TAB>start of each PID given and of everything below it
+  awk -F "$TREE_TAB" -v seeds="$1" -v t="$TREE_TAB" 'BEGIN { n = split(seeds, a, " "); for (i = 1; i <= n; i++) mark[a[i]] = 1 }
+    { pid[NR] = $1; par[NR] = $2; st[NR] = $3 }
+    END { do { grew = 0; for (i = 1; i <= NR; i++) if (!(pid[i] in mark) && (par[i] in mark)) { mark[pid[i]] = 1; grew = 1 } } while (grew)
+      for (i = 1; i <= NR; i++) if (pid[i] in mark) print pid[i] t st[i] }'
+}
+still_rows() {   # still_rows LIST: the lines of LIST (PID<TAB>start) that run now with that start time
+  ps_rows | WANT="$1" awk -F "$TREE_TAB" -v t="$TREE_TAB" 'BEGIN { n = split(ENVIRON["WANT"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") want[a[i]] = 1 }
+    ($1 t $3) in want { print $1 t $3 }'
+}
+signal_rows() {   # signal_rows SIGNAL LIST
+  local p _
+  while IFS="$TREE_TAB" read -r p _; do [ -z "$p" ] || kill "-$1" "$p" 2>/dev/null; done < <(still_rows "$2")
+  return 0
+}
+# kill_tree PID START: TERM, then KILL, for the process and everything below it, found by PID and checked by start time. The list is taken
+# once: a child whose parent died meanwhile is in it. Children born during the grace period are taken in before the KILL.
+kill_tree() {
+  local list born seeds end held="${hold_signals:-0}"
+  [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ] || return 0
+  hold_signals=1
+  list="$(ps_rows | tree_rows "$1")"
+  signal_rows TERM "$list"
+  end=$(($(date +%s) + TREE_GRACE_SECONDS))
+  while [ "$(date +%s)" -lt "$end" ]; do [ -n "$(still_rows "$list")" ] || break; sleep "$TREE_POLL"; done
+  seeds="$(still_rows "$list" | cut -f 1 | tr '\n' ' ')"
+  born="$(ps_rows | tree_rows "$seeds")"
+  [ -z "$seeds" ] || signal_rows KILL "$list
+$born"
+  [ "$held" -eq 1 ] || release_signals
+  return 0
+}
+# reap PID: the exit code of a process that kill_tree stopped. It never waits without a limit: one that could not be stopped gives 1.
+reap() {
+  local i
+  for ((i = 0; i < REAP_POLLS; i++)); do kill -0 "$1" 2>/dev/null || { wait "$1" 2>/dev/null; return; }; sleep "$TREE_POLL"; done
+  echo "loop: process $1 could not be stopped" >&2
+  return 1
+}
+# --- end of process tree
+
+# --- the Lanify connector. It shows each session by itself; the loop only asks whether a person stopped one, and tells it when the loop
+# ended one. Both are small files (stages/live-note); a missing connector, or a call that fails, changes nothing.
+# new_session_id: a lower-case UUID for a claude session, or nothing where neither uuidgen nor the kernel (Linux) makes one.
+new_session_id() {
+  local id=""
+  if command -v uuidgen >/dev/null 2>&1; then id="$(uuidgen 2>/dev/null)"
+  elif [ -r "$KERNEL_UUID_FILE" ]; then id="$(cat "$KERNEL_UUID_FILE" 2>/dev/null)"; fi
+  printf '%s' "$id" | tr '[:upper:]' '[:lower:]'
+}
+# launch_note KIND SID: a note with the role and the item under the session's id before the session starts. The connector writes <id>.stopped
+# only for a session that has a note, so without this a stop of an early build, a critic or a resolver would be missed. The stage's own
+# scripts ask for a role of the same item later, and live-note leaves a note of the same item that has no end as it is.
+launch_note() {
+  local role="$ROLE_BUILD"
+  case "$1" in "$SESSION_CRITIC") role="$ROLE_CRITIC" ;; "$SESSION_RESOLVER") role="$ROLE_RESOLVER" ;; *) [ "$stage" != "$STAGE_PLAYTEST" ] || role="$ROLE_PLAYTEST" ;; esac
+  [ -z "$2" ] || (cd "$main" && "$note_tool" "$NOTE_ROLE" "$role" "$n" "$NOTE_SESSION_OPT" "$2") >/dev/null 2>&1 </dev/null || true
+}
+# end_failed: the loop ends the session that runs now (a time limit, a stall, a signal); its note says so.
+end_failed() {
+  [ -z "$child_sid" ] || (cd "$main" && "$note_tool" "$NOTE_END" "$NOTE_FAILED" "$NOTE_SESSION_OPT" "$child_sid") >/dev/null 2>&1 </dev/null || true
+}
+# stopped_by_person SID: a person stopped that session from Lanify, and it is over.
+stopped_by_person() { [ -n "$1" ] && "$note_tool" "$NOTE_STOPPED" "$1" >/dev/null 2>&1 </dev/null; }
+# --- end of the Lanify connector
+
+# The integration branch of the handoff, and the stage the files on disk ask for.
+integration_branch() { awk -v label="$INTEGRATION_LABEL" 'index($0, label) == 1 { v = substr($0, length(label) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit }' "$H/$HANDOFF_FILE" 2>/dev/null; }
+is_ready() {
+  local b rc=0; [ -f "$H/$PLAYTEST_FILE" ] && [ -f "$H/$HANDOFF_FILE" ] || return 1
+  b="$(integration_branch)"; [ -n "$b" ] || return 1
+  (cd "$main" && "$(kit_tool "$TOOL_PLAYTEST_VERDICT")" --rev "$b" "$H/$PLAYTEST_FILE") >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq "$EXIT_MERGE_WAITS" ]   # ready, only its merge waits
+}
+# merge_waits: why a ready item's merge waits (gates/may-merge), or nothing.
+merge_waits() { local o; o="$(cd "$main" && "$(kit_tool "$TOOL_MAY_MERGE")" "$H" 2>&1)" || printf '%s' "${o#"$TOOL_MAY_MERGE": }"; }
+# A playtest.md whose last Verdict line says `not ready` and that the handoff has not been rewritten since: the way back is /build.
+notready_pending() {
+  [ -f "$H/$PLAYTEST_FILE" ] && [ -f "$H/$HANDOFF_FILE" ] || return 1
+  [ "$H/$HANDOFF_FILE" -nt "$H/$PLAYTEST_FILE" ] && return 1
+  [ "$(awk '/^Verdict:/ { v = $0 } END { print v }' "$H/$PLAYTEST_FILE" | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:]]*$//')" = "$NOT_READY_LINE" ]
+}
+# build_progressed: the build session that just ended stopped between slices as /build may: it wrote build-progress.md, and a branch the
+# file names has a commit that no branch had when the session started. Without that commit a session that only rewrites the file would run again.
+build_progressed() {
+  local f="$H/$PROGRESS_FILE" b tip
+  [ -f "$f" ] && [ "$f" -nt "$launch_mark" ] || return 1
+  while IFS= read -r b; do
+    tip="$(git -C "$main" rev-parse --verify --quiet "$HEADS_PREFIX$b^{commit}")" || continue
+    [ -z "$({ echo "$tip"; cat "$tmp/$TIPS_FILE"; } | git -C "$main" rev-list --max-count=1 --stdin 2>/dev/null)" ] || return 0
+  done < <(awk -v a="$INTEGRATION_LABEL" -v b="$SLICE_LABEL" 'function out(l) { if (index($0, l) == 1) { v = substr($0, length(l) + 1); gsub(/[`\r]/, "", v); split(v, w, " "); if (w[1] != "") print w[1] } }
+    { out(a); out(b) }' "$f")
+  return 1
+}
+pick_stage() {   # prints ready | playtest | build; or prints a reason and returns 1
+  local o
+  if is_ready; then echo "$STAGE_READY"; return 0; fi
+  if [ -f "$H/$HANDOFF_FILE" ] && ! notready_pending; then
+    o="$(cd "$main" && "$(kit_tool "$TOOL_NEXT_STEP")" "$STAGE_PLAYTEST" "$n" 2>&1)" && { echo "$STAGE_PLAYTEST"; return 0; }
+    echo "next-step playtest $n refused: $o"; return 1
+  fi
+  o="$(cd "$main" && "$(kit_tool "$TOOL_NEXT_STEP")" "$STAGE_BUILD" "$n" 2>&1)" && { echo "$STAGE_BUILD"; return 0; }
+  echo "next-step build $n refused: $o"; return 1
+}
+
+# The build session runs with --strict-mcp-config. With tracker.mcp_server set, it also gets --mcp-config with that one
+# server, taken from the project's .mcp.json, else the profile's .claude.json (its own servers, then this project's).
+# A tracker reached through `agent:` lines is out of the session's reach without its server, so the loop does not start then.
+tracker_mcp=""
+find_tracker_mcp() {
+  local name keys f entry="" profile_mcp="${CLAUDE_CONFIG_DIR:-$HOME}/$MCP_PROFILE_FILE" need way_out
+  name="$(project_key "$KEY_TRACKER_MCP")"
+  [ "$name" != "$LIB_MCP_NONE" ] || return 0
+  keys="$(autoloop_agent_keys "$(project_config)" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  need="/build has to carry out agent: lines of the tracker ($keys)"
+  way_out="or set it to \"$LIB_MCP_NONE\" when these lines need no MCP server"
+  if [ "$provider" != "$DEFAULT_CLAUDE" ]; then
+    [ -z "$keys" ] || die "$need, and a headless Codex session has no MCP server. Run the stages of #$n in an interactive session, or set tracker.mcp_server to \"$LIB_MCP_NONE\" when these lines need no MCP server"
+    return 0
+  fi
+  if [ -z "$name" ]; then
+    [ -z "$keys" ] || die "$need, and tracker.mcp_server is not set in agent-kit.json. Set it to the name of the tracker's MCP server, $way_out"
+    return 0
+  fi
+  for f in "$main/$MCP_PROJECT_FILE" "$profile_mcp"; do
+    [ -f "$f" ] || continue
+    entry="$(jq -c --arg n "$name" --arg p "$main" '(.mcpServers[$n]? // .projects[$p].mcpServers[$n]?) // empty' "$f" 2>/dev/null)"
+    [ -z "$entry" ] || break
+  done
+  if [ -n "$entry" ]; then
+    tracker_mcp="$tmp/$MCP_CONFIG_FILE"
+    jq -n --arg n "$name" --argjson e "$entry" '{mcpServers: {($n): $e}}' >"$tracker_mcp" || die "cannot write $tracker_mcp"
+    return 0
+  fi
+  entry="the server '$name' (tracker.mcp_server) is in neither $main/$MCP_PROJECT_FILE nor $profile_mcp"
+  [ -z "$keys" ] || die "$need, and $entry. Add the server or correct the name, $way_out"
+  echo "loop: the build session has no tracker MCP server: $entry"
+}
+find_tracker_mcp
+
+if [ "$dry" -eq 1 ]; then
+  s="$(pick_stage)" || { echo "loop: #$n would stop at once: $s"; exit 0; }
+  if [ "$s" = "$STAGE_READY" ]; then w="$(merge_waits)"; echo "loop: #$n is already ready for merge${w:+; the merge waits: $w}; nothing would run"; elif [ "$s" = "$STAGE_BUILD" ]; then echo "would run: build $n"; echo "would run: playtest $n"; else echo "would run: $s $n"; fi
+  exit 0
+fi
+
+mkdir -p "$H/$LOOP_DIR" || fail_driver "cannot write $H/$LOOP_DIR"
+# One driver per item: the lock is a folder holding the driver's PID; a lock whose PID is gone is taken over.
+take_lock() {
+  local l="$H/$LOOP_DIR/$LOCK_DIR" holder
+  if ! mkdir "$l" 2>/dev/null; then
+    holder="$(head -n 1 "$l/$PID_FILE" 2>/dev/null | awk '{ print $1 }')"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then die "#$n is already running (pid $holder)"; fi
+    rm -rf "$l"; mkdir "$l" 2>/dev/null || die "#$n is already running (the lock $l is held)"
+  fi
+  lock="$l"; echo "$$" >"$l/$PID_FILE"
+}
+take_lock
+if [ "$(state_line)" = "State: $STATE_OWNER_STOP" ]; then moment "$MOMENT_RESUMED"; fi
+was_ready=0; [ "$(state_line)" = "State: $STATE_READY" ] && was_ready=1
+
+ensure_worktree() {
+  local tip; tip="$(git -C "$main" rev-parse --verify --quiet "$HEADS_PREFIX$dev^{commit}")" || fail_driver "the dev branch $dev is not a local branch"
+  if [ -d "$wt" ]; then
+    # A rerun starts from the dev branch as it is now, unless the worktree holds work or is not behind the tip.
+    if [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] && git -C "$wt" merge-base --is-ancestor HEAD "$tip" 2>/dev/null \
+       && [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$tip" ]; then
+      git -C "$wt" checkout -q --detach "$tip" >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  mkdir -p "$(dirname "$wt")" 2>/dev/null || fail_driver "cannot make the folder for the loop's worktree: $(dirname "$wt")"
+  git -C "$main" worktree add --detach "$wt" "$tip" >"$tmp/$WT_OUT_FILE" 2>&1 || fail_driver "cannot make the loop's worktree $wt: $(head -n 1 "$tmp/$WT_OUT_FILE")"
+}
+
+next_k() {   # next_k PREFIX: the next number for loop/PREFIX-<k>.json
+  local k=1; while [ -e "$H/$LOOP_DIR/$1-$k$JSON_EXT" ]; do k=$((k + 1)); done; echo "$k"
+}
+
+# run_session LABEL OUTFILE MODEL TOOLS STRICT PROMPT [LIMITS] [MCP-CONFIG]: runs one headless session in the loop's
+# worktree, with the limits. Sets session_why to "" on a clean end, else the reason (an error exit, is_error, timeout, stalled).
+# A person who stopped the session from Lanify (the connector's .stopped file for its id, asked when it ends) makes the marker and, for a
+# session that did not end well, sets session_stopped=1; a marker that is already there starts none. A session the loop ends itself (time limit,
+# stall) gets `end FAILED` in its note first.
+run_session() {
+  local out="$2" m="$3" effort="$stage_effort" tools="$4" strict="$5" prompt="$6" limits="${7:-$SESSION_STAGE}" mcp="${8:-}" start last now_s pid rc marker polls=0 limit_t limit_s
+  local -a argv
+  local foreign
+  session_why=""; session_stopped=0; session_sid=""
+  if [ -e "$stop_marker" ]; then session_stopped=1; return 0; fi
+  if [ "$provider" = codex ]; then
+    argv=(exec --json --ignore-user-config --disable apps --disable hooks --disable skill_mcp_dependency_install
+      -c 'approval_policy="never"' -c 'sandbox_workspace_write.network_access=false')
+    if [ "$tools" = "$CRITIC_TOOLS" ]; then
+      argv+=(--sandbox read-only)
+    else
+      argv+=(--sandbox workspace-write --add-dir "$H")
+    fi
+    if [ "$limits" != "$LIMITS_AUX" ]; then
+      # A linked worktree stores its index and refs in the common Git directory.
+      argv+=(--add-dir "$common")
+      prompt="$prompt
+
+Read and follow ${CODEX_HOME:-$HOME/.codex}/skills/$stage/SKILL.md for item $n. The item handoff directory is $H."
+    fi
+    prompt="$prompt
+
+This is a headless autoloop session. Never land into a long-lived branch, merge a change request, or release."
+    if [ "$tools" = "$CRITIC_TOOLS" ]; then
+      prompt="$prompt Return the requested diagnosis as your final response. Run only read-only inspection commands and make no file changes."
+    fi
+    [ -z "$m" ] || argv+=(-m "$m")
+    [ "$1" != "$SESSION_CRITIC" ] || effort="$critic_effort"
+    [ -z "$effort" ] || argv+=(-c "$CODEX_EFFORT_KEY=\"$effort\"")
+    argv+=("$prompt")
+  else
+    argv=(-p "$prompt"); [ -z "$m" ] || argv+=(--model "$m")
+    session_sid="$(new_session_id)"; [ -z "$session_sid" ] || argv+=("$SESSION_ID_OPT" "$session_sid")
+    launch_note "$1" "$session_sid"
+    argv+=(--permission-mode "$PERMISSION_MODE" --output-format "$OUTPUT_FORMAT" --verbose --tools "$tools")
+    [ "$strict" != "$STRICT_YES" ] || argv+=(--strict-mcp-config)
+    [ -z "$mcp" ] || argv+=(--mcp-config "$mcp")
+    [[ ",$tools," != *",Bash,"* ]] || argv+=(--append-system-prompt "$READ_ADAPTER_NOTE")
+    argv+=(--disallowedTools "${DENIED[@]}")
+  fi
+  marker="$tmp/$MARKER_FILE"; : >"$marker"
+  foreign="$FOREIGN_IDS_CLAUDE"; [ "$provider" != codex ] || foreign="$FOREIGN_IDS_CODEX"
+  # shellcheck disable=SC2086 # a list of names
+  (cd "$wt" && unset AGENT_KIT_MERGE_WORD AGENT_KIT_PUSH_GUARD $foreign && AGENT_KIT_LOOP=1 AGENT_KIT_TOOL="$provider" CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="$NO_BG_WAIT_CEILING" exec "$agent_command" "${argv[@]}" >"$out" 2>"$out$ERR_EXT" </dev/null) &
+  pid=$!; child="$pid"; child_start="$(proc_start "$pid")"; child_sid="$session_sid"
+  start="$(date +%s)"; last="$start"
+  # A stage has the stage time limit and the stall check. The critic and the resolver read for a while and write one file,
+  # so they get only the longer auxiliary limit.
+  limit_t="$stage_timeout"; limit_s="$stall"
+  if [ "$limits" = "$LIMITS_AUX" ]; then limit_t="$aux_timeout"; limit_s=0; fi
+  while kill -0 "$pid" 2>/dev/null; do
+    polls=$((polls + 1)); if [ "$polls" -le "$FAST_POLLS" ]; then sleep "$FAST_POLL_INTERVAL"; else sleep "$POLL_INTERVAL"; fi
+    [ -n "$child_start" ] || child_start="$(proc_start "$pid")"
+    now_s="$(date +%s)"
+    if [ "$limit_s" -gt 0 ] && [ -n "$(find "$H" -type f -newer "$marker" -print -quit 2>/dev/null)" ]; then : >"$marker"; last="$now_s"; fi
+    if [ $((now_s - start)) -ge "$limit_t" ]; then session_why="timeout: the session ran past $limit_t seconds and was stopped"; break; fi
+    if [ "$limit_s" -gt 0 ] && [ $((now_s - last)) -ge "$limit_s" ]; then session_why="stalled: nothing under the handoff folder changed for $limit_s seconds and the session was stopped"; break; fi
+  done
+  if [ -n "$session_why" ]; then
+    # a session that a person stopped and that hangs is a stop by the owner, not a failure of the session
+    if stopped_by_person "$session_sid"; then : >"$stop_marker"; session_why=""; session_stopped=1; else end_failed; fi
+    kill_tree "$pid" "$child_start"; reap "$pid"; child=""; child_sid=""; return 0
+  fi
+  wait "$pid" 2>/dev/null; rc=$?
+  child=""; child_sid=""
+  if stopped_by_person "$session_sid"; then
+    : >"$stop_marker"
+    # a session that ended on its own, with its work done, finished first: its result stands, and no other session starts
+    [ "$rc" -eq 0 ] || { session_stopped=1; return 0; }
+  fi
+  if [ "$rc" -ne 0 ]; then session_why="the session exited with code $rc: $(tail -n "$ERR_TAIL_LINES" "$out$ERR_EXT" 2>/dev/null | tr '\n' ' ')"; return 0; fi
+  if [ "$provider" = codex ]; then
+    local turn_failed
+    turn_failed="$(jq -rs '[.[] | objects | select(.type == "turn.failed")] | last | if . == null then "" else .error.message // "turn.failed" end' "$out" 2>/dev/null)"
+    if [ -n "$turn_failed" ]; then
+      session_why="the session reported an error: ${turn_failed:0:$ERROR_TEXT_CHARS}"
+    elif ! jq -es 'any(.[] | objects; .type == "turn.completed")' "$out" >/dev/null 2>&1; then
+      session_why="the session ended without a turn.completed event"
+    fi
+    return 0
+  fi
+  if [ "$(jq -rs '[.[] | select(type == "object") | select(.type == "result" or has("is_error"))] | last | .is_error // false' "$out" 2>/dev/null)" = true ]; then
+    session_why="the session reported an error: $(jq -rs '[.[] | select(type == "object") | select(.type == "result" or has("is_error"))] | last | .result // "" ' "$out" 2>/dev/null | head -c "$ERROR_TEXT_CHARS")"
+  fi
+  return 0
+}
+
+# parse_stop FILE: sets cause, verdict, question (lowercased cause and verdict); returns 1 when the file is not usable.
+parse_stop() {
+  cause=""; verdict=""; question=""; recommendation=""
+  [ -s "$1" ] || return 1
+  cause="$(sed -n 's/^Cause:[[:space:]]*//p' "$1" | head -n 1 | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:]]*$//')"
+  verdict="$(sed -n 's/^Verdict:[[:space:]]*//p' "$1" | head -n 1 | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:]]*$//')"
+  question="$(sed -n 's/^Question:[[:space:]]*//p' "$1" | head -n 1 | sed 's/[[:space:]]*$//')"
+  recommendation="$(sed -n 's/^Recommendation:[[:space:]]*//p' "$1" | head -n 1)"
+  case "$cause" in "$CAUSE_ENVIRONMENT" | "$CAUSE_BRIEF_GAP" | "$CAUSE_KIT_DEFECT" | "$CAUSE_PRODUCT" | "$CAUSE_RISK") ;; *) return 1 ;; esac
+  case "$verdict" in "$VERDICT_RESOLVE" | "$VERDICT_OWNER") ;; *) return 1 ;; esac
+  [ -n "$recommendation" ] || return 1
+  if [ "$verdict" = "$VERDICT_OWNER" ] || ! { [ "$cause" = "$CAUSE_ENVIRONMENT" ] || [ "$cause" = "$CAUSE_BRIEF_GAP" ]; }; then
+    [ -n "$question" ] || return 1
+  fi
+  return 0
+}
+
+# started_stop: stops the servers and watchers a stage recorded, by the record.
+started_stop() { local o; o="$(cd "$main" && "$here/$TOOL_STARTED" "$STARTED_STOP" --item "$n" 2>&1)"; [ -z "$o" ] || echo "$o"; }
+
+stop_for_owner() {   # stop_for_owner QUESTION [SEE]
+  write_status "$STATE_OWNER_STOP" "$1" "${2:-}" || fail_driver "cannot write $status"
+  moment "$MOMENT_STOPPED"
+  notify "#$n: $1"
+  echo "loop: #$n stopped: $1"
+  exit "$EXIT_OWNER_STOP"
+}
+
+# stop_by_request: a person asked in Lanify to stop. No critic, no resolver, no notification: the person just did it. Uncommitted work stays.
+stop_by_request() {
+  local work
+  hold_signals=1
+  [ -z "$child" ] || { kill_tree "$child" "$child_start"; child=""; }
+  started_stop
+  if [ ! -d "$wt" ]; then work="Work: no worktree yet"
+  elif [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then work="Work: uncommitted changes stay in $wt ($(git -C "$wt" status --porcelain | wc -l | tr -d ' ') changed files)"
+  else work="Work: no uncommitted changes in $wt"; fi
+  write_status "$STATE_OWNER_STOP" "" "" "$STOP_REQUEST_LINE
+$work" || fail_driver "cannot write $status"
+  release_signals
+  moment "$MOMENT_STOPPED"
+  echo "loop: #$n stopped by a request in Lanify"
+  exit "$EXIT_OWNER_STOP"
+}
+
+# The loop.
+stages_run=0; resolves=0; last_stage_k=0
+while :; do
+  pick="$(pick_stage)"; prc=$?
+  if [ "$prc" -eq 0 ] && [ "$pick" = "$STAGE_READY" ]; then
+    waits="$(merge_waits)"
+    write_status "$STATE_READY" "" "" "${waits:+Merge waits: $waits}" || fail_driver "cannot write $status"
+    if [ -d "$wt" ]; then "$(kit_tool "$TOOL_RETIRE")" "$wt" >/dev/null 2>&1; fi
+    if [ "$was_ready" -eq 0 ]; then
+      if [ -n "$waits" ]; then
+        notify "#$n is ready; its merge waits: $waits"
+      elif [ "$provider" = codex ]; then
+        notify "#$n is ready; review the playtest handoff and say \"merge\" in an interactive session"
+      else
+        notify "#$n is ready; say \"merge\" in the interactive session"
+      fi
+    fi
+    echo "loop: #$n ready for merge${waits:+; the merge waits: $waits}"
+    exit 0
+  fi
+  # A stage that finished before the request stays SUCCEEDED; no further stage starts.
+  if [ -e "$stop_marker" ]; then stop_by_request; fi
+  reason=""
+  if [ "$prc" -ne 0 ]; then
+    reason="$pick"
+  else
+    stage="$pick"
+    if [ "$stages_run" -ge "$max_stages" ]; then
+      stop_for_owner "The loop ran $stages_run stage sessions without reaching ready; see $H/$LOOP_DIR/ for the stage output."
+    fi
+    ensure_worktree
+    write_status "$STATE_RUNNING" || fail_driver "cannot write $status"
+    was_ready=0
+    k="$(next_k "$SESSION_STAGE")"; stages_run=$((stages_run + 1)); last_stage_k="$k"
+    launch_mark="$tmp/$LAUNCH_FILE"; : >"$launch_mark"
+    git -C "$main" for-each-ref --format='^%(objectname)' "$HEADS_PREFIX" >"$tmp/$TIPS_FILE" || fail_driver "cannot list the branches of $main"
+    if [ "$stage" = "$STAGE_BUILD" ]; then
+      run_session "$SESSION_STAGE" "$H/$LOOP_DIR/$SESSION_STAGE-$k$JSON_EXT" "$model" "$STAGE_TOOLS" "$STRICT_YES" "$skill_prefix$stage $n" "$SESSION_STAGE" "$tracker_mcp"
+    else
+      run_session "$SESSION_STAGE" "$H/$LOOP_DIR/$SESSION_STAGE-$k$JSON_EXT" "$model" "$STAGE_TOOLS" "$STRICT_NO" "$skill_prefix$stage $n"
+    fi
+    if [ "$session_stopped" -eq 1 ]; then stop_by_request; fi
+    reason="$session_why"
+    if [ -z "$reason" ]; then
+      case "$stage" in
+        "$STAGE_BUILD")
+          if { [ ! -f "$H/$HANDOFF_FILE" ] || notready_pending; } && build_progressed; then
+            echo "loop: #$n: build session $k stopped between slices with its progress saved; the next one goes on"
+          elif [ ! -f "$H/$HANDOFF_FILE" ]; then reason="the build session ended without writing playtest-handoff.md"
+          elif notready_pending; then reason="the build session ended without rewriting playtest-handoff.md after a not-ready playtest"; fi ;;
+        "$STAGE_PLAYTEST")
+          if [ ! -f "$H/$PLAYTEST_FILE" ] || [ ! "$H/$PLAYTEST_FILE" -nt "$launch_mark" ]; then reason="the playtest session ended without writing playtest.md"
+          elif ! is_ready; then
+            v="$(awk '/^Verdict:/ { v = $0 } END { print v }' "$H/$PLAYTEST_FILE")"
+            reason="playtest.md does not pass the land gate: ${v:-no Verdict line}"
+          fi ;;
+      esac
+    fi
+    if [ -z "$reason" ]; then
+      resolves=0; continue
+    fi
+    if [ -e "$stop_marker" ]; then stop_by_request; fi
+    # A stage that stopped may have left servers it recorded: stop them by the record, as catch-up does.
+    started_stop
+  fi
+
+  # A stop. The critic diagnoses it.
+  sn=1; while [ -e "$H/$STOP_PREFIX$sn$MD_EXT" ]; do sn=$((sn + 1)); done
+  stopfile="$H/$STOP_PREFIX$sn$MD_EXT"
+  lastjson="$H/$LOOP_DIR/$SESSION_STAGE-$last_stage_k$JSON_EXT"; [ "$last_stage_k" -gt 0 ] || lastjson="(no stage session ran in this run)"
+  critic_delivery="Write your diagnosis to $stopfile"
+  if [ "$provider" = codex ]; then critic_delivery="Return the diagnosis for $stopfile as your final response"; fi
+  cprompt="The autoloop for item #$n stopped. Stop reason: $reason. Read the critic instructions in $here/../../agents/$CRITIC_FILE, then the handoff folder $H, the last stage output $lastjson (one JSON object a line, written while the session ran; after a timeout or a kill it has no result line, and it can be long, so read its end first) and its error output $lastjson.err. ${critic_delivery}, starting with the four lines Cause:, Verdict:, Recommendation: and Question:. Write nothing else."
+  critic_out="$H/$LOOP_DIR/$SESSION_CRITIC-$(next_k "$SESSION_CRITIC")$JSON_EXT"
+  run_session "$SESSION_CRITIC" "$critic_out" "$cmodel" "$CRITIC_TOOLS" "$STRICT_YES" "$cprompt" "$LIMITS_AUX"
+  if [ "$session_stopped" -eq 1 ] || [ -e "$stop_marker" ]; then stop_by_request; fi
+  if [ "$provider" = codex ] && [ -z "$session_why" ]; then
+    if diagnosis="$(jq -ers '[.[] | objects | select(.type == "item.completed" and .item.type == "agent_message") | .item.text | strings] | last // empty' "$critic_out")"; then
+      printf '%s\n' "$diagnosis" >"$stopfile" || session_why="could not write the critic diagnosis"
+    fi
+  fi
+  if [ -n "$session_why" ] || ! parse_stop "$stopfile"; then
+    stop_for_owner "The critic gave no usable answer for the stop; see stop-$sn.md" "$STOP_PREFIX$sn$MD_EXT"
+  fi
+  # The driver does not trust the verdict: only an environment stop or a brief gap can be resolved.
+  can=0
+  case "$cause" in "$CAUSE_ENVIRONMENT" | "$CAUSE_BRIEF_GAP") can=1 ;; esac
+  q="$question"; [ -n "$q" ] || q="The loop could not go on after: $reason"
+  if [ "$verdict" != "$VERDICT_RESOLVE" ] || [ "$can" -ne 1 ]; then stop_for_owner "$q" "$STOP_PREFIX$sn$MD_EXT"; fi
+  if [ "$resolves" -ge "$max_resolves" ]; then stop_for_owner "$q" "$STOP_PREFIX$sn$MD_EXT"; fi
+  resolves=$((resolves + 1))
+  rprompt="Carry out the recommendation in $stopfile for item #$n and change nothing else. Then append what you did under a '## Done' heading at the end of $stopfile."
+  rk="$(next_k "$SESSION_RESOLVER")"
+  ensure_worktree
+  run_session "$SESSION_RESOLVER" "$H/$LOOP_DIR/$SESSION_RESOLVER-$rk$JSON_EXT" "$model" "$STAGE_TOOLS" "$STRICT_YES" "$rprompt" "$LIMITS_AUX"
+  if [ "$session_stopped" -eq 1 ] || [ -e "$stop_marker" ]; then stop_by_request; fi
+  if [ -n "$session_why" ]; then stop_for_owner "The resolver for stop-$sn.md did not finish: ${session_why:0:WHY_CHARS}" "$STOP_PREFIX$sn$MD_EXT"; fi
+  moment "$MOMENT_RESUMED"
+done

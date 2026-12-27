@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Record that an item landed, for the revert rate. One JSON line per event in the outcome log.
+# Usage: kit/bin/outcomes/outcome landed N [--commit SHA] [--via TEXT] [--date YYYY-MM-DD]
+#   Appends {project, item, event: "landed", date, commit, via} to $AGENT_KIT_OUTCOME_LOG, else
+#   ~/.local/state/agent-kit/outcomes.jsonl (the folder stage-log uses; machine-local). `project` is the absolute path
+#   of the main worktree. --commit defaults to the commit `landed-refs N` finds on the local dev branch, else that
+#   branch's tip. --via defaults to `playtest`, --date to today. The same item and commit is written once: a second call
+#   prints `outcome: already recorded` and exits 0.
+#   /playtest step 8 calls it after the land command. Only `kit-bin/outcomes/revert` writes `reverted` events.
+#   Exit 2: a usage error, an item id with other characters than letters, digits, `.`, `_` and `-`, a --date that is not
+#   YYYY-MM-DD, a commit that does not exist, a missing jq, outside a git worktree.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,12p'
+readonly FLAG_AND_VALUE=2
+readonly EVENT_LANDED=landed
+readonly DEFAULT_VIA=playtest
+readonly OPT_COMMIT=--commit
+readonly OPT_VIA=--via
+readonly OPT_DATE=--date
+readonly LANDED_REFS=landed-refs
+readonly FALLBACK_REF=HEAD
+readonly DATE_FORMAT=+%Y-%m-%d
+readonly DATE_PATTERN='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+readonly SHORT_SHA=7
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "outcome: $*" >&2; exit "$EXIT_USAGE"; }
+[ "${1:-}" = "$EVENT_LANDED" ] || die "usage: outcome landed N [--commit SHA] [--via TEXT] [--date YYYY-MM-DD]"
+shift
+[ $# -ge 1 ] || die "landed needs an item id"
+item="${1#\#}"; shift
+valid_item_id "$item" || die "'$item' is not an item id (letters, digits, '.', '_' and '-')"
+commit="" via="$DEFAULT_VIA" date=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_COMMIT") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--commit needs a sha"; commit="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_VIA") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--via needs text"; via="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_DATE") [ $# -ge "$FLAG_AND_VALUE" ] || die "--date needs YYYY-MM-DD"; date="$2"; shift "$FLAG_AND_VALUE" ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+command -v jq >/dev/null 2>&1 || die "jq is required (the log is JSON)"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+if [ -z "$date" ]; then date="$(date "$DATE_FORMAT")"; fi
+[[ $date =~ $DATE_PATTERN ]] || die "--date '$date' is not YYYY-MM-DD"
+project="$(main_worktree)" || die "not in a git worktree"
+
+if [ -z "$commit" ]; then
+  hit="$("$(kit_tool "$LANDED_REFS")" "$item" 2>/dev/null)" && commit="${hit%% *}"
+  if [ -z "$commit" ]; then
+    dev="$(local_dev_ref)"
+    [ -n "$dev" ] || dev="$FALLBACK_REF"
+    commit="$dev"
+  fi
+fi
+full="$(git rev-parse --verify --quiet "$commit^{commit}")" || die "$commit is not a commit here"
+
+if outcome_has "$project" "$item" "$EVENT_LANDED" "$full"; then echo "outcome: already recorded"; exit 0; fi
+outcome_record "$project" "$item" "$EVENT_LANDED" "$date" "$full" "$via" || die "could not write $(outcome_log)"
+echo "outcome: landed #$item at ${full:0:$SHORT_SHA}"

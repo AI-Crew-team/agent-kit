@@ -1,0 +1,13 @@
+{
+  "claude": {
+    "haiku": { "model": "haiku" },
+    "sonnet": { "model": "sonnet" },
+    "opus": { "model": "opus" },
+    "fable": { "model": "fable" }
+  },
+  "codex": {
+    "sol": { "family": "sol", "effort": "high" }
+  },
+  "gemini": {},
+  "grok": {}
+}

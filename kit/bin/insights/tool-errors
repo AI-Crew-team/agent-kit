@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Tool errors grouped by tool and masked error text, with the sessions that hit them. See tool-errors.mjs and --help.
+readonly SCRIPT=tool-errors.mjs
+exec node "$(dirname "$0")/$SCRIPT" "$@"

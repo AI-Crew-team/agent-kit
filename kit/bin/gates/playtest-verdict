@@ -1,0 +1,684 @@
+#!/usr/bin/env bash
+# Land gate: did the owner's verdict in playtest.md cover the commit about to merge?
+# Usage: kit/bin/gates/playtest-verdict [--rev REF] [--base REF] FILE
+#        kit/bin/gates/playtest-verdict --release FILE
+#        kit/bin/gates/playtest-verdict --plan FILE
+#   FILE must end with two non-empty lines, no Markdown marks: `Head: <40-hex sha>`, then `Verdict: <text>`. Exit 2
+#   otherwise, on a usage error, a missing jq, outside a git worktree, a REF that is not a commit, or a base ref that
+#   does not resolve to a commit.
+#   Exit 0 when the verdict is `ready`, `ready (owner accepted: <reason>)` or `ready (autoloop accepted: <reason>)` and REF (default HEAD) is Head, or every
+#   commit on the first-parent path from Head to REF is a merge whose other parents are ancestors of the base ref
+#   (adapter `base`, else origin/<environments.dev.branch>, else origin/main; the local branch when the repo has no origin)
+#   or of the local dev branch (environments.dev.branch, default main). Exit 1 with one line otherwise.
+#   When playtest-handoff.md sits next to FILE (the flow's handoff folder), a ready verdict also needs the item's door
+#   (docs/blast-radius.md, section 9): every slice's last review-N.md named in that handoff has a `Door:` line, a
+#   `Door: two-way` line carries `(reason: <why>)` unless its `Door candidates:` line says none, item.md has
+#   `Door: <one-way|two-way> (playtest, <date>)`, and an item with a one-way slice is not two-way there. Exit 1 otherwise.
+#   A review's two door lines may be `- ` or `* ` list bullets, and text may follow the parentheses of its `Door:` line.
+#   Under a plain `ready`, every such last review must also end with `Verdict: merge` (not `fix first`, not
+#   `merge (autoloop: <n> open findings)`); a slice the owner accepted goes through `ready (owner accepted: <reason>)`.
+#   Proof of done (docs/stages.md, "What done means"): when item.md beside FILE has `Proof: <test|run|look|late> | <what is
+#   done> | <what it must show>` lines under `## Done when` and `## Must not break`, a ready verdict also needs the `## Proof`
+#   section of FILE (above `Head:`): one table, `| Status | Line | What was tested | How | Result | Evidence | Commit |`, then
+#   `- <id>: <explanation>` under it for every ⚠️ or ❌ row, then `Open findings: none` or `Open findings: older: <ids>`.
+#   Status is `<icon> <state> (<type>)`: ✅ pass; ⚠️ late or accepted; ❌ fail or unproven; type test, run, look or late
+#   (a late row is `late (late)`). Commit is 7 to 40 hex, `-` for a test row. An accepted row's Evidence is `owner, <date>`.
+#   The older list form (`- <id> | pass | <type> | <commit> | <evidence> | <seen>` and so on) is still read; never both.
+#   Exit 0 when every planned id has exactly one valid pass, planned late or accepted row.
+#   Exit 1, naming the line and what to do next: a row missing, extra, duplicate, `fail` or `unproven`; an icon that does not
+#   match its state; a ⚠️ or ❌ row with no explanation; a type that differs from
+#   the plan with no `Changed:` line; missing or empty evidence (relative to FILE's folder); a `test` file (<file>#<text>) or its
+#   text absent at REF; a stale look or run row (a file the item changed at the row's commit, test_paths ignored and runtime_paths
+#   first, differs at REF); no valid pass of the declared check for REF (lib.sh check_pass_valid: a marker
+#   or a ledger tree pass made for the adapter's current `check` and inputs, under a week old; skipped when the adapter has no `check`); `Open findings:` missing or not allowed. Exit 2 on a malformed row, table or plan.
+#   Only the owner can check: a playtest.md that has a `## Only you can check` section (above `Head:`) is new, and every
+#   rule below applies to it whatever its date, with a plan or without: the section is `none`, or one line per check, `- <what> |
+#   <secret|person|device> | <what the agent tried and where it stopped> | <the step for the owner>`; a free `Unproven:`, `Not
+#   tested:`, `Not tried:` or `Not checked:` line (also with a bullet, number, heading or bold marks, and a few words before the
+#   colon) outside the Proof table is refused with exit 1. Exit 2: a malformed line, an unknown reason, or `none` beside a line.
+#   A file without the section passes, with one warning on stderr, while its Head commit (git's date) is before 2027-01-01
+#   UTC; from then on exit 1: the section is missing. Run this before the missing-plan return.
+#   A line that nearly is the heading (other case or level, a colon, no space after the hashes) is exit 2 naming the right heading, in
+#   both modes; trailing blanks on the heading are fine. A line is a free line only with a colon after the label (`Not tested yet:`,
+#   `Unproven commands:`), or as a heading or bold word without one; `Untested exits: none` and a wrapped `not run` are prose.
+#   `--owner-checks FILE`: prints the section's lines and exits 1 when a check is open, else exits 0 (auto-land holds a
+#   request back on exit 1). The environment variable AGENT_KIT_OWNER_SECTION_FROM (whole epoch seconds, else exit 2) replaces
+#   the cutoff; the test suites set it. It stops a forgotten section, not a determined one.
+#   Last, when everything else passed, the gate asks `may-merge` about the folder of FILE (its item.md `After:` line). While
+#   the item waits for another one, or that line cannot be used, exit 3 with `playtest-verdict: ready, but the merge waits:
+#   <line>`: the file is no defect, and nothing may land it yet. Not asked with --plan, --release or --owner-checks.
+#   `--base REF` replaces the base ref (adapter `base`, else origin/<dev branch>). The verdict `ready (fast track: <url>)` is
+#   accepted too; with no `check` key in the adapter it also needs a `check` row (`✅ pass (run)`)
+#   whose commit has the tip's tree (bin/code-host merge passes the change request's head and base).
+#   No plan: a warning on stderr, exit 0 (items in flight). `--plan FILE` checks the plan's format alone: exit 0, or 2 with the line.
+#   `--release FILE` is /release's check: every `late` row needs a later `pass` row for the same id with its evidence, or a line
+#   `- <id>: <reason>` under `## After release (exception)` in manual-check.md beside FILE. Exit 1 otherwise; exit 2 on a malformed row.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly EXIT_MERGE_WAITS=3
+readonly TOOL_MAY_MERGE=may-merge
+readonly HELP_LINES='2,56p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_REV=--rev
+readonly DEFAULT_REV=HEAD
+readonly FIRST_LINE=1p
+readonly SECOND_LINE=2p
+readonly HEAD_LINE='^Head: ([0-9a-f]{40})$'
+readonly VERDICT_LINE='^Verdict: ([A-Za-z].*)$'
+readonly REVIEW_PATH='(^|/)review-([0-9]+)\.md$'
+readonly REVIEW_NUMBER_GROUP=2
+readonly REASON_PATTERN='^Door: two-way \(reason: [^ )].*\)'
+readonly LIST_MARKER='^[-*] '
+readonly REVIEW_DOOR_LINE='^([-*] )?Door: (one-way|two-way)( \(.*\)([.;,]?( .*)?)?)?$'
+readonly ITEM_DOOR_LINE='^Door: (one-way|two-way)( \(.*\))? \(playtest, [^)]+\)$'
+readonly CANDIDATES_LINE='^([-*] )?Door candidates:'
+readonly NO_CANDIDATES="Door candidates: none"
+readonly DOOR_ONE_WAY="Door: one-way"
+readonly DOOR_TWO_WAY="Door: two-way"
+readonly ACCEPTED_PATTERN='^ready \((owner|autoloop) accepted: [^)]*[^ )][^)]*\)$'
+readonly VERDICT_READY=ready
+readonly REVIEW_VERDICT_PREFIX='Verdict: '
+readonly REVIEW_MERGE=merge
+readonly HANDOFF_FILE=playtest-handoff.md
+readonly ITEM_FILE=item.md
+readonly SHORT_SHA=7
+readonly SORT_BY_FOLDER=-k1,1
+readonly THEN_BY_NUMBER=-k2,2n
+readonly OPT_PLAN=--plan
+readonly OPT_BASE=--base
+readonly OPT_RELEASE=--release
+readonly OPT_OWNER_CHECKS=--owner-checks
+readonly SECTION_FROM_EPOCH=1798761600   # 2027-01-01T00:00:00Z
+readonly SECTION_FROM_VAR=AGENT_KIT_OWNER_SECTION_FROM
+readonly OWNER_SECTION='## Only you can check'
+readonly OWNER_SECTION_NONE=none
+readonly OWNER_FIELDS=4
+readonly OWNER_REASONS='secret|person|device'
+readonly FREE_WORDS_AFTER='([[:space:]]+(yet|so far|here|again))?'
+readonly FREE_LABEL_PREFIX='(what is |what was |what.s |still )?'
+readonly FREE_LABEL="${FREE_LABEL_PREFIX}(unproven([[:space:]]+[[:alpha:]]+){0,2}|untested|not (tested|tried|checked|proven|run)${FREE_WORDS_AFTER})"
+readonly FREE_PREFIX='^[[:space:]]*(>[[:space:]]*)?(([-*+]|[0-9]+[.)])[[:space:]]+)?'
+readonly FREE_MARK='(\*\*|__)'
+readonly FREE_COLON="${FREE_PREFIX}${FREE_MARK}?${FREE_LABEL}${FREE_MARK}?[[:space:]]*:"
+readonly FREE_BARE="${FREE_PREFIX}((#+[[:space:]]+${FREE_MARK}?)|${FREE_MARK})${FREE_LABEL}${FREE_MARK}?[[:space:]]*\$"
+readonly FREE_UNPROVEN="(${FREE_COLON})|(${FREE_BARE})"
+readonly OWNER_NEAR_HEADING='^[[:space:]]*#+[[:space:]]*only you can check[[:space:]]*:?[[:space:]]*$'
+readonly MANUAL_CHECK_FILE=manual-check.md
+readonly EXCEPTION_HEADING='## After release (exception)'
+readonly CHECK_ID=check
+readonly CHECK_TYPE=run
+readonly FAST_TRACK_PATTERN='^ready \(fast track: [^)]*[^ )][^)]*\)$'
+readonly FIRST_MATCH=1
+readonly MUST_NOT_BREAK_MAX=5
+readonly MUST_NOT_BREAK_MAX_SMALL=2
+readonly KEY_CHECK=.check
+readonly KEY_TEST_PATHS_LIST='.test_paths[]?'
+readonly KEY_RUNTIME_PATHS_LIST='.runtime_paths[]?'
+readonly RT_YES=runtime
+readonly RT_NO=other
+readonly NO_PROOF=NOPROOF
+readonly OWNER_WORD=owner
+readonly TYPE_LATE=late
+readonly OPEN_FINDINGS_OK='^(none|older: [^ ].*)$'
+readonly TABLE_HEADER='Status|Line|What was tested|How|Result|Evidence|Commit'
+readonly TABLE_CELLS=7
+readonly ICON_PASSED='✅'
+readonly ICON_ATTENTION='⚠️'
+readonly ICON_FAILED='❌'
+readonly COMMIT_MIN_LENGTH=7
+readonly COMMIT_MAX_LENGTH=40
+
+# ---- proof of done (docs/stages.md, "What done means") --------------------------------------------------------------
+# plan_rows FILE: the plan in FILE (the `## Done when` and `## Must not break` sections of item.md) as tab-separated rows:
+# `P id type changed` per planned line (changed is `-` or the old type), `N count` (the Must not break lines), or `ERR text`.
+# shellcheck disable=SC2016 # awk program text
+readonly PLAN_AWK='
+function err(m) { print "ERR\t" m }
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function closeitem(   t) {
+  if (cur == "") return
+  if (!hasproof) err("line " curline ": " cur " has no Proof: line. Add `Proof: <test|run|look|late> | <what is done> | <what it must show>` under it")
+  else {
+    print "P\t" cur "\t" ptype "\t" (changed == "" ? "-" : changed)
+  }
+  cur = ""
+}
+/^## / { closeitem(); h = trim($0)
+  sec = "other"
+  if (h == "## Done when") { sec = "done"; seendone = 1 }
+  if (h == "## Must not break") { sec = "must"; seenmust = 1 }
+  next }
+sec != "done" && sec != "must" { next }
+{ line = trim($0) }
+line == "" { next }
+(sec == "done" && line ~ /^B[0-9]+\./) || (sec == "must" && line ~ /^[0-9]+\./) {
+  err("line " NR ": " substr(line, 1, 20) " is in the wrong section. Done when lines are numbered 1., 2.; Must not break lines B1., B2."); next }
+(sec == "done" && line ~ /^[0-9]+\./) || (sec == "must" && line ~ /^B[0-9]+\./) {
+  closeitem(); cur = line; sub(/\..*/, "", cur); curline = NR; hasproof = 0; changed = ""
+  if (seen[cur]++) err("line " NR ": " cur " appears twice. Number each line once")
+  if (sec == "done") ndone++; else nmust++
+  next }
+sec == "must" && line ~ /^none \(.+\)$/ { none = 1; next }
+line ~ /^Proof:/ {
+  if (cur == "") { err("line " NR ": a Proof: line with no numbered line above it"); next }
+  if (hasproof) { err("line " NR ": " cur " has two Proof: lines. Keep one"); next }
+  rest = substr(line, 7)
+  if (split(rest, f, "|") != 3) { err("line " NR ": " cur ": Proof: needs three fields, `<type> | <what is done> | <what it must show>`, and no | inside a field"); next }
+  ptype = trim(f[1])
+  if (ptype != "test" && ptype != "run" && ptype != "look" && ptype != "late") { err("line " NR ": " cur ": the proof type is test, run, look or late, not `" ptype "`"); next }
+  if (trim(f[2]) == "" || trim(f[3]) == "") { err("line " NR ": " cur ": the Proof: fields are not empty. Say what is done and what it must show"); next }
+  hasproof = 1; next }
+line ~ /^Changed:/ {
+  if (cur == "") { err("line " NR ": a Changed: line with no numbered line above it"); next }
+  if (line !~ /^Changed: (test|run|look|late) \(.+\)$/) { err("line " NR ": " cur ": Changed: reads `Changed: <old type> (<reason>)`"); next }
+  changed = line; sub(/^Changed: /, "", changed); sub(/ .*/, "", changed); next }
+{ next }
+END { closeitem()
+  if (!seendone) err("no `## Done when` section")
+  else if (ndone == 0) err("`## Done when` has no numbered line")
+  if (!seenmust) err("no `## Must not break` section. List the lines (B1., B2.) or write `none (<reason>)`")
+  else if (nmust == 0 && !none) err("`## Must not break` has no line and no `none (<reason>)`")
+  else if (nmust > 0 && none) err("`## Must not break` has lines and also `none (<reason>)`. Keep one")
+  print "N\t" nmust }'
+# record_rows: the `## Proof` section of playtest.md as rows: `R id status f3 f4 f5 f6` (the same fields for the table and
+# for the older list), `O value` for the Open findings line, `X text` for a refusal, or `ERR text`. Missing section:
+# `NOPROOF`.
+# shellcheck disable=SC2016 # awk program text
+readonly RECORD_AWK='
+function err(m) { print "ERR\t" m }
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+# cells LINE OUT: the cells of a table line into OUT[1..n]; `\|` is a | inside a cell. Returns n, 0 when not `| ... |`.
+function cells(s, out,   n, i, part) {
+  gsub(/\\\|/, "\001", s); gsub(/\t/, " ", s)
+  if (s !~ /^\|.*\|$/) return 0
+  n = split(substr(s, 2, length(s) - 2), part, /\|/)
+  for (i = 1; i <= n; i++) { gsub(/\001/, "|", part[i]); out[i] = trim(part[i]) }
+  return n
+}
+function unquote(s) { if (s ~ /^`.*`$/) s = substr(s, 2, length(s) - 2); return s }
+function is_commit(s) { return length(s) >= commit_min && length(s) <= commit_max && s ~ /^[0-9a-f]+$/ }
+function is_type(s) { return s ~ /^(test|run|look|late)$/ }
+function row_id_ok(s) { return s ~ /^(B?[0-9]+|check)$/ }
+function table_row(line,   c, w, n, i, id, icon, state, type, want, ev, commit, names) {
+  if (cells(line, c) != ncells) { err("line " NR ": a table row has seven cells: " header); return }
+  split(header, names, "|")
+  for (i = 1; i <= ncells; i++) if (c[i] == "") { err("line " NR ": the " names[i] " cell is empty; write `-` where there is nothing to say"); return }
+  id = c[2]
+  if (!row_id_ok(id)) { err("line " NR ": the row id is a number or B and a number: " id); return }
+  n = split(c[1], w, /[ ]+/)
+  state = w[2]; type = w[3]; gsub(/[()]/, "", type)
+  if (n != 3 || w[3] != "(" type ")" || state !~ /^(pass|late|fail|unproven|accepted)$/ || !is_type(type)) {
+    err("line " NR ": " id ": the Status cell reads `<icon> <pass|late|fail|unproven|accepted> (<test|run|look|late>)`, not `" c[1] "`"); return }
+  want = state == "pass" ? passed : (state == "late" || state == "accepted" ? attention : failed)
+  icon = w[1]; gsub(variation, "", icon); i = want; gsub(variation, "", i)
+  if (icon != i) refuse[++nrefuse] = "row " id " is `" state "`, so its icon is " want ", not " w[1] ". Make the Status cell match"
+  if (state != "pass") { needs[++nneeds] = id }
+  for (i = 3; i <= 5; i++) if (c[i] == "-") { err("line " NR ": " id ": the " names[i] " cell says something in words"); return }
+  ev = unquote(c[6]); commit = unquote(c[7])
+  if (commit != "-" && !is_commit(commit)) { err("line " NR ": " id ": the Commit cell is a short hash of " commit_min " to " commit_max " hex, or `-`: " c[7]); return }
+  if (state == "pass") {
+    if (type == "late") { err("line " NR ": " id ": a pass row has the type test, run or look, not `late`"); return }
+    if (type == "test" ? commit != "-" : commit == "-") { err("line " NR ": " id ": the Commit cell is `-` for a test row and a hash for look and run"); return }
+    if (ev == "-") { err("line " NR ": " id ": a pass row names its evidence"); return }
+    print "R\t" id "\tpass\t" type "\t" commit "\t" ev "\t" c[5]
+  } else if (state == "late") {
+    if (type != "late") { err("line " NR ": " id ": a late row reads `late (late)`"); return }
+    print "R\t" id "\tlate\trelease\t" c[4]
+  } else if (state == "fail") {
+    print "R\t" id "\tfail\t" c[5]
+  } else if (state == "unproven") {
+    print "R\t" id "\tunproven\t" c[5] "\t" c[4]
+  } else {
+    if (ev !~ /^[a-z]+, [0-9-]+$/) { err("line " NR ": " id ": an accepted row has `owner, <date>` as its Evidence"); return }
+    print "R\t" id "\taccepted\t" ev "\t" c[5]
+  }
+}
+function list_row(line,   f, n, i, id, st) {
+  n = split(substr(line, 3), f, "|"); for (i = 1; i <= n; i++) f[i] = trim(f[i])
+  id = f[1]; st = f[2]
+  if (!row_id_ok(id)) { err("line " NR ": the row id is a number or B and a number: " id); return }
+  if (st == "pass") {
+    if (n != 6) { err("line " NR ": a pass row has six fields: id | pass | type | commit | evidence | what was seen"); return }
+    if (f[3] != "test" && f[3] != "run" && f[3] != "look") { err("line " NR ": a pass row has the type test, run or look, not `" f[3] "`"); return }
+    if (f[3] == "test" ? f[4] != "-" : (length(f[4]) != commit_max || f[4] !~ /^[0-9a-f]+$/)) { err("line " NR ": the commit field is `-` for a test row and a full 40-hex commit for look and run"); return }
+    if (f[5] == "" || f[6] == "") { err("line " NR ": a pass row names its evidence and what was seen"); return }
+  } else if (st == "late") {
+    if (n != 4 || f[3] != "release" || f[4] == "") { err("line " NR ": a late row reads: id | late | release | <step>"); return }
+  } else if (st == "fail") {
+    if (n != 3 || f[3] == "") { err("line " NR ": a fail row reads: id | fail | <what was seen>"); return }
+  } else if (st == "unproven") {
+    if (n != 4 || f[3] == "" || f[4] == "") { err("line " NR ": an unproven row reads: id | unproven | <reason> | <step that would prove it>"); return }
+  } else if (st == "accepted") {
+    if (n != 4 || f[3] !~ /^[a-z]+, [0-9-]+$/ || f[4] == "") { err("line " NR ": an accepted row reads: id | accepted | owner, <date> | <reason>"); return }
+  } else { err("line " NR ": the row status is pass, late, fail, unproven or accepted, not `" st "`"); return }
+  print "R\t" id "\t" st "\t" f[3] "\t" f[4] "\t" f[5] "\t" f[6]
+}
+BEGIN { variation = "\357\270\217" }
+/^## / { insec = (trim($0) == "## Proof"); if (insec) seen = 1; next }
+/^Head: / { insec = 0 }
+!insec { next }
+{ line = trim($0) }
+# table: 0 no table yet, 1 the header read, 2 in the rows, 3 the table ended (a blank line or other text).
+line !~ /^\|/ && table == 1 { err("line " NR ": the line under the table header is `| --- | ... |`"); table = 2 }
+line !~ /^\|/ && table == 2 { table = 3 }
+line == "" { next }
+line ~ /^\|/ {
+  if (table == 3) { err("line " NR ": a table row outside the table; keep the rows together, the explanations under them"); next }
+  if (table == 0) {
+    if (listed) { err("line " NR ": an old list row beside the table; move it into the table"); next }
+    n = cells(line, c); joined = c[1]; for (i = 2; i <= n; i++) joined = joined "|" c[i]
+    if (joined != header) { err("line " NR ": the table header is | " header " |"); next }
+    table = 1; next }
+  if (table == 1) {
+    n = cells(line, c); ok = (n == ncells); for (i = 1; i <= n; i++) if (c[i] !~ /^:?---+:?$/) ok = 0
+    if (!ok) err("line " NR ": the line under the table header is `| --- | ... |`")
+    table = 2; next }
+  table_row(line); next }
+line ~ /^Open findings:/ { v = line; sub(/^Open findings:[ \t]*/, "", v); print "O\t" v; next }
+line ~ /^- (B?[0-9]+|check):/ {
+  if (table == 0) { err("line " NR ": an explanation goes under the table: " line); next }
+  id = substr(line, 3); sub(/:.*/, "", id); text = line; sub(/^[^:]*:/, "", text)
+  if (trim(text) != "") explained[id] = 1
+  next }
+line ~ /^- / {
+  if (table) { err("line " NR ": an old list row beside the table, or an explanation not in the form `- <id>: <text>`: " line); next }
+  listed = 1; list_row(line); next }
+{ err("line " NR ": not a table row, an explanation or the Open findings line: " line) }
+END {
+  if (table == 1) err("the table header has no `| --- | ... |` line under it")
+  for (i = 1; i <= nrefuse; i++) print "X\t" refuse[i]
+  for (i = 1; i <= nneeds; i++) if (!(needs[i] in explained))
+    print "X\trow " needs[i] " has no explanation under the table. Write `- " needs[i] ": <what happened, what is covered, what closes it>`"
+  if (!seen) print "NOPROOF" }'
+record_rows() {
+  awk -v header="$TABLE_HEADER" -v ncells="$TABLE_CELLS" -v passed="$ICON_PASSED" -v attention="$ICON_ATTENTION" \
+    -v failed="$ICON_FAILED" -v commit_min="$COMMIT_MIN_LENGTH" -v commit_max="$COMMIT_MAX_LENGTH" "$RECORD_AWK" "$1"
+}
+# plan_fail TEXT: a malformed plan or record, exit 2.
+plan_fail() { echo "playtest-verdict: $*" >&2; exit "$EXIT_USAGE"; }
+# load_plan FILE: fills plan_ids, plan_types, plan_changed (parallel arrays); exit 2 with the first problem.
+load_plan() {
+  local rows kind a b c nmust size max
+  plan_ids=(); plan_types=(); plan_changed=()
+  rows="$(awk "$PLAN_AWK" "$1")" || plan_fail "cannot read the plan $1"
+  while IFS=$'\t' read -r kind a b c; do
+    case "$kind" in
+      ERR) plan_fail "plan $1: $a" ;;
+      P) plan_ids+=("$a"); plan_types+=("$b"); plan_changed+=("$c") ;;
+      N) nmust="$a" ;;
+    esac
+  done <<<"$rows"
+  size="$(sed -n 's/^Size: *\([A-Za-z]*\).*/\1/p' "$1" | head -n "$FIRST_MATCH")"
+  max="$MUST_NOT_BREAK_MAX"
+  case "$size" in XS|S) max="$MUST_NOT_BREAK_MAX_SMALL" ;; esac
+  [ "${nmust:-0}" -le "$max" ] || plan_fail "plan $1: ${nmust} Must not break lines; size ${size:-M} allows $max. Keep the ones that matter most, or put the rest in the spec"
+  return 0
+}
+# plan_index ID: the position of ID in plan_ids, or nothing.
+plan_index() {
+  local i=0 id
+  for id in "${plan_ids[@]}"; do
+    [ "$id" != "$1" ] || { echo "$i"; return 0; }
+    i=$((i + 1))
+  done
+  return 0
+}
+# stale_row COMMIT: exit 0 when a look or run row made at COMMIT must be done again (docs/stages.md, "Staleness").
+stale_row() {
+  local c mb mb1 b dev ref changed f keep cut any_rt
+  c="$(git rev-parse --verify --quiet "$1^{commit}")" || return 0
+  [ "$c" != "$tip" ] || return 1
+  b="$(project_base "$base_flag")"; dev="$(local_dev_ref)"
+  mb=""
+  for ref in "$b" "$dev"; do
+    [ -n "$ref" ] || continue
+    git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
+    mb1="$(git merge-base "$ref" "$c" 2>/dev/null)" || continue
+    if [ -z "$mb" ] || git merge-base --is-ancestor "$mb" "$mb1" 2>/dev/null; then mb="$mb1"; fi
+  done
+  [ -n "$mb" ] || return 0
+  changed="$(git diff --name-only "$mb" "$c")"
+  keep=""; any_rt=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if path_matches "$f" "$KEY_TEST_PATHS_LIST"; then continue; fi
+    if path_matches "$f" "$KEY_RUNTIME_PATHS_LIST"; then any_rt=1; keep="$keep$f"$'\t'"$RT_YES"$'\n'; else keep="$keep$f"$'\t'"$RT_NO"$'\n'; fi
+  done <<<"$changed"
+  while IFS=$'\t' read -r f cut; do
+    [ -n "$f" ] || continue
+    [ "$any_rt" -eq 0 ] || [ "$cut" = "$RT_YES" ] || continue
+    git diff --quiet "$c" "$tip" -- "$f" 2>/dev/null || return 0
+  done <<<"$keep"
+  return 1
+}
+# path_matches FILE KEY: FILE matches one of the globs the adapter lists under KEY.
+path_matches() {
+  local g re
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    re="$(glob_to_regex "$g")"
+    [[ $1 =~ $re ]] && return 0
+  done < <(project_key "$2")
+  return 1
+}
+# owner_section_lines FILE: the non-blank lines of the `## Only you can check` section (up to the next `## ` heading or `Head:`).
+# Prints nothing and returns 1 when the section is missing.
+owner_section_lines() {
+  awk -v h="$OWNER_SECTION" 'BEGIN { found = 0 }
+    { t = $0; sub(/[ \t\r]+$/, "", t) }
+    t == h { on = 1; found = 1; next }
+    on && (/^## / || /^Head: /) { on = 0 }
+    on && /[^ \t\r]/ { sub(/[ \t\r]+$/, ""); print }
+    END { exit found ? 0 : 1 }' "$1"
+}
+# owner_section_from: the cutoff (epoch seconds). A set but non-numeric AGENT_KIT_OWNER_SECTION_FROM is a usage error.
+owner_section_from() {
+  if [ -n "${AGENT_KIT_OWNER_SECTION_FROM+x}" ]; then
+    [[ ${AGENT_KIT_OWNER_SECTION_FROM} =~ ^[0-9]+$ ]] || { echo "playtest-verdict: $SECTION_FROM_VAR must be a whole number of epoch seconds, not '${AGENT_KIT_OWNER_SECTION_FROM}'" >&2; exit "$EXIT_USAGE"; }
+    printf '%s' "$AGENT_KIT_OWNER_SECTION_FROM"
+  else printf '%s' "$SECTION_FROM_EPOCH"; fi
+}
+# owner_section_required: the Head commit is dated on or after the cutoff.
+owner_section_required() {
+  local from when
+  from="$(owner_section_from)" || exit "$EXIT_USAGE"
+  when="$(git log -1 --format=%ct "$head" 2>/dev/null)" || return 1
+  [ -n "$when" ] && [ "$when" -ge "$from" ]
+}
+# owner_has_heading FILE: a line that is the heading, trailing blanks aside.
+owner_has_heading() { sed -E 's/[[:space:]]+$//' "$1" | grep -qxF -- "$OWNER_SECTION"; }
+# owner_heading_check FILE: exit 2 when the file has no exact heading but a line that nearly is one (other case, level, a colon, a
+# missing blank). It would otherwise count as "no section" and drop the owner's hold.
+owner_heading_check() {
+  owner_has_heading "$1" && return 0
+  local near
+  near="$(grep -Eim1 -- "$OWNER_NEAR_HEADING" "$1")" || return 0
+  plan_fail "$1: the line '$near' nearly is the section heading. Write it exactly as '$OWNER_SECTION' (trailing blanks are fine)"
+}
+# owner_section_gate FILE: the whole rule. A file with the section is checked at any date; one without passes with a warning
+# before the cutoff and is refused from then on.
+owner_section_gate() {
+  owner_heading_check "$1"
+  if owner_has_heading "$1"; then owner_section_check "$1"
+  elif owner_section_required; then
+    fail "not ready: $1 has no '$OWNER_SECTION' section. Write it above 'Head:': '$OWNER_SECTION_NONE', or one line '- <what> | <$OWNER_REASONS> | <what you tried and where it stopped> | <the step for the owner>'"
+  else
+    echo "playtest-verdict: warning: $1 has no '$OWNER_SECTION' section; it is required for a Head dated 2027-01-01 or later. Add '$OWNER_SECTION_NONE' or one line per check" >&2
+  fi
+}
+# owner_section_check FILE: exit 1 or 2 as the header says; 0 when the section is well formed.
+owner_section_check() {
+  local lines n a b c d extra free
+  free="$(grep -Eim1 -n -- "$FREE_UNPROVEN" "$1")" || free=""
+  [ -z "$free" ] || fail "not ready: line ${free%%:*} of $1 is a free 'Unproven:' or 'Not tested:' line. Test it now (a fresh clone, a PATH without the tool, a throwaway database or container project, a stub server, a fake clock) and put the result in the Proof table; a check only the owner can make goes under '$OWNER_SECTION'"
+  lines="$(owner_section_lines "$1")"
+  [ -n "$lines" ] || plan_fail "$1: the '$OWNER_SECTION' section is empty. Write '$OWNER_SECTION_NONE' or one line per check"
+  if [ "$lines" = "$OWNER_SECTION_NONE" ]; then return 0; fi
+  n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    [ "$line" != "$OWNER_SECTION_NONE" ] || plan_fail "$1: '$OWNER_SECTION_NONE' stands beside a check line. Keep one or the other"
+    [[ $line == '- '* ]] || plan_fail "$1: a line of '$OWNER_SECTION' reads '- <what> | <$OWNER_REASONS> | <what you tried and where it stopped> | <the step for the owner>': $line"
+    IFS='|' read -r a b c d extra <<<"${line#- }"
+    a="$(trim_ws "$a")"; b="$(trim_ws "$b")"; c="$(trim_ws "$c")"; d="$(trim_ws "$d")"
+    if [ -n "$extra" ] || [ -z "$a" ] || [ -z "$b" ] || [ -z "$c" ] || [ -z "$d" ]; then
+      plan_fail "$1: a line of '$OWNER_SECTION' has $OWNER_FIELDS non-empty fields (what | reason | what you tried | the step for the owner): $line"
+    fi
+    [[ $b =~ ^($OWNER_REASONS)$ ]] || plan_fail "$1: the reason '$b' is not one of $OWNER_REASONS. Only a secret only the owner holds, a judgement or action only a person can make, or hardware the agent cannot reach may stay: test the rest"
+  done <<<"$lines"
+  return 0
+}
+trim_ws() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+# proof_check: the plan against the record. Exit 1 on the first row that is not proof; exit 2 on a malformed plan or row.
+proof_check() {
+  local dir plan rows kind a b c d e f i n want open="" st ptype rtype refusal=""
+  dir="$(cd "$(dirname "$file")" && pwd)"; plan="$dir/$ITEM_FILE"
+  owner_section_gate "$file"
+  if [ ! -f "$plan" ] || ! grep -q '^[[:space:]]*Proof:' "$plan"; then
+    echo "playtest-verdict: warning: no proof plan in $plan (no Proof: lines); not checked. Add one at planning (docs/stages.md, \"What done means\")" >&2
+    return 0
+  fi
+  load_plan "$plan"
+  rows="$(record_rows "$file")"
+  if [ "$rows" = "$NO_PROOF" ]; then
+    fail "not ready: $file has no '## Proof' section. Write the table, one row per planned line, above 'Head:' (docs/stages.md, \"What done means\")"
+  fi
+  rec_ids=(); rec_rows=(); check_row=""
+  while IFS=$'\t' read -r kind a b c d e f; do
+    case "$kind" in
+      ERR) plan_fail "$file: $a" ;;
+      X) refusal="${refusal:-$a}" ;;
+      O) open="$a" ;;
+      R) if [ "$a" = "$CHECK_ID" ]; then
+           [ -z "$check_row" ] || fail "not ready: two '$CHECK_ID' rows in $file. Keep one"
+           check_row="$a"$'\t'"$b"$'\t'"$c"$'\t'"$d"$'\t'"$e"$'\t'"$f"
+         else rec_ids+=("$a"); rec_rows+=("$a"$'\t'"$b"$'\t'"$c"$'\t'"$d"$'\t'"$e"$'\t'"$f"); fi ;;
+    esac
+  done <<<"$rows"
+  [ -z "$refusal" ] || fail "not ready: $refusal"
+  # open findings
+  if [ -z "$open" ]; then fail "not ready: $file has no 'Open findings:' line in its Proof section. Write 'Open findings: none' or 'Open findings: older: <filed ids>'"; fi
+  if ! [[ $open =~ $OPEN_FINDINGS_OK ]]; then
+    fail "not ready: 'Open findings: $open' is not allowed. Fix a defect of this change first; only an older Bug filed in the backlog goes here as 'older: <ids>'"
+  fi
+  # an id in the record the plan does not have
+  for a in "${rec_ids[@]+"${rec_ids[@]}"}"; do
+    [ -n "$(plan_index "$a")" ] || fail "not ready: $file has a proof row for $a, which the plan (item.md) does not have. Remove it, or add the line to the plan with the owner's yes"
+  done
+  i=0
+  for want in "${plan_ids[@]}"; do
+    n=0; st=""
+    for a in "${rec_rows[@]+"${rec_rows[@]}"}"; do
+      [ "${a%%$'\t'*}" = "$want" ] || continue
+      n=$((n + 1)); st="$a"
+    done
+    [ "$n" -ge 1 ] || fail "not ready: no proof row for $want in $file. Prove it ('Proof: ${plan_types[$i]}') and write the row"
+    [ "$n" -le 1 ] || fail "not ready: $n proof rows for $want in $file. Keep one"
+    IFS=$'\t' read -r a b c d e f <<<"$st"
+    ptype="${plan_types[$i]}"
+    if [ "$ptype" = "$TYPE_LATE" ] && [ "${plan_changed[$i]}" != "-" ] && [ "${plan_changed[$i]}" != "$TYPE_LATE" ]; then
+      fail "not ready: $want is planned late but was '${plan_changed[$i]}' before (its Changed: line in item.md). No line becomes late after planning; prove it now, or ask the owner"
+    fi
+    case "$b" in
+      fail) fail "not ready: $want failed: $c. Fix it and prove it again" ;;
+      unproven) fail "not ready: $want is unproven ($c). Next: $d. The owner decides at the failed-or-unproven point" ;;
+      accepted)
+        [ "${c%%,*}" = "$OWNER_WORD" ] || fail "not ready: $want is accepted by '${c%%,*}'; only the owner accepts a line" ;;
+      late)
+        [ "$ptype" = "$TYPE_LATE" ] || fail "not ready: $want is marked late but the plan says '$ptype'. No line becomes late after planning; prove it now" ;;
+      pass)
+        rtype="$c"
+        if [ "$rtype" != "$ptype" ] && [ "$ptype" != "$TYPE_LATE" ] && [ "${plan_changed[$i]}" = "-" ]; then
+          fail "not ready: $want was planned as '$ptype' but proved as '$rtype', with no 'Changed: <old type> (<reason>)' under it in item.md. Add it, or prove it as planned"
+        fi
+        proof_row_ok "$want" "$rtype" "$d" "$e" "$dir" ;;
+    esac
+    i=$((i + 1))
+  done
+  if project_has_check; then
+    check_pass_valid "$tip" || fail "not ready: the project's check has no recorded pass on ${tip:0:$SHORT_SHA}. Run kit-bin/checks/check-commit $tip (or kit-bin/landing/catch-up <dev branch> --no-land) and try again"
+  elif [[ $verdict =~ $FAST_TRACK_PATTERN ]]; then
+    check_row_ok "$dir"
+  fi
+  return 0
+}
+# check_row_ok DIR: the fast track of a project with no `check` key (so no recorded pass to read) proves its check with a
+# `check` row: a run row whose saved output exists and whose commit has the tip's tree.
+check_row_ok() {
+  local a b c d e f
+  [ -n "$check_row" ] || fail "not ready: no '$CHECK_ID' row in $file. Run the project's check, save its output, and add the table row '| $ICON_PASSED pass ($CHECK_TYPE) | $CHECK_ID | ... | proof/$CHECK_ID.txt | <commit> |'"
+  IFS=$'\t' read -r a b c d e f <<<"$check_row"
+  [ "$b" = pass ] && [ "$c" = "$CHECK_TYPE" ] || fail "not ready: the '$CHECK_ID' row must be a pass of type $CHECK_TYPE"
+  [ -s "$1/$e" ] || fail "not ready: the '$CHECK_ID' row's evidence $e is missing or empty in the handoff folder. Save the check's output there"
+  git cat-file -e "$d^{commit}" 2>/dev/null && [ "$(git rev-parse "$d^{tree}")" = "$(git rev-parse "$tip^{tree}")" ] ||
+    fail "not ready: the '$CHECK_ID' row was made at ${d:0:$SHORT_SHA}, whose files differ from ${tip:0:$SHORT_SHA}. Run the check again and write a new row"
+}
+# project_has_check: the project's adapter names a `check` command (a route with no tree record has none to read).
+project_has_check() { [ -n "$(project_key "$KEY_CHECK")" ]; }
+# proof_row_ok ID TYPE COMMIT EVIDENCE DIR: the evidence of a pass row exists and is not stale.
+proof_row_ok() {
+  local id="$1" type="$2" commit="$3" ev="$4" dir="$5" tf text
+  if [ "$type" = test ]; then
+    tf="${ev%%#*}"; text="${ev#*#}"
+    [ "$tf" != "$ev" ] && [ -n "$text" ] || fail "not ready: row $id: test evidence reads <test file>#<text of the test name>, not '$ev'"
+    git cat-file -e "$tip:$tf" 2>/dev/null || fail "not ready: row $id: the test file $tf is not in ${tip:0:$SHORT_SHA}. Point the row at the file that holds the test"
+    git show "$tip:$tf" 2>/dev/null | grep -qF -- "$text" || fail "not ready: row $id: '$text' is not in $tf at ${tip:0:$SHORT_SHA}. Fix the row, or write the test"
+    return 0
+  fi
+  [ -s "$dir/$ev" ] || fail "not ready: row $id: evidence $ev is missing or empty in the handoff folder. Save it and write the row again"
+  if stale_row "$commit"; then
+    fail "not ready: row $id was made at ${commit:0:$SHORT_SHA}, and a file the item changed there is different at ${tip:0:$SHORT_SHA}. Do $type again and write a new row"
+  fi
+  return 0
+}
+
+rev="$DEFAULT_REV"; file=""; nfiles=0; plan_only=""; base_flag=""; release_mode=0; owner_mode=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_REV") [ $# -ge "$FLAG_AND_VALUE" ] || { echo "playtest-verdict: --rev needs a ref" >&2; exit "$EXIT_USAGE"; }; rev="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_BASE") [ $# -ge "$FLAG_AND_VALUE" ] || { echo "playtest-verdict: --base needs a ref" >&2; exit "$EXIT_USAGE"; }; base_flag="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_RELEASE") release_mode=1; shift ;;
+    "$OPT_OWNER_CHECKS") owner_mode=1; shift ;;
+    "$OPT_PLAN") [ $# -ge "$FLAG_AND_VALUE" ] || { echo "playtest-verdict: --plan needs a file" >&2; exit "$EXIT_USAGE"; }; plan_only="$2"; shift "$FLAG_AND_VALUE" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "playtest-verdict: unknown argument: $1 (try --help)" >&2; exit "$EXIT_USAGE" ;;
+    *) file="$1"; nfiles=$((nfiles + 1)); shift ;;
+  esac
+done
+if [ -n "$plan_only" ]; then
+  [ -f "$plan_only" ] || plan_fail "plan $plan_only is not a file"
+  load_plan "$plan_only"; echo "playtest-verdict: plan $plan_only is well formed (${#plan_ids[@]} lines)"; exit 0
+fi
+[ "$nfiles" -eq 1 ] || { echo "usage: playtest-verdict [--rev REF] FILE | --plan FILE" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null 2>&1 || { echo "playtest-verdict: jq is required (the adapter is JSON)" >&2; exit "$EXIT_USAGE"; }
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "playtest-verdict: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+[ -f "$file" ] || { echo "playtest-verdict: $file is not a file" >&2; exit "$EXIT_USAGE"; }
+# A bad cutoff override is a usage error before anything else is read.
+if [ -n "${AGENT_KIT_OWNER_SECTION_FROM+x}" ]; then
+  [[ ${AGENT_KIT_OWNER_SECTION_FROM} =~ ^[0-9]+$ ]] || { echo "playtest-verdict: $SECTION_FROM_VAR must be a whole number of epoch seconds, not '${AGENT_KIT_OWNER_SECTION_FROM}'" >&2; exit "$EXIT_USAGE"; }
+fi
+
+fail() { echo "playtest-verdict: $*"; exit 1; }
+# late_rows_check: `--release`. Every `late` row of the record needs a later `pass` row for the same id, with its evidence, or a line
+# for the id under `## After release (exception)` in manual-check.md beside FILE. Exit 1 on the first that has neither.
+late_rows_check() {
+  local dir rows kind a b c d e f i n later exc id refusal=""
+  dir="$(cd "$(dirname "$file")" && pwd)"
+  rows="$(record_rows "$file")"
+  [ "$rows" != "$NO_PROOF" ] || return 0
+  exc=""
+  [ ! -f "$dir/$MANUAL_CHECK_FILE" ] || exc="$(awk -v h="$EXCEPTION_HEADING" '/^## / { on = ($0 == h); next } on { print }' "$dir/$MANUAL_CHECK_FILE")"
+  rec_ids=(); rec_rows=()
+  while IFS=$'\t' read -r kind a b c d e f; do
+    case "$kind" in
+      ERR) plan_fail "$file: $a" ;;
+      X) refusal="${refusal:-$a}" ;;
+      R) rec_ids+=("$a"); rec_rows+=("$b"$'\t'"$c"$'\t'"$d"$'\t'"$e") ;;
+    esac
+  done <<<"$rows"
+  [ -z "$refusal" ] || fail "not ready: $refusal"
+  i=0
+  for id in "${rec_ids[@]+"${rec_ids[@]}"}"; do
+    IFS=$'\t' read -r b c d e <<<"${rec_rows[$i]}"
+    i=$((i + 1))
+    [ "$b" = late ] || continue
+    if grep -Eq "^[-*] ${id}([^0-9A-Za-z]|$)" <<<"$exc"; then continue; fi
+    later=0; n=0
+    for a in "${rec_ids[@]}"; do
+      n=$((n + 1))
+      [ "$n" -gt "$i" ] && [ "$a" = "$id" ] || continue
+      IFS=$'\t' read -r b c d e <<<"${rec_rows[$((n - 1))]}"
+      [ "$b" = pass ] || continue
+      if [ "$c" = test ]; then
+        git cat-file -e "$rev:${e%%#*}" 2>/dev/null || fail "not ready: row $id: the test file ${e%%#*} is not in $rev. Fix the row"
+      else
+        [ -s "$dir/$e" ] || fail "not ready: row $id: the later pass row's evidence $e is missing or empty in the handoff folder. Save it and write the row again"
+      fi
+      later=1
+    done
+    [ "$later" -eq 1 ] || fail "not ready: row $id is late and no later pass row follows it. The /release tester proves it on dev and adds a pass row, or the line goes under '$EXCEPTION_HEADING' in $MANUAL_CHECK_FILE with the reason"
+  done
+  return 0
+}
+if [ "$release_mode" -eq 1 ]; then late_rows_check; exit 0; fi
+if [ "$owner_mode" -eq 1 ]; then
+  owner_heading_check "$file"
+  open_checks="$(owner_section_lines "$file" 2>/dev/null | grep -vxF "$OWNER_SECTION_NONE")" || open_checks=""
+  [ -z "$open_checks" ] || { printf '%s\n' "$open_checks"; exit 1; }
+  exit 0
+fi
+last_two="$(awk '/[^ \t\r]/ { a = b; b = $0 } END { print a; print b }' "$file")"
+head_line="$(sed -n "$FIRST_LINE" <<<"$last_two")"; verdict_line="$(sed -n "$SECOND_LINE" <<<"$last_two")"
+[[ $head_line =~ $HEAD_LINE ]] || { echo "playtest-verdict: the last two lines of $file must be 'Head: <40-hex sha>' and 'Verdict: <text>'" >&2; exit "$EXIT_USAGE"; }
+head="${BASH_REMATCH[1]}"
+[[ $verdict_line =~ $VERDICT_LINE ]] || { echo "playtest-verdict: the last line of $file must be 'Verdict: <text>' with no Markdown marks" >&2; exit "$EXIT_USAGE"; }
+verdict="${BASH_REMATCH[1]}"
+tip="$(git rev-parse --verify --quiet "$rev^{commit}")" || { echo "playtest-verdict: $rev is not a commit here" >&2; exit "$EXIT_USAGE"; }
+
+[ -z "$base_flag" ] || git rev-parse --verify --quiet "$base_flag^{commit}" >/dev/null || { echo "playtest-verdict: base ref $base_flag is not a commit here" >&2; exit "$EXIT_USAGE"; }
+# door_check: the door rules for a handoff folder (the folder of FILE has a playtest-handoff.md); exits 1 on a breach.
+door_check() {
+  local dir handoff item main ref rev n door cands any_one=0 lines rv
+  dir="$(cd "$(dirname "$file")" && pwd)"; handoff="$dir/$HANDOFF_FILE"; item="$dir/$ITEM_FILE"
+  [ -f "$handoff" ] || return 0
+  main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  # The last review of each slice: the highest review-N.md among the paths the handoff names, per folder.
+  lines=""
+  # shellcheck disable=SC2016 # the backticks are literal: the handoff names its files as backticked paths
+  while IFS= read -r ref; do
+    ref="${ref#\`}"; ref="${ref%\`}"
+    [[ $ref =~ $REVIEW_PATH ]] || continue
+    n="${BASH_REMATCH[$REVIEW_NUMBER_GROUP]}"
+    case "$ref" in /*) rev="$ref" ;; *) rev="$main/$ref" ;; esac
+    lines="$lines$(dirname "$rev")"$'\t'"$n"$'\t'"$rev"$'\n'
+  done < <(grep -o '`[^`]*`' "$handoff")
+  while IFS= read -r rev; do
+    [ -n "$rev" ] || continue
+    [ -f "$rev" ] || fail "not ready: $rev (named in the handoff) does not exist"
+    if [ "$verdict" = "$VERDICT_READY" ]; then
+      rv="$(awk -v p="$REVIEW_VERDICT_PREFIX" 'index($0, p) == 1 { v = substr($0, length(p) + 1); sub(/[ \t\r]+$/, "", v) } END { print v }' "$rev")"
+      [ "$rv" = "$REVIEW_MERGE" ] || fail "not ready: $rev ends with 'Verdict: ${rv:-(none)}', not 'Verdict: $REVIEW_MERGE'. Fix the slice, or when the owner accepts it write 'Verdict: ready (owner accepted: <reason>)' in playtest.md"
+    fi
+    door="$(grep -E "$REVIEW_DOOR_LINE" "$rev" | tail -n 1 | sed -E "s/$LIST_MARKER//")"
+    [ -n "$door" ] || fail "not ready: $rev has no Door: line (Door: one-way (<what>) or Door: two-way)"
+    case "$door" in
+      "$DOOR_ONE_WAY"*) any_one=1 ;;
+      "$DOOR_TWO_WAY"*)
+        cands="$(grep -E "$CANDIDATES_LINE" "$rev" | tail -n 1 | sed -E "s/$LIST_MARKER//")"
+        if [ "$cands" != "$NO_CANDIDATES" ] && ! [[ $door =~ $REASON_PATTERN ]]; then
+          fail "not ready: $rev says Door: two-way with no (reason: ...) while its Door candidates line does not say none"
+        fi ;;
+    esac
+  done < <(printf '%s' "$lines" | sort -t$'\t' "$SORT_BY_FOLDER" "$THEN_BY_NUMBER" | awk -F'\t' '{ last[$1] = $3 } END { for (d in last) print last[d] }')
+  [ -f "$item" ] || fail "not ready: $item is missing (it needs the playtest Door: line)"
+  door="$(grep -E "$ITEM_DOOR_LINE" "$item" | tail -n 1)"
+  [ -n "$door" ] || fail "not ready: $item has no 'Door: <one-way|two-way> (playtest, <date>)' line"
+  if [ "$any_one" -eq 1 ] && [[ $door == "$DOOR_TWO_WAY"* ]]; then
+    fail "not ready: a slice review says Door: one-way, so the item is one-way, but $item says two-way"
+  fi
+  return 0
+}
+[ "$verdict" = "$VERDICT_READY" ] || [[ $verdict =~ $ACCEPTED_PATTERN ]] || [[ $verdict =~ $FAST_TRACK_PATTERN ]] || fail "not ready: $verdict"
+
+# merge_wait_check: the item's own After line, asked once everything else passed. The `/` keeps a bare FILE a folder argument.
+merge_wait_check() {
+  local out
+  out="$("$(kit_tool "$TOOL_MAY_MERGE")" "$(dirname "$file")/" 2>&1)" && return 0
+  echo "playtest-verdict: ready, but the merge waits: ${out#"$TOOL_MAY_MERGE": }"
+  exit "$EXIT_MERGE_WAITS"
+}
+
+if [ "$head" != "$tip" ]; then
+  git merge-base --is-ancestor "$head" "$tip" 2>/dev/null || fail "not ready: Head ${head:0:$SHORT_SHA} is not an ancestor of $rev (${tip:0:$SHORT_SHA})"
+
+  base="$(project_base "$base_flag")"
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "playtest-verdict: base ref $base is not a commit here" >&2; exit "$EXIT_USAGE"; }
+  # A merge brings in work that is in the base ref or in the local dev branch (an item landed but not pushed is the
+  # normal state, since pushes wait for the owner).
+  merges_only . "$head" "$tip" "$base" "$(local_dev_ref)" || fail "not ready: $merges_why"
+fi
+door_check
+proof_check
+merge_wait_check

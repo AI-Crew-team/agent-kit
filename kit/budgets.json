@@ -1,0 +1,9 @@
+{
+  "global_rules_lines": 40,
+  "global_rules_bytes": 4200,
+  "project_agents_bytes": 8000,
+  "brain_index_bytes": 3000,
+  "skill_description_bytes": 4500,
+  "enabled_plugins": 5,
+  "mcp_servers": 3
+}

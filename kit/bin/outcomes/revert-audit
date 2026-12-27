@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# The safety net of the revert rate: reverts that git shows and the kit did not record.
+# Usage: kit/bin/outcomes/revert-audit [--project DIR] [--dev REF] [--prod REF] [--list]
+#   Scans the dev and production branches (default: environments.dev.branch and environments.prod.branch, else main,
+#   with `origin/` in front when the repository has an origin remote, as release-items reads them) for commits that git
+#   itself marks as reverts: a body line `This reverts commit <sha>`, or a subject starting `Revert ` or `Revert"`
+#   (case-sensitive; `Reverting`, `revert` and a `Reverts:` trailer alone do not count). A revert commit R is
+#   attributed when (a) a `reverted` event of this project in the outcome log has revert_commit = R, or (b) a sha in
+#   R's `This reverts commit` lines is an event's commit, or (c) R's message has a `Reverts:` trailer and every id in it
+#   has a `reverted` event. Every other one prints as `unattributed <short sha> <YYYY-MM-DD> <subject>`, then the last
+#   line is `revert-audit: <n> unattributed`. A commit on both branches counts once.
+#   --list prints only the unattributed ones, as `<YYYY-MM> <full sha> <subject>`, with no summary line (revert-rate
+#   reads it). --project DIR audits the repository DIR is in. Reads only; exit 0 whenever it ran.
+#   Exit 2: a usage error, a --dev or --prod that is not a commit, a missing jq, outside a git worktree.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_PROJECT=--project
+readonly OPT_DEV=--dev
+readonly OPT_PROD=--prod
+readonly OPT_LIST=--list
+readonly REMOTE=origin
+readonly REMOTE_PREFIX="$REMOTE/"
+readonly REMOTE_REFS="refs/remotes/$REMOTE/"
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly PROD_BRANCH_KEY=.environments.prod.branch
+readonly DEFAULT_BRANCH=main
+readonly REVERTS_LINE='^This reverts commit [0-9a-f]{40}'
+readonly REVERTS_GREP='^This reverts commit'
+readonly REVERT_SUBJECT_GREP='^Revert[ "]'
+readonly REVERTS_TRAILER='%(trailers:key=Reverts,valueonly,separator=%x2C)'
+readonly DAY_FORMAT=format:%Y-%m-%d
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "revert-audit: $*" >&2; exit "$EXIT_USAGE"; }
+project_dir="." dev="" prod="" list=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_PROJECT") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--project needs a folder"; project_dir="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_DEV") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--dev needs a ref"; dev="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_PROD") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--prod needs a ref"; prod="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_LIST") list=1; shift ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+command -v jq >/dev/null 2>&1 || die "jq is required (the log is JSON)"
+cd "$project_dir" 2>/dev/null || die "$project_dir is not a folder"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+project="$(main_worktree)"
+
+prefix="$REMOTE_PREFIX"
+if [ -z "$(git remote get-url "$REMOTE" 2>/dev/null)" ] && [ -z "$(git for-each-ref --count=1 "$REMOTE_REFS" 2>/dev/null)" ]; then prefix=; fi
+refs=()
+if [ -n "$dev" ]; then
+  git rev-parse --verify --quiet "$dev^{commit}" >/dev/null || die "--dev $dev is not a commit here"; refs+=("$dev")
+else
+  d="$(project_key "$DEV_BRANCH_KEY")"; d="$prefix${d:-$DEFAULT_BRANCH}"
+  git rev-parse --verify --quiet "$d^{commit}" >/dev/null && refs+=("$d")
+fi
+if [ -n "$prod" ]; then
+  git rev-parse --verify --quiet "$prod^{commit}" >/dev/null || die "--prod $prod is not a commit here"; refs+=("$prod")
+else
+  p="$(project_key "$PROD_BRANCH_KEY")"; p="$prefix${p:-$DEFAULT_BRANCH}"
+  git rev-parse --verify --quiet "$p^{commit}" >/dev/null && refs+=("$p")
+fi
+
+# This project's reverted events: item, commit, revert_commit (tab-separated).
+events="$(mktemp)"; trap 'rm -f "$events"' EXIT
+logf="$(outcome_log)"
+if [ -f "$logf" ]; then
+  jq -Rr --arg p "$project" 'fromjson? | select(.project == $p and .event == "reverted") | [.item, .commit, (.revert_commit // "")] | @tsv' "$logf" >"$events" 2>/dev/null || true
+fi
+
+n=0
+if [ "${#refs[@]}" -gt 0 ]; then
+  while IFS= read -r sha; do
+    [ -n "$sha" ] || continue
+    subject="$(git log -1 --format=%s "$sha")"
+    body="$(git log -1 --format=%b "$sha")"
+    shas="$(grep -Eo "$REVERTS_LINE" <<<"$body" | awk '{ print $4 }')"
+    case "$subject" in 'Revert '*|'Revert"'*) ;; *) [ -n "$shas" ] || continue ;; esac
+    # (a) an event holds this commit as its revert commit
+    if awk -F'\t' -v r="$sha" '$3 == r { f = 1 } END { exit !f }' "$events"; then continue; fi
+    # (b) a sha it reverts is an event's commit
+    hit=0
+    for s in $shas; do
+      if awk -F'\t' -v c="$s" '$2 == c { f = 1 } END { exit !f }' "$events"; then hit=1; break; fi
+    done
+    [ "$hit" -eq 0 ] || continue
+    # (c) a Reverts: trailer whose every id has a reverted event
+    ids="$(git log -1 --format="$REVERTS_TRAILER" "$sha" | tr ',#' '\n\n' | tr -d ' \t' | grep -v '^$' || true)"
+    if [ -n "$ids" ]; then
+      all=1
+      for i in $ids; do awk -F'\t' -v i="$i" '$1 == i { f = 1 } END { exit !f }' "$events" || { all=0; break; }; done
+      [ "$all" -eq 0 ] || continue
+    fi
+    n=$((n + 1))
+    date="$(git log -1 --format=%cd --date="$DAY_FORMAT" "$sha")"
+    if [ "$list" -eq 1 ]; then echo "${date%-*} $sha $subject"
+    else echo "unattributed $(git rev-parse --short "$sha") $date $subject"; fi
+  done < <(git log --format=%H --grep="$REVERTS_GREP" --grep="$REVERT_SUBJECT_GREP" "${refs[@]}")
+fi
+[ "$list" -eq 1 ] || echo "revert-audit: $n unattributed"
+exit 0

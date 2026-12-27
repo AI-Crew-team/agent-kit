@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# started: records PID, start time and item for each server, preview or watcher a stage starts, so cleanup stops
+# exactly those and nothing else.
+# Usage: kit/bin/stages/started add --item N [--label TEXT] PID
+#        kit/bin/stages/started list [--item N]
+#        kit/bin/stages/started stop --item N [--grace SECONDS]
+#        kit/bin/stages/started forget --item N
+#   Rows are in <git common dir>/agent-kit/started.tsv, shared by every linked worktree: item, pid, start time (as
+#   `ps -o lstart=` prints it), label, epoch seconds, tab separated.
+#   add: refuses (exit 2) a PID that is not running. list: `PID<TAB>ITEM<TAB>LABEL<TAB>alive|gone|reused`, where reused
+#   is a PID that runs with another start time. stop: for each row of the item, a PID that runs with the recorded start
+#   time gets TERM, then KILL after the grace period (default 3 seconds), and prints `stopped PID LABEL`; a PID that is
+#   gone prints `gone PID LABEL`; a PID with another start time is left alone and prints `reused PID LABEL: start time
+#   differs, left alone`. Every row of the item is removed. It signals a recorded PID only, never a pattern.
+#   forget: drops the rows, touches no process. Exit 0 for all outcomes of stop; exit 2 on a usage error, a PID that is
+#   not running (add), or outside a git worktree.
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly OPTION_WORDS=2
+readonly DEFAULT_GRACE_SECONDS=3
+readonly POLLS_PER_SECOND=10
+readonly POLL_INTERVAL=0.1
+readonly STATE_DIR=agent-kit
+readonly ROWS_FILE=started.tsv
+readonly SUB_ADD=add
+readonly SUB_LIST=list
+readonly SUB_STOP=stop
+readonly SUB_FORGET=forget
+readonly STATE_ALIVE=alive
+readonly STATE_GONE=gone
+readonly STATE_REUSED=reused
+readonly SIGNAL_TERM=TERM
+readonly SIGNAL_KILL=KILL
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "started: $*" >&2; exit "$EXIT_USAGE"; }
+
+[ $# -ge 1 ] || die "usage: started add|list|stop|forget ... (try --help)"
+sub="$1"; shift
+case "$sub" in "$SUB_ADD" | "$SUB_LIST" | "$SUB_STOP" | "$SUB_FORGET") ;; *) die "unknown subcommand '$sub' (add, list, stop, forget)" ;; esac
+item=""; label=""; grace="$DEFAULT_GRACE_SECONDS"; pid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --item) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--item needs an id"; item="$2"; shift "$OPTION_WORDS" ;;
+    --label) [ $# -ge "$OPTION_WORDS" ] || die "--label needs text"; label="$2"; shift "$OPTION_WORDS" ;;
+    --grace) [ $# -ge "$OPTION_WORDS" ] || die "--grace needs seconds"; grace="$2"; shift "$OPTION_WORDS" ;;
+    -*) die "unknown argument: $1 (try --help)" ;;
+    *) [ -z "$pid" ] || die "one PID only"; pid="$1"; shift ;;
+  esac
+done
+case "$grace" in '' | *[!0-9]*) die "--grace is a whole number of seconds" ;; esac
+case "$item" in *[!A-Za-z0-9._-]*) die "an item id is letters, digits, '.', '_' and '-'" ;; esac
+case "$sub" in
+  "$SUB_ADD") [ -n "$item" ] || die "add needs --item"; case "$pid" in '' | *[!0-9]*) die "add needs a numeric PID" ;; esac ;;
+  "$SUB_STOP" | "$SUB_FORGET") [ -n "$item" ] || die "$sub needs --item" ;;
+esac
+[ "$sub" = "$SUB_ADD" ] || [ -z "$pid" ] || die "$sub takes no PID"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+tsv="$common/$STATE_DIR/$ROWS_FILE"
+
+lstart() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+# state PID RECORDED-START: alive, gone or reused.
+state() {
+  local now
+  now="$(lstart "$1")"
+  if [ -z "$now" ]; then echo "$STATE_GONE"
+  elif [ "$now" = "$(sed 's/^ *//; s/ *$//' <<<"$2")" ]; then echo "$STATE_ALIVE"
+  else echo "$STATE_REUSED"; fi
+}
+# drop_item N: remove the rows of the item.
+drop_item() {
+  local t
+  [ -f "$tsv" ] || return 0
+  t="$(mktemp "$tsv.XXXXXX")" || return 0
+  awk -F'\t' -v n="$1" '$1 != n' "$tsv" >"$t" && mv "$t" "$tsv" || rm -f "$t"
+}
+
+case "$sub" in
+  "$SUB_ADD")
+    start="$(lstart "$pid")"
+    [ -n "$start" ] || die "process $pid is not running; nothing to record"
+    mkdir -p "$common/$STATE_DIR" || die "cannot write $common/$STATE_DIR"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$item" "$pid" "$start" "$label" "$(date +%s)" >>"$tsv" ;;
+  "$SUB_LIST")
+    [ -f "$tsv" ] || exit 0
+    while IFS=$'\t' read -r it p st lb _; do
+      [ -n "$p" ] || continue
+      [ -z "$item" ] || [ "$it" = "$item" ] || continue
+      printf '%s\t%s\t%s\t%s\n' "$p" "$it" "$lb" "$(state "$p" "$st")"
+    done <"$tsv" ;;
+  "$SUB_FORGET") drop_item "$item" ;;
+  "$SUB_STOP")
+    [ -f "$tsv" ] || exit 0
+    # Rows of the item first, so the signalling below never reads a file another session rewrites.
+    rows="$(awk -F'\t' -v n="$item" '$1 == n' "$tsv")"
+    drop_item "$item"
+    waiting=""
+    while IFS=$'\t' read -r _ p st lb _; do
+      [ -n "$p" ] || continue
+      case "$(state "$p" "$st")" in
+        "$STATE_GONE") echo "gone $p $lb" ;;
+        "$STATE_REUSED") echo "reused $p $lb: start time differs, left alone" ;;
+        "$STATE_ALIVE") kill -"$SIGNAL_TERM" "$p" 2>/dev/null; waiting="$waiting$p"$'\t'"$st"$'\t'"$lb"$'\n' ;;
+      esac
+    done <<<"$rows"
+    [ -z "$waiting" ] || {
+      i=0; limit=$((grace * POLLS_PER_SECOND))
+      while [ "$i" -lt "$limit" ]; do
+        still=0
+        while IFS=$'\t' read -r p st _; do
+          [ -n "$p" ] || continue
+          [ "$(state "$p" "$st")" = "$STATE_ALIVE" ] && still=1
+        done <<<"$waiting"
+        [ "$still" -eq 1 ] || break
+        sleep "$POLL_INTERVAL"; i=$((i + 1))
+      done
+      while IFS=$'\t' read -r p st lb; do
+        [ -n "$p" ] || continue
+        if [ "$(state "$p" "$st")" = "$STATE_ALIVE" ]; then kill -"$SIGNAL_KILL" "$p" 2>/dev/null; fi
+        echo "stopped $p $lb"
+      done <<<"$waiting"
+    } ;;
+esac
+exit 0

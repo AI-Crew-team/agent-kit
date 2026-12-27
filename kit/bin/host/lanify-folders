@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# lanify-folders: tells the Lanify connector which settings folder each account of a tool uses. The connector puts its hooks into one
+# folder per tool by itself; an account with a folder of its own would not show in Lanify. Works with bash 3.2.
+# Usage: lanify-folders TOOL FOLDER [TOOL FOLDER ...]
+#   TOOL: claude, codex, grok or antigravity. The connector knows one Antigravity folder, ~/.gemini, so none
+#   is written; another one is said in one line. FOLDER: an absolute path to a folder that this tool or the kit has used.
+#   Adds each pair to ~/.config/lanify-connect/tool-folders, one `<tool><TAB><folder>` line each. A line that is there stays, whoever
+#   wrote it, and none is written twice. The folder is made with mode 700; the file has mode 600 and is replaced in one step.
+#   Then, only where the connector is set up (a record in setup.json in that folder, and ~/.local/bin/lanify), it runs `lanify setup` with no
+#   input and a limit of 60 seconds (AGENT_KIT_LANIFY_SETUP_SECONDS), so the connector takes the new folders.
+# A problem with the list or with the connector is one line on stderr and exit 0: it never fails the install it is part of. Exit 2 is a
+# wrong call only. A folder that is not one of the tool's counts as one, since the connector would put its hooks there; the other pairs of the
+# call are still written.
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly PAIR_WORDS=2
+readonly CONNECTOR_REL=.config/lanify-connect
+readonly ANTIGRAVITY_HOME=.gemini
+readonly LIST_FILE=tool-folders
+readonly PROGRAM_REL=.local/bin/lanify
+readonly SETUP_WORD=setup
+readonly DEFAULT_SETUP_SECONDS=60
+readonly SECONDS_RE='^[1-9][0-9]*$'
+readonly DIR_MODE=700
+readonly FILE_MODE=600
+readonly UMASK_PRIVATE=077
+readonly TMP_SUFFIX=.XXXXXX
+readonly TAB=$'\t'
+readonly NEWLINE=$'\n'
+# What a tool leaves in its settings folder.
+readonly MARKS_CLAUDE=".claude.json settings.json" MARKS_CODEX="config.toml auth.json sessions" MARKS_GROK="config.toml auth.json agent-host"
+readonly KIT_MANIFEST=.agent-kit/manifest.json
+
+usage() { echo "usage: lanify-folders TOOL FOLDER [TOOL FOLDER ...]  (TOOL: claude, codex, grok, antigravity; FOLDER: absolute)" >&2; exit "$EXIT_USAGE"; }
+give_up() { echo "Lanify: $1" >&2; exit 0; }
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+[ -n "${HOME:-}" ] || exit 0
+# shellcheck source=lanify-connection.sh
+source "$here/lanify-connection.sh"
+
+its_folder() {   # its_folder TOOL FOLDER: a settings folder of that tool, by the kit's record or by what the tool leaves there
+  local mark marks
+  [ -d "$2" ] || return 1
+  if [ -f "$2/$KIT_MANIFEST" ]; then [ "$(jq -r '.target // "claude"' "$2/$KIT_MANIFEST" 2>/dev/null)" = "$1" ]; return; fi
+  case "$1" in claude) marks="$MARKS_CLAUDE" ;; codex) marks="$MARKS_CODEX" ;; *) marks="$MARKS_GROK" ;; esac
+  for mark in $marks; do [ ! -e "$2/$mark" ] || return 0; done
+  return 1
+}
+
+[ $# -gt 0 ] || usage
+lines=() wrong=0
+rc=0
+trap 'rc=$?; [ -z "$new" ] || rm -f "$new"; [ "$wrong" -eq 0 ] || exit "$EXIT_USAGE"; exit "$rc"' EXIT
+new=""
+while [ $# -gt 0 ]; do
+  [ $# -ge "$PAIR_WORDS" ] || usage
+  case "$2" in *"$TAB"*|*"$NEWLINE"*) usage ;; /*) ;; *) usage ;; esac
+  case "$1" in
+    claude|codex|grok)
+      its_folder "$1" "$2" || { echo "lanify-folders: $2 is not a settings folder of $1 (start the tool with it once, or install the kit there); left out" >&2; wrong=1; shift "$PAIR_WORDS"; continue; }
+      lines+=("$1$TAB$2") ;;
+    antigravity)
+      [ "$2" -ef "$HOME/$ANTIGRAVITY_HOME" ] ||
+        echo "Lanify: the connector serves only ~/$ANTIGRAVITY_HOME, so sessions of $2 do not show in Lanify" >&2 ;;
+    *) usage ;;
+  esac
+  shift "$PAIR_WORDS"
+done
+[ "${#lines[@]}" -gt 0 ] || exit 0
+
+folder="$HOME/$CONNECTOR_REL"; list="$folder/$LIST_FILE"
+readonly CANNOT="could not write $list, so sessions of these accounts may not show in Lanify"
+umask "$UMASK_PRIVATE"
+if [ ! -d "$folder" ]; then
+  mkdir -p "$(dirname "$folder")" 2>/dev/null && mkdir -m "$DIR_MODE" "$folder" 2>/dev/null || give_up "$CANNOT"
+fi
+if [ -e "$list" ] && { [ ! -f "$list" ] || [ ! -r "$list" ]; }; then give_up "$CANNOT"; fi
+new="$(mktemp "$list$TMP_SUFFIX" 2>/dev/null)" || { new=""; give_up "$CANNOT"; }
+{
+  # awk ends a last line that has no line break, so ours never runs into it
+  [ ! -f "$list" ] || awk 1 "$list"
+  for line in "${lines[@]}"; do
+    { [ -f "$list" ] && grep -qxF -e "$line" "$list"; } || printf '%s\n' "$line"
+  done | awk '!seen[$0]++'
+} >"$new" 2>/dev/null || give_up "$CANNOT"
+chmod "$FILE_MODE" "$new" && mv -f "$new" "$list" 2>/dev/null || give_up "$CANNOT"
+new=""
+
+program="$HOME/$PROGRAM_REL"
+lanify_connector_serves && [ -x "$program" ] || exit 0
+limit="${AGENT_KIT_LANIFY_SETUP_SECONDS:-}"; [[ "$limit" =~ $SECONDS_RE ]] || limit="$DEFAULT_SETUP_SECONDS"
+lanify_limited "$limit" "$program" "$SETUP_WORD" </dev/null >/dev/null 2>&1 ||
+  give_up "the connector did not take the new folders. The kit is installed; to finish, run: lanify $SETUP_WORD"

@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# How often a landed item needed a fix afterwards, read from the stage log and git. Writes nothing.
+# Usage: kit/bin/outcomes/later-fixes [--days N] [--log FILE] [--summary]
+#   For each distinct pair of repository and `item` in the stage log (default $AGENT_KIT_STAGE_LOG, else
+#   ~/.local/state/agent-kit/stages.jsonl): the repository is the one a row's `cwd` belongs to (a `cwd` that is gone or
+#   is no repository is skipped); the landing commit is what `landed-refs --oldest` finds for the item (a later commit
+#   that names it is a fix). With an adapter that names the dev branch, landed-refs looks where the dev line lives now:
+#   origin/<dev>, <dev>, origin/<prod>, <prod>, in that order, so a landing released to production is found even when the
+#   remote dev branch is gone and the local one is stale. With no adapter dev branch: the checked-out branch when it
+#   lists the item, else the first local branch that does. An item with none is skipped, unless the outcome log
+#   ($AGENT_KIT_OUTCOME_LOG, as `kit-bin/outcomes/outcome` writes it) records it as landed in this repository: that item had no
+#   `Refs:` trailer, and its line reads `landed before Refs trailers` (no count; the summary leaves it out), or `landing not on a known branch` when the
+#   `landed` event's commit exists and has a `Refs:` trailer listing the item (a squashed release drops the dev line). The item's
+#   files are the first-parent diff of the landing commit without lockfiles and CHANGELOG files. A later fix is a commit
+#   on the same line as the landing (`landed-refs --later`: every default line that holds the landing, so a fix on origin/<dev> counts while the local
+#   dev branch is stale; on the production branch the line includes the commits a release merge brought in) after the landing commit (never at or before it; none when no commit follows) and within N days of it (default 14), merge commits
+#   included (an item lands as one squash commit; older landings are merge commits), that either touches one of those files in its first-parent diff and has a
+#   subject matching `fix:`, `fix(scope):`, `revert:` (the `!` form too) or `Revert "...`, or names the item in a `Refs:`
+#   trailer. A commit that is only reachable through a merge is not counted on its own; the merge is.
+#   One line per item: repository folder name, item, count, the first fix's short hash (`-` for none) and `open` when
+#   the window has not ended yet. --summary prints one line instead, `K of M`: the items with a closed window that have at
+#   least one later fix, of all items with a closed window; nothing when no window is closed.
+#   Limits: it trusts `Refs:` trailers, a busy file can match a fix by chance, it sees only repositories on this
+#   machine, and a fix typed as `feat` is missed. `revert-rate` counts recorded reverts only; this counts fix-forward too.
+#   Exit 0 whenever it ran, also when nothing is found. Exit 2 on a usage error.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,25p'
+readonly OPTION_WORDS=2
+readonly DEFAULT_DAYS=14
+readonly DEFAULT_STAGE_LOG="$HOME/.local/state/agent-kit/stages.jsonl"
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly SECONDS_PER_DAY=86400
+readonly NO_HASH=-
+readonly OPEN_WORD=open
+readonly GIT_SUFFIX=.git
+readonly COMMON_DIR_NAME=.git
+readonly LANDED_REFS=landed-refs
+readonly NO_REF=-
+readonly OPT_OLDEST=--oldest
+readonly OPT_LATER=--later
+readonly OLD_LANDING_WORDS="landed before Refs trailers"
+readonly UNKNOWN_BRANCH_WORDS="landing not on a known branch"
+readonly EVENT_LANDED=landed
+readonly EVENT_MARK=@
+readonly NO_LATER_RESULT="0 $NO_HASH"
+readonly IGNORED_FILES='(^|/)(CHANGELOG[^/]*|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|composer\.lock|go\.sum|uv\.lock)$'
+readonly FIX_SUBJECT='^(fix|revert)(\(.+\))?!?:|^Revert "'
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "later-fixes: $*" >&2; exit "$EXIT_USAGE"; }
+days="$DEFAULT_DAYS" log="${AGENT_KIT_STAGE_LOG:-$DEFAULT_STAGE_LOG}" summary=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --days) [ $# -ge "$OPTION_WORDS" ] || die "--days needs a number"; days="$2"; shift "$OPTION_WORDS" ;;
+    --log) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--log needs a file"; log="$2"; shift "$OPTION_WORDS" ;;
+    --summary) summary=1; shift ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+case "$days" in ''|*[!0-9]*) die "--days needs whole days" ;; esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+[ -f "$log" ] || exit 0
+
+# has_refs_trailer DIR COMMIT ITEM: COMMIT's message has a `Refs:` trailer that lists ITEM, as `ITEM` or `#ITEM`.
+has_refs_trailer() {
+  git -C "$1" show -s --format='%(trailers:key=Refs,valueonly,separator=%x2C)' "$2" 2>/dev/null |
+    awk -F',' -v n="$3" '{ for (i = 1; i <= NF; i++) { id = $i; gsub(/^[ \t]+|[ \t]+$/, "", id); sub(/^#/, "", id); if (id == n) found = 1 } } END { exit !found }'
+}
+
+now="$(date +%s)"
+closed=0 fixed=0 seen=" "
+lines=""
+# Distinct cwd and item pairs, in log order; a row with no item or no cwd is skipped.
+pairs="$(jq -Rr 'fromjson? | objects | select((.item | type) == "string" and (.cwd | type) == "string") | [.item, .cwd] | @tsv' "$log" 2>/dev/null | sort -u)"
+while IFS="$(printf '\t')" read -r item cwd; do
+  [ -n "$item" ] && [ -d "$cwd" ] || continue
+  common="$(cd "$cwd" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)" || continue
+  [ -n "$common" ] || continue
+  key="$common|$item"
+  case "$seen" in *" $key "*) continue ;; esac
+  # With the adapter's dev branch, landed-refs picks the ref itself (origin/<dev>, <dev>, origin/<prod>, <prod>); with none,
+  # try the checked-out branch, then each local branch.
+  hit="" ref=""
+  if [ -n "$(cd "$cwd" && project_key "$DEV_BRANCH_KEY")" ]; then candidates="$NO_REF"
+  else candidates="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null; git -C "$cwd" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)"; fi
+  while IFS= read -r cand; do
+    [ -n "$cand" ] || continue
+    if [ "$cand" = "$NO_REF" ]; then cand=""; fi
+    if hit="$(cd "$cwd" && "$(kit_tool "$LANDED_REFS")" "$OPT_OLDEST" "$item" ${cand:+"$cand"} 2>/dev/null)"; then ref="$cand"; break; fi
+    hit=""
+  done <<<"$candidates"
+  name="$(basename "$common")"
+  if [ "$name" = "$COMMON_DIR_NAME" ]; then name="$(basename "$(dirname "$common")")"; else name="${name%"$GIT_SUFFIX"}"; fi
+  if [ -z "$hit" ]; then
+    # No landing on a known branch. The outcome log may still say the item landed here: either it landed before Refs
+    # trailers existed, or the landing commit has the trailer and sits on a line no branch here holds (a squashed
+    # release drops the dev line).
+    if [ -f "$(outcome_log)" ]; then
+      events="$(jq -r --arg p "$(main_worktree "$cwd")" --arg i "${item#\#}" --arg e "$EVENT_LANDED" --arg m "$EVENT_MARK" \
+        'select(.project == $p and .item == $i and .event == $e) | $m + (.commit // "")' "$(outcome_log)" 2>/dev/null)"
+      if [ -n "$events" ]; then
+        seen="$seen$key "
+        words="$OLD_LANDING_WORDS"
+        while IFS= read -r event_commit; do
+          [ -n "$event_commit" ] && git -C "$cwd" cat-file -e "$event_commit^{commit}" 2>/dev/null || continue
+          if has_refs_trailer "$cwd" "$event_commit" "${item#\#}"; then words="$UNKNOWN_BRANCH_WORDS"; break; fi
+        done <<<"${events//"$EVENT_MARK"/}"
+        lines="$lines$name  $item  $words"$'\n'
+      fi
+    fi
+    continue
+  fi
+  seen="$seen$key "
+  land="${hit%% *}"
+  landed_at="$(git -C "$cwd" show -s --format=%ct "$land")"
+  window_end=$((landed_at + days * SECONDS_PER_DAY))
+  files="$(git -C "$cwd" diff --name-only "$land^1" "$land" 2>/dev/null || git -C "$cwd" show --name-only --format= "$land")"
+  files="$(grep -Ev "$IGNORED_FILES" <<<"$files" || true)"
+  # One record per later commit: @@ sha, commit time, subject, Refs values; then the files it touches.
+  later="$(cd "$cwd" && "$(kit_tool "$LANDED_REFS")" "$OPT_LATER" "$item" ${ref:+"$ref"} 2>/dev/null)"
+  # Only commits after the landing: nothing at or before it. git log with no revisions reads HEAD, so it never runs on none.
+  if [ -n "$later" ]; then
+    later="$({ printf '%s\n' "$later"; echo "^$land"; } | git -C "$cwd" rev-list --stdin 2>/dev/null | grep -Fxf - <(printf '%s\n' "$later"))"
+  fi
+  result="$NO_LATER_RESULT"
+  [ -z "$later" ] || result="$(cd "$cwd" && printf '%s\n' "$later" |
+    git log --no-walk=unsorted --stdin --diff-merges=first-parent --name-only --format='@@%x09%h%x09%ct%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)' 2>/dev/null |
+    FILES="$files" awk -F'\t' -v item="${item#\#}" -v end="$window_end" -v subj="$FIX_SUBJECT" -v none="$NO_HASH" '
+      function flush(   k, ids, i, id, hit) {
+        if (sha == "" || t > end) return
+        hit = 0
+        k = split(refs, ids, ",")
+        for (i = 1; i <= k; i++) { id = ids[i]; gsub(/^[ \t]+|[ \t]+$/, "", id); sub(/^#/, "", id); if (id == item) hit = 1 }
+        if (!hit && s ~ subj) for (f in touched) if (f in mine) hit = 1
+        if (hit) { n++; if (first == "") first = sha }
+      }
+      BEGIN { k = split(ENVIRON["FILES"], arr, "\n"); for (i = 1; i <= k; i++) if (arr[i] != "") mine[arr[i]] = 1 }
+      $1 == "@@" { flush(); sha = $2; t = $3 + 0; s = $4; refs = $5; delete touched; next }
+      NF && $1 != "" { touched[$0] = 1 }
+      END { flush(); print n + 0, (first == "" ? none : first) }')"
+  count="${result%% *}"; first="${result#* }"
+  if [ "$now" -lt "$window_end" ]; then is_open=1; else is_open=0; closed=$((closed + 1)); [ "$count" -eq 0 ] || fixed=$((fixed + 1)); fi
+  line="$name  $item  $count  $first"
+  [ "$is_open" -eq 0 ] || line="$line  $OPEN_WORD"
+  lines="$lines$line"$'\n'
+done <<<"$pairs"
+
+if [ "$summary" -eq 1 ]; then
+  [ "$closed" -eq 0 ] || echo "$fixed of $closed"
+else
+  [ -z "$lines" ] || printf '%s' "$lines" | LC_ALL=C sort
+fi
+exit 0

@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# scratch-clean: removes files and folders an agent made in a temp folder, and nothing else. Work it could lose is held, not refused.
+# Usage: kit/bin/stages/scratch-clean [--dry-run] PATH...
+#   Roots: /tmp, /private/tmp, $TMPDIR and `getconf DARWIN_USER_TEMP_DIR` (when the system has it), each at its real path.
+#   Other folders of /var/folders are no root: they hold other apps' caches. A PATH is resolved the same way before the
+#   test, so a symlink or a `..` cannot lead out. It must lie at least one level below a root (a `mktemp -d` folder,
+#   `/tmp/foo`), and be no root and no folder above one. A PATH that does not exist is done: nothing is printed for it.
+#   Under a root's child named `claude-*` (an agent's session folders) the rest holds running sessions' files, so only
+#   these go: what lies inside a folder named `scratchpad`; a `scratchpad` folder itself, which is emptied and stays; and a
+#   direct child of the `claude-*` folder when neither it nor a folder up to 3 levels below it is named `scratchpad` or
+#   `tasks` and its name does not start with `-`. Nothing goes from under a `tasks` folder. Removal is recursive; a link
+#   inside the tree goes as a link and is never followed. A PATH that is itself a link goes as that link, when the link and
+#   its target both pass.
+#   Work that a removal could lose moves into the holding folder (kit/bin/stages/held, 3 days) and the line is still
+#   `removed PATH`: a repository made inside the roots with uncommitted files or commits no remote has, and a linked
+#   worktree of a repository outside the roots that has uncommitted files (its entry in that repository is pruned, and a
+#   commit that no branch, tag or remote ref has is kept under refs/agent-kit/held/ID). A clean linked worktree goes through
+#   kit/bin/landing/retire-worktree. A copy of a linked worktree (`cp -R`) is held whole: its `.git` file names the original's
+#   entry, which stays as it is. Held too: a repository that git cannot read. Refused, with nothing of that PATH removed: a locked worktree, a PATH that holds a
+#   linked worktree below it or lies inside one, a PATH that holds or lies in the holding folder, the roots, folders above
+#   them, `tasks` and session folders, any path outside the roots, and a link that leads out.
+#   One line per PATH: `removed PATH`, `would remove PATH` (--dry-run) or `refused PATH: REASON`.
+#   Exit 0 when everything asked for was removed, 1 when any PATH was refused, 2 on a usage error. Each PATH stands
+#   alone: a refusal never stops the others. The removal is the system `rm`, called by absolute path.
+set -uo pipefail
+readonly EXIT_REFUSED=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,24p'
+readonly RM=/bin/rm
+readonly FIND=/usr/bin/find
+readonly SESSION_PREFIX='claude-'
+readonly SESSION_SCRATCH=scratchpad
+readonly SESSION_TASKS=tasks
+readonly SESSION_DEPTH=3
+readonly NESTED_MIN_DEPTH=2
+readonly FLAG_DRY_RUN=--dry-run
+readonly STATIC_ROOTS=(/tmp /private/tmp)
+readonly GETCONF=getconf
+readonly DARWIN_TEMP_KEY=DARWIN_USER_TEMP_DIR
+readonly GIT_ENTRY=.git
+readonly WORKTREES_DIR=worktrees
+readonly HELD_DEFAULT_SUBDIR=.local/state/agent-kit/held
+readonly HELD_TOOL=held
+readonly RETIRE_TOOL=../landing/retire-worktree
+readonly KEPT_PREFIX='kept '
+
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../landing/worktree-guard.sh"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+dry=0
+if [ "${1:-}" = "$FLAG_DRY_RUN" ]; then dry=1; shift; fi
+[ $# -ge 1 ] || { echo "usage: scratch-clean [--dry-run] PATH..." >&2; exit "$EXIT_USAGE"; }
+for a in "$@"; do case "$a" in -*) echo "scratch-clean: unknown option $a" >&2; exit "$EXIT_USAGE" ;; esac; done
+
+# Real path of an existing PATH (links and `..` resolved); prints nothing and fails when it does not exist.
+real() { perl -MCwd=realpath -e 'my $r = realpath($ARGV[0]); print $r if defined $r; exit(defined $r ? 0 : 1)' -- "$1"; }
+
+roots=()
+for r in "${STATIC_ROOTS[@]}" "${TMPDIR:-}" "$("$GETCONF" "$DARWIN_TEMP_KEY" 2>/dev/null)"; do
+  [ -n "$r" ] && [ -d "$r" ] || continue
+  rr="$(real "$r")" || continue
+  case " ${roots[*]:-} " in *" $rr "*) ;; *) roots+=("$rr") ;; esac
+done
+
+# Is RP (a real path) inside the roots and clear of the edges? Prints the reason when not; fails then.
+edge_reason() {
+  local rp="$1" r rel inside=0 first nm
+  for r in "${roots[@]}"; do
+    if [ "$rp" = "$r" ]; then echo "is a temp root; name a folder inside it"; return 1; fi
+    case "$r/" in "$rp"/*) echo "holds the temp root $r; name a folder inside it"; return 1 ;; esac
+    case "$rp" in
+      "$r"/*)
+        inside=1; rel="${rp#"$r"/}"; first="${rel%%/*}"
+        case "$first" in
+          "$SESSION_PREFIX"*)
+            nm="${rel#"$first"}"; nm="${nm#/}"
+            case "/$nm/" in
+              */"$SESSION_TASKS"/*) echo "lies under a $SESSION_TASKS folder of an agent session; those hold running sessions' files"; return 1 ;;
+              */"$SESSION_SCRATCH"/?*) ;;
+              */?*/"$SESSION_SCRATCH"/) ;;
+              *)
+                case "$nm" in
+                  ""|*/*|-*) echo "is an agent session folder; those hold running sessions' files. Only paths inside a $SESSION_SCRATCH folder go"; return 1 ;;
+                esac
+                if [ -n "$("$FIND" "$rp" -maxdepth "$SESSION_DEPTH" -type d \( -name "$SESSION_SCRATCH" -o -name "$SESSION_TASKS" \) -print -quit 2>/dev/null)" ]; then
+                  echo "holds a $SESSION_SCRATCH or $SESSION_TASKS folder of an agent session; those hold running sessions' files"; return 1
+                fi ;;
+            esac ;;
+        esac ;;
+    esac
+  done
+  [ "$inside" = 1 ] || { echo "is outside the temp roots (${roots[*]}); it is not a temp file of an agent"; return 1; }
+  return 0
+}
+
+in_roots() {   # in_roots REAL: 0 when REAL lies inside a root
+  local r
+  for r in "${roots[@]}"; do case "$1" in "$r"/*) return 0 ;; esac; done
+  return 1
+}
+
+# is_scratchpad REAL: REAL is a session's scratchpad folder itself (it is emptied, not removed).
+is_scratchpad() {
+  local r
+  for r in "${roots[@]}"; do
+    case "$1" in "$r"/"$SESSION_PREFIX"*/?*/"$SESSION_SCRATCH") return 0 ;; esac
+  done
+  return 1
+}
+
+# worktree_gitdir GF: for a `.git` file at GF (the worktree folder is its parent) of a worktree registered in a repository
+# outside the roots: prints that worktree's administrative folder (real path). Prints nothing for anything else, a copy of a
+# worktree included: that folder is the original's.
+worktree_gitdir() {
+  local gd
+  gd="$(wt_admin_dir "$(dirname "$1")")" || return 0
+  in_roots "$gd" && return 0
+  case "$gd" in */"$GIT_ENTRY"/"$WORKTREES_DIR"/*) echo "$gd" ;; esac
+}
+
+# is_worktree_copy DIR: DIR has the `.git` file of a linked worktree that lives elsewhere.
+is_worktree_copy() {
+  local line
+  IFS= read -r line <"$1/$GIT_ENTRY"
+  case "$line" in */"$WORKTREES_DIR"/*) ! wt_admin_dir "$1" >/dev/null ;; *) return 1 ;; esac
+}
+
+# held_dir_reason REAL: prints a reason when REAL holds the holding folder or lies in it.
+held_dir_reason() {
+  local h
+  h="$(real "${AGENT_KIT_HELD:-$HOME/$HELD_DEFAULT_SUBDIR}")" || return 0
+  case "$h/" in "$1"/*) echo "holds the holding folder $h"; return 0 ;; esac
+  case "$1/" in "$h"/*) echo "lies in the holding folder $h" ;; esac
+}
+
+# scan REAL: for a PATH that is no linked worktree itself. Prints `refuse REASON` when a linked worktree of a repository outside the
+# roots lies above it or below it, `hold` when a checkout inside the roots has uncommitted files or commits no remote has (a stash
+# counts), when git cannot read it, or when it is a copy of a worktree (git is not run there: it would touch the original's index).
+scan() {
+  local rp="$1" f dir out d="$1" hold=0 min="${2:-0}"
+  while [ "$d" != / ] && in_roots "$d/"; do
+    d="$(dirname "$d")"
+    if [ -f "$d/$GIT_ENTRY" ] && [ -n "$(worktree_gitdir "$d/$GIT_ENTRY")" ]; then echo "refuse lies inside the linked git worktree $d; name the worktree itself"; return 0; fi
+  done
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -f "$f" ]; then
+      if [ -n "$(worktree_gitdir "$f")" ]; then echo "refuse holds the linked git worktree $(dirname "$f"); name the worktree itself"; return 0; fi
+      if is_worktree_copy "$(dirname "$f")"; then hold=1; continue; fi
+    fi
+    dir="$(dirname "$f")"
+    if ! out="$(git -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)" || [ -n "$out" ]; then hold=1
+    elif [ -n "$(git -C "$dir" remote 2>/dev/null)" ] && [ -n "$(git -C "$dir" rev-list --all --not --remotes -n 1 2>/dev/null)$(git -C "$dir" rev-list HEAD --not --remotes -n 1 2>/dev/null)" ]; then hold=1; fi
+  done < <("$FIND" "$rp" -mindepth "$min" -name "$GIT_ENTRY" \( -type f -o -type d \) -prune 2>/dev/null)
+  [ "$hold" = 0 ] || echo hold
+}
+
+# put_held PATH: moves PATH into the holding folder; prints the entry id.
+put_held() { "$here/$HELD_TOOL" put "$1" 2>/dev/null; }
+
+# dispose_worktree REAL GD: REAL is the top folder of a linked worktree of a repository outside the roots, GD its administrative folder.
+# Clean it goes through retire-worktree; with uncommitted files it is held and the repository's entry for it is pruned.
+dispose_worktree() {
+  local rp="$1" gd="$2" owner why head branch id out busy=0
+  owner="${gd%/"$WORKTREES_DIR"/*}"
+  why="$(wt_keep_reason "$rp")"
+  case "$why" in
+    "$WHY_LOCKED") reason="is a locked git worktree of ${owner%/"$GIT_ENTRY"}; unlock it to have it removed"; return 1 ;;
+    "$WHY_INNER") reason="holds another linked git worktree; name that one first"; return 1 ;;
+  esac
+  case "$(scan "$rp" "$NESTED_MIN_DEPTH")" in "refuse "*) reason="holds another linked git worktree; name that one first"; return 1 ;; esac
+  if [ "$dry" = 1 ]; then return 0; fi
+  if [ -z "$why" ]; then
+    out="$("$here/$RETIRE_TOOL" "$rp" 2>&1)" && return 0
+    reason="${out#"$KEPT_PREFIX$rp": }"; return 1
+  fi
+  ! wt_unfinished "$rp" || busy=1
+  head="$(git -C "$rp" rev-parse HEAD 2>/dev/null)"; branch="$(git -C "$rp" symbolic-ref -q HEAD 2>/dev/null)"
+  id="$(put_held "$rp")" || { reason="could not be moved to the holding folder; it stays"; return 1; }
+  if [ -n "$head" ] && [ -z "$branch" ] && ! wt_pin_head "$owner" "$head" "$id"; then return 0; fi
+  # The entry of an unfinished rebase holds the only name of its autostash, so it stays until git prunes it.
+  [ "$busy" = 0 ] || return 0
+  "$RM" -rf -- "$gd"
+}
+
+# dispose PATH TARGET VICTIM: the git checks, then the removal (a hold, a retirement or `rm`) unless --dry-run. Sets `reason` and fails
+# when the PATH stays.
+dispose() {
+  local p="$1" target="$2" victim="$3" gd why
+  if [ "$victim" != "$target" ]; then   # a link goes as a link; what it points to stays, so there is nothing to check in it
+    [ "$dry" = 1 ] || "$RM" -f -- "$victim" 2>/dev/null || { reason="rm could not remove the link"; return 1; }
+    return 0
+  fi
+  why="$(held_dir_reason "$target")"; [ -z "$why" ] || { reason="$why"; return 1; }
+  if [ -f "$target/$GIT_ENTRY" ]; then
+    gd="$(worktree_gitdir "$target/$GIT_ENTRY")"
+    if [ -n "$gd" ]; then dispose_worktree "$target" "$gd"; return $?; fi
+  fi
+  why="$(scan "$target")"
+  case "$why" in
+    "refuse "*) reason="${why#refuse }"; return 1 ;;
+    hold)
+      [ "$dry" = 1 ] && return 0
+      put_held "$victim" >/dev/null || { reason="could not be moved to the holding folder; it stays"; return 1; }
+      return 0 ;;
+  esac
+  [ "$dry" = 1 ] && return 0
+  if "$RM" -rf -- "$victim" 2>/dev/null && [ ! -e "$victim" ] && [ ! -L "$victim" ]; then return 0; fi
+  reason="rm could not remove all of it; what is left stays"; return 1
+}
+
+# act PATH: the checks and the removal of one existing PATH. Sets `reason` and fails when the PATH stays.
+act() {
+  local p="$1" target victim parent why child
+  target="$(real "$p")" || { reason="does not resolve (a broken link?)"; return 1; }
+  victim="$target"
+  if [ -L "$p" ]; then
+    parent="$(real "$(dirname "$p")")" || { reason="its folder does not resolve"; return 1; }
+    victim="$parent/$(basename "$p")"
+    why="$(edge_reason "$victim")" || { reason="$why"; return 1; }
+    why="$(edge_reason "$target")" || { reason="the link points to $target, which $why"; return 1; }
+  else
+    why="$(edge_reason "$target")" || { reason="$why"; return 1; }
+    if is_scratchpad "$target"; then
+      while IFS= read -r child; do
+        # A link inside the tree goes as a link and is never followed.
+        if [ -L "$child" ]; then [ "$dry" = 1 ] || "$RM" -f -- "$child"; else act "$child" || return 1; fi
+      done < <("$FIND" "$target" -mindepth 1 -maxdepth 1 2>/dev/null)
+      return 0
+    fi
+  fi
+  dispose "$p" "$target" "$victim"
+}
+
+rc=0
+reason=""
+for p in "$@"; do
+  if [ ! -e "$p" ] && [ ! -L "$p" ]; then continue; fi
+  if act "$p"; then
+    if [ "$dry" = 1 ]; then echo "would remove $p"; else echo "removed $p"; fi
+  else echo "refused $p: $reason"; rc=$EXIT_REFUSED; fi
+done
+exit "$rc"

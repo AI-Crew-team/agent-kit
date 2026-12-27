@@ -1,0 +1,196 @@
+# Refusals
+
+A rule can be forgotten, so small programs also look at each command before it runs, and in Claude Code at some replies before you get them. This page lists all of them.
+
+They catch habits and accidents. They are not a security wall: an agent that runs a script can still get around them.
+
+When a command is refused, the agent sees the reason and what to do instead. You don't have to do anything unless it asks you.
+
+## In your tool
+
+- **Claude Code** has everything on this page.
+- **Antigravity, Codex and Grok** have `merge-word`, `push-guard`, `kill-guard`, `bg-job` and the blocked files and commands. One check, `command-guard`, runs them all. In Codex and Grok you have to [turn it on](tools.md#turn-the-check-on).
+
+## Merging
+
+An agent can't merge a pull or merge request, or push to the development branch, before you say so. The one exception for pushes is a repository you [opened yourself](commands.md#let-agents-push-in-one-repository). This covers the kit's own merge command, `gh pr merge`, `glab mr merge` and the same request sent to GitHub or GitLab another way.
+
+Type "merge" as your latest message. "merge #6" or "merge PR 12" allows only that one. A question does not count, and a later message takes your word back. In Claude Code a typed `/auto-ship` is the one exception: it merges its own change while it runs.
+
+In Antigravity, Codex and Grok the session must also prove that you typed the word:
+
+- **In T3 Code** a message counts when you sent it from the web or mobile app. A message from another agent does not count, and neither does your answer to an agent's question.
+- **In a terminal** it must be a session you typed in. A run without a screen, such as `codex exec` or `grok -p`, does not count, and neither does a session that another agent started.
+- **In a Codex terminal** the message must also be in Codex's own history file, `history.jsonl`, which holds only what was typed. A message sent with `codex queue` does not count. If you set `history.persistence = "none"`, nothing counts there.
+
+Without that proof the kit refuses and says why. The agent then gives you the command, and you run it in your own terminal. `autoloop` never merges.
+
+**Two Codex terminals.** Codex terminals share one server by default. While an agent has Codex open in a terminal of its own, a merge in yours is refused too. Close that one, or start yours with `codex --no-daemon`.
+
+**Automatic merging.** From Antigravity, Codex and Grok an agent can't start the pass that merges the ready changes of all your projects, and can't change its timer. Set the timer up [in your own terminal](commands.md#settings-for-a-project).
+
+Merging on your word is ready in Antigravity, but we have not tested it in a real session yet.
+
+The kit does not notice everything:
+
+- an agent that hides its own processes
+- an agent that forges the files of your session
+- in Grok, an agent that reopens your session without a screen and adds a message to it
+- a program that moves the branch itself, without the kit's scripts
+
+So keep the branch protection of GitHub or GitLab on.
+
+## When a check can't finish
+
+`merge-word`, `push-guard`, `kill-guard` and `command-guard` refuse the command when they run out of time or a program they use fails. The agent then runs the command again by itself, as a separate call.
+
+What happens when a program is missing depends on the tool:
+
+- **Claude Code:** without `jq` or `perl` the command runs unchecked. For `push-guard` the same is true without `git`.
+- **Antigravity, Codex and Grok:** without `jq` or `perl`, `command-guard` refuses every call that contains the words "land", "merge" or "push". Everything else runs unchecked.
+
+In every tool a command also runs unchecked when the check can't read the tool's message.
+
+When one of the other checks breaks, the command runs.
+
+## All refusals
+
+The lists are made from the kit's own files.
+
+<!-- generated: hooks -->
+
+### Refuses
+
+| Name | What it does | Turn it off |
+| --- | --- | --- |
+| `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
+| `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. | `AGENT_KIT_PUSH_GUARD=off` |
+| `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
+| `round-limit` | A third review of the same change without your yes, or a second one for a small change. | `AGENT_KIT_ROUND_LIMIT=off` |
+| `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard` and `bg-job` and blocks the files and commands listed below. | - |
+| `bg-job` | Starting a command in the background in a way that never tells the agent when it ends. | `AGENT_KIT_BG_JOB=off` |
+
+### Sends a reply back
+
+| Name | What it does | Turn it off |
+| --- | --- | --- |
+| `next-step` | A reply that tells you to type a step that would refuse to start. | `AGENT_KIT_NEXT_STEP=off` |
+| `cleanup-handback` | A reply that hands you a command to delete temporary files the agent should remove itself. | `AGENT_KIT_CLEANUP_HANDBACK=off` |
+
+### Tells the agent
+
+| Name | What it does | Turn it off |
+| --- | --- | --- |
+| `empty-search` | That a search with no results may have skipped hidden, ignored or linked files. | `AGENT_KIT_EMPTY_SEARCH=off` |
+| `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. | `AGENT_KIT_UPDATE_CHECK=off` |
+
+### Works in the background
+
+| Name | What it does | Turn it off |
+| --- | --- | --- |
+| `session-sweep` | Removes finished working copies of your project (Git worktrees) whose changes are already merged. Branches stay. | `AGENT_KIT_SESSION_SWEEP=off` |
+| `watch` | Writes risky commands and reads of private files to a log on your computer. Blocks nothing. | - |
+
+<!-- end generated -->
+
+## Turn one off
+
+Write the line from the last column before the command that starts the session:
+
+```sh
+AGENT_KIT_KILL_GUARD=off agent-kit claude-main
+```
+
+It holds for that session only. To allow pushes in one repository for good, use the setting [`push_guard_off_in`](commands.md#let-agents-push-in-one-repository).
+
+## Files and commands that are always blocked
+
+The coding tool itself blocks these, because the kit adds them to the account's settings. In Antigravity, Codex and Grok, `command-guard` blocks them too, because those settings can't express every line. A `*` stands for any text. The list covers both systems: `security`, `pbcopy` and `pbpaste` are Mac commands, and `secret-tool`, `wl-copy`, `wl-paste`, `xclip` and `xsel` are the Linux ones.
+
+<!-- generated: denied -->
+
+### Files it can't read
+
+- `~/.ssh/**`
+- `~/.aws/**`
+- `~/.netrc`
+- `~/.npmrc`
+- `~/.config/gh/hosts.yml`
+- `.env`
+- `.env.local`
+- `.env.*.local`
+- `.env.production`
+- `~/.password-store/**`
+- `~/.local/share/keyrings/**`
+- `<settings folder>/.claude.json`
+
+### Commands it can't run
+
+- `security find-generic-password * -w*`
+- `security find-generic-password -w*`
+- `security find-internet-password * -w*`
+- `security find-internet-password -w*`
+- `security dump-keychain*`
+- `secret-tool lookup*`
+- `/usr/bin/secret-tool lookup*`
+- `secret-tool search*`
+- `/usr/bin/secret-tool search*`
+- `pass show*`
+- `/usr/bin/pass show*`
+- `pass -c*`
+- `/usr/bin/pass -c*`
+- `pass --clip*`
+- `/usr/bin/pass --clip*`
+- `pass otp*`
+- `/usr/bin/pass otp*`
+- `pass grep*`
+- `/usr/bin/pass grep*`
+- `pass ls *`
+- `/usr/bin/pass ls *`
+- `pass list *`
+- `/usr/bin/pass list *`
+- `pass generate*`
+- `/usr/bin/pass generate*`
+- `pass edit*`
+- `/usr/bin/pass edit*`
+- `pass git*`
+- `/usr/bin/pass git*`
+- `pass -q*`
+- `/usr/bin/pass -q*`
+- `pass --qrcode*`
+- `/usr/bin/pass --qrcode*`
+- `git reset --hard*`
+- `git clean -f*`
+- `git clean -fd*`
+- `git clean -fdx*`
+- `git clean -fx*`
+- `git checkout -- .`
+- `rm -r*`
+- `rm -rf*`
+- `rm -fr*`
+- `rm -R*`
+- `rm -Rf*`
+- `rm -f -r*`
+- `rm --recursive*`
+- `pbcopy*`
+- `/usr/bin/pbcopy*`
+- `pbpaste*`
+- `/usr/bin/pbpaste*`
+- `wl-copy*`
+- `/usr/bin/wl-copy*`
+- `wl-paste*`
+- `/usr/bin/wl-paste*`
+- `xclip*`
+- `/usr/bin/xclip*`
+- `xsel*`
+- `/usr/bin/xsel*`
+
+### Files it can't change
+
+- `<settings folder>/settings.json`
+- `<settings folder>/.claude.json`
+- `<settings folder>/hooks/**`
+
+<!-- end generated -->
+
+The files in this last list are the ones of Claude Code. In the other tools the agent can't change that tool's own settings and hooks files either.

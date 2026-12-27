@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Lines a change adds that raise an error and that no test ran. Report only; exit 0 unless the input is bad (2).
+# Usage: kit/bin/gates/untested-exits [--base REF] [--lcov FILE] [--pattern RE] [--strip PREFIX] [--run]
+#   Missing flags come from the adapter agent-kit.json: base (else origin/<environments.dev.branch>, else
+#   origin/main; the local branch when the repo has no origin), coverage.lcov, raise_pattern, coverage.strip. --run first runs coverage.command (in the repo
+#   root) to produce the lcov file.
+#   Output: path:line  never-ran|not-measured  <line>, then a summary line. See untested-exits.mjs.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,7p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_BASE=--base
+readonly OPT_LCOV=--lcov
+readonly OPT_PATTERN=--pattern
+readonly OPT_STRIP=--strip
+readonly OPT_RUN=--run
+readonly KEY_PATTERN=.raise_pattern
+readonly KEY_STRIP=.coverage.strip
+readonly KEY_LCOV=.coverage.lcov
+readonly KEY_COMMAND=.coverage.command
+readonly SCRIPT=untested-exits.mjs
+base="" lcov="" pattern="" strip="" run=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_BASE") base="${2:?--base needs a ref}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_LCOV") lcov="${2:?--lcov needs a file}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_PATTERN") pattern="${2:?--pattern needs a regex}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_STRIP") strip="${2?--strip needs a prefix}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_RUN") run=1; shift ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "untested-exits: unknown argument: $1 (try --help)" >&2; exit "$EXIT_USAGE" ;;
+  esac
+done
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "untested-exits: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+base="$(project_base "$base")"
+[ -n "$pattern" ] || pattern="$(project_key "$KEY_PATTERN")"
+[ -n "$strip" ] || strip="$(project_key "$KEY_STRIP")"
+if [ -z "$lcov" ]; then
+  lcov="$(project_key "$KEY_LCOV")"
+  case "$lcov" in ""|/*) ;; *) lcov="$top/$lcov" ;; esac
+fi
+[ -n "$pattern" ] || { echo "untested-exits: no pattern: pass --pattern or put the regex under \"raise_pattern\" in agent-kit.json" >&2; exit "$EXIT_USAGE"; }
+[ -n "$lcov" ] || { echo "untested-exits: no lcov file: pass --lcov or put its path under \"coverage.lcov\" in agent-kit.json" >&2; exit "$EXIT_USAGE"; }
+if [ "$run" -eq 1 ]; then
+  cmd="$(project_key "$KEY_COMMAND")"
+  [ -n "$cmd" ] || { echo "untested-exits: --run needs \"coverage.command\" in agent-kit.json" >&2; exit "$EXIT_USAGE"; }
+  (cd "$top" && sh -c "$cmd") || echo "untested-exits: coverage.command failed (exit $?); reading $lcov anyway" >&2
+fi
+exec node "$here/$SCRIPT" "$OPT_BASE" "$base" "$OPT_LCOV" "$lcov" "$OPT_PATTERN" "$pattern" "$OPT_STRIP" "$strip"

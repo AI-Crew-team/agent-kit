@@ -1,0 +1,1 @@
+../../../bin/checks/check-skill.mjs

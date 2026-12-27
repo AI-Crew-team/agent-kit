@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Gate for /playtest: is the handoff of item N complete and current?
+# Usage: kit/bin/gates/playtest-handoff N
+#   Reads <private_dir>/features/N-*/playtest-handoff.md in the main worktree (private_dir from the adapter, default
+#   private). Exit 0 when it has a line `Integration branch: BRANCH` naming a local branch, a line `Head: SHA` (40
+#   lowercase hex) equal to that branch's tip or to a commit that tip reaches through merges of the local dev branch only
+#   (what `catch-up` makes), a `Manual check:` line, and every backticked path ending in .md exists
+#   (a relative path counts from the main worktree). Exit 1, with the first failure, otherwise. Exit 2 on a usage
+#   error, a missing jq, outside a git worktree, no folder, or several folders matching N-*.
+#   On exit 0 the session is noted as a Playtest for the Lanify connector (stages/live-note), unless it is the Build of the same item;
+#   prints nothing for it.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,12p'
+readonly TOOL=playtest-handoff
+readonly HANDOFF_FILE=playtest-handoff.md
+readonly KEY_BRANCH="Integration branch"
+readonly KEY_HEAD=Head
+readonly MANUAL_CHECK_LINE='^Manual check:'
+readonly HEADS_PREFIX=refs/heads/
+readonly SHA_LENGTH=40
+readonly DOC_SUFFIX=.md
+readonly TOOL_LIVE_NOTE=live-note
+readonly NOTE_ROLE=Playtest
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: playtest-handoff N" >&2; exit "$EXIT_USAGE"; }
+dir="$(handoff_dir "$TOOL" "$1")"; rc=$?
+[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+[ "$rc" -eq 0 ] || { echo "playtest-handoff: no folder matches $1-* under features/" >&2; exit "$EXIT_USAGE"; }
+fail() { echo "playtest-handoff: $*"; exit 1; }
+file="$(handoff_file "$dir" "$HANDOFF_FILE")" || fail "$dir has no playtest-handoff.md"
+main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+
+value() {   # value KEY: the text after `KEY: ` on the first line that starts with it, trimmed
+  awk -v k="$1: " 'index($0, k) == 1 { v = substr($0, length(k) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit }' "$file"
+}
+branch="$(value "$KEY_BRANCH")"
+[ -n "$branch" ] || fail "no 'Integration branch: <branch>' line in $file"
+tip="$(git -C "$main" show-ref --verify --hash "$HEADS_PREFIX$branch" 2>/dev/null)" || fail "integration branch '$branch' is not a local branch"
+head="$(value "$KEY_HEAD")"
+[ -n "$head" ] || fail "no 'Head: <sha>' line in $file"
+case "$head" in
+  *[!0-9a-f]*|"") fail "Head '$head' is not a 40-character lowercase hex sha" ;;
+esac
+[ "${#head}" -eq "$SHA_LENGTH" ] || fail "Head '$head' is not a 40-character lowercase hex sha"
+# The branch may be Head plus merges of the local dev branch (catch-up); own work after Head is not current.
+merges_only "$main" "$head" "$tip" "$(local_dev_ref)" ||
+  fail "branch '$branch' moved: Head is $head, its tip is $tip ($merges_why)"
+grep -q "$MANUAL_CHECK_LINE" "$file" || fail "no 'Manual check:' line in $file"
+while IFS= read -r span; do
+  path="${span#\`}"; path="${path%\`}"
+  case "$path" in *"$DOC_SUFFIX") ;; *) continue ;; esac
+  case "$path" in /*) abs="$path" ;; *) abs="$main/$path" ;; esac
+  [ -f "$abs" ] || fail "$path (named in $file) does not exist"
+done < <(grep -o '`[^`]*`' "$file")
+"$(kit_tool "$TOOL_LIVE_NOTE")" role "$NOTE_ROLE" "$1" >/dev/null 2>&1 </dev/null || true

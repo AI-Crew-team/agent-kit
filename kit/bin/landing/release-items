@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# What ships: every item whose landing commit is on the dev branch and not on the production branch.
+# Usage: kit/bin/landing/release-items [--dev REF] [--prod REF]
+#   Lists the first-parent line of PROD..DEV and reads each commit's `Refs:` trailer, as landed-refs does, a squash behind
+#   a merge commit included (`landing_line` in lib.sh): every id in a
+#   trailer is a landed item, with a leading `#` removed. An id that a landed item lists as its slice is left out: a line
+#   `Slices: #8, 5.1` in that item's playtest-handoff.md. Each item is printed once, in the order it landed, as
+#   `<id> <title>`: the title is the `Title:` line of <private_dir>/features/<id>-*/item.md, else the folder's slug. An id
+#   with no handoff folder is printed as `<id> (no handoff folder)`.
+#   An XL parent is found through the `Parent: <id>` line of a landed child's planning-handoff.md. It is printed right
+#   after its last landed child once every child its `## Build order` lists (`- <id> text`) is in the list or under
+#   <private_dir>/shipped/.
+#   DEV and PROD default to environments.dev.branch (else main) and environments.prod.branch (else main), with `origin/`
+#   in front when the repository has an origin remote. The adapter's `base` key does not apply. No output and exit 0 when
+#   nothing has landed. Id 0 stands for "no item" and is never printed.
+#   Each commit or merge on that first-parent line that gives no id is named on stderr, oldest first, as
+#   `release-items: no item id: <short sha> <subject> (suggests <ids>)`, the last part only when there is something to
+#   suggest: the id the branch name of a merge starts with, or the `(#12)` or `(ENG-42)` end of the subject. A merge of more
+#   than one commit suggests every id in the branch names, subjects and `Refs:` trailers of the merge and of the commits it
+#   brings in (`ENG-42` and `#12` anywhere in a text). An id that is in the printed list is followed by `(already listed)`.
+#   The merge of a squash that counted and anything of id 0 are left out. A counted commit whose `Refs:` trailer has a part
+#   that is no id is named as `release-items: unreadable Refs: <short sha> <subject> (Refs: <trailer>)`. Neither line
+#   changes stdout or the exit code. Exit 2 on a usage error, a ref that is not a commit, a missing jq, outside a git worktree, or
+#   several handoff folders for one id.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,/^set /{/^#/p;}'   # the header comment, for --help
+readonly FLAG_AND_VALUE=2
+readonly OPT_DEV=--dev
+readonly OPT_PROD=--prod
+readonly TOOL=release-items
+readonly REMOTE=origin
+readonly REMOTE_PREFIX="$REMOTE/"
+readonly REMOTE_REFS="refs/remotes/$REMOTE/"
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly PROD_BRANCH_KEY=.environments.prod.branch
+readonly PRIVATE_DIR_KEY=.private_dir
+readonly DEFAULT_BRANCH=main
+readonly DEFAULT_PRIVATE_DIR=private
+readonly SHIPPED_DIR=shipped
+readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
+readonly PLAN_FILE=planning-handoff.md
+readonly ITEM_FILE=item.md
+readonly KEY_SLICES=Slices
+readonly KEY_PARENT=Parent
+readonly KEY_TITLE=Title
+readonly SEVERAL_FOLDERS=2
+readonly REFS_TRAILER='%H%x09%(trailers:key=Refs,valueonly,separator=%x2C)'
+readonly NO_ITEM_ID=0
+readonly FIELD_SEP=$'\x1f'   # not whitespace, so an empty trailer field stays a field
+readonly LINE_FORMAT='%H%x1f%P%x1f%h%x1f%s%x1f%(trailers:key=Refs,valueonly,separator=%x2C)'
+# The branch a merge subject names: quoted (plain git and GitLab), after `from <owner>/` (GitHub), or bare before `into`.
+readonly MERGED_QUOTED_RE="^Merge (remote-tracking )?branch '([^']+)'"
+readonly QUOTED_BRANCH_GROUP=2
+readonly MERGED_PULL_RE='^Merge pull request #[0-9]+ from [^/ ]+/([^ ]+)'
+readonly MERGED_BARE_RE='^Merge ([^ ]+/[^ ]+) into '
+readonly SUBJECT_ID_RE='\(#?([0-9]+|[A-Z][A-Z0-9]*-[0-9]+)\)$'
+# An id written in free text, `ENG-42` or `#12`, not as the end of a longer word; a pull request number is no item.
+readonly TEXT_ID_RE='(^|[^A-Za-z0-9_-])([A-Z][A-Z0-9]*-[0-9]+|#[0-9]+)'
+readonly TEXT_ID_GROUP=2
+readonly BARE_ID_RE='([A-Z][A-Z0-9]*-[0-9]+|[0-9]+)$'
+readonly PULL_NUMBER_TEXT='pull request #'
+readonly ALREADY_LISTED=' (already listed)'
+readonly COUNTED_FORMAT='%h%x1f%s%x1f%(trailers:key=Refs,valueonly,separator=%x2C)'
+readonly ONE_COMMIT=1
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+dev="" prod=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_DEV") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "release-items: --dev needs a ref" >&2; exit "$EXIT_USAGE"; }; dev="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_PROD") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "release-items: --prod needs a ref" >&2; exit "$EXIT_USAGE"; }; prod="$2"; shift "$FLAG_AND_VALUE" ;;
+    *) echo "release-items: unknown argument: $1 (usage: release-items [--dev REF] [--prod REF])" >&2; exit "$EXIT_USAGE" ;;
+  esac
+done
+die() { echo "release-items: $*" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+
+prefix="$REMOTE_PREFIX"
+if [ -z "$(git remote get-url "$REMOTE" 2>/dev/null)" ] && [ -z "$(git for-each-ref --count=1 "$REMOTE_REFS" 2>/dev/null)" ]; then prefix=; fi
+if [ -z "$dev" ]; then dev="$(project_key "$DEV_BRANCH_KEY")"; dev="$prefix${dev:-$DEFAULT_BRANCH}"; fi
+if [ -z "$prod" ]; then prod="$(project_key "$PROD_BRANCH_KEY")"; prod="$prefix${prod:-$DEFAULT_BRANCH}"; fi
+for ref in "$dev" "$prod"; do
+  git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || die "'$ref' is not a commit here"
+done
+
+main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+pd="$(project_key "$PRIVATE_DIR_KEY")"; root="$main/${pd:-$DEFAULT_PRIVATE_DIR}"
+
+# value FILE KEY: the text after `KEY:` on the first line that starts with it, trimmed.
+value() { awk -v k="$2:" 'index($0, k) == 1 { v = substr($0, length(k) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit }' "$1" 2>/dev/null; }
+# valid_id ID: letters, digits, `.`, `_` and `-`, not starting with a dot, and not the id that stands for no item.
+valid_id() { case "$1" in '' | "$NO_ITEM_ID" | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac; }
+# in_list ID LIST...: ID is one of the words after it.
+in_list() { local x="$1"; shift; local y; for y in "$@"; do [ "$x" = "$y" ] && return 0; done; return 1; }
+# folder ID: the id's folder under features/, empty when none; returns 2 when several match (callers exit on it).
+folder() {
+  local d rc
+  d="$(handoff_dir "$TOOL" "$1" 2>/dev/null)"; rc=$?
+  [ "$rc" -ne "$SEVERAL_FOLDERS" ] || { echo "release-items: several handoff folders for id $1; keep one" >&2; return "$SEVERAL_FOLDERS"; }
+  [ "$rc" -ne 0 ] || printf '%s\n' "$d"
+  return 0
+}
+# shipped ID: 0 when a folder <id>-* sits under shipped/.
+shipped() { local d; for d in "$root/$SHIPPED_DIR/$1"-*/; do [ -d "$d" ] && return 0; done; return 1; }
+# parts_of TEXT: the parts of a comma-separated list, one per line, without the space around each and a leading `#`.
+parts_of() {
+  local x
+  IFS=, read -ra parts <<<"$1"
+  for x in "${parts[@]-}"; do
+    x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"
+    printf '%s\n' "${x#\#}"
+  done
+}
+# ids_of TEXT: the ids in a comma-separated list, `#` removed. A part with a space in it is no id: `26 27` is not 2627.
+ids_of() { local x; while IFS= read -r x; do ! valid_id "$x" || echo "$x"; done < <(parts_of "$1"); return 0; }
+# unreadable TEXT: 0 when a part of the list is neither empty, an id nor the id that stands for no item.
+unreadable() {
+  local x
+  while IFS= read -r x; do
+    [ -z "$x" ] || [ "$x" = "$NO_ITEM_ID" ] || valid_id "$x" || return 0
+  done < <(parts_of "$1")
+  return 1
+}
+
+# reverse_lines: stdin's lines, last first (no `tail -r` on GNU).
+reverse_lines() { awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }'; }
+
+# branch_id SUBJECT: the id the branch name in a merge subject starts with; returns 1 when there is none.
+branch_id() {
+  local branch=""
+  if [[ $1 =~ $MERGED_QUOTED_RE ]]; then branch="${BASH_REMATCH[$QUOTED_BRANCH_GROUP]}"
+  elif [[ $1 =~ $MERGED_PULL_RE ]] || [[ $1 =~ $MERGED_BARE_RE ]]; then branch="${BASH_REMATCH[1]}"
+  fi
+  # the last path part; the added `-` lets a branch with an id and no slug match too
+  [ -n "$branch" ] && item_from_name "${branch##*/}-"
+}
+# suggested_id SUBJECT: the id the merged branch's name starts with, else the one the subject ends with; may be empty.
+suggested_id() {
+  ! branch_id "$1" || return 0
+  [[ $1 =~ $SUBJECT_ID_RE ]] && printf '%s\n' "${BASH_REMATCH[1]}"
+  return 0
+}
+# text_ids TEXT: the ids written anywhere in TEXT, one per line.
+text_ids() {
+  local t="${1//$PULL_NUMBER_TEXT/}"
+  while [[ $t =~ $TEXT_ID_RE ]]; do
+    printf '%s\n' "${BASH_REMATCH[$TEXT_ID_GROUP]#\#}"
+    t="${t#*"${BASH_REMATCH[0]}"}"
+  done
+}
+# commit_ids SUBJECT TRAILER: every id one commit names, in its branch name, trailer and subject.
+commit_ids() {
+  branch_id "$1" || true
+  ids_of "$2"
+  text_ids "$2"
+  text_ids "$1"
+  [[ $1 =~ $SUBJECT_ID_RE ]] && [[ ${BASH_REMATCH[1]} =~ $BARE_ID_RE ]] && printf '%s\n' "${BASH_REMATCH[1]}"
+  return 0
+}
+# merge_ids SHA SUBJECT TRAILER: the ids of a merge, then those of the commits it brings in, in version order.
+merge_ids() {
+  local sha subject refs
+  commit_ids "$2" "$3"
+  while IFS="$FIELD_SEP" read -r sha _ _ subject refs; do
+    [ "$sha" = "$1" ] || commit_ids "$subject" "$refs"
+  done < <(git log --format="$LINE_FORMAT" "$1^1..$1") | sort -V
+}
+# suggestions: stdin's ids as one text, each once and without the id for no item, those in the printed list marked.
+suggestions() {
+  local id seen=() text=""
+  while IFS= read -r id; do
+    valid_id "$id" || continue
+    ! in_list "$id" ${seen[@]+"${seen[@]}"} || continue
+    seen+=("$id")
+    ! in_list "$id" ${out[@]+"${out[@]}"} || id="$id$ALREADY_LISTED"
+    text="$text${text:+, }$id"
+  done
+  printf '%s\n' "$text"
+}
+# report_unreadable COMMIT...: names on stderr each counted commit whose trailer has a part that is no id.
+report_unreadable() {
+  local short subject refs
+  while IFS="$FIELD_SEP" read -r short subject refs; do
+    ! unreadable "$refs" || echo "$TOOL: unreadable Refs: $short $subject (Refs: $refs)" >&2
+  done < <(git log --no-walk=unsorted --stdin --format="$COUNTED_FORMAT" <<<"$(printf '%s\n' "$@")")
+}
+# report_no_id COUNTED...: names on stderr each first-parent entry of the range that gives no id. COUNTED is what
+# landing_line printed, so a merge whose second parent is in it is the merge of a squash that counted. The global `out` holds
+# the printed list.
+report_no_id() {
+  local sha parents short subject refs id ids brought
+  while IFS="$FIELD_SEP" read -r sha parents short subject refs; do
+    [ -z "$(ids_of "$refs")" ] || continue
+    ! unreadable "$refs" || continue   # report_unreadable names it
+    brought=0
+    case "$parents" in
+      *' '*)
+        ! in_list "${parents##* }" "$@" || continue
+        brought="$(git rev-list --count "$sha^1..$sha")"; brought=$((brought - 1)) ;;
+    esac
+    # a Refs trailer that holds only id 0: there is no item
+    case "${refs//[[:space:]#]/}" in "$NO_ITEM_ID") continue ;; esac
+    id="$(suggested_id "$subject")"
+    if [ "$brought" -gt "$ONE_COMMIT" ]; then ids="$(merge_ids "$sha" "$subject" "$refs" | suggestions)"
+    else ids="$(suggestions <<<"$id")"; fi
+    # a branch or subject of id 0 and no other id: there is no item
+    [ -n "$ids" ] || [ "$id" != "$NO_ITEM_ID" ] || continue
+    echo "$TOOL: no item id: $short $subject${ids:+ (suggests $ids)}" >&2
+  done < <(git log --first-parent --reverse --format="$LINE_FORMAT" "$prod..$dev")
+}
+
+# 1. every id in a Refs trailer, once, in landing order
+landed=()
+line_oldest="$(landing_line "$prod..$dev" | reverse_lines)"
+[ -n "$line_oldest" ] || exit 0
+# shellcheck disable=SC2086  # one sha per line, split on purpose
+report_unreadable $line_oldest
+out=()
+while IFS=$'\t' read -r _ refs; do
+  [ -n "${refs:-}" ] || continue
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    in_list "$id" ${landed[@]+"${landed[@]}"} || landed+=("$id")
+  done < <(ids_of "$refs")
+done < <(git log --no-walk=unsorted --stdin --format="$REFS_TRAILER" <<<"$line_oldest")
+# shellcheck disable=SC2086  # one sha per line, split on purpose
+[ ${#landed[@]} -gt 0 ] || { report_no_id $line_oldest; exit 0; }
+
+# 2. leave out an id that a landed item lists as its slice
+slices=()
+for id in "${landed[@]}"; do
+  d="$(folder "$id")" || exit "$EXIT_USAGE"
+  [ -n "$d" ] && f="$(handoff_file "$d" "$PLAYTEST_HANDOFF_FILE")" || continue
+  while IFS= read -r s; do [ -z "$s" ] || slices+=("$s"); done < <(ids_of "$(value "$f" "$KEY_SLICES")")
+done
+items=()
+for id in "${landed[@]}"; do
+  in_list "$id" ${slices[@]+"${slices[@]}"} || items+=("$id")
+done
+
+# 3. an XL parent follows its last landed child, once every child of its build order has landed or shipped
+for id in ${items[@]+"${items[@]}"}; do out+=("$id"); done
+for id in ${items[@]+"${items[@]}"}; do
+  d="$(folder "$id")" || exit "$EXIT_USAGE"
+  [ -n "$d" ] && f="$(handoff_file "$d" "$PLAN_FILE")" || continue
+  parent="$(value "$f" "$KEY_PARENT")"; parent="${parent#\#}"
+  valid_id "$parent" || continue
+  in_list "$parent" ${out[@]+"${out[@]}"} && continue
+  pd_="$(folder "$parent")" || exit "$EXIT_USAGE"
+  [ -n "$pd_" ] && pf="$(handoff_file "$pd_" "$PLAN_FILE")" || continue
+  children="$(awk '/^#/ { on = ($0 ~ /^## Build order[ \t\r]*$/); next } on && /^- / { sub(/^- +/, ""); sub(/^#/, ""); print $1 }' "$pf")"
+  [ -n "$children" ] || continue
+  ok=1 last=0
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    if in_list "$c" ${items[@]+"${items[@]}"}; then
+      i=0; for x in "${out[@]}"; do i=$((i + 1)); [ "$x" = "$c" ] && last=$(( i > last ? i : last )); done
+    elif ! shipped "$c"; then ok=0; break
+    fi
+  done <<<"$children"
+  [ "$ok" -eq 1 ] && [ "$last" -gt 0 ] || continue
+  out=("${out[@]:0:$last}" "$parent" "${out[@]:$last}")
+done
+
+# 4. name what gave no id, then print
+# shellcheck disable=SC2086  # one sha per line, split on purpose
+report_no_id $line_oldest
+for id in "${out[@]}"; do
+  d="$(folder "$id")" || exit "$EXIT_USAGE"
+  if [ -z "$d" ]; then echo "$id (no handoff folder)"; continue; fi
+  title="$(value "$d/$ITEM_FILE" "$KEY_TITLE")"
+  [ -n "$title" ] || { title="${d##*/}"; title="${title#"$id"-}"; }
+  echo "$id $title"
+done

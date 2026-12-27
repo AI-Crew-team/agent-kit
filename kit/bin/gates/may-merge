@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# May item N merge into the dev branch? "Do N after item A" is one line in N's item.md, asked before N reaches that branch.
+# Usage: kit/bin/gates/may-merge N|FOLDER
+#   N is an item id. An argument with a `/` is the item's handoff folder. Only item.md in an item's handoff folder is read,
+#   never a slice brief or a planning handoff, whose `After:` lines order the slices inside one item.
+#   The line: `After: <id>[, <id>] (<reason>)`, or several such groups split by commas (`After: 12 (shares the table),
+#   13, 14 (same page)`), or `After: nothing`. A `#` before an id and trailing blanks or CR are fine. Every group has a
+#   reason with no `)` in it. An awaited id counts as landed when `landed-refs <id>` finds it (its default refs: a landing
+#   made on this machine and not pushed counts, and so does one that was reverted later). The first time an id has not
+#   landed, one quiet `git fetch` of origin (when there is one; its failure is ignored) and the question is asked again,
+#   so a landing made on the host counts.
+#   Exit 0, nothing printed: no folder for N, no item.md, no After line, `After: nothing`, or every id has landed.
+#   Exit 1, one line on stdout: `after <id> (<reason>)[, ...]: not on <dev branch> yet`, only the ids not landed; it goes
+#   on with `; <ids> has|have no handoff folder here: not started, or a wrong id` when one of them has none.
+#   Exit 2, one line on stderr that starts `may-merge: `: a line that cannot be read or nearly is one (other case, indented,
+#   behind a bullet, checkbox, `>`, backtick or quote, bold, no colon before `<ids> (`, two After lines; a numbered line
+#   never counts without a colon, and with one it is a plan line when `Proof:` is on it or on the next non-empty line),
+#   an id that is the item itself, a loop between items that have not landed
+#   (an unreadable line in another item ends the walk there), an awaited item of `Size: XL` that has not landed (name its
+#   children), two handoff folders for one id, a failing landed-refs, or a usage error.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly TOOL=may-merge
+readonly EXIT_WAITS=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,20p'
+readonly ITEM_FILE=item.md
+readonly LANDED_REFS=landed-refs
+readonly LANDED_NO=1
+readonly FOLDER_NONE=1
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly DEFAULT_DEV_BRANCH=main
+readonly SIZE_LABEL=Size:
+readonly SIZE_XL=XL
+readonly AFTER_NOTHING=nothing
+readonly GROUP_IDS=1
+readonly GROUP_REASON=2
+readonly GROUP_REST=3
+readonly FORM="'After: <id>[, <id>] (<reason>)' or 'After: nothing'"
+# A line that is an After line or nearly one, matched in lower case. Before the word: marks of a bullet, checkbox, quote,
+# backtick, heading or bold, and a number. After it: closing marks, then a colon, or ids and an opening parenthesis (the
+# build order's form). A numbered line is prose without the colon; with it, one with a `Proof:` is a line of the plan.
+readonly NEAR_MARK='([-*+>#_`"'\'']|\[[ x]\])'
+readonly NEAR_NUMBER='[0-9]+[.)]'
+readonly NEAR_ANY='^[[:space:]]*(('"$NEAR_MARK"'|'"$NEAR_NUMBER"')[[:space:]]*)*'
+readonly NEAR_WORD='after[*_`"'\'']*'
+readonly NEAR_ID='#?([a-z][a-z0-9]*-)?[0-9]+(\.[0-9]+)*'
+readonly NEAR_COLON="$NEAR_ANY$NEAR_WORD"'[[:space:]]*:'
+readonly NEAR_NUMBERED="$NEAR_ANY$NEAR_NUMBER"'[[:space:]]*(('"$NEAR_MARK"')[[:space:]]*)*'"$NEAR_WORD"
+readonly NEAR_BARE='^[[:space:]]*('"$NEAR_MARK"'[[:space:]]*)*'"$NEAR_WORD"'[[:space:]]+'"$NEAR_ID"'([[:space:]]*,[[:space:]]*'"$NEAR_ID"')*[[:space:]]*\('
+readonly PROOF_LABEL=Proof:
+readonly EXACT_AFTER='^After:(.*)$'
+readonly GROUP='^([^()]*)\(([^)]*)\)(.*)$'
+readonly NEXT_GROUP='^[[:space:]]*,(.*)$'
+
+refuse() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+usage="usage: $TOOL N|FOLDER"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 1 ] && [ -n "$1" ] || refuse "$usage"
+
+trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+
+# folder_of ID [FILE]: sets FOLDER to the item's one handoff folder, empty when it has none. FILE is the item.md that names ID.
+folder_of() {
+  local out rc=0
+  out="$(handoff_dir "$TOOL" "$1" 2>&1)" || rc=$?
+  case "$rc" in
+    0) FOLDER="${out##*$'\n'}" ;;
+    "$FOLDER_NONE") FOLDER="" ;;
+    *) refuse "${2:+$2: After: names $1: }${out#"$TOOL": }. Keep one folder per item" ;;
+  esac
+}
+
+# after_edges FILE: one `id<TAB>reason` line per awaited id. Returns 1 with what is wrong when the line cannot be read.
+after_edges() {
+  local lines line rest ids reason id list edges=""
+  [ -f "$1" ] || return 0
+  # A numbered line with a colon is held until the next non-empty line shows whether its Proof: is there.
+  lines="$(COLON="$NEAR_COLON" NUMBERED="$NEAR_NUMBERED" BARE="$NEAR_BARE" PROOF="$PROOF_LABEL" LC_ALL=C awk '
+    held != "" && /[^ \t\r]/ { if (!index($0, ENVIRON["PROOF"])) print held; held = "" }
+    { l = tolower($0); line = $0; sub(/[ \t\r]+$/, "", line) }
+    l ~ ENVIRON["COLON"] { if (l !~ ENVIRON["NUMBERED"]) print line; else if (!index(line, ENVIRON["PROOF"])) held = line; next }
+    l ~ ENVIRON["BARE"] { print line }
+    END { if (held != "") print held }' "$1")" ||
+    { echo "cannot read the file"; return 1; }
+  [ -n "$lines" ] || return 0
+  case "$lines" in *$'\n'*) echo "two or more After: lines. Keep one, as $FORM"; return 1 ;; esac
+  line="$(trim "$lines")"
+  local bad="cannot read the line '$line'. Write it as $FORM at the start of the line, or delete it"
+  [[ $lines =~ $EXACT_AFTER ]] || { echo "$bad"; return 1; }
+  rest="$(trim "${BASH_REMATCH[1]}")"
+  [ "$rest" != "$AFTER_NOTHING" ] || return 0
+  while :; do
+    [[ $rest =~ $GROUP ]] || { echo "$bad"; return 1; }
+    ids="${BASH_REMATCH[$GROUP_IDS]}"; reason="$(trim "${BASH_REMATCH[$GROUP_REASON]}")"; rest="${BASH_REMATCH[$GROUP_REST]}"
+    [ -n "$reason" ] || { echo "$bad"; return 1; }
+    list="$ids,"
+    while [ -n "$list" ]; do
+      id="$(trim "${list%%,*}")"; list="${list#*,}"; id="${id#\#}"
+      # `nothing` and a leading `-` pass valid_item_id but name no item.
+      [[ $id != "$AFTER_NOTHING" && $id != -* ]] && valid_item_id "$id" || { echo "$bad"; return 1; }
+      edges="$edges$id"$'\t'"$reason"$'\n'
+    done
+    [ -n "$rest" ] || break
+    [[ $rest =~ $NEXT_GROUP ]] || { echo "$bad"; return 1; }
+    rest="${BASH_REMATCH[1]}"
+  done
+  printf '%s' "$edges"
+}
+
+fetched=""
+# fetch_origin: once a run, so a landing made on the host is seen. What is here still counts when it fails.
+fetch_origin() {
+  fetched=1
+  git remote get-url "$LIB_ORIGIN" >/dev/null 2>&1 || return 0
+  GIT_TERMINAL_PROMPT=0 git fetch -q "$LIB_ORIGIN" </dev/null >/dev/null 2>&1 || true
+}
+
+has_landed() {   # has_landed ID FILE
+  local out rc=0
+  out="$("$(kit_tool "$LANDED_REFS")" "$1" 2>&1 </dev/null)" || rc=$?
+  if [ "$rc" -eq "$LANDED_NO" ] && [ -z "$fetched" ]; then
+    fetch_origin
+    has_landed "$@"; return
+  fi
+  case "$rc" in
+    0) return 0 ;;
+    "$LANDED_NO") return 1 ;;
+    *) refuse "$2: cannot tell whether $1 has landed: $(tr '\n' ' ' <<<"$out"). Fix that, or delete the After: line" ;;
+  esac
+}
+
+# The items on the way from the asked one to the one being read: their folders, and the ids that led to them.
+stack_dirs=(); stack_ids=(); seen=$'\n'; waiting=""; no_folder=""; no_folder_count=0
+
+# loop_check DIR ID: refuse when DIR is already on the way.
+loop_check() {
+  local i=0 j chain
+  while [ "$i" -lt "${#stack_dirs[@]}" ]; do
+    if [ "${stack_dirs[$i]}" -ef "$1" ]; then
+      # The asked item has no id of its own here: the edge that closes the loop names it.
+      chain="${stack_ids[$i]:-$2}"; j=$((i + 1))
+      while [ "$j" -lt "${#stack_ids[@]}" ]; do chain="$chain -> ${stack_ids[$j]}"; j=$((j + 1)); done
+      refuse "$asked: After: leads into a loop: $chain -> $2. Delete one of these ids from the After: line of the item before it"
+    fi
+    i=$((i + 1))
+  done
+}
+
+# walk DIR ID: follows DIR's After line. The asked item (no ID) collects what it waits for and refuses a bad line; another
+# item's bad line is its own problem and ends the walk there.
+walk() {
+  local dir="$1" own="$2" file="$1/$ITEM_FILE" edges id reason size depth=${#stack_dirs[@]}
+  edges="$(after_edges "$file")" || { [ "$depth" -gt 0 ] && return 0; refuse "$file: $edges"; }
+  [ -n "$edges" ] || return 0
+  stack_dirs[$depth]="$dir"; stack_ids[$depth]="$own"
+  while IFS=$'\t' read -r id reason; do
+    # The asked folder's own name, matched as handoff_dir matches it: true even when the item has landed.
+    if [ "$depth" -eq 0 ] && [[ ${dir##*/} == "$id"-* ]]; then
+      refuse "$file: After: names the item itself ($id). Delete that id, or the line"
+    fi
+    ! has_landed "$id" "$file" || continue
+    folder_of "$id" "$file"
+    [ -z "$FOLDER" ] || loop_check "$FOLDER" "$id"
+    if [ "$depth" -eq 0 ]; then
+      if [ -n "$FOLDER" ] && [ -f "$FOLDER/$ITEM_FILE" ]; then
+        size="$(awk -v label="$SIZE_LABEL" 'index($0, label) == 1 { sub("^" label "[ \t]*", ""); print $1; exit }' "$FOLDER/$ITEM_FILE" | tr -d '[:space:]')"
+        [ "$size" != "$SIZE_XL" ] || refuse "$file: After: waits for $id, an XL, which never lands itself. Write the ids of its children there instead"
+      fi
+      waiting="$waiting${waiting:+, }$id ($reason)"
+      if [ -z "$FOLDER" ]; then no_folder="$no_folder${no_folder:+, }$id"; no_folder_count=$((no_folder_count + 1)); fi
+    fi
+    if [ -n "$FOLDER" ]; then
+      case "$seen" in *$'\n'"$FOLDER"$'\n'*) ;; *) walk "$FOLDER" "$id" ;; esac
+    fi
+  done <<<"$edges"
+  seen="$seen$dir"$'\n'
+  unset "stack_dirs[$depth]" "stack_ids[$depth]"
+}
+
+case "$1" in
+  */*) [ -d "$1" ] || refuse "$1 is not a folder. $usage"
+    start="$(cd "$1" && pwd -P)" || refuse "cannot enter $1" ;;
+  *) n="${1#\#}"
+    case "$n" in -*) refuse "$usage" ;; esac
+    valid_item_id "$n" || refuse "'$1' is not an item id. $usage"
+    folder_of "$n"; start="$FOLDER" ;;
+esac
+[ -n "$start" ] || exit 0
+asked="$start/$ITEM_FILE"
+walk "$start" ""
+[ -n "$waiting" ] || exit 0
+dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_DEV_BRANCH}"
+line="after $waiting: not on $dev yet"
+if [ "$no_folder_count" -gt 0 ]; then
+  verb=has; [ "$no_folder_count" -eq 1 ] || verb=have
+  line="$line; $no_folder $verb no handoff folder here: not started, or a wrong id"
+fi
+echo "$line"
+exit "$EXIT_WAITS"

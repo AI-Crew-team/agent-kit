@@ -1,0 +1,79 @@
+# Pipeline from the kit, for this host. Copy it to the project root as this host's pipeline file, with scripts/pipeline.sh, scripts/deploy.sh and
+# scripts/smoke.sh. Every job calls `bash scripts/pipeline.sh <step>`; the commands live in agent-kit.json.
+#   develop and change requests: check
+#   develop: deploy-dev, then smoke-dev
+#   main: main-checks
+#   a tag v<digits>.<digits>.<digits>: deploy-prod, then smoke-prod
+# Register self-hosted as a protected runner and isolated on a disposable runner with no deployment access.
+# Protect the deployment branches, release tags and environments. Scope deployment variables to their environments.
+stages:
+  - check
+  - deploy
+  - smoke
+
+check:
+  stage: check
+  tags: [isolated]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - bash scripts/pipeline.sh check
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+deploy-dev:
+  stage: deploy
+  tags: [self-hosted]
+  environment: dev
+  script:
+    - bash scripts/pipeline.sh deploy-dev
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "develop"'
+
+smoke-dev:
+  stage: smoke
+  tags: [self-hosted]
+  environment: dev
+  script:
+    - bash scripts/pipeline.sh smoke-dev
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "develop"'
+
+main-checks:
+  stage: check
+  tags: [isolated]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - bash scripts/pipeline.sh main-checks
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy-prod:
+  stage: deploy
+  tags: [self-hosted]
+  environment: prod
+  variables:
+    GIT_DEPTH: "0"
+    AGENT_KIT_RELEASE_SHA: $CI_COMMIT_SHA
+    AGENT_KIT_RELEASE_BASE: origin/main
+    EXPECTED_VERSION: $CI_COMMIT_TAG
+  script:
+    - bash scripts/pipeline.sh deploy-prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+
+smoke-prod:
+  stage: smoke
+  tags: [self-hosted]
+  environment: prod
+  variables:
+    GIT_DEPTH: "0"
+    AGENT_KIT_RELEASE_SHA: $CI_COMMIT_SHA
+    AGENT_KIT_RELEASE_BASE: origin/main
+    EXPECTED_VERSION: $CI_COMMIT_TAG
+  script:
+    - bash scripts/pipeline.sh smoke-prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'

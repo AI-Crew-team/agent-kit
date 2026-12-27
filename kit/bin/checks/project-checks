@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run every kit/project-checks/*.sh, and every *.sh in the owner-local folder, against one project and report the ones that fail
+# (see kit/project-checks/README.md).
+#
+# Usage: kit/bin/checks/project-checks DIR [--all] [--only NAME]
+#
+# Prints one block per failed or broken check: "FAIL NAME: what is wrong", then the fix lines indented.
+# The owner-local folder is $AGENT_KIT_LOCAL_PROJECT_CHECKS, default ~/.config/agent-kit/project-checks; a missing folder adds nothing, and a
+# local check named like a kit check is ignored.
+# --only NAME runs a single check. --all also prints "ok NAME" and "skip NAME" (does not apply) lines. Reads only. Exit 0 when nothing failed,
+# 1 when a check failed or broke, 2 for bad arguments or when the selected check does not apply.
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly CHECK_OK=0
+readonly CHECK_FAILED=1
+readonly CHECK_SKIPPED=2
+readonly USAGE_LINE='4p'
+readonly OPT_ALL=--all
+readonly CHECKS_DIR=project-checks
+readonly CHECK_SUFFIX=.sh
+readonly FROM_SECOND_LINE=+2
+readonly DEFAULT_LOCAL_CHECKS_DIR="$HOME/.config/agent-kit/project-checks"
+local_dir="${AGENT_KIT_LOCAL_PROJECT_CHECKS:-$DEFAULT_LOCAL_CHECKS_DIR}"
+local_dir="${local_dir%/}"   # a trailing slash must not hide a local check from the name-clash test
+readonly FIX_INDENT='s/^/     /'
+kit="$(cd "$(dirname "$0")/../.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/checks/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/../.." && pwd)"
+dir="" all=0 only=""
+while [ "$#" -gt 0 ]; do
+  a="$1"; shift
+  case "$a" in
+    "$OPT_ALL") all=1 ;;
+    --only)
+      [[ "${1:-}" =~ ^[a-z0-9-]+$ ]] || { echo "project-checks: --only needs a check name" >&2; exit "$EXIT_USAGE"; }
+      only="$1"; shift ;;
+    -h|--help) sed -n "$USAGE_LINE" "$0" | sed 's/^# //'; exit "$EXIT_USAGE" ;;
+    -*) echo "project-checks: unknown option $a" >&2; exit "$EXIT_USAGE" ;;
+    *) [ -z "$dir" ] || { echo "project-checks: one DIR only" >&2; exit "$EXIT_USAGE"; }; dir="$a" ;;
+  esac
+done
+[ -n "$dir" ] || { echo "usage: kit/bin/checks/project-checks DIR [--all] [--only NAME]" >&2; exit "$EXIT_USAGE"; }
+[ -d "$dir" ] || { echo "project-checks: not a folder: $dir" >&2; exit "$EXIT_USAGE"; }
+dir="$(cd "$dir" && pwd)"
+if [ -n "$only" ] && [ ! -f "$kit/$CHECKS_DIR/$only$CHECK_SUFFIX" ] && [ ! -f "$local_dir/$only$CHECK_SUFFIX" ]; then
+  echo "project-checks: unknown check $only" >&2
+  exit "$EXIT_USAGE"
+fi
+failed=0
+for c in "$kit/$CHECKS_DIR"/*"$CHECK_SUFFIX" "$local_dir"/*"$CHECK_SUFFIX"; do
+  [ -f "$c" ] || continue
+  name="$(basename "$c" "$CHECK_SUFFIX")"
+  # A local check never replaces or doubles a kit check of the same name.
+  if [ "$(dirname "$c")" = "$local_dir" ] && [ -f "$kit/$CHECKS_DIR/$name$CHECK_SUFFIX" ]; then continue; fi
+  [ -z "$only" ] || [ "$name" = "$only" ] || continue
+  out="$(bash "$c" "$dir" 2>/dev/null)"; rc=$?
+  case "$rc" in
+    "$CHECK_OK") [ "$all" = 0 ] || echo "ok   $name" ;;
+    "$CHECK_SKIPPED")
+      [ "$all" = 0 ] || echo "skip $name (does not apply)"
+      [ -z "$only" ] || exit "$CHECK_SKIPPED" ;;
+    "$CHECK_FAILED") failed=1; echo "FAIL $name: $(head -n 1 <<<"$out")"; tail -n "$FROM_SECOND_LINE" <<<"$out" | sed "$FIX_INDENT" ;;
+    *) failed=1; echo "FAIL $name: the check itself broke (exit $rc); run bash $c $dir" ;;
+  esac
+done
+exit "$failed"

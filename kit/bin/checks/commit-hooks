@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Put the kit's git hooks where git runs them: commit-msg (Conventional Commits 1.0.0, check-commits.sh) and pre-push
+# (branch names, check-branch.sh).
+#
+# Usage: kit/bin/checks/commit-hooks machine [--check]
+#        kit/bin/checks/commit-hooks repo [DIR] [--check]
+#   machine  git's template folder: every later `git init` and `git clone` on this machine copies the hooks into the new
+#            repo. The folder is the global `init.templateDir`; when that is not set, it sets it to
+#            ${XDG_CONFIG_HOME:-~/.config}/git/template. `install` runs this for a Claude Code profile with AGENT_KIT_MACHINE_HOOKS=on.
+#   repo     the hooks folder of the repo in DIR (default: the current folder), shared by all its worktrees. A repo that
+#            sets `core.hooksPath` (lefthook, husky) is refused: git ignores that folder there, so the line to add to
+#            the hook manager is printed instead.
+#   Both copy five files: templates/git-hooks/commit-msg, pre-push and hook-scope.sh, and templates/project/
+#   check-commits.sh and check-branch.sh. Running `git init` again in an existing repo also copies them from the
+#   template folder, and leaves a hook that is already there alone.
+#   --check  changes nothing: exit 0 when the files are there and match the kit, 1 with one line for each that is
+#            missing or stale and the command that fixes it.
+#   A hook that is not the kit's (its second line does not start with `# agent-kit <hook name> hook`) is never replaced:
+#   exit 1 naming it; the other hook is still put in. In a repo whose hooks a hook manager runs (that foreign hook, or
+#   core.hooksPath), a config at the repo root that runs the hook's checker counts as in order: lefthook.yml,
+#   lefthook.yaml, .lefthook.yml, .lefthook.yaml, lefthook-local.yml, .husky/<hook name>, or a lefthook script in
+#   .lefthook/<hook name>/ or .lefthook-local/<hook name>/.
+#   The hooks decide each time whether they apply (hook-scope.sh): a repo with an adapter, a repo with no remote, or one
+#   whose remote owner is in ~/.config/agent-kit/commit-owners.txt.
+# Exit 0 done or in order, 1 refused or not in order, 2 usage error.
+set -uo pipefail
+readonly EXIT_FOUND=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,24p'
+readonly CMD_MACHINE=machine
+readonly CMD_REPO=repo
+readonly OPT_CHECK=--check
+readonly HOOK_NAMES="commit-msg pre-push"
+readonly SCOPE_NAME=hook-scope.sh
+readonly COMMIT_CHECKER=check-commits.sh
+readonly BRANCH_CHECKER=check-branch.sh
+readonly HOOKS_FOLDER=hooks
+readonly MARKER_PREFIX='# agent-kit '
+readonly MARKER_LINE=2
+readonly MODE_EXECUTABLE=755
+readonly TEMPLATE_KEY=init.templateDir
+readonly HOOKS_PATH_KEY=core.hooksPath
+readonly TEMPLATE_SUBDIR=git/template
+readonly MANAGER_CONFIGS="lefthook.yml lefthook.yaml .lefthook.yml .lefthook.yaml lefthook-local.yml"
+readonly HUSKY_DIR=.husky
+readonly LEFTHOOK_SCRIPTS=.lefthook
+readonly LEFTHOOK_LOCAL_SCRIPTS=.lefthook-local
+kit="$(cd "$(dirname "$0")/../.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/checks/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/../.." && pwd)"
+hooks_src="$kit/templates/git-hooks"
+project_src="$kit/templates/project"
+
+# checker_of HOOK: the checker HOOK runs. invocation_of HOOK: the line a foreign hook or a hook manager adds to run it.
+checker_of() { case "$1" in commit-msg) echo "$COMMIT_CHECKER" ;; *) echo "$BRANCH_CHECKER" ;; esac; }
+invocation_of() {
+  case "$1" in
+    commit-msg) echo "bash \"\$(dirname \"\$0\")/$COMMIT_CHECKER\" --commit-msg \"\$1\"" ;;
+    *) echo "bash \"\$(dirname \"\$0\")/$BRANCH_CHECKER\" --pre-push (git's pre-push input on its stdin; in lefthook, use_stdin: true)" ;;
+  esac
+}
+# manager_invocation HOOK: the step a hook manager (lefthook, husky) runs for HOOK, from a copy in the repo.
+manager_invocation() {
+  case "$1" in
+    commit-msg) echo "bash <that copy> --commit-msg <message file>" ;;
+    *) echo "bash <that copy> --pre-push, with git's pre-push input on its stdin (lefthook: use_stdin: true)" ;;
+  esac
+}
+# src_of FILE: where the kit keeps FILE.
+src_of() { case "$1" in "$COMMIT_CHECKER" | "$BRANCH_CHECKER") echo "$project_src/$1" ;; *) echo "$hooks_src/$1" ;; esac; }
+readonly SUPPORT_FILES="$SCOPE_NAME $COMMIT_CHECKER $BRANCH_CHECKER"
+
+die() { echo "commit-hooks: $*" >&2; exit "$EXIT_USAGE"; }
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+
+cmd="" dir="" check=0
+for a in "$@"; do
+  case "$a" in
+    -h|--help) usage ;;
+    "$OPT_CHECK") check=1 ;;
+    -*) die "unknown option $a" ;;
+    *) if [ -z "$cmd" ]; then cmd="$a"; elif [ -z "$dir" ] && [ "$cmd" = "$CMD_REPO" ]; then dir="$a"; else die "unexpected argument $a"; fi ;;
+  esac
+done
+case "$cmd" in "$CMD_MACHINE" | "$CMD_REPO") ;; '') usage ;; *) die "unknown command $cmd (machine or repo)" ;; esac
+for h in $HOOK_NAMES; do [ -f "$hooks_src/$h" ] || die "the kit at $kit has no $hooks_src/$h"; done
+for f in $SUPPORT_FILES; do [ -f "$(src_of "$f")" ] || die "the kit at $kit has no $(src_of "$f")"; done
+
+# is_ours FILE HOOK: 0 when FILE is the kit's HOOK hook, whatever its version.
+is_ours() { local m="$MARKER_PREFIX$2 hook"; [ "$(sed -n "${MARKER_LINE}p" "$1" 2>/dev/null | cut -c1-${#m})" = "$m" ]; }
+
+# manager_runs HOOK: in repo mode, prints the hook manager config at the repo root that runs HOOK's checker.
+manager_runs() {
+  local c checker
+  [ -n "$top" ] || return 1
+  checker="$(checker_of "$1")"
+  for c in $MANAGER_CONFIGS "$HUSKY_DIR/$1" "$LEFTHOOK_SCRIPTS/$1"/* "$LEFTHOOK_LOCAL_SCRIPTS/$1"/*; do
+    if [ -f "$top/$c" ] && grep -Fq -- "$checker" "$top/$c"; then echo "$top/$c"; return 0; fi
+  done
+  return 1
+}
+
+# place HOOKS_DIR WHAT FIX: put each hook and the files they run into HOOKS_DIR (with --check, only compare). WHAT
+# names the place in messages, FIX is the command that repairs it. A hook that is not the kit's is left alone.
+place() {
+  local hooks="$1" what="$2" fix="$3" h f hook cfg rc=0 ours=0
+  for h in $HOOK_NAMES; do
+    hook="$hooks/$h"
+    if [ -e "$hook" ] && ! is_ours "$hook" "$h"; then
+      if cfg="$(manager_runs "$h")"; then echo "commit-hooks: the repo's hook manager runs $(checker_of "$h") ($cfg)"
+      else
+        echo "commit-hooks: $what has its own $h hook ($hook); add a line to it that runs: $(invocation_of "$h"), and copy $(src_of "$(checker_of "$h")") next to it"
+        rc="$EXIT_FOUND"
+      fi
+      continue
+    fi
+    ours=1
+    if cmp -s "$hooks_src/$h" "$hook" && [ -x "$hook" ]; then echo "commit-hooks: $what has the kit's $h hook"
+    elif [ "$check" -eq 1 ]; then
+      if [ -e "$hook" ]; then echo "commit-hooks: $what has an older copy of the kit's $h hook; run: $fix"
+      else echo "commit-hooks: $what has no $h hook; run: $fix"; fi
+      rc="$EXIT_FOUND"
+    else
+      mkdir -p "$hooks" && cp "$hooks_src/$h" "$hook" && chmod "$MODE_EXECUTABLE" "$hook" || return "$EXIT_FOUND"
+      echo "commit-hooks: $what now has the kit's $h hook ($hook)"
+    fi
+  done
+  [ "$ours" -eq 1 ] || return "$rc"
+  for f in $SUPPORT_FILES; do
+    cmp -s "$(src_of "$f")" "$hooks/$f" && continue
+    if [ "$check" -eq 1 ]; then echo "commit-hooks: $what has an older copy of $f, or none; run: $fix"; rc="$EXIT_FOUND"
+    else cp "$(src_of "$f")" "$hooks/$f" || return "$EXIT_FOUND"; fi
+  done
+  return "$rc"
+}
+
+top=""
+if [ "$cmd" = "$CMD_MACHINE" ]; then
+  tdir="$(git config --global --type=path --get "$TEMPLATE_KEY" 2>/dev/null)" || tdir=""
+  if [ -z "$tdir" ]; then
+    tdir="${XDG_CONFIG_HOME:-$HOME/.config}/$TEMPLATE_SUBDIR"
+    if [ "$check" -eq 1 ]; then
+      echo "commit-hooks: git has no $TEMPLATE_KEY, so new repos get none of the kit's hooks; run: kit-bin/checks/commit-hooks machine"
+      exit "$EXIT_FOUND"
+    fi
+    git config --global "$TEMPLATE_KEY" "$tdir" || die "could not set $TEMPLATE_KEY"
+    echo "commit-hooks: set git's $TEMPLATE_KEY to $tdir"
+  fi
+  place "$tdir/$HOOKS_FOLDER" "git's template folder" "kit-bin/checks/commit-hooks machine"
+  exit $?
+fi
+
+dir="${dir:-.}"
+[ -d "$dir" ] || die "not a folder: $dir"
+cd "$dir" || exit "$EXIT_USAGE"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repo: $dir"
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+hp="$(git config --get "$HOOKS_PATH_KEY" 2>/dev/null)" || hp=""
+if [ -n "$hp" ]; then
+  rc=0
+  for h in $HOOK_NAMES; do
+    if cfg="$(manager_runs "$h")"; then echo "commit-hooks: the repo's hook manager runs $(checker_of "$h") ($cfg)"; continue; fi
+    echo "commit-hooks: this repo runs its hooks from $hp ($HOOKS_PATH_KEY, as lefthook or husky set it), so git ignores .git/hooks here. Copy $(src_of "$(checker_of "$h")") into the repo and add a $h step to the hook manager that runs: $(manager_invocation "$h")"
+    rc="$EXIT_FOUND"
+  done
+  exit "$rc"
+fi
+place "$common/$HOOKS_FOLDER" "the repo $(cd "$(dirname "$common")" && pwd)" "kit-bin/checks/commit-hooks repo $(pwd)"
+exit $?

@@ -1,0 +1,634 @@
+#!/usr/bin/env bash
+# catch-up: lands a work branch in one step, so a target branch that moved costs one merge and one check of what changed.
+# Usage: kit/bin/landing/catch-up TARGET [--item N] [--land project|squash|ff | --no-land] [--message-file FILE] [--check CMD | --no-check] [--keep-worktree]
+#   Run it from the work branch's worktree: clean, on a branch, not TARGET. TARGET is a local branch. Per attempt, three
+#   at most:
+#   1. Merge TARGET into the work branch (`git merge --no-edit`, never a rebase). A conflict stays in progress: it
+#      prints `conflict: PATH` for each path (` (test file)` added for a path that matches `test_paths`) and exits 3. After
+#      the session resolves and commits, a rerun goes on from step 3.
+#   2. Take the land lock, <git common dir>/agent-kit/land.lock/ (a folder with a `holder` file: PID and start time). A
+#      live holder is waited for up to AGENT_KIT_LAND_LOCK_WAIT seconds (default 1800), then exit 4. A dead holder's lock
+#      is taken over. The lock covers steps 3 to 5 only, never conflict work.
+#   3. TARGET moved while waiting or checking: print `catch-up: TARGET moved; attempt K of 3` and start again from 1.
+#      After the third attempt exit 4 (`gave up after 3 attempts`).
+#   4. Check only what `check-ledger` has no pass for. --no-check skips. --check CMD always runs CMD (sh -c, in the
+#      worktree): it is an ad hoc check, so it reads no recorded pass of the project's full check and records none. Else with a
+#      `check` key in the adapter: `check-commit HEAD` (a pass counts only for that declared check and its inputs). Else with tests/run.sh: the
+#      suites `check-ledger missing` lists, each recorded on a pass. A red check prints `catch-up: check red on SHA;
+#      nothing landed` and exits 1; the merge stays on the work branch.
+#   Before anything is merged: when it lands (not --no-land), TARGET is the dev branch (environments.dev.branch, default
+#   main), an item id is known and AGENT_KIT_CATCH_UP is not set, `may-merge <id>` is asked (the `After:` line of the item's
+#   item.md). While the item waits for another one it prints `catch-up: nothing landed; the merge waits: <line>` and exits 1;
+#   a line it cannot use exits 2.
+#   With a `commits_since` key in the adapter, every non-merge commit in TARGET..HEAD newer than that time must have a
+#   Conventional Commits message (templates/project/check-commits.sh --base TARGET), whatever the ledger says and with
+#   --no-check too: a message reworded with --no-verify leaves the files and so the ledger pass unchanged. A refused
+#   message prints `catch-up: commit messages refused on BRANCH; nothing landed` and exits 1.
+#   5. Land. --land project runs the adapter's `land` command (sh -c, in the worktree, AGENT_KIT_CATCH_UP=1); it is the
+#      default when the adapter has `land` and AGENT_KIT_CATCH_UP is not set. squash lands ONE commit on TARGET: its only
+#      parent is TARGET's tip, its tree is the checked head's tree, its message is the content of --message-file FILE
+#      (compose it with `kit-bin/landing/landing-message CR --item N`: the change request's title, a summary, and the trailer
+#      `Refs: #N`, `Refs: N` for an id with a non-digit). --item, or an id in the branch name (`feat/7-x`, `fix/ABC-12-x`,
+#      an older `feature/7-x`; a word like `login` is no id), and the message file are needed: without them, or with a
+#      missing, unreadable or empty file, exit 2 and nothing lands. The commit is made with plumbing (`git commit-tree`).
+#      Of the project's git hooks only `commit-msg` runs, as git would run it for a commit in the folder that has TARGET
+#      checked out (else the main folder; `core.hooksPath` is honoured): `git hook run commit-msg` when git has it (2.36 or
+#      later), else the hook file `git rev-parse --git-path hooks/commit-msg` names when it is executable; no hook, nothing
+#      runs. It gets a copy of the message, and what it leaves in the copy is landed (the file is never changed). A hook that
+#      exits non-zero lands nothing: its output is shown, the lock is released, exit 1. `pre-commit` and `pre-merge-commit`
+#      do not run, on purpose: this tool ran the project's check on exactly the tree it lands. Before TARGET moves, the commit
+#      must pass `landing-message --check COMMIT --item N` (its subject a Conventional Commits header, a `Refs:` trailer
+#      for the item, a body); a refusal prints the check's lines, lands nothing and exits 2. The same
+#      check runs once at the start on the message alone, so a bad message costs no merge or check. A branch whose tree
+#      already equals TARGET's tip (a rerun after the landing) lands nothing and says so. The branch head does not become
+#      an ancestor of TARGET: `sweep`, `landed-refs` and `revert --item` find the landing by its `Refs:` trailer. --land
+#      noff is gone: exit 2 with one line that says so. ff (the default otherwise) fast-forwards TARGET. When TARGET
+#      is checked out in a folder, the folder follows file by file under its index lock (AGENT_KIT_INDEX_LOCK_WAIT seconds,
+#      default 10, then exit 1, nothing landed), and uncommitted edits in it survive: a text file the landing changes and
+#      the owner edited is merged with `git merge-file` (a conflict leaves markers); a link, or a file the owner deleted,
+#      that the landing also changes stays as the owner left it. Each prints `conflict: PATH (...)`.
+#      --land project leaves all of this to the project's land command. It counts as landed when
+#      the branch head is in TARGET, or when a commit TARGET gained during the command lists the item in a `Refs:` trailer
+#      and has the tree this run checked (a command that squashes); else exit 1 with `the land command exited 0 but ...`.
+#   --no-land stops after step 4: the branch is merged and checked, nothing lands, the worktree stays, nothing is cleaned
+#   (it prints `catch-up: BRANCH is up to date with TARGET and checked; not landed`, exit 0); /playtest uses it before the
+#   owner's "merge". --no-land excludes --land.
+#   Then it releases the lock and prints `catch-up: landed BRANCH into TARGET at SHA`. It removes the work worktree
+#   (through `retire-worktree`: a linked worktree without uncommitted files, its ignored files that exist only there moved to the holding folder `stages/held`; the branch stays; not with --keep-worktree; one that stays is not named), stops what `started`
+#   recorded for the item, runs `sweep`, and prints one `Cleaned:` line.
+#   Exit 0 landed. 1 red check, a commit-msg hook that refused, a land command that failed, or a merge that waits for another
+#   item. 2 refusal or usage error (dirty work worktree, no branch, on
+#   TARGET, an After line may-merge cannot use, TARGET not a local branch, no item or message file for squash, a refused message, --land noff). 3 conflict. 4 lock timeout or three attempts used.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+readonly EXIT_RED=1
+readonly EXIT_USAGE=2
+readonly EXIT_CONFLICT=3
+readonly EXIT_GAVE_UP=4
+readonly EXIT_INTERRUPTED=130
+readonly MOVE_TARGET_MOVED=5
+readonly MOVE_INDEX_LOCKED=6
+readonly MAX_ATTEMPTS=3
+readonly HELP_LINES='2,62p'
+readonly OPTION_WORDS=2
+readonly DEFAULT_LOCK_WAIT=1800
+readonly DEFAULT_INDEX_LOCK_WAIT=10
+readonly FRESH_LOCK_SECONDS=5
+readonly STALE_TAKEOVER_SECONDS=10
+readonly SHORT_POLL=0.2
+readonly LOCK_POLL=0.5
+readonly MERGE_FILE_MAX_CONFLICTS=127
+readonly MODE_LINK=120000
+readonly MODE_EXECUTABLE=100755
+readonly MODE_SUBMODULE=160000
+readonly LAND_PROJECT=project
+readonly LAND_SQUASH=squash
+readonly LAND_GONE=noff
+readonly LAND_FF=ff
+readonly LAND_NONE=none
+readonly KEY_LAND=.land
+readonly KEY_CHECK=.check
+readonly KEY_COMMITS_SINCE=.commits_since
+readonly COMMIT_CHECKER=templates/project/check-commits.sh
+readonly KEY_TEST_PATHS='.test_paths[]?'
+readonly STATE_DIR=agent-kit
+readonly LAND_LOCK=land.lock
+readonly HOLDER_FILE=holder
+readonly TAKEOVER_SUFFIX=.takeover
+readonly INDEX_LOCK_SUFFIX=.lock
+readonly HEADS_PREFIX=refs/heads/
+readonly WORKTREE_LINE='worktree '
+readonly TESTS_RUNNER=tests/run.sh
+readonly SUITES_GLOB='tests/*.test.sh'
+readonly LIVE_SUITES=tests/live/   # suites that call real services: only the tag push runs them
+readonly TOOL_CHECK_LEDGER=check-ledger
+readonly TOOL_CHECK_COMMIT=check-commit
+readonly TOOL_STARTED=started
+readonly TOOL_SWEEP=sweep
+readonly TOOL_RETIRE=retire-worktree
+readonly TOOL_MAY_MERGE=may-merge
+readonly MERGE_WAITS=1
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly DEFAULT_DEV_BRANCH=main
+readonly STARTED_STOP=stop
+readonly LEDGER_RECORD=record
+readonly LEDGER_MISSING=missing
+readonly PASS_DELETIONS=deletions
+readonly PASS_REST=rest
+readonly OBJECT_BLOB=blob
+readonly TOOL_LANDING_MESSAGE=landing-message
+readonly LANDING_CHECK=--check
+readonly MOVE_MESSAGE_REFUSED=7
+readonly HOOK_COMMIT_MSG=commit-msg
+readonly HOOK_USAGE_EXIT=129   # `git hook run -h`: usage printed when the subcommand exists
+readonly HOOK_COPY=hook-message
+readonly MERGE_CUR=cur
+readonly MERGE_BASE=base
+readonly MERGE_OTHER=other
+for v in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; do unset "$v"; done
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+
+# Modification time of a file or folder in epoch seconds, or 0 when it cannot be read. GNU stat takes -c %Y; BSD stat takes -f %m.
+# The GNU form goes first: on GNU `stat -f %m` is a file system query that prints text, and an unknown -c is a plain error on BSD.
+file_mtime() {
+  local t
+  for t in "$(stat -c %Y "$1" 2>/dev/null)" "$(stat -f %m "$1" 2>/dev/null)"; do
+    case "$t" in ''|*[!0-9]*) ;; *) echo "$t"; return 0 ;; esac
+  done
+  echo 0; return 1
+}
+# Through PROFILE/kit-bin, $here/.. is the profile: the templates are found through the link.
+kitdir="$(cd -P "$here/../.." && pwd)"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "catch-up: $2" >&2; exit "$1"; }
+
+target=""; item=""; landmode=""; check_cmd=""; no_check=0; keep=0; noland=0; msgfile=""
+given=("$@")   # as called, for the owner's approval
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --item) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "$EXIT_USAGE" "--item needs an id"; item="$2"; shift "$OPTION_WORDS" ;;
+    --land) [ $# -ge "$OPTION_WORDS" ] || die "$EXIT_USAGE" "--land needs project, squash or ff"; landmode="$2"; shift "$OPTION_WORDS" ;;
+    --message-file) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "$EXIT_USAGE" "--message-file needs a file"; msgfile="$2"; shift "$OPTION_WORDS" ;;
+    --check) [ $# -ge "$OPTION_WORDS" ] || die "$EXIT_USAGE" "--check needs a command"; check_cmd="$2"; shift "$OPTION_WORDS" ;;
+    --no-check) no_check=1; shift ;;
+    --keep-worktree) keep=1; shift ;;
+    --no-land) noland=1; shift ;;
+    -*) die "$EXIT_USAGE" "unknown argument: $1 (try --help)" ;;
+    *) [ -z "$target" ] || die "$EXIT_USAGE" "one TARGET only"; target="$1"; shift ;;
+  esac
+done
+[ -n "$target" ] || die "$EXIT_USAGE" "usage: catch-up TARGET [--item N] [--land project|squash|ff | --no-land] [--message-file FILE] [--check CMD | --no-check] [--keep-worktree]"
+[ "$noland" -eq 0 ] || [ -z "$landmode" ] || die "$EXIT_USAGE" "--no-land and --land exclude each other: --no-land stops before the landing, --land says how to land"
+[ "$landmode" != "$LAND_GONE" ] || die "$EXIT_USAGE" "merge-commit landings are gone: --land squash --message-file FILE replaces --land noff (compose the file with kit-bin/landing/landing-message); a project's copy of land.sh must be taken again from the kit's template"
+case "$landmode" in '' | "$LAND_PROJECT" | "$LAND_SQUASH" | "$LAND_FF") ;; *) die "$EXIT_USAGE" "--land is project, squash or ff, got '$landmode'" ;; esac
+[ -z "$msgfile" ] || [ "$landmode" = "$LAND_SQUASH" ] || die "$EXIT_USAGE" "--message-file belongs to --land squash"
+[ -z "$check_cmd" ] || [ "$no_check" -eq 0 ] || die "$EXIT_USAGE" "--check and --no-check exclude each other"
+[ "$noland" -eq 1 ] || require_owner_landing catch-up ${given[@]+"${given[@]}"}
+case "$item" in *[!A-Za-z0-9._-]*) die "$EXIT_USAGE" "an item id is letters, digits, '.', '_' and '-'" ;; esac
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "$EXIT_USAGE" "not in a git worktree"
+top="$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
+cd "$top" || exit "$EXIT_USAGE"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+main="$(cd "$(dirname "$common")" && pwd -P)"
+git show-ref --verify --quiet "$HEADS_PREFIX$target" || die "$EXIT_USAGE" "$target is not a local branch"
+branch="$(git symbolic-ref --short -q HEAD)" || die "$EXIT_USAGE" "HEAD is not on a branch; run catch-up from the work branch"
+[ "$branch" != "$target" ] || die "$EXIT_USAGE" "you are on $target; run catch-up from the work branch"
+
+landcmd="$(project_key "$KEY_LAND")"
+if [ "$noland" -eq 1 ]; then landmode="$LAND_NONE"
+elif [ -z "$landmode" ]; then
+  if [ -n "$landcmd" ] && [ -z "${AGENT_KIT_CATCH_UP:-}" ]; then landmode="$LAND_PROJECT"; else landmode="$LAND_FF"; fi
+fi
+[ "$landmode" != "$LAND_PROJECT" ] || [ -n "$landcmd" ] || die "$EXIT_USAGE" "--land project needs a \`land\` key in agent-kit.json"
+if [ -z "$item" ]; then
+  case "$branch" in
+    */*) rest="${branch#*/}"
+      if [[ $rest =~ ^([0-9]+)- ]]; then item="${BASH_REMATCH[1]}"
+      elif [[ $rest =~ ^([A-Z][A-Z0-9]*-[0-9]+)- ]]; then item="${BASH_REMATCH[1]}"; fi ;;
+  esac
+fi
+if [ "$landmode" = "$LAND_SQUASH" ]; then
+  [ -n "$item" ] || die "$EXIT_USAGE" "--land squash needs an item: pass --item N (the branch name '$branch' holds no id); compose the message with kit-bin/landing/landing-message CR --item N"
+  [ -n "$msgfile" ] && [ -f "$msgfile" ] && [ -r "$msgfile" ] && [ -n "$(tr -d '[:space:]' <"$msgfile")" ] ||
+    die "$EXIT_USAGE" "--land squash needs --message-file FILE, a readable file with the landing message: compose it with kit-bin/landing/landing-message CR --item $item"
+  msgfile="$(cd "$(dirname "$msgfile")" && pwd -P)/$(basename "$msgfile")"
+fi
+
+tmp="$(mktemp -d)"
+lockdir="$common/$STATE_DIR/$LAND_LOCK"; have_lock=0
+lstart() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+mystart="$(lstart "$$")"; ixlock=""
+# release_lock: remove the lock only while its holder file still names this process.
+release_lock() {
+  local pid st
+  if [ "$have_lock" -eq 1 ]; then
+    pid=""; st=""
+    if [ -f "$lockdir/$HOLDER_FILE" ]; then IFS=$'\t' read -r pid st <"$lockdir/$HOLDER_FILE" || true; fi
+    if [ "$pid" = "$$" ] && [ "$st" = "$mystart" ]; then rm -rf "$lockdir"; fi
+    have_lock=0
+  fi
+}
+cleanup() {
+  release_lock
+  if [ -n "$ixlock" ]; then rm -f "$ixlock"; ixlock=""; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit "$EXIT_INTERRUPTED"' INT TERM
+
+short() { git rev-parse --short "$1"; }
+
+# conflicts: print each unmerged path.
+print_conflicts() {
+  local p re rx marked
+  rx=""
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    re="$(glob_to_regex "$p")"; rx="$rx$re"$'\n'
+  done < <(project_key "$KEY_TEST_PATHS")
+  git diff --name-only --diff-filter=U | while IFS= read -r p; do
+    marked=""
+    while IFS= read -r re; do
+      [ -n "$re" ] || continue
+      if [[ $p =~ $re ]]; then marked=" (test file)"; break; fi
+    done <<<"$rx"
+    echo "conflict: $p$marked"
+  done
+}
+conflict_exit() {
+  print_conflicts
+  echo "catch-up: resolve the conflict in $top, commit the merge, and run catch-up again (a conflict in a test file goes to a test author)" >&2
+  exit "$EXIT_CONFLICT"
+}
+
+acquire_lock() {
+  local limit="${AGENT_KIT_LAND_LOCK_WAIT:-$DEFAULT_LOCK_WAIT}" t0 pid st pid2 st2 holderfile live age
+  t0="$(date +%s)"
+  mkdir -p "$common/$STATE_DIR" || die "$EXIT_USAGE" "cannot write $common/$STATE_DIR"
+  holderfile="$lockdir/$HOLDER_FILE"
+  while :; do
+    if mkdir "$lockdir" 2>/dev/null; then
+      printf '%s\t%s\n' "$$" "$mystart" >"$holderfile.$$" && mv -f "$holderfile.$$" "$holderfile"
+      have_lock=1; return 0
+    fi
+    pid=""; st=""
+    if [ -f "$holderfile" ]; then IFS=$'\t' read -r pid st <"$holderfile" || true; fi
+    live=0
+    if [ -n "$pid" ] && [ "$(lstart "$pid")" = "$st" ] && [ -n "$st" ]; then live=1; fi
+    if [ "$live" -eq 0 ] && [ -z "$pid" ] && [ -d "$lockdir" ]; then
+      # a lock folder with no holder yet: its owner is writing it; give it a few seconds
+      age=$(( $(date +%s) - $(file_mtime "$lockdir") ))
+      [ "$age" -lt "$FRESH_LOCK_SECONDS" ] && live=1
+    fi
+    if [ "$live" -eq 0 ]; then
+      # Take a dead holder's lock over under a short guard, and look at the holder again inside it: two waiters
+      # that both judged the holder dead must not remove the lock the first of them just took.
+      if mkdir "$lockdir$TAKEOVER_SUFFIX" 2>/dev/null; then
+        pid2=""; st2=""
+        if [ -f "$holderfile" ]; then IFS=$'\t' read -r pid2 st2 <"$holderfile" || true; fi
+        if [ "$pid2" = "$pid" ] && [ "$st2" = "$st" ]; then rm -rf "$lockdir"; fi
+        rmdir "$lockdir$TAKEOVER_SUFFIX" 2>/dev/null
+      else
+        age=$(( $(date +%s) - $(file_mtime "$lockdir$TAKEOVER_SUFFIX") ))
+        [ "$age" -lt "$STALE_TAKEOVER_SECONDS" ] || rmdir "$lockdir$TAKEOVER_SUFFIX" 2>/dev/null
+        sleep "$SHORT_POLL"
+      fi
+      continue
+    fi
+    if [ $(( $(date +%s) - t0 )) -ge "$limit" ]; then
+      die "$EXIT_GAVE_UP" "the land lock is held by process $pid (started $st); gave up after ${limit}s. Nothing landed; run catch-up again when it is released"
+    fi
+    sleep "$LOCK_POLL"
+  done
+}
+
+# ---- the checks ---------------------------------------------------------------------------------------------------
+# run_commit_check: the commit messages of the work branch, when the project has taken up the rule (commits_since).
+run_commit_check() {
+  [ -n "$(project_key "$KEY_COMMITS_SINCE")" ] || return 0
+  bash "$kitdir/$COMMIT_CHECKER" --base "$target"
+}
+
+run_check() {
+  local head out rc suites miss s
+  [ "$no_check" -eq 0 ] || return 0
+  head="$(git rev-parse HEAD)"
+  if [ -n "$check_cmd" ]; then
+    # an ad hoc check is its own evidence: it never reads, and never leaves, a pass of the project's full check
+    sh -c "$check_cmd" || return 1
+    return 0
+  fi
+  if [ -n "$(project_key "$KEY_CHECK")" ]; then
+    "$(kit_tool "$TOOL_CHECK_COMMIT")" "$head" || return 1
+    return 0
+  fi
+  if [ -f "$TESTS_RUNNER" ]; then
+    suites="$(git ls-files "$SUITES_GLOB" | awk -v live="$LIVE_SUITES" 'index($0, live) != 1')"
+    # shellcheck disable=SC2086
+    if ! miss="$("$(kit_tool "$TOOL_CHECK_LEDGER")" "$LEDGER_MISSING" $suites)"; then
+      echo "catch-up: check-ledger could not tell which suites have a pass; running every suite" >&2
+      miss="$suites"
+    fi
+    [ -n "$miss" ] || { echo "catch-up: every suite has a pass in the ledger; nothing to run"; return 0; }
+    # shellcheck disable=SC2086
+    out="$(bash "$TESTS_RUNNER" $miss 2>&1)"; rc=$?
+    printf '%s\n' "$out"
+    # one record call for every passed suite: the keys share one cache
+    passed="$(awk 'index($0, "pass ") == 1 { print $2 }' <<<"$out")"
+    # shellcheck disable=SC2086
+    [ -z "$passed" ] || "$(kit_tool "$TOOL_CHECK_LEDGER")" "$LEDGER_RECORD" $passed >/dev/null 2>&1 || true
+    if [ "$rc" -ne 0 ] || grep -q '^FAIL ' <<<"$out"; then return 1; fi
+  fi
+  return 0
+}
+
+# ---- landing ------------------------------------------------------------------------------------------------------
+# target_worktree: the path of the worktree that has TARGET checked out, if any.
+target_worktree() {
+  git worktree list --porcelain | awk -v ref="$HEADS_PREFIX$target" -v lead="$WORKTREE_LINE" '
+    index($0, lead) == 1 { path = substr($0, length(lead) + 1) } $0 == "branch " ref { print path; exit }'
+}
+
+blob_of() {   # blob_of REV PATH: the blob id, empty when PATH is absent or a folder there
+  local b
+  b="$(git rev-parse --verify --quiet "$1:$2" 2>/dev/null)" || return 0
+  [ "$(git cat-file -t "$b" 2>/dev/null)" = "$OBJECT_BLOB" ] && echo "$b"
+  return 0
+}   # blob_of REV PATH
+file_hash() {   # file_hash FILE: git's hash of the file's content, empty when it is absent
+  if [ -L "$1" ]; then printf '%s' "$(readlink "$1")" | git hash-object --stdin
+  elif [ -f "$1" ]; then git hash-object --no-filters -- "$1"
+  fi
+}
+write_blob() {   # write_blob W BLOB MODE PATH: returns 1, writing nothing, when a file stands where a folder is needed or the reverse
+  local w="$1" blob="$2" mode="$3" path="$4" d
+  if [ -d "$w/$path" ] && [ ! -L "$w/$path" ]; then return 1; fi
+  d="$(dirname "$path")"
+  while [ "$d" != "." ] && [ "$d" != "/" ]; do
+    if [ -e "$w/$d" ] && [ ! -d "$w/$d" ]; then return 1; fi
+    d="$(dirname "$d")"
+  done
+  mkdir -p "$(dirname "$w/$path")"
+  rm -f "$w/$path"
+  if [ "$mode" = "$MODE_LINK" ]; then ln -s "$(git cat-file blob "$blob")" "$w/$path"
+  else git cat-file blob "$blob" >"$w/$path"; set_mode "$w/$path" "$mode"; fi
+  return 0
+}
+set_mode() {   # set_mode FILE MODE: the executable bit follows the landed mode (not for a link)
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
+  if [ "$2" = "$MODE_EXECUTABLE" ]; then chmod +x "$1"; else chmod -x "$1"; fi
+}
+
+# sync_worktree W OLD NEW: W has TARGET checked out, the branch moved from OLD to NEW. Bring its files and its index
+# along, path by path, and keep every uncommitted edit. The index is the one GIT_INDEX_FILE names (move_target holds its
+# lock). A file or link the owner changed too is never written through: a link is kept, a text file is merged.
+sync_worktree() {
+  local w="$1" old="$2" new="$3" st path ob nb entry mode omode cur idx wf rc pass
+  for pass in "$PASS_DELETIONS" "$PASS_REST"; do
+  while IFS= read -r -d '' st && IFS= read -r -d '' path; do
+    # deletions first, so a folder that becomes a file (and the reverse) never has both in the index
+    case "$pass:$st" in "$PASS_DELETIONS":D* | "$PASS_REST":[!D]*) ;; *) continue ;; esac
+    wf="$w/$path"
+    ob="$(blob_of "$old" "$path")"; nb="$(blob_of "$new" "$path")"
+    cur="$(file_hash "$wf")"
+    idx="$(git -C "$w" ls-files -s -- "$path" | awk -F'[ \t]' '$3 == 0 { print $2; exit }')"
+    case "$st" in
+      D*)
+        if [ -n "$cur" ] && [ "$cur" = "$ob" ] && [ "$idx" = "$ob" ]; then rm -f "$wf"; rmdir -p "$(dirname "$wf")" 2>/dev/null || true; fi
+        git -C "$w" update-index --force-remove -- "$path" ;;
+      *)
+        entry="$(git ls-tree -z "$new" -- "$path" | tr '\0' '\n' | head -n 1)"; mode="${entry%% *}"
+        omode="$(git ls-tree -z "$old" -- "$path" | tr '\0' '\n' | head -n 1)"; omode="${omode%% *}"
+        if [ "$mode" = "$MODE_SUBMODULE" ]; then
+          # a submodule: only the index entry moves; a folder that holds its checkout is left alone
+          nb="${entry#* }"; nb="${nb#* }"; nb="${nb%%$'\t'*}"
+          git -C "$w" update-index --add --cacheinfo "$MODE_SUBMODULE,$nb,$path"
+          continue
+        fi
+        if [ "$cur" = "$ob" ] && [ "$idx" = "$ob" ] && [ -n "$cur" ]; then
+          write_blob "$w" "$nb" "$mode" "$path" || echo "conflict: $path (main folder file, resolve by hand)"
+        elif [ -z "$cur" ] && [ ! -L "$wf" ]; then
+          if [ -z "$ob" ]; then write_blob "$w" "$nb" "$mode" "$path" || echo "conflict: $path (main folder file, resolve by hand)"
+          else echo "conflict: $path (deleted in the main folder, changed by the landing)"; fi
+        elif [ "$cur" = "$nb" ]; then set_mode "$wf" "$mode"
+        elif [ -z "$ob" ]; then
+          echo "conflict: $path (main folder file, resolve by hand)"
+        elif [ -L "$wf" ] || [ "$mode" = "$MODE_LINK" ] || [ "$omode" = "$MODE_LINK" ]; then
+          # a link, or a link turning into a file or the reverse, that the owner changed too: keep the owner's
+          echo "conflict: $path (main folder file, resolve by hand)"
+        else
+          cp "$wf" "$tmp/$MERGE_CUR"; git cat-file "$OBJECT_BLOB" "$ob" >"$tmp/$MERGE_BASE"; git cat-file "$OBJECT_BLOB" "$nb" >"$tmp/$MERGE_OTHER"
+          git merge-file -L "main folder" -L "before the landing" -L "landed" "$tmp/$MERGE_CUR" "$tmp/$MERGE_BASE" "$tmp/$MERGE_OTHER" >/dev/null 2>&1; rc=$?
+          if [ "$rc" -lt 0 ] || [ "$rc" -gt "$MERGE_FILE_MAX_CONFLICTS" ]; then echo "conflict: $path (main folder file, resolve by hand)"
+          else
+            cat "$tmp/$MERGE_CUR" >"$wf"; set_mode "$wf" "$mode"
+            [ "$rc" -eq 0 ] || echo "conflict: $path (main folder file, resolve by hand)"
+          fi
+        fi
+        git -C "$w" update-index --add --cacheinfo "$mode,$nb,$path" ;;
+    esac
+  done < <(git diff --no-renames --name-status -z "$old" "$new")
+  done
+  git -C "$w" update-index -q --refresh >/dev/null 2>&1 || true
+}
+
+# index_lock_take FILE: create FILE (an index.lock) the way git does, waiting up to AGENT_KIT_INDEX_LOCK_WAIT seconds
+# (default 10) for another git command's lock to go. Returns 1 when it stays.
+index_lock_take() {
+  local lf="$1" limit="${AGENT_KIT_INDEX_LOCK_WAIT:-$DEFAULT_INDEX_LOCK_WAIT}" t0
+  t0="$(date +%s)"
+  while :; do
+    if ( set -C; : >"$lf" ) 2>/dev/null; then return 0; fi
+    [ $(( $(date +%s) - t0 )) -lt "$limit" ] || return 1
+    sleep "$SHORT_POLL"
+  done
+}
+
+# move_target OLD NEW: guarded branch move, then the folder that has TARGET checked out follows. The folder's index is
+# locked for the whole step (so no other git command there interleaves), rebuilt in the lock file and renamed over the
+# index at the end. Returns 0 landed, 5 TARGET moved, 6 the index lock stays.
+move_target() {
+  local old="$1" new="$2" w ixf="" lf=""
+  w="$(target_worktree)"
+  if [ -n "$w" ]; then
+    ixf="$(git -C "$w" rev-parse --path-format=absolute --git-path index)"; lf="$ixf$INDEX_LOCK_SUFFIX"
+    if ! index_lock_take "$lf"; then
+      echo "catch-up: the index lock $lf is held by another git command in $w; nothing landed. Run catch-up again when it is gone" >&2
+      return "$MOVE_INDEX_LOCKED"
+    fi
+    ixlock="$lf"
+  fi
+  # From the branch move to the index rename INT, TERM and HUP are ignored (git commands started here inherit that): the
+  # index is rebuilt in the lock file, and a stop in between would leave the folder's index at the old commit, which a
+  # later commit there turns into the landing's reverse. The step takes seconds for a large landing; only KILL cuts it.
+  trap '' INT TERM HUP
+  if ! git update-ref "$HEADS_PREFIX$target" "$new" "$old" 2>/dev/null; then
+    [ -z "$lf" ] || { rm -f "$lf"; ixlock=""; }
+    trap 'exit "$EXIT_INTERRUPTED"' INT TERM; trap - HUP
+    return "$MOVE_TARGET_MOVED"
+  fi
+  if [ -n "$w" ]; then
+    if [ -s "$ixf" ]; then cp "$ixf" "$lf"; fi
+    ( export GIT_INDEX_FILE="$lf"; sync_worktree "$w" "$old" "$new" )
+    mv -f "$lf" "$ixf"; ixlock=""
+  fi
+  trap 'exit "$EXIT_INTERRUPTED"' INT TERM; trap - HUP
+  return 0
+}
+
+# squash_landed BEFORE HEAD: a commit that TARGET gained since BEFORE lists the item in a `Refs:` trailer and has HEAD's tree.
+# A squash landing has one parent and the branch's commits are not in TARGET, so ancestry cannot show it; the tree can:
+# the branch holds TARGET's tip merged in and was checked as it stands, so a correct squash of it has exactly that tree.
+squash_landed() {
+  local tree t refs id
+  [ -n "$item" ] || return 1
+  tree="$(git rev-parse "$2^{tree}")"
+  while IFS=$'\t' read -r _ t refs; do
+    [ "$t" = "$tree" ] || continue
+    for id in $(tr ',' ' ' <<<"$refs"); do
+      id="${id#\#}"; [ "$id" != "$item" ] || return 0
+    done
+  done < <(git log --format='%H%x09%T%x09%(trailers:key=Refs,valueonly,separator=%x2C)' "$1..$HEADS_PREFIX$target" 2>/dev/null)
+  return 1
+}
+
+# run_message_hook: the project's commit-msg hook on a copy of the message; sets landfile to the text to land. Returns 0, or 1
+# with the hook's output shown. A hook is run where git would run it for a commit on TARGET: its worktree, else the main folder.
+run_message_hook() {
+  local wt hook out rc=0
+  landfile="$tmp/$HOOK_COPY"; cp "$msgfile" "$landfile"
+  wt="$(target_worktree)"; [ -n "$wt" ] || wt="$main"
+  if git hook run -h >/dev/null 2>&1; [ $? -eq "$HOOK_USAGE_EXIT" ]; then
+    out="$(git -C "$wt" hook run --ignore-missing "$HOOK_COMMIT_MSG" -- "$landfile" 2>&1)" || rc=$?
+  else
+    hook="$(git -C "$wt" rev-parse --git-path "hooks/$HOOK_COMMIT_MSG")"
+    case "$hook" in /*) ;; *) hook="$wt/$hook" ;; esac
+    [ -x "$hook" ] && [ -f "$hook" ] || return 0
+    out="$(cd "$wt" && "$hook" "$landfile" 2>&1)" || rc=$?
+  fi
+  [ "$rc" -eq 0 ] && return 0
+  [ -z "$out" ] || echo "$out" >&2
+  echo "catch-up: the $HOOK_COMMIT_MSG hook refused the landing message (exit $rc); nothing landed" >&2
+  return 1
+}
+
+do_land() {
+  local old head rc before refused
+  old="$(git rev-parse "$HEADS_PREFIX$target")"; head="$(git rev-parse HEAD)"
+  case "$landmode" in
+    "$LAND_FF") move_target "$old" "$head"; rc=$?; [ "$rc" -eq 0 ] || return "$rc" ;;
+    "$LAND_SQUASH")
+      if [ "$(git rev-parse "$old^{tree}")" = "$(git rev-parse "$head^{tree}")" ]; then
+        echo "catch-up: $branch holds nothing $target lacks (same tree); nothing to land"; head="$old"
+      else
+        run_message_hook || return 1
+        newhead="$(git commit-tree "$head^{tree}" -p "$old" -F "$landfile")" || { echo "catch-up: cannot build the landing commit" >&2; return 1; }
+        refused="$("$here/$TOOL_LANDING_MESSAGE" "$LANDING_CHECK" "$newhead" --item "$item" 2>&1)" || {
+          [ -z "$refused" ] || echo "$refused" >&2
+          echo "catch-up: the landing message is refused; nothing landed" >&2; return "$MOVE_MESSAGE_REFUSED"; }
+        move_target "$old" "$newhead"; rc=$?; [ "$rc" -eq 0 ] || return "$rc"
+        head="$newhead"
+      fi ;;
+    "$LAND_PROJECT")
+      before="$old"
+      AGENT_KIT_CATCH_UP=1 sh -c "$landcmd"; rc=$?
+      if [ "$rc" -ne 0 ]; then echo "catch-up: the land command failed (exit $rc); nothing landed" >&2; return 1; fi
+      git merge-base --is-ancestor "$head" "$HEADS_PREFIX$target" 2>/dev/null || squash_landed "$before" "$head" ||
+        { echo "catch-up: the land command exited 0 but $branch is not in $target, and no commit it added to $target lists ${item:+item $item in }a \`Refs:\` trailer ${item:+and }holds the checked tree $(git rev-parse "$head^{tree}")" >&2; return 1; }
+      head="$(git rev-parse "$HEADS_PREFIX$target")" ;;
+  esac
+  newhead="$head"
+  return 0
+}
+
+newhead=""
+# ---- a merge left in progress, or a dirty worktree ------------------------------------------------------------------
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  if [ -n "$(git diff --name-only --diff-filter=U)" ]; then conflict_exit; fi
+  die "$EXIT_CONFLICT" "a merge is in progress in $top with nothing left to resolve: commit it (git commit --no-edit), then run catch-up again"
+fi
+[ -z "$(git status --porcelain)" ] || die "$EXIT_USAGE" "the worktree $top has uncommitted files (untracked files count); commit or remove them first"
+
+# A landing on the dev branch waits for the items this one comes after; a slice into another branch is never asked.
+if [ "$noland" -eq 0 ] && [ -n "$item" ] && [ -z "${AGENT_KIT_CATCH_UP:-}" ]; then
+  dev="$(project_key "$DEV_BRANCH_KEY")"
+  if [ "$target" = "${dev:-$DEFAULT_DEV_BRANCH}" ]; then
+    waits="$("$(kit_tool "$TOOL_MAY_MERGE")" "$item" 2>&1)"; rc=$?
+    case "$rc" in
+      0) ;;
+      "$MERGE_WAITS") die "$EXIT_RED" "nothing landed; the merge waits: $waits" ;;
+      *) die "$EXIT_USAGE" "nothing landed; ${waits#"$TOOL_MAY_MERGE": }" ;;
+    esac
+  fi
+fi
+
+# A message that cannot pass the rule is found before any merge or check: a throwaway commit of the message alone.
+if [ "$landmode" = "$LAND_SQUASH" ]; then
+  probe="$(git commit-tree "$(git rev-parse 'HEAD^{tree}')" -F "$msgfile")" || die "$EXIT_USAGE" "cannot read the message file $msgfile"
+  if ! refused="$("$here/$TOOL_LANDING_MESSAGE" "$LANDING_CHECK" "$probe" --item "$item" 2>&1)"; then
+    [ -z "$refused" ] || echo "$refused" >&2
+    die "$EXIT_USAGE" "the landing message $msgfile is refused; nothing landed (compose it with kit-bin/landing/landing-message CR --item $item)"
+  fi
+fi
+
+attempt=1
+while :; do
+  if [ "$attempt" -gt "$MAX_ATTEMPTS" ]; then die "$EXIT_GAVE_UP" "gave up after $MAX_ATTEMPTS attempts: $target kept moving. Nothing landed; run catch-up again"; fi
+  # 1. merge
+  if git merge-base --is-ancestor "$target" HEAD 2>/dev/null; then
+    echo "catch-up: $branch already contains $target"
+  else
+    if ! git merge --no-edit "$target"; then
+      if [ -n "$(git diff --name-only --diff-filter=U)" ]; then conflict_exit; fi
+      git merge --abort >/dev/null 2>&1
+      die "$EXIT_RED" "the merge of $target into $branch failed and was undone"
+    fi
+    echo "catch-up: merged $target into $branch"
+  fi
+  # 2. lock
+  acquire_lock
+  moved=0
+  git merge-base --is-ancestor "$target" HEAD 2>/dev/null || moved=1
+  # 3. check
+  if [ "$moved" -eq 0 ]; then
+    if ! run_commit_check; then
+      release_lock
+      die "$EXIT_RED" "commit messages refused on $branch; nothing landed. Reword each listed commit as Conventional Commits, then run catch-up again"
+    fi
+    if ! run_check; then
+      release_lock
+      die "$EXIT_RED" "check red on $(short HEAD); nothing landed"
+    fi
+    git merge-base --is-ancestor "$target" HEAD 2>/dev/null || moved=1
+  fi
+  # 4. land (or stop: --no-land)
+  if [ "$moved" -eq 0 ] && [ "$noland" -eq 1 ]; then
+    release_lock
+    echo "catch-up: $branch is up to date with $target and checked; not landed"
+    exit 0
+  fi
+  if [ "$moved" -eq 0 ]; then
+    do_land; rc=$?
+    case "$rc" in
+      0) break ;;
+      "$MOVE_TARGET_MOVED") moved=1 ;;
+      "$MOVE_MESSAGE_REFUSED") release_lock; exit "$EXIT_USAGE" ;;
+      *) release_lock; exit "$EXIT_RED" ;;
+    esac
+  fi
+  release_lock
+  attempt=$((attempt + 1))
+  [ "$attempt" -gt "$MAX_ATTEMPTS" ] || echo "catch-up: $target moved; attempt $attempt of $MAX_ATTEMPTS"
+done
+release_lock
+echo "catch-up: landed $branch into $target at $(short "$newhead")"
+
+# ---- cleanup ----------------------------------------------------------------------------------------------------------
+cd "$main" || exit 0
+nwt=0; nproc=0
+# The work worktree may hold this very script (a repo that carries its own kit/bin): keep a copy of the tools for the steps after its removal.
+tools="$here/.."; snap=""
+if [ "$keep" -eq 0 ] && [ "$top" != "$main" ]; then
+  if snap="$(mktemp -d 2>/dev/null)" && cp -R "$here/../." "$snap" 2>/dev/null; then tools="$snap"; else [ -z "$snap" ] || rm -rf "$snap"; snap=""; fi
+  # A worktree that stays is not named: a later sweep takes it once it is clean.
+  if out="$("$(kit_tool "$TOOL_RETIRE" "$tools")" "$top" 2>/dev/null)"; then echo "$out"; nwt=$((nwt + 1)); fi
+fi
+if [ -n "$item" ]; then
+  out="$("$(kit_tool "$TOOL_STARTED" "$tools")" "$STARTED_STOP" --item "$item" 2>&1)"
+  [ -z "$out" ] || echo "$out"
+  nproc=$((nproc + $(grep -c '^stopped ' <<<"$out")))
+fi
+out="$("$(kit_tool "$TOOL_SWEEP" "$tools")" 2>&1)"
+if [ -n "$out" ]; then
+  grep -v '^Cleaned: ' <<<"$out"
+  line="$(grep '^Cleaned: ' <<<"$out" | head -n 1)"
+  if [ -n "$line" ]; then
+    a="$(sed -n 's/^Cleaned: \([0-9]*\) worktree.*/\1/p' <<<"$line")"; b="$(sed -n 's/.*, \([0-9]*\) process.*/\1/p' <<<"$line")"
+    nwt=$((nwt + ${a:-0})); nproc=$((nproc + ${b:-0}))
+  fi
+fi
+if [ $((nwt + nproc)) -gt 0 ]; then echo "Cleaned: $nwt worktree(s), $nproc process(es)"; fi
+[ -z "$snap" ] || rm -rf "$snap"
+exit 0

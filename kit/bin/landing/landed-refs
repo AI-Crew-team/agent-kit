@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Has item N landed on the dev branch? Reads the `Refs:` trailer, which a squash keeps and a grep of the subject misses.
+# Usage: kit/bin/landing/landed-refs [--oldest | --later] N [REF]
+#   Walks the dev line and exits 0 when a commit there has a `Refs:` trailer whose comma-separated value lists N, as `N`
+#   or `#N`. The land command writes that trailer (docs/project-adapter.md, `land`). Prints the commit's sha, its subject
+#   and the ref that held it, as `<sha> <subject> (on <ref>)`; the newest such commit unless --oldest asks for the first.
+#   The dev line is the first-parent history of a ref. On the production branch (environments.prod.branch, default main,
+#   when it differs from the dev branch) it also takes in each release merge's second parent: the commits that merge
+#   brought in, along its first-parent line, one level deep. A first-parent walk alone misses the squash commits there.
+#   A host that puts a merge commit on top of the squash leaves only that merge on the line; the squash is its second
+#   parent. The squash counts as a landing, on any ref, when it is the one commit the merge brought in, has a `Refs:`
+#   trailer, and its subject ends with the task id suffix of the landing rule for one of the trailer's ids (` (#12)` for
+#   digits, ` (ENG-42)` otherwise, a slice `12.1` carries `(#12)`). A plan-only branch with no suffix, or several commits,
+#   is not a landing. The squash's sha is printed, and --later never lists its own merge (landing_line in lib.sh).
+#   Without REF it reads every one of origin/<dev>, <dev>, origin/<prod>, <prod> (environments.dev.branch and
+#   environments.prod.branch, default main) that exists, and collects the hits from all of them: after a release the remote
+#   dev branch may be deleted and the local one stale, and a landing made here and not yet pushed is newer than the one on
+#   the remote. The landing is the newest hit: a hit that is a descendant of the others wins; between hits on diverged
+#   lines, the later committer date. `(on <ref>)` names the first of those refs that holds that commit. A REF is searched
+#   alone; the merge rule applies when it is the production branch or origin/<it>, and not to any other ref.
+#   --oldest prints the oldest hit by the same ordering: the landing, when a later fix names the item too.
+#   --later prints, instead of the commit, the sha of each commit after the oldest hit on every searched line that holds
+#   it, oldest first, no duplicates, one per line (nothing when there is none); a caller reads the fixes that followed
+#   the landing from it.
+#   To wait for a landing on the remote, run it with REF origin/<dev branch> after a `git fetch`, in a loop started
+#   with the Bash tool's run_in_background. Never wait on a grep of commit subjects or bodies.
+#   Exit 1, with one line naming the refs searched, when no commit lists N. Exit 2 on a usage error, an id with other
+#   characters than letters, digits, `.`, `_` and `-`, outside a git worktree, a REF that is not a commit, or no default
+#   ref that exists.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,30p'
+readonly MAX_ARGS=2
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly PROD_BRANCH_KEY=.environments.prod.branch
+readonly DEFAULT_BRANCH=main
+readonly SHA_LENGTH=12
+readonly MERGE_MARK='@'
+readonly PARENT_FIELD=2   # field of the first parent on a `sha parents` line
+readonly OPT_OLDEST=--oldest
+readonly OPT_LATER=--later
+readonly MODE_NEWEST=newest
+readonly MODE_OLDEST=oldest
+readonly MODE_LATER=later
+readonly REMOTE_PREFIX="${LIB_ORIGIN:-origin}/"
+readonly HEADS_PREFIX=refs/heads/
+readonly REMOTES_PREFIX=refs/remotes/
+readonly USAGE="usage: landed-refs [--oldest | --later] N [REF]"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+mode="$MODE_NEWEST"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_OLDEST") [ "$mode" = "$MODE_NEWEST" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }; mode="$MODE_OLDEST"; shift ;;
+    "$OPT_LATER") [ "$mode" = "$MODE_NEWEST" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }; mode="$MODE_LATER"; shift ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] && [ $# -le "$MAX_ARGS" ] && [ -n "$1" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }
+n="${1#\#}"
+case "$n" in '' | .* | *[!A-Za-z0-9._-]*) echo "landed-refs: '$1' is not an item id (letters, digits, '.', '_' and '-')" >&2; exit "$EXIT_USAGE" ;; esac
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "landed-refs: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_BRANCH}"
+prod="$(project_key "$PROD_BRANCH_KEY")"; prod="${prod:-$DEFAULT_BRANCH}"
+is_commit() { git rev-parse --verify --quiet "$1^{commit}" >/dev/null; }
+
+refs=()
+if [ -n "${2:-}" ]; then
+  is_commit "$2" || { echo "landed-refs: '$2' is not a commit" >&2; exit "$EXIT_USAGE"; }
+  refs=("$2")
+else
+  for cand in "$REMOTE_PREFIX$dev" "$dev" "$REMOTE_PREFIX$prod" "$prod"; do
+    case " ${refs[*]-} " in *" $cand "*) continue ;; esac
+    # A tag or a remote ref of that name is not the branch: only the branch's own refs count.
+    if git show-ref --verify --quiet "$HEADS_PREFIX$cand" || git show-ref --verify --quiet "$REMOTES_PREFIX$cand"; then refs+=("$cand"); fi
+  done
+  [ ${#refs[@]} -gt 0 ] || { echo "landed-refs: none of $REMOTE_PREFIX$dev, $dev, $REMOTE_PREFIX$prod, $prod is a commit here" >&2; exit "$EXIT_USAGE"; }
+fi
+
+# is_prod REF: REF names the production branch, here or on the remote, and that is not the dev branch.
+is_prod() {
+  [ "$prod" != "$dev" ] || return 1
+  case "$1" in "$prod" | "$REMOTE_PREFIX$prod" | "$HEADS_PREFIX$prod" | "$REMOTES_PREFIX$REMOTE_PREFIX$prod") return 0 ;; esac
+  return 1
+}
+
+# line REF: the sha of each commit on the line, newest first: landing_line (lib.sh) reads a squash behind a merge commit too.
+# On the production branch each release merge's second-parent line is read with it as well, right after the merge.
+line() {
+  local l rest
+  if ! is_prod "$1"; then landing_line "$1"; return; fi
+  local merges; merges="$(git log --first-parent --merges --format='%H %P' "$1" 2>/dev/null)"
+  landing_line "$1" |
+    MERGES="$merges" awk -v mark="$MERGE_MARK" -v two="$PARENT_FIELD" '
+      BEGIN { n = split(ENVIRON["MERGES"], rows, "\n"); for (i = 1; i <= n; i++) { n2 = split(rows[i], f, " "); if (n2 > two) side[f[1]] = f[two] " " f[n2] } }
+      { print; if ($0 in side) print mark side[$0] }' |
+    while IFS= read -r l; do
+      case "$l" in
+        "$MERGE_MARK"*) rest="${l#"$MERGE_MARK"}"; landing_line "${rest#* }" "^${rest%% *}" ;;
+        *) echo "$l" ;;
+      esac
+    done
+}
+
+# reverse: stdin's lines, last first (no `tail -r` on GNU).
+reverse() { awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }'; }
+
+# newer A B: A is newer than B: a descendant of it, else, on diverged lines, committed later (ties: no).
+newer() {
+  git merge-base --is-ancestor "$2" "$1" && return 0
+  git merge-base --is-ancestor "$1" "$2" && return 1
+  [ "$(git show -s --format=%ct "$1")" -gt "$(git show -s --format=%ct "$2")" ]
+}
+
+# The line of each ref, newest first, and every distinct commit on any of them.
+ref_lines=(); all=""
+for ref in "${refs[@]}"; do ref_lines+=("$(line "$ref")"); done
+all="$(printf '%s\n' "${ref_lines[@]}" | awk 'NF && !seen[$0]++')"
+hits=""
+if [ -n "$all" ]; then
+  # One record per commit: sha, subject, then the Refs values joined by commas. Never run git log with no revisions: it reads HEAD.
+  hits="$(printf '%s\n' "$all" | git log --no-walk=unsorted --stdin --format='%H%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)' |
+    awk -F'\t' -v n="$n" '
+      { k = split($3, ids, ",")
+        for (i = 1; i <= k; i++) { id = ids[i]; gsub(/^[ \t]+|[ \t]+$/, "", id); sub(/^#/, "", id); if ((id "") == (n "")) { print $1 "\t" $2; break } } }')"
+fi
+if [ -z "$hits" ]; then
+  echo "landed-refs: no commit on ${refs[*]// /, } has a 'Refs:' trailer listing $n"
+  exit 1
+fi
+
+# The newest hit is the landing; --oldest and --later take the oldest by the same ordering.
+best="" best_subject=""
+while IFS=$'\t' read -r sha subject; do
+  if [ -z "$best" ]; then best="$sha"; best_subject="$subject"; continue; fi
+  if [ "$mode" = "$MODE_NEWEST" ]; then newer "$sha" "$best" && { best="$sha"; best_subject="$subject"; }
+  else newer "$best" "$sha" && { best="$sha"; best_subject="$subject"; }; fi
+done <<<"$hits"
+
+if [ "$mode" = "$MODE_LATER" ]; then
+  # On every line that holds the landing, the commits after it, oldest first; no duplicates, oldest overall first.
+  later=""
+  for idx in "${!refs[@]}"; do
+    grep -Fxq "$best" <<<"${ref_lines[$idx]}" || continue
+    later="$later$(awk -v b="$best" '$0 == b { exit } { print }' <<<"${ref_lines[$idx]}" | reverse)"$'\n'
+  done
+  later="$(awk 'NF && !seen[$0]++' <<<"$later")"
+  [ -z "$later" ] || git log --no-walk=unsorted --stdin --format='%ct %H' <<<"$later" | sort -s -n -k1,1 | cut -d' ' -f2
+  exit 0
+fi
+holder=""
+for idx in "${!refs[@]}"; do
+  if grep -Fxq "$best" <<<"${ref_lines[$idx]}"; then holder="${refs[$idx]}"; break; fi
+done
+echo "${best:0:$SHA_LENGTH} $best_subject (on $holder)"

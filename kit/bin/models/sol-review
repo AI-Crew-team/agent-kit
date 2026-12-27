@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# sol-review: the second reviewer of a review round, on Sol (OpenAI, through the Codex CLI), read-only.
+# Usage: kit-bin/models/sol-review BRIEF OUT [--repo DIR]
+#   Runs `codex exec` with the model `kit-bin/models/model sol --tier strong --tool codex` prints, in a read-only sandbox, with this on
+#   stdin: the reviewer agent's body (its frontmatter cut), a blank line, an adapter text, a blank line, then BRIEF. The final
+#   message lands in OUT. Exit 0 and OUT written: a report. Exit 3: Sol is unavailable (codex missing, no Codex model resolves, or
+#   codex failed); one line on stderr says which, and the round runs with the one reviewer agent (docs/stages.md).
+#   AGENT_KIT_CODEX names another command, for tests.
+set -euo pipefail
+readonly EXIT_UNAVAILABLE=3 EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly HELP_LINES='2,9p'
+readonly FRONTMATTER_FENCES=2
+readonly SOL_NAME=sol SOL_TIER=strong SOL_TOOL=codex
+readonly REVIEWER_FILE=agents/reviewer.md
+readonly ADAPTER='You run in Codex with a read-only sandbox. Skip the mutation gate and every step that runs a command that writes, and write no file. Return the whole review, in the format the review file would have, as your final message.'
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+source "$here/../lib.sh"
+
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+unavailable() { echo "sol-review: unavailable: $*" >&2; exit "$EXIT_UNAVAILABLE"; }
+
+brief="" out="" repo="$PWD"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) [ $# -ge "$OPT_AND_VALUE" ] || usage; repo="$2"; shift "$OPT_AND_VALUE" ;;
+    -h|--help) usage ;;
+    -*) usage ;;
+    *) if [ -z "$brief" ]; then brief="$1"; elif [ -z "$out" ]; then out="$1"; else usage; fi; shift ;;
+  esac
+done
+[ -n "$brief" ] && [ -n "$out" ] && [ -r "$brief" ] || usage
+
+codex="${AGENT_KIT_CODEX:-codex}"
+command -v "$codex" >/dev/null 2>&1 || unavailable "$codex is not on PATH"
+sol_model() { "$here/model" "$SOL_NAME" --tier "$SOL_TIER" --tool "$SOL_TOOL" 2>/dev/null || true; }
+model="$(sol_model)"
+if [ -z "$model" ]; then
+  model_is_off "$here/../../models.json" "$SOL_NAME" && unavailable "$SOL_NAME is switched off (models-off list)"
+  # Codex never ran the lookup yet (or the weekly hook has not): run it once and look again.
+  "$here/resolve-models" >/dev/null 2>&1 || true
+  model="$(sol_model)"
+fi
+[ -n "$model" ] || unavailable "no known Codex model ID for the $SOL_NAME family yet; run kit-bin/models/resolve-models (it reads Codex's model list), or the tier is switched off"
+effort="$("$here/model" "$SOL_NAME" --tier "$SOL_TIER" --tool "$SOL_TOOL" --effort 2>/dev/null)" || effort=""
+
+args=(exec -m "$model")
+[ -z "$effort" ] || args+=(-c "model_reasoning_effort=$effort")
+args+=(-s read-only -C "$repo" -o "$out" -)
+{
+  awk -v n="$FRONTMATTER_FENCES" '/^---$/ && seen < n { seen++; next } seen >= n' "$here/../../$REVIEWER_FILE"
+  printf '\n%s\n\n' "$ADAPTER"
+  cat "$brief"
+} | "$codex" "${args[@]}" >/dev/null 2>&1 || unavailable "codex exec failed"
+[ -s "$out" ] || unavailable "codex wrote no review"

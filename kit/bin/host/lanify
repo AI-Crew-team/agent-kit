@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Run the kit's own Lanify tracker adapter with the agent token from the Keychain, so that no project script ever holds it.
+#
+# Usage: kit-bin/host/lanify COMMAND [ARGS...]     the commands of templates/project/trackers/lanify.sh, stdin passed on
+#   A project keeps templates/project/lanify-tracker.sh as scripts/tracker.sh; the launcher calls this script.
+#   The adapter scans every text it sends with kit-bin/checks/scan-text; run from here, that scanner is always beside it.
+#
+# The machine file ~/.config/agent-kit/lanify, lines of `key=value`, `#` starts a comment line:
+#   connection=connector  this computer uses the connection of the Lanify connector: its token (macOS: the Keychain item
+#                lanify-connect@connect, listed in secrets.txt; Linux: the file ~/.config/lanify-connect/token, for this user only) and
+#                the server of ~/.config/lanify-connect/config.json. Both are read for each call and never copied, because the
+#                connector may renew the one and change the other. url= and token_item= do not count then. The kit only reads the
+#                token; the connector writes and removes it.
+#   url=         the Lanify server; the token goes to this scheme, host and port only
+#   token_item=  the one Keychain item to read, as kit/bin/with-secret takes it (ITEM or ITEM@ACCOUNT, listed in secrets.txt)
+#   `kit-bin/host/lanify-setup` writes this file for you.
+#   workspace=   optional: the workspace slug the token must belong to
+#   The project key is not read here: it belongs to the repo (`tracker.project` in its agent-kit.json; the adapter reads it).
+#
+# Refuses, exit 2, before it reads the Keychain
+#   AGENT_KIT_LANIFY_URL naming another scheme, host or port than url=. AGENT_KIT_LANIFY_CONFIG naming another file: a repo's
+#   command must not choose the address or the item. A machine file with token_item= and no url=. Another word after connection=.
+# Without a token
+#   An item that is not listed, or that the Keychain does not give: the adapter runs without a token, so it exits 1 and
+#   keeps the text of a write (its header, "A write that failed").
+#   No with-secret next to this kit, or no token_item= line: nothing is injected and
+#   the adapter reads LANIFY_TOKEN from the environment. With neither, one line says so on stderr.
+#   LANIFY_TOKEN set in the environment wins over token_item=: the Keychain is not read. The address checks still run first.
+# Never sets AGENT_KIT_LANIFY_WRITE: each write command in agent-kit.json sets it itself. Never prints the token.
+set +x
+set -uo pipefail
+unset BASH_ENV ENV   # a script they name would run next to the token
+unset CDPATH         # a set CDPATH makes `cd` print and can pick another folder
+
+readonly EXIT_USAGE=2
+readonly MACHINE_FILE="$HOME/.config/agent-kit/lanify"
+readonly KEY_URL=url
+readonly KEY_ITEM=token_item
+readonly KEY_WORKSPACE=workspace
+readonly KEY_CONNECTION=connection
+readonly TOKEN_VAR=LANIFY_TOKEN
+readonly SCHEME_SEPARATOR=://
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+readonly ADAPTER="$here/../../templates/project/trackers/lanify.sh"
+readonly RUNNER="$here/../with-secret"
+# shellcheck source=lanify-connection.sh
+source "$here/lanify-connection.sh"
+die() { echo "lanify: $*" >&2; exit "$EXIT_USAGE"; }
+
+cfg_value() {   # cfg_value KEY: the first non-empty `KEY=value` line of the machine file, else nothing
+  local line val
+  [ -f "$MACHINE_FILE" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$1="*) val="${line#"$1"=}"; val="${val%$'\r'}"; if [ -n "$val" ]; then printf '%s\n' "$val"; return 0; fi ;; esac
+  done <"$MACHINE_FILE"
+}
+server() {   # server URL: its scheme, host and port in lower case; user info stays in, so user@host never equals host
+  local rest="${1#*"$SCHEME_SEPARATOR"}"
+  printf '%s%s%s\n' "${1%%"$SCHEME_SEPARATOR"*}" "$SCHEME_SEPARATOR" "${rest%%[/?#]*}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+target=(bash "$ADAPTER")   # what runs with the token
+
+connection="$(cfg_value "$KEY_CONNECTION")"
+case "$connection" in
+  "") item="$(cfg_value "$KEY_ITEM")"; url="$(cfg_value "$KEY_URL")" ;;
+  "$LANIFY_CONNECTOR")
+    item="$LANIFY_CONNECTOR_ITEM"
+    url="$(lanify_connector_server)" || die "cannot read the server in $LANIFY_CONNECTOR_CONFIG; not reading the token without the server it is for" ;;
+  *) die "$KEY_CONNECTION=$connection in $MACHINE_FILE is not known; the only word is $LANIFY_CONNECTOR" ;;
+esac
+no_token() { echo "$LANIFY_NO_TOKEN" >&2; }
+from_file=0   # the connector's token on a computer with no Keychain: no with-secret needed
+if [ -n "$connection" ] && ! lanify_has_keychain; then from_file=1; fi
+if [ "$from_file" -eq 0 ] && { [ ! -x "$RUNNER" ] || [ -z "$item" ]; }; then
+  if [ -z "${LANIFY_TOKEN:-}" ]; then echo "lanify: no token: $TOKEN_VAR is not set, and no $KEY_ITEM= line in $MACHINE_FILE gives one" >&2; fi
+  [ -z "$connection" ] || export AGENT_KIT_LANIFY_URL="${AGENT_KIT_LANIFY_URL:-$url}"
+  exec "${target[@]}" "$@"
+fi
+
+[ -n "$url" ] || die "no $KEY_URL= line in $MACHINE_FILE; not reading the token without the server it is for"
+if [ -n "${AGENT_KIT_LANIFY_CONFIG:-}" ] && [ "$AGENT_KIT_LANIFY_CONFIG" != "$MACHINE_FILE" ]; then
+  die "AGENT_KIT_LANIFY_CONFIG names another file than $MACHINE_FILE; not reading the token"
+fi
+if [ -n "${AGENT_KIT_LANIFY_URL:-}" ] && [ "$(server "$AGENT_KIT_LANIFY_URL")" != "$(server "$url")" ]; then
+  die "AGENT_KIT_LANIFY_URL names another server (scheme, host or port) than this computer's connection ($MACHINE_FILE); not giving it the token"
+fi
+export AGENT_KIT_LANIFY_CONFIG="$MACHINE_FILE" AGENT_KIT_LANIFY_URL="${AGENT_KIT_LANIFY_URL:-$url}"
+workspace="$(cfg_value "$KEY_WORKSPACE")"
+[ -z "$workspace" ] || export AGENT_KIT_LANIFY_WORKSPACE="$workspace"
+if [ -n "${LANIFY_TOKEN:-}" ]; then exec "${target[@]}" "$@"; fi   # a token the caller set wins; the address checks above still ran
+
+unset "$TOKEN_VAR"
+if [ "$from_file" -eq 1 ]; then
+  if token="$(lanify_connector_token)"; then export "$TOKEN_VAR=$token"; else no_token; fi
+  exec "${target[@]}" "$@"
+fi
+# Read the item once. The child of with-secret makes a marker file, then starts the target; the marker says the target started,
+# and then its exit code is final and it never runs a second time. No marker: with-secret stopped before it read stdin (item not
+# listed or not given by the Keychain), so the target runs without a token, with stdin untouched. The token is only in the
+# target's environment, never in argv, a file or output.
+readonly MARKER_NAME=started
+readonly EXIT_INT=130
+readonly EXIT_TERM=143
+readonly MARKER_SNIPPET=': >"$1" || exit; shift; exec "$@"'
+scratch="$(mktemp -d 2>/dev/null)" || scratch=""
+if [ -z "$scratch" ]; then
+  echo "lanify: no temporary folder; running without a token" >&2
+  exec "${target[@]}" "$@"
+fi
+trap 'rm -rf "$scratch"' EXIT
+trap 'rm -rf "$scratch"; exit "$EXIT_INT"' INT
+trap 'rm -rf "$scratch"; exit "$EXIT_TERM"' TERM
+"$RUNNER" "$TOKEN_VAR=$item" -- bash -c "$MARKER_SNIPPET" _ "$scratch/$MARKER_NAME" "${target[@]}" "$@"
+code=$?
+if [ -e "$scratch/$MARKER_NAME" ]; then exit "$code"; fi
+rm -rf "$scratch"
+trap - EXIT INT TERM
+[ -z "$connection" ] || no_token
+exec "${target[@]}" "$@"

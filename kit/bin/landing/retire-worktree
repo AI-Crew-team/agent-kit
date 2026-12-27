@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# retire-worktree: the one way kit scripts remove a linked worktree. The branch stays.
+# Usage: kit/bin/landing/retire-worktree [--unused] PATH
+#   PATH is the top folder of a linked worktree; the repository is found from it, so any folder may be the current one.
+#   It keeps (prints `kept PATH: REASON`, exit 1) the main folder, a locked worktree, one with uncommitted files, one with
+#   files whose changes git was told to skip, one with an unfinished rebase, merge or bisect, a copy of a worktree, and one
+#   that has another worktree inside it. The checks are in worktree-guard.sh, which sweep uses too. With --unused it also
+#   keeps one that a process uses, or may use (`in use by process PID`): for a caller that nobody watches.
+#   Ignored files that exist only there do not keep it: each such ignored entry (what `git ls-files --directory` lists)
+#   moves whole into the holding folder (kit/bin/stages/held, kept 30 days) under its path inside the worktree, then `git worktree
+#   remove` runs. When git refuses, every moved entry goes back and the worktree is kept. What a tool makes again
+#   (`node_modules`, `.next`), logs, links and files equal to the main folder's copy are not held. A folder named `dist`, `build`,
+#   `out`, `target` or `.wrangler` is held 3 days: people keep files there too. A detached HEAD that no branch, tag or remote ref has is kept
+#   under refs/agent-kit/held/ in the repository.
+#   Success prints `removed worktree PATH (BRANCH)` (`(detached)` for a detached HEAD), and nothing about held files.
+#   A held file is found with `held list` and put back with `held restore ID`; a signal between the move and the removal
+#   leaves the entries there, each with its original path.
+#   Exit 0 removed, 1 kept, 2 usage error.
+set -uo pipefail
+readonly EXIT_KEPT=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,18p'
+readonly DETACHED_LABEL=detached
+readonly HEADS_PREFIX=refs/heads/
+readonly HELD_TOOL=stages/held
+readonly HELD_KEEP_DAYS=30
+readonly HELD_GENERIC_DAYS=3
+readonly HELD_DEFAULT_SUBDIR=.local/state/agent-kit/held
+readonly FLAG_UNUSED=--unused
+readonly SUBMODULES_DIR=modules
+readonly REF_NAME_CHARS='A-Za-z0-9_\n-'   # what a ref name can always hold
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/worktree-guard.sh"
+
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+unused=0
+if [ "${1:-}" = "$FLAG_UNUSED" ]; then unused=1; shift; fi
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: retire-worktree [--unused] PATH" >&2; exit "$EXIT_USAGE"; }
+path="$1"
+held="$here/../$HELD_TOOL"
+kept() { echo "kept $path: $1"; exit "$EXIT_KEPT"; }
+
+top="$(cd "$path" 2>/dev/null && pwd -P)" || kept "it is not a folder"
+[ "$(git -C "$top" rev-parse --show-toplevel 2>/dev/null)" = "$top" ] || kept "it is not the top folder of a worktree"
+common="$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || kept "git cannot find its repository"
+main="$(dirname "$common")"
+why="$(wt_keep_reason "$top")" && kept "$why"
+admin="$(wt_admin_dir "$top")" || kept "it is a copy of a worktree, or git's entry for it is broken"
+# git refuses these; asked first, so that no sweep moves their files out and back every hour.
+[ ! -d "$admin/$SUBMODULES_DIR" ] || kept "it has submodules"
+held_real="$(cd "${AGENT_KIT_HELD:-$HOME/$HELD_DEFAULT_SUBDIR}" 2>/dev/null && pwd -P)" || held_real=""
+case "$held_real/" in "$top"/*) kept "it holds the holding folder $held_real" ;; esac
+if [ "$unused" -eq 1 ]; then
+  user="$(wt_users "$top")"; rc=$?
+  case "$rc" in 0) kept "in use by process $user" ;; "$WT_USE_NONE") ;; *) kept "cannot tell whether a process uses it" ;; esac
+fi
+
+head="$(git -C "$top" rev-parse HEAD 2>/dev/null)"
+branch="$(git -C "$top" symbolic-ref -q HEAD 2>/dev/null)"
+label="${branch#"$HEADS_PREFIX"}"; [ -n "$branch" ] || label="$DETACHED_LABEL"
+
+listing="$(mktemp)" || kept "cannot make a temporary file"
+trap 'rm -f "$listing"' EXIT
+wt_hold_entries "$top" "$main" >"$listing" || kept "git cannot list its ignored files"
+entries=(); generic=()
+while IFS= read -r -d '' e; do
+  if wt_is_generic "$e" && [ ! -e "$top/$e/.git" ]; then generic+=("$top/$e"); else entries+=("$top/$e"); fi
+done <"$listing"
+
+ids=()
+hold() {   # hold DAYS PATH...: holds each PATH for DAYS and adds its id to `ids`
+  local days="$1" id; shift
+  [ $# -gt 0 ] || return 0
+  while IFS= read -r id; do [ -z "$id" ] || ids+=("$id"); done < <("$held" put --keep "$days" "$@" 2>/dev/null)
+}
+hold "$HELD_KEEP_DAYS" ${entries[@]+"${entries[@]}"}
+hold "$HELD_GENERIC_DAYS" ${generic[@]+"${generic[@]}"}
+put_back() { local id; for id in ${ids[@]+"${ids[@]}"}; do "$held" restore "$id" >/dev/null 2>&1; done; }
+if [ "${#ids[@]}" -ne $(( ${#entries[@]} + ${#generic[@]} )) ]; then put_back; kept "could not hold its ignored files"; fi
+# git deletes ignored files without a word, so look again: a file written during the move means that somebody works there.
+if ! wt_hold_entries "$top" "$main" >"$listing" || [ -s "$listing" ]; then put_back; kept "its ignored files change while it is checked"; fi
+
+# The ref comes first: a removal that fails half way can still take git's entry, and with it the only name of the commit.
+pin="$(date +%s)-$$-0-$(basename "$top" | LC_ALL=C tr -c "$REF_NAME_CHARS" -)"
+if [ -n "$head" ] && [ -z "$branch" ] && ! wt_pin_head "$main" "$head" "$pin"; then put_back; kept "could not keep its commit"; fi
+if ! out="$(git -C "$main" worktree remove "$top" 2>&1)"; then
+  put_back
+  [ "$(git -C "$top" rev-parse HEAD 2>/dev/null)" != "$head" ] || git -C "$main" update-ref -d "$HELD_REF_PREFIX$pin" 2>/dev/null
+  kept "git refused: $(head -n 1 <<<"$out")"
+fi
+echo "removed worktree $path ($label)"

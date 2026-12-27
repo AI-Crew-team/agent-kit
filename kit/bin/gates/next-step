@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Gate for a stop block's run-next command: would `/<stage> <N>` start, or stop at its first check?
+# Usage: kit/bin/gates/next-step STAGE N
+#   playtest    the item has one handoff folder, kit-bin/gates/playtest-handoff N exits 0, and the local dev branch
+#               (environments.dev.branch, default main) and, when that ref exists, origin/<dev branch> are ancestors
+#               of the handoff's Head. No fetch: it reads the refs as they are. On a miss, run /build N first;
+#               with no folder, an item that `landed-refs` finds on the dev branch is reported as landed.
+#   build    when the item has a planning-handoff.md, its first line is `Spec: approved`. Without one, it reads the
+#               size from the `Size:` line of the item's item.md, else asks `tracker.size` (a shell command; an
+#               `agent:` value is skipped), and refuses M, L and XL: they need /planning N first. XS, S, no size,
+#               or a tracker that fails or takes over 10 s: it passes, and /build asks the owner itself.
+#   planning, release: nothing to check, exit 0.
+#   Exit 0 when the stage would start. Exit 1 with one line: why, and what to run first. Exit 2 on a usage error, an
+#   unknown stage, a missing jq, or outside a git worktree.
+#   A pass ends a planning stage in the note for the Lanify connector (stages/live-note); a refusal changes nothing there.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,16p'
+readonly ARG_COUNT=2
+readonly TRACKER_TIMEOUT_S=10
+readonly EXIT_FORK_FAILED=125
+readonly EXIT_EXEC_FAILED=127
+readonly EXIT_TIMED_OUT=124
+readonly WAIT_STATUS_SHIFT=8
+readonly FOLDER_FOUND=0
+readonly FOLDER_NONE=1
+readonly TOOL=next-step
+readonly STAGE_PLANNING=planning
+readonly STAGE_RELEASE=release
+readonly STAGE_PLAYTEST=playtest
+readonly STAGE_BUILD=build
+readonly LANDED_REFS=landed-refs
+readonly PLAYTEST_HANDOFF=playtest-handoff
+readonly SPEC_APPROVED=spec-approved
+readonly PLAN_FILE=planning-handoff.md
+readonly ITEM_FILE=item.md
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly DEFAULT_DEV_BRANCH=main
+readonly HEADS_PREFIX=refs/heads/
+readonly SIZE_KEY=.tracker.size
+readonly SIZE_LABEL=Size:
+readonly AGENT_PREFIX=agent:
+readonly TOOL_LIVE_NOTE=live-note
+readonly NOTE_END=SUCCEEDED
+readonly NOTE_ROLE=Planning
+readonly NOTE_SWITCH=AGENT_KIT_LIVE_NOTE=off
+readonly EXIT_REFUSED=1
+readonly ITEM_PLACEHOLDER='<N>'
+readonly SIZE_M=M
+readonly SIZE_L=L
+readonly SIZE_XL=XL
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq "$ARG_COUNT" ] && [ -n "$1" ] && [ -n "$2" ] || { echo "usage: next-step STAGE N" >&2; exit "$EXIT_USAGE"; }
+stage="${1#/}" n="${2#\#}"
+fail() { echo "next-step: /$stage $n would stop: $*"; exit "$EXIT_REFUSED"; }
+main="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || { echo "next-step: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+main="$(dirname "$main")"
+short() { local s="$1"; printf '%s' "${s//$main\//}"; }   # short TEXT: paths relative to the main folder
+
+# folder: the item's one handoff folder in $dir; returns 1 when there is none. Several folders, or an error, exit here.
+folder() {
+  local err rc
+  dir="$(handoff_dir "$TOOL" "$n" 2>"$tmp_err")"; rc=$?
+  err="$(cat "$tmp_err")"
+  case "$rc" in
+    "$FOLDER_FOUND") return 0 ;;
+    "$FOLDER_NONE") return 1 ;;
+  esac
+  case "$err" in *"more than one folder"*) fail "$(short "${err#"$TOOL": }"). Keep one folder per item." ;; esac
+  echo "$err" >&2; exit "$EXIT_USAGE"
+}
+# with_timeout SECONDS CMD...: run CMD in its own process group; kill the whole group after SECONDS (exit 124).
+with_timeout() {
+  perl -e 'my ($fork_failed, $exec_failed, $timed_out, $status_shift) = (shift, shift, shift, shift);
+    my $t = shift; my $p = fork // exit $fork_failed;
+    if (!$p) { setpgrp(0, 0); exec @ARGV or exit $exec_failed }
+    local $SIG{ALRM} = sub { kill "KILL", -$p; waitpid $p, 0; exit $timed_out };
+    alarm $t; waitpid $p, 0; exit($? >> $status_shift)' "$EXIT_FORK_FAILED" "$EXIT_EXEC_FAILED" "$EXIT_TIMED_OUT" "$WAIT_STATUS_SHIFT" "$@"
+}
+# note_pass: a pass ends the planning stage of the session, for the Lanify connector; it prints nothing and never fails.
+note_pass() { "$(kit_tool "$TOOL_LIVE_NOTE")" end "$NOTE_END" --role "$NOTE_ROLE" >/dev/null 2>&1 </dev/null || true; }
+tmp_err="$(mktemp)"
+on_exit() {
+  local code=$?
+  rm -f "$tmp_err"
+  [ "$code" -ne 0 ] || note_pass
+  exit "$code"
+}
+trap on_exit EXIT
+
+case "$stage" in
+  "$STAGE_PLANNING" | "$STAGE_RELEASE") exit 0 ;;
+  "$STAGE_PLAYTEST")
+    if ! folder; then
+      landed="$("$(kit_tool "$LANDED_REFS")" "$n" 2>/dev/null)" &&
+        fail "the item has no handoff folder, and it already landed on the dev branch ($landed). Nothing is left to playtest."
+      fail "the item has no handoff folder under features/: it was never built (run /build $n first), or it already landed and its folder was archived (check the tracker)."
+    fi
+    out="$(env "$NOTE_SWITCH" "$here/$PLAYTEST_HANDOFF" "$n" 2>&1)" || fail "$(short "${out#"$PLAYTEST_HANDOFF": }"). Run /build $n first; it writes the handoff."
+    dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_DEV_BRANCH}"
+    git show-ref --verify --quiet "$HEADS_PREFIX$dev" ||
+      fail "the dev branch '$dev' is not a local branch. Set environments.dev.branch in agent-kit.json, or create the branch."
+    # A dev branch that moved on is no stop: /playtest merges it with catch-up. playtest-handoff already refused own work
+    # after Head.
+    exit 0 ;;
+  "$STAGE_BUILD")
+    if folder && handoff_file "$dir" "$PLAN_FILE" >/dev/null; then
+      out="$("$here/$SPEC_APPROVED" "$n" 2>&1)" || fail "$(short "${out#"$SPEC_APPROVED": }"). Run /planning $n first."
+      exit 0
+    fi
+    size=""
+    if [ -n "${dir:-}" ] && [ -f "$dir/$ITEM_FILE" ]; then
+      size="$(awk -v label="$SIZE_LABEL" 'index($0, label) == 1 { sub("^" label "[ \t]*", ""); print $1; exit }' "$dir/$ITEM_FILE" | tr -d '[:space:]')"
+    fi
+    if [ -z "$size" ]; then
+      cmd="$(project_key "$SIZE_KEY")"
+      case "$cmd" in '' | "$AGENT_PREFIX"*) exit 0 ;; esac
+      cmd="${cmd//"$ITEM_PLACEHOLDER"/$n}"
+      size="$(cd "$(git rev-parse --show-toplevel)" && with_timeout "$TRACKER_TIMEOUT_S" sh -c "$cmd" 2>/dev/null)" || exit 0
+      size="$(printf '%s' "$size" | tr -d '[:space:]')"
+    fi
+    case "$size" in
+      "$SIZE_M" | "$SIZE_L" | "$SIZE_XL") fail "the item is $size and has no approved spec. Run /planning $n first." ;;
+    esac
+    exit 0 ;;
+  *) echo "next-step: unknown stage '$stage' (playtest, build, planning, release)" >&2; exit "$EXIT_USAGE" ;;
+esac

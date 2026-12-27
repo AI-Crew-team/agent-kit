@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# held: the holding folder. What a cleanup would lose goes in here for 3 days (30 for files a worktree gave up) instead of being refused or deleted.
+# Usage: kit/bin/stages/held put [--keep DAYS] PATH...
+#        kit/bin/stages/held list
+#        kit/bin/stages/held restore ID
+#        kit/bin/stages/held purge
+#   The folder is $AGENT_KIT_HELD (an absolute path), default ~/.local/state/agent-kit/held, mode 700 where this script makes it.
+#   put: purges first, then moves each PATH in as its own entry `<epoch>-<pid>-<n>-<basename>/`, with the thing under its own
+#   name and a file `from` that holds the original absolute path (a thing named `from` or `.keep-days` itself is stored as
+#   `NAME.held`). With --keep DAYS the days are written into the entry (file
+#   `.keep-days`) and purge obeys them; retire-worktree uses 30. The move is a rename where it can be one (a folder of
+#   100,000 files is one rename). It prints one entry id per PATH. A PATH that cannot be moved stays where it was, nothing
+#   is printed for it, and the exit code is 1; the PATHs after it are still tried.
+#   list: `id TAB age in days TAB original path`, one line per entry.
+#   restore: moves entry ID back to its original path, making missing parent folders; refuses (exit 1) when that path exists.
+#   purge: removes the entries older than 3 days (or older than their own days) by the epoch in the name. An entry whose days
+#   cannot be read stays. It touches nothing whose name has another form or whose `from` does not name the same thing (a
+#   folder such as `2024-12-25-photos` is no entry), never follows a link, and prints nothing.
+#   Exit 0 done, 1 refused or failed, 2 usage error.
+set -uo pipefail
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,19p'
+readonly RM=/bin/rm
+readonly MV=/bin/mv
+readonly HELD_DEFAULT_SUBDIR=.local/state/agent-kit/held
+readonly HELD_MODE=700
+readonly FROM_FILE=from
+readonly DAY_SECONDS=86400
+readonly KEEP_DAYS=3
+readonly KEEP_FILE=.keep-days
+readonly CLASH_SUFFIX=.held
+readonly FIND=/usr/bin/find
+readonly KEEP_OPTION_WORDS=2
+readonly DAYS_PATTERN='^(0|[1-9][0-9]{0,3})$'   # no leading zero: bash would read it as octal
+readonly ID_PATTERN='^([0-9]+)-[0-9]+-[0-9]+-.+$'
+
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "held: $*" >&2; exit "$EXIT_USAGE"; }
+fail() { echo "held: $*" >&2; }
+
+held_dir="${AGENT_KIT_HELD:-$HOME/$HELD_DEFAULT_SUBDIR}"
+case "$held_dir" in /*) ;; *) die "AGENT_KIT_HELD is no absolute path: $held_dir" ;; esac
+
+# epoch_of NAME: prints the epoch in an entry name; fails for a name of another form.
+epoch_of() {
+  [[ "$1" =~ $ID_PATTERN ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+# is_entry DIR: a real folder (not a link) that is named like an entry and whose `from` names the thing in its name. The name alone
+# is no proof: with AGENT_KIT_HELD set to a folder in use, `2024-12-25-photos` has the form too.
+is_entry() {
+  local from
+  [ -d "$1" ] && [ ! -L "$1" ] && epoch_of "$(basename "$1")" >/dev/null || return 1
+  [ -f "$1/$FROM_FILE" ] && [ ! -L "$1/$FROM_FILE" ] && IFS= read -r from <"$1/$FROM_FILE" || return 1
+  case "$from" in /*) ;; *) return 1 ;; esac
+  case "$(basename "$1")" in *-"$(basename "$from")") return 0 ;; esac
+  return 1
+}
+
+# stored_name BASE: the name a thing has inside its entry; its own, unless that is a file of the entry (in any letter case: the disk may fold it).
+stored_name() {
+  case "$(tr '[:upper:]' '[:lower:]' <<<"$1")" in "$FROM_FILE"|"$KEEP_FILE") echo "$1$CLASH_SUFFIX" ;; *) echo "$1" ;; esac
+}
+
+# days_of ENTRY: prints how many days the entry stays: its own days, else the default; fails when its days cannot be read.
+days_of() {
+  local d
+  if [ ! -e "$1/$KEEP_FILE" ] && [ ! -L "$1/$KEEP_FILE" ]; then echo "$KEEP_DAYS"; return 0; fi
+  [ -f "$1/$KEEP_FILE" ] && [ ! -L "$1/$KEEP_FILE" ] || return 1
+  IFS= read -r d <"$1/$KEEP_FILE" || return 1
+  [[ "$d" =~ $DAYS_PATTERN ]] || return 1
+  echo "$d"
+}
+
+purge() {
+  local e epoch days now
+  [ -d "$held_dir" ] || return 0
+  now="$(date +%s)"
+  for e in "$held_dir"/*; do
+    is_entry "$e" || continue
+    days="$(days_of "$e")" || continue
+    epoch="$(epoch_of "$(basename "$e")")"
+    [ "$epoch" -lt $(( now - days * DAY_SECONDS )) ] || continue
+    "$RM" -rf -- "$e" 2>/dev/null && continue
+    # A read-only folder inside stops rm. Folders only: a file may share its mode with a hard link elsewhere.
+    "$FIND" "$e" -type d -exec /bin/chmod u+rwx {} \; 2>/dev/null
+    "$RM" -rf -- "$e" 2>/dev/null
+  done
+  return 0
+}
+
+# absolute_of PATH: the path as an absolute one, its last part not resolved (a link stays a link).
+absolute_of() {
+  local p="$1" dir
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  case "$p" in /*) echo "$p"; return 0 ;; esac
+  dir="$(cd "$(dirname "$p")" 2>/dev/null && pwd)" || return 1
+  echo "${dir%/}/$(basename "$p")"
+}
+
+put_one() {   # put_one PATH N DAYS: DAYS may be empty. Prints the entry id; fails and leaves PATH when it cannot move it
+  local abs base id entry stored
+  [ -e "$1" ] || [ -L "$1" ] || { fail "$1 does not exist"; return 1; }
+  abs="$(absolute_of "$1")" || { fail "cannot make $1 absolute"; return 1; }
+  case "$1$abs" in *$'\n'*) fail "a path with a line break is not held: $abs"; return 1 ;; esac
+  base="$(basename "$abs")"
+  id="$(date +%s)-$$-$2-$base"
+  while [ -e "$held_dir/$id" ] || [ -L "$held_dir/$id" ]; do
+    ENTRY_COUNTER=$((ENTRY_COUNTER + 1)); id="$(date +%s)-$$-$ENTRY_COUNTER-$base"
+  done
+  entry="$held_dir/$id"; stored="$(stored_name "$base")"
+  mkdir "$entry" 2>/dev/null || { fail "cannot make $entry"; return 1; }
+  if ! printf '%s\n' "$abs" >"$entry/$FROM_FILE" || { [ -n "$3" ] && ! printf '%s\n' "$3" >"$entry/$KEEP_FILE"; } || ! "$MV" -- "$abs" "$entry/$stored" 2>/dev/null; then
+    # A move that stopped half way leaves the entry: it may hold the only whole copy.
+    if [ ! -e "$entry/$stored" ] && [ ! -L "$entry/$stored" ]; then "$RM" -rf -- "$entry"; fi
+    fail "cannot move $abs"; return 1
+  fi
+  echo "$id"
+}
+
+cmd_put() {
+  local p rc=0 days=""
+  if [ "${1:-}" = --keep ]; then
+    [ $# -ge "$KEEP_OPTION_WORDS" ] && [[ "$2" =~ $DAYS_PATTERN ]] || die "--keep needs a number of days"
+    days="$2"; shift "$KEEP_OPTION_WORDS"
+  fi
+  [ $# -ge 1 ] || die "put needs a PATH"
+  if [ ! -d "$held_dir" ]; then
+    mkdir -p "$held_dir" 2>/dev/null && chmod "$HELD_MODE" "$held_dir" 2>/dev/null || { fail "cannot make $held_dir"; return "$EXIT_FAILED"; }
+  fi
+  purge
+  ENTRY_COUNTER=0
+  for p in "$@"; do
+    ENTRY_COUNTER=$((ENTRY_COUNTER + 1))
+    put_one "$p" "$ENTRY_COUNTER" "$days" || rc=$EXIT_FAILED
+  done
+  return "$rc"
+}
+
+cmd_list() {
+  local e id epoch from now
+  now="$(date +%s)"
+  for e in "$held_dir"/*; do
+    is_entry "$e" || continue
+    id="$(basename "$e")"; epoch="$(epoch_of "$id")"
+    IFS= read -r from <"$e/$FROM_FILE"
+    printf '%s\t%s\t%s\n' "$id" $(( (now - epoch) / DAY_SECONDS )) "$from"
+  done
+  return 0
+}
+
+cmd_restore() {
+  local entry from base
+  [ $# -eq 1 ] || die "restore needs one ID"
+  case "$1" in */*|.*|"") fail "$1 is no entry id"; return "$EXIT_FAILED" ;; esac
+  entry="$held_dir/$1"
+  is_entry "$entry" || { fail "no entry $1"; return "$EXIT_FAILED"; }
+  IFS= read -r from <"$entry/$FROM_FILE"
+  base="$(stored_name "$(basename "$from")")"
+  { [ -e "$entry/$base" ] || [ -L "$entry/$base" ]; } || { fail "entry $1 holds nothing to restore"; return "$EXIT_FAILED"; }
+  if [ -e "$from" ] || [ -L "$from" ]; then fail "$from exists; entry $1 stays"; return "$EXIT_FAILED"; fi
+  mkdir -p "$(dirname "$from")" 2>/dev/null || { fail "cannot make the folder of $from"; return "$EXIT_FAILED"; }
+  "$MV" -- "$entry/$base" "$from" 2>/dev/null || { fail "cannot move entry $1 back to $from"; return "$EXIT_FAILED"; }
+  "$RM" -rf -- "$entry"
+}
+
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  put) cmd_put "$@" ;;
+  list) cmd_list ;;
+  restore) cmd_restore "$@" ;;
+  purge) purge ;;
+  "") die "usage: held put [--keep DAYS] PATH... | list | restore ID | purge" ;;
+  *) die "unknown command: $cmd (usage: held put [--keep DAYS] PATH... | list | restore ID | purge)" ;;
+esac
+exit $?

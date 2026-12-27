@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# agent-kit pre-push hook: branch names, checked by check-branch.sh next to this file.
+# kit-bin/checks/commit-hooks copies it, with the commit-msg hook, into git's template folder (every `git init` and `git clone`
+# gets them) and into one repo's hooks folder. Git runs it before every push, whichever agent or person pushes.
+# Only a branch the push creates on the remote is checked, so branches pushed before the rule keep working.
+#
+# Where it applies: hook-scope.sh next to this file decides (a repo with an adapter, a repo with no remote, or one whose
+# remote owner is in ~/.config/agent-kit/commit-owners.txt; never a repo in the system temp folders).
+readonly CHECKER=check-branch.sh
+readonly SCOPE=hook-scope.sh
+
+here="$(cd "$(dirname "$0")" && pwd)"
+for f in "$SCOPE" "$CHECKER"; do
+  [ -f "$here/$f" ] || { echo "pre-push: $here/$f is missing; run kit-bin/checks/commit-hooks repo to put it back" >&2; exit 1; }
+done
+# shellcheck source=hook-scope.sh
+. "$here/$SCOPE"
+applies || exit 0
+exec bash "$here/$CHECKER" --pre-push

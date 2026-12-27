@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# tier: print the model for a tier on one tool, from kit/tiers.json, so kit text and scripts name a tier, not a model.
+# Usage: kit-bin/models/tier TIER [--tool claude|codex|gemini|grok] [--effort]
+#   Prints the model, or with --effort the reasoning effort. Prints nothing and exits 0 when the tool leaves it unset
+#   (Codex, Gemini and Grok Build leave inherit unset: the agent follows its parent).
+#   The tool: --tool, else AGENT_KIT_TOOL, else the running tool's markers: CODEX_THREAD_ID or CODEX_SANDBOX for Codex,
+#   GROK_AGENT=1 or GROK_SESSION_ID for Grok, CLAUDECODE=1 for Claude Code. A tool inherits another's markers when that one
+#   starts it, so markers of more than one, or of none, exit 2 and ask for --tool or AGENT_KIT_TOOL. kit-bin/stages/loop sets AGENT_KIT_TOOL for its sessions.
+#   A tier whose model is on the machine-local unavailable list (AGENT_KIT_MODELS_OFF, else ~/.config/agent-kit/models-off)
+#   prints nothing too.
+#   AGENT_KIT_TIERS names another tiers file (tests). Exit 2 on an unknown tier or tool, or a usage error.
+#   Example: agy --model "$(kit-bin/models/tier strong --tool gemini)"
+set -euo pipefail
+readonly EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly HELP_LINES='2,12p'
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+source "$here/../lib.sh"
+
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+die() { echo "tier: $*" >&2; exit "$EXIT_USAGE"; }
+
+tier="" tool="" field=model
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tool) [ $# -ge "$OPT_AND_VALUE" ] || usage; tool="$2"; shift "$OPT_AND_VALUE" ;;
+    --effort) field=effort; shift ;;
+    -h|--help) usage ;;
+    -*) die "unknown argument $1" ;;
+    *) [ -z "$tier" ] || die "one tier only"; tier="$1"; shift ;;
+  esac
+done
+[ -n "$tier" ] || usage
+command -v jq >/dev/null || die "needs jq"
+
+tool="$(detect_tool "$tool")" || die "$tool"
+
+tiers="${AGENT_KIT_TIERS:-$here/../../tiers.json}"
+[ -r "$tiers" ] || die "no tiers file at $tiers"
+jq -e --arg t "$tool" --arg k "$tier" '.[$t] | has($k)' "$tiers" >/dev/null 2>&1 || {
+  [ "$tier" = "$LIB_TIER_INHERIT" ] || die "unknown tier '$tier' for $tool in $tiers"
+}
+# A tier whose model is on the unavailable list (models_off in lib.sh) prints nothing.
+models="$here/../../models.json"
+resolved="$(tier_model "$tiers" "$tool" "$tier")"
+if model_is_off "$models" "$resolved"; then exit 0; fi
+if [ "$field" = effort ]; then tier_effort "$tiers" "$tool" "$tier"; elif [ -n "$resolved" ]; then echo "$resolved"; fi

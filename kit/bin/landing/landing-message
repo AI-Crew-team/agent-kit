@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# The squash commit message of a landing, composed from the change request, never from the code host's default.
+# Usage: kit/bin/landing/landing-message CR --item N [--body-only] [--allow-empty-body] [--part]
+#        kit/bin/landing/landing-message --file FILE --item N [--body-only] [--allow-empty-body] [--part]
+#        kit/bin/landing/landing-message --check COMMIT --item N
+#   The owner's rule: a short-lived branch lands on the dev branch as one squash commit that says what was done and
+#   carries its references. This prints that message for change request CR (docs/change-requests.md, "Landing"): line 1 the
+#   change request's title with the task id as its suffix, a blank line, the body, a blank line, then the trailer `Refs: #N`
+#   (`Refs: N` for an id that is not all digits). The suffix is ` (#N)` for an id of digits and ` (ID)` for any other, as in
+#   `feat: add login (#123)` and `fix: reject empty names (ENG-42)`. A slice `P.N` carries its parent in the suffix (`(#P)`,
+#   `(ENG-42)`) and keeps its own id in the trailer. A title that already ends with the suffix gets no second one. Title and description come from `kit-bin/host/code-host snapshot CR` (its `title` and `body`).
+#   The body is the text under the description's `## Why` and `## What changes` headings, the headings left out, each
+#   trimmed, in that order. A description with neither heading: the whole description, its first 40 lines. The message
+#   always ends with one trailer paragraph, apart from the body by a blank line: the lines of the description's last paragraph
+#   (whatever sections come before it) that `git interpret-trailers` reads as trailers move into it, in their order, and `Refs: #N` is added there unless a `Refs:` trailer
+#   in it already lists N; text elsewhere in the body never decides that. Before it prints, the tool reads its own output
+#   with `git interpret-trailers --no-divider --parse` and exits 2 when no `Refs:` trailer listing N comes back.
+#   --file FILE takes the title and description from a text file instead of a code host: the title on the first line, a blank
+#   line, the description (the text /playtest hands `code_host.open_item`, and keeps in the handoff folder for a code host with
+#   no change requests). Everything else is as for a change request. An unreadable or empty file is exit 1.
+#   --body-only prints the body and the trailer without the title, for a host command that takes subject and body apart.
+#   --allow-empty-body prints the title and the trailer when the description gives no body; without it an empty body
+#   is refused, because a landing with no summary breaks the rule.
+#   --part is for a request that does not finish its item (a plan, a first step): the item must not look landed. The title is
+#   printed as it is, with no task id suffix, and the trailer is `Part-of: #N` (`Part-of: ID` for an id that is not all
+#   digits) in place of `Refs:`, added once; the trailers of the description's last paragraph stay. It is refused (exit 1,
+#   one line) for a title that ends with the suffix for the item, and for a description whose last paragraph has any `Refs:`
+#   trailer. The read-back check looks for the `Part-of` trailer. `--part` with `--check` is a usage error.
+#   --check COMMIT --item N prints nothing and exits 0 when COMMIT's subject is a Conventional Commits header (the test the
+#   composing path applies to a change request's title) that ends with the suffix for N (or its parent) and its message has a `Refs:` trailer listing N and a body that is not
+#   empty once the trailers are taken away; exit 1 with one line naming what is missing. /playtest runs it after a landing, and
+#   `catch-up --land squash` runs it on the commit it builds.
+#   Exit 1: the title is not a Conventional Commits header (`type(scope)!: text`), the body is empty, or the host cannot
+#   give the change request. Exit 2: a usage error, a message git reads no `Refs:` trailer in, an item id with other characters than letters, digits, `.`, `_`
+#   and `-`, or a missing jq.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+source "$here/../lib.sh"
+readonly EXIT_REFUSED=1
+readonly EXIT_USAGE=2
+readonly BODY_FIRST_LINE=2   # line 1 of a message is its subject
+readonly HELP_LINES='2,35p'
+readonly OPT_ITEM=--item
+readonly OPT_CHECK=--check
+readonly OPT_BODY_ONLY=--body-only
+readonly OPT_FILE=--file
+readonly OPT_ALLOW_EMPTY=--allow-empty-body
+readonly OPT_PART=--part
+readonly TRAILER_REFS=Refs
+readonly TRAILER_PART=Part-of
+readonly OPT_AND_VALUE=2
+readonly CODE_HOST=code-host
+readonly CMD_SNAPSHOT=snapshot
+readonly KEY_TITLE=.title
+readonly KEY_BODY=.body
+readonly FIRST_VALUE_FIELD=2
+readonly TRAILER_PROBE_SUBJECT=$'x\n'
+readonly TITLE_RE='^[a-z]+(\([^)]+\))?!?: [^ ]'
+readonly SECTION_WHY=why
+readonly SECTION_WHAT="what changes"
+readonly BODY_LINE_CAP=40
+readonly SLICE_RE='^(.+)\.[0-9]+$'
+readonly RULE_DOC="kit-docs/change-requests.md"
+readonly USAGE="usage: landing-message CR|--file FILE --item N [--body-only] [--allow-empty-body] [--part] | --check COMMIT --item N"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "landing-message: $*" >&2; exit "$EXIT_USAGE"; }
+refuse() { echo "landing-message: $*" >&2; exit "$EXIT_REFUSED"; }
+cr="" item="" body_only=0 allow_empty=0 check_commit="" text_file="" part=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_ITEM") [ $# -ge "$OPT_AND_VALUE" ] && [ -n "$2" ] || die "$OPT_ITEM needs an item id"; item="${2#\#}"; shift "$OPT_AND_VALUE" ;;
+    "$OPT_CHECK") [ $# -ge "$OPT_AND_VALUE" ] && [ -n "$2" ] || die "$OPT_CHECK needs a commit"; check_commit="$2"; shift "$OPT_AND_VALUE" ;;
+    "$OPT_FILE") [ $# -ge "$OPT_AND_VALUE" ] && [ -n "$2" ] || die "$OPT_FILE needs a file"; text_file="$2"; shift "$OPT_AND_VALUE" ;;
+    "$OPT_BODY_ONLY") body_only=1; shift ;;
+    "$OPT_ALLOW_EMPTY") allow_empty=1; shift ;;
+    "$OPT_PART") part=1; shift ;;
+    -*) die "unknown argument: $1 ($USAGE)" ;;
+    *) [ -z "$cr" ] || die "one change request only ($USAGE)"; cr="$1"; shift ;;
+  esac
+done
+if [ -n "$check_commit" ]; then [ "$part" -eq 0 ] && [ -z "$cr" ] && [ -z "$text_file" ] && [ -n "$item" ] && [ "$body_only" -eq 0 ] && [ "$allow_empty" -eq 0 ] || die "$USAGE"
+else { [ -n "$cr" ] || [ -n "$text_file" ]; } && { [ -z "$cr" ] || [ -z "$text_file" ]; } && [ -n "$item" ] || die "$USAGE"; fi
+valid_item_id "$item" || die "'$item' is not an item id (letters, digits, '.', '_' and '-')"
+
+# conventional_title TITLE: succeeds when TITLE is a Conventional Commits header. The one test for a change request's title
+# and for a landed commit's subject.
+conventional_title() { [[ "$1" =~ $TITLE_RE ]]; }
+title_refusal() { echo "the title '$1' is not a Conventional Commits header (type(scope)!: text); the squash commit takes it as its subject ($RULE_DOC)"; }
+
+# The suffix of a landing title: the item's id, or its parent's for a slice `P.N`; `(#P)` for digits, `(P)` otherwise.
+title_id="$item"
+[[ "$item" =~ $SLICE_RE ]] && title_id="${BASH_REMATCH[1]}"
+case "$title_id" in *[!0-9]*) suffix="($title_id)" ;; *) suffix="(#$title_id)" ;; esac
+has_suffix() { [[ "$1" == *" $suffix" ]]; }
+
+# lists_item TRAILERS [KEY]: some `KEY:` line (default Refs) of TRAILERS (git's parse output) lists the item, as `N` or `#N`.
+lists_item() {
+  awk -F'[:,]' -v n="$item" -v first="$FIRST_VALUE_FIELD" -v key="$(tr '[:upper:]' '[:lower:]' <<<"${2:-$TRAILER_REFS}")" 'tolower($1) == key { for (i = first; i <= NF; i++) { id = $i; gsub(/[ \t#]/, "", id); if ((id "") == (n "")) found = 1 } } END { exit !found }' <<<"$1"
+}
+
+if [ -n "$check_commit" ]; then
+  # A landing that follows the rule: a Refs trailer that lists the item, and a body that is not only trailers.
+  msg="$(git log -n 1 --format=%B "$check_commit" -- 2>/dev/null)" || refuse "$check_commit is not a commit here"
+  conventional_title "$(head -n 1 <<<"$msg")" || refuse "$check_commit: $(title_refusal "$(head -n 1 <<<"$msg")")"
+  has_suffix "$(head -n 1 <<<"$msg")" || refuse "$check_commit: the title '$(head -n 1 <<<"$msg")' does not end with $suffix, the task id ($RULE_DOC)"
+  trailers="$(git interpret-trailers --no-divider --parse <<<"$msg")"
+  lists_item "$trailers" || refuse "$check_commit has no Refs trailer that lists $item: the land command must write one ($RULE_DOC)"
+  # The body is the message without the lines git reports as trailers (a folded trailer is several lines in its output).
+  ntrail="$(git interpret-trailers --no-divider --only-trailers --only-input <<<"$msg" | wc -l | tr -d ' ')"
+  rest="$(awk -v t="$ntrail" -v from="$BODY_FIRST_LINE" '
+    { lines[NR] = $0 }
+    END { n = NR; while (n > 0 && lines[n] ~ /^[ \t]*$/) n--
+          n -= t
+          for (i = from; i <= n; i++) print lines[i] }' <<<"$msg")"
+  [ -n "$(tr -d '[:space:]' <<<"$rest")" ] || refuse "$check_commit has no body besides its trailers: the land command must build its squash message with kit-bin/landing/landing-message ($RULE_DOC)"
+  exit 0
+fi
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+if [ -n "$text_file" ]; then
+  [ -f "$text_file" ] && [ -r "$text_file" ] || refuse "cannot read the change request text $text_file"
+  cr="$text_file"
+  raw="$(tr -d '\r' <"$text_file")"
+  title="$(head -n 1 <<<"$raw")"
+  desc="$(sed '1d' <<<"$raw")"
+else
+  snap="$("$(kit_tool "$CODE_HOST")" "$CMD_SNAPSHOT" "$cr" 2>&1)" || refuse "the code host cannot give change request $cr: $(head -n 1 <<<"$snap")"
+  title="$(jq -r "$KEY_TITLE // empty" <<<"$snap" 2>/dev/null | head -n 1 | tr -d '\r')"
+  desc="$(jq -r "$KEY_BODY // empty" <<<"$snap" 2>/dev/null | tr -d '\r')"
+fi
+[ -n "$title" ] || refuse "change request $cr has no title"
+conventional_title "$title" || refuse "$(title_refusal "$title")"
+[ "$part" -eq 0 ] || ! has_suffix "$title" || refuse "the title '$title' ends with $suffix, the task id: a part of an item ($OPT_PART) carries none, or the item would look landed"
+
+# sections TEXT: the text under the Why and What changes headings, each trimmed, joined by a blank line; nothing when
+# neither heading is there. A heading is a line that starts with `#`.
+sections() {
+  awk -v why="$SECTION_WHY" -v what="$SECTION_WHAT" '
+    function flush(   i, a, b) {
+      a = 1; b = n
+      while (a <= b && buf[a] ~ /^[ \t]*$/) a++
+      while (b >= a && buf[b] ~ /^[ \t]*$/) b--
+      if (a > b) { n = 0; return }
+      if (printed) print ""
+      for (i = a; i <= b; i++) print buf[i]
+      printed = 1; n = 0
+    }
+    /^#/ { if (on) flush(); h = tolower($0); sub(/^#+[ \t]*/, "", h); sub(/[ \t]+$/, "", h); on = (h == why || h == what); next }
+    on { buf[++n] = $0 }
+    END { if (on) flush() }'
+}
+has_section() { grep -qiE "^#+[ 	]*($SECTION_WHY|$SECTION_WHAT)[ 	]*$" <<<"$1"; }
+# The description's last paragraph, whatever sections come before it, is asked of git: the lines `git interpret-trailers`
+# reads as trailers there move to the trailer paragraph in their order, and nothing else moves. Git rewrites a line's
+# spacing in its output, so lines are matched with their whitespace taken out.
+dlines=()
+while IFS= read -r l; do dlines+=("$l"); done <<<"$desc"
+last=$((${#dlines[@]} - 1))
+while [ "$last" -ge 0 ] && [ -z "${dlines[$last]//[[:space:]]/}" ]; do last=$((last - 1)); done
+first=$((last + 1))
+while [ "$first" -gt 0 ] && [ -n "${dlines[$((first - 1))]//[[:space:]]/}" ]; do first=$((first - 1)); done
+trail=()
+if [ "$last" -ge 0 ]; then
+  para=""
+  for ((i = first; i <= last; i++)); do para="$para${dlines[$i]}"$'\n'; done
+  glines=()
+  while IFS= read -r l; do glines+=("$l"); done < <(printf '%s\n%s' "$TRAILER_PROBE_SUBJECT" "$para" | git interpret-trailers --no-divider --only-trailers --only-input)
+  g=0 kept=""
+  for ((i = first; i <= last; i++)); do
+    if [ "$g" -lt "${#glines[@]}" ] && [ "${dlines[$i]//[[:space:]]/}" = "${glines[$g]//[[:space:]]/}" ]; then trail+=("${dlines[$i]}"); g=$((g + 1)); else kept="$kept${dlines[$i]}"$'\n'; fi
+  done
+  rest=""
+  for ((i = 0; i < first; i++)); do rest="$rest${dlines[$i]}"$'\n'; done
+  desc="$rest$kept"
+fi
+if has_section "$desc"; then body="$(sections <<<"$desc")"
+else body="$(head -n "$BODY_LINE_CAP" <<<"$desc" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '/./,$!d')"; fi
+body="$(sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' <<<"$body" | sed '/./,$!d')"
+if [ -z "$(tr -d '[:space:]' <<<"$body")" ]; then
+  [ "$allow_empty" -eq 1 ] || refuse "change request $cr has no description to take a summary from: a squash landing needs a body that says what was done ($RULE_DOC, \"Landing\"); write the Why and What changes sections, or pass $OPT_ALLOW_EMPTY"
+  body=""
+fi
+
+trailer_key="$TRAILER_REFS"; [ "$part" -eq 0 ] || trailer_key="$TRAILER_PART"
+case "$item" in *[!0-9]*) trailer="$trailer_key: $item" ;; *) trailer="$trailer_key: #$item" ;; esac
+trail_text=""
+for l in ${trail[@]+"${trail[@]}"}; do trail_text="$trail_text$l"$'\n'; done
+if [ "$part" -eq 1 ] && /usr/bin/grep -qi "^${TRAILER_REFS}[[:space:]]*:" <<<"$trail_text"; then
+  refuse "change request $cr has a $TRAILER_REFS trailer, which says the item is finished: a part of an item ($OPT_PART) takes $TRAILER_PART instead"
+fi
+# A Refs trailer in that paragraph that already lists the item stands; text anywhere else never decides it.
+lists_item "$trail_text" "$trailer_key" || trail+=("$trailer")
+
+message=""
+[ "$part" -eq 1 ] || has_suffix "$title" || title="$title $suffix"
+[ "$body_only" -eq 1 ] || message="$title"$'\n\n'
+[ -z "$body" ] || message="$message$body"$'\n\n'
+for l in "${trail[@]}"; do message="$message$l"$'\n'; done
+# The result must be read by git as a Refs trailer that lists the item, or nothing is printed.
+parsed="$(git interpret-trailers --no-divider --parse <<<"$( [ "$body_only" -eq 0 ] && printf '%s' "$message" || printf 'x\n\n%s' "$message")")"
+lists_item "$parsed" "$trailer_key" || { echo "landing-message: git does not read a $trailer_key trailer for $item in the message it composed; nothing printed ($RULE_DOC)" >&2; exit "$EXIT_USAGE"; }
+printf '%s' "$message"

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Name the features of a project's verification skill that a change touches. Report only; exit 0 unless the input is
+# bad (2).
+# Usage: kit/bin/gates/touched-features [--base REF]
+#   Reads every .claude/skills/verify-*/features/*.md (README.md excluded) in the repo. A feature file's frontmatter
+#   lists `channel:` (script, browser or desktop) and `paths:` (globs of the code it covers; `*` matches across
+#   folders). The old channel name `chrome` is read as `browser`.
+#   The change is every file that differs from the merge base with BASE (--base, adapter `base`, else
+#   origin/<environments.dev.branch>, else origin/main; the local branch when the repo has no origin), committed or not; a feature file in the change counts as
+#   touched. Output: one `<channel> <feature file>` line per touched feature; a feature file with no `paths:` is
+#   named on stderr.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,11p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_BASE=--base
+readonly FEATURES_GLOB_DIR=.claude/skills
+readonly SKIPPED_FILE=README.md
+readonly KEY_CHANNEL=channel
+readonly KEY_PATHS=paths
+readonly CHANNEL_UNKNOWN=unknown
+readonly CHANNEL_OLD_BROWSER=chrome
+readonly CHANNEL_BROWSER=browser
+readonly BOTH_LOOPS=2
+readonly QUOTE_CHARS="[\"']"
+base=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_BASE") base="${2:?--base needs a ref}"; shift "$FLAG_AND_VALUE" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "touched-features: unknown argument: $1 (try --help)" >&2; exit "$EXIT_USAGE" ;;
+  esac
+done
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "touched-features: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+base="$(project_base "$base")"
+mb="$(git -C "$top" merge-base "$base" HEAD 2>/dev/null)" || { echo "touched-features: no merge base with $base" >&2; exit "$EXIT_USAGE"; }
+changed="$(git -C "$top" diff --name-only "$mb" --)"
+
+shopt -s nullglob
+files=("$top/$FEATURES_GLOB_DIR"/verify-*/features/*.md)
+[ "${#files[@]}" -gt 0 ] || { echo "touched-features: no .claude/skills/verify-*/features/ in $top" >&2; exit 0; }
+
+front() {   # front FILE KEY: the scalar value, or the list items one per line, of KEY in FILE's frontmatter
+  awk -v k="$2" -v quotes="$QUOTE_CHARS" '
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    $0 ~ "^" k ":" { v = $0; sub("^" k ":[ \t]*", "", v); gsub(quotes, "", v); if (v != "") { print v; exit } inlist = 1; next }
+    inlist && /^[ \t]*- / { v = $0; sub(/^[ \t]*- [ \t]*/, "", v); gsub(quotes, "", v); print v; next }
+    /^[^ \t]/ { inlist = 0 }
+  ' "$1"
+}
+
+for f in "${files[@]}"; do
+  [ "$(basename "$f")" = "$SKIPPED_FILE" ] && continue
+  rel="${f#"$top"/}"
+  channel="$(front "$f" "$KEY_CHANNEL")"; [ -n "$channel" ] || channel="$CHANNEL_UNKNOWN"
+  [ "$channel" = "$CHANNEL_OLD_BROWSER" ] && channel="$CHANNEL_BROWSER"
+  globs="$(front "$f" "$KEY_PATHS")"
+  [ -n "$globs" ] || echo "touched-features: $rel has no paths: in its frontmatter" >&2
+  hit=0
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    if [ "$c" = "$rel" ]; then hit=1; break; fi
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2053 # the glob is meant to match as a pattern
+      if [[ "$c" == $g ]]; then hit=1; break "$BOTH_LOOPS"; fi
+    done <<<"$globs"
+  done <<<"$changed"
+  [ "$hit" -eq 1 ] && echo "$channel $rel"
+done
+exit 0

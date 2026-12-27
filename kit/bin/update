@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# Move a profile onto a release copy of the kit taken from a git tag, or back to the one before.
+#
+# Usage: kit/bin/update --profile DIR (--tag TAG | --rollback) [--target T] [--keep-own-rules] [--dry-run]
+#        kit/bin/update --tag TAG --build-only [--dry-run]
+#   --tag TAG    TAG (vX.Y.Z, or vX.Y.Z-rcN for a test run) must exist here and on origin with the same
+#                commit. A tag this checkout does not know costs one `git fetch --tags`. Builds RELEASES/TAG/
+#                from `git archive TAG kit` when it is missing, then runs that copy's kit/bin/install on DIR. The brain and projects come from DIR's manifest.
+#   --rollback   Runs the installer of the manifest's previous_release copy.
+#   --target T   claude, codex, antigravity or grok, for a first install. Later the manifest says which, and another is refused.
+#   --keep-own-rules is passed to install: a first install moves the profile's own CLAUDE.md or AGENTS.md into AGENTS.own.md.
+#   --build-only Builds the release copy and installs it nowhere.
+#   --dry-run    Writes nothing anywhere, not even under RELEASES: a missing copy is built in a temp folder.
+#   Before a Codex, Antigravity or Grok home goes to a copy that lacks a hook script, the kit's own hook entries that
+#   call it come out of the tool's hooks file (the copy cannot run them, and Codex would refuse every call). The
+#   person's entries stay. When the copy's install then fails, they go back, or update says the guard is off.
+#   RELEASES is $AGENT_KIT_RELEASES, default ~/.local/share/agent-kit/releases. A copy holds kit/ and a
+#   RELEASE file (tag, sha, hash) and is read-only. The kit never deletes copies; the README says how to prune.
+#
+# Runs only from a git working checkout of the kit. Exit codes follow install: 0 ok, 1 conflict or refused
+# at write time (install's), 2 bad arguments or a failed check (unknown or unpushed tag, a copy that fails
+# its hash, nothing to roll back to).
+#
+# Needs: bash, jq, git, tar, shasum. Works with macOS's bash 3.2.
+set -euo pipefail
+# The checkout is found from this script's own path; a GIT_DIR from a calling hook must not redirect git.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+readonly EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly USAGE_LINES=2,5p
+readonly TARGET_CLAUDE=claude TARGET_CODEX=codex TARGET_ANTIGRAVITY=antigravity TARGET_GROK=grok
+readonly MANIFEST_PATH=.agent-kit/manifest.json PENDING_PATH=.agent-kit/manifest.pending BACKUPS_PATH=.agent-kit/backups
+readonly EMPTY_JSON='{}' EMPTY_LIST='[]'
+readonly RELEASE_FILE=RELEASE
+readonly KIT_FOLDER=kit
+readonly ARCHIVE_FILE=kit.tar
+readonly GIT_REASON="^fatal:|rejected"
+BUILD_TEMPLATE=.build.XXXXXX
+
+usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+die() { echo "update: $*" >&2; exit "$EXIT_USAGE"; }
+profile="" tag="" rollback=0 dry=0 want="" build_only=0 keep_own=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) [ $# -ge "$OPT_AND_VALUE" ] || usage; profile="$2"; shift "$OPT_AND_VALUE" ;;
+    --tag) [ $# -ge "$OPT_AND_VALUE" ] || usage; tag="$2"; shift "$OPT_AND_VALUE" ;;
+    --rollback) rollback=1; shift ;;
+    --target) [ $# -ge "$OPT_AND_VALUE" ] || usage; want="$2"; shift "$OPT_AND_VALUE" ;;
+    --build-only) build_only=1; shift ;;
+    --keep-own-rules) keep_own=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "update: unknown argument $1" >&2; usage ;;
+  esac
+done
+case "$want" in ""|"$TARGET_CLAUDE"|"$TARGET_CODEX"|"$TARGET_ANTIGRAVITY"|"$TARGET_GROK") ;; *) die "--target must be claude, codex, antigravity or grok" ;; esac
+if [ "$build_only" -eq 1 ]; then
+  [ -z "$profile$want" ] && [ "$rollback" -eq 0 ] || die "--build-only takes --tag only: no --profile, --target or --rollback"
+else
+  [ -n "$profile" ] || usage
+fi
+[ -n "$tag" ] || [ "$rollback" -eq 1 ] || usage
+[ -z "$tag" ] || [ "$rollback" -eq 0 ] || die "give --tag or --rollback, not both"
+case "$tag" in
+  "") ;;
+  v[0-9]*) case "$tag" in *[!A-Za-z0-9._-]*) die "bad tag name: $tag" ;; esac ;;
+  *) die "bad tag name: $tag (tags look like v1.2.3 or v1.2.3-rc1)" ;;
+esac
+command -v jq >/dev/null || die "needs jq"
+[ "$build_only" -eq 1 ] || [ -d "$profile" ] || die "profile folder not found: $profile"
+
+kit="$(cd "$(dirname "$0")/.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
+. "$kit/bin/lib.sh"
+top="$(checkout_root "$kit")" || die "runs only from a git working checkout of the kit; this is not one: $kit"
+manifest=""
+if [ "$build_only" -eq 0 ]; then profile="$(cd "$profile" && pwd)"; manifest="$profile/$MANIFEST_PATH"; fi
+releases="$(releases_dir)"
+case "$releases" in /*) ;; *) die "the releases folder must be an absolute path: $releases" ;; esac
+
+old='{}'
+if [ -f "$manifest" ]; then
+  old="$(cat "$manifest")"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$old" || die "manifest is not valid JSON: $manifest"
+fi
+target="$(jq -r '.target // "claude"' <<<"$old")"
+if [ -n "$want" ]; then
+  [ ! -f "$manifest" ] || [ "$want" = "$target" ] || die "$profile was installed as --target $target; uninstall that first"
+  target="$want"
+fi
+
+# --- hooks the copy cannot run ------------------------------------------------------------------
+# While entries are out, $handover holds the originals: `files` (number, file, hash as written), `N.orig` and `removed`
+# (the manifest records taken with them).
+handover=""
+manifests() { local f; for f in "$manifest" "$profile/$PENDING_PATH"; do [ ! -f "$f" ] || printf '%s\n' "$f"; done; }
+# The commands of a JSON list of manifest records.
+commands_of() { jq -r '[.[].item | .. | objects | .command? // empty] | unique[]' <<<"$1"; }
+# Writes the JSON a jq program makes of a manifest back to it, in one step.
+edit_manifest() {   # edit_manifest FILE JQ-ARGS...
+  local f="$1"; shift
+  jq "$@" "$f" >"$handover/manifest" && replace_file "$handover/manifest" "$f"
+}
+
+take_out() {   # take_out COPY-DIR
+  local records="$EMPTY_LIST" gone="$EMPTY_LIST" hold=false f cmd name file tag n=0 stamp
+  case "$target" in "$TARGET_CODEX"|"$TARGET_ANTIGRAVITY"|"$TARGET_GROK") ;; *) return 0 ;; esac
+  [ "$target" != "$TARGET_CODEX" ] || hold=true
+  while IFS= read -r f; do
+    records="$(jq --slurpfile m "$f" '. + ($m[0].settings // []) | unique' <<<"$records")"
+  done < <(manifests)
+  while IFS= read -r cmd; do
+    if [[ "$cmd" =~ $LIB_HOOK_PATH_RE ]] && [ ! -f "$1/$KIT_FOLDER/${BASH_REMATCH[1]}" ]; then
+      gone="$(jq --arg c "$cmd" '. + [$c]' <<<"$gone")"
+    fi
+  done < <(commands_of "$records")
+  [ "$gone" != "$EMPTY_LIST" ] || return 0
+  tag="$(jq -r '.tag' "$1/$RELEASE_FILE")"
+  handover="$(mktemp -d)"; : >"$handover/files"
+  # The records go with their entries: the copy's installer would otherwise report them as changed, or forget them.
+  jq --argjson gone "$gone" '[.[] | select([.item | .. | objects | .command? // empty] | any(IN($gone[])))]' \
+    <<<"$records" >"$handover/removed"
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  while IFS= read -r name; do
+    file="$(settings_path "$profile" "$name")"
+    [ -f "$file" ] || continue
+    n=$((n + 1)); cp -p "$file" "$handover/$n.orig"
+    if ! jq --arg f "$name" --argjson records "$records" --argjson gone "$gone" --argjson hold "$hold" \
+      "$LIB_DROP_HOOKS_JQ"'reduce ($records[] | select(.file == $f) | .path) as $p (.; drop_hooks_at($p; IN($gone[]); $hold))' \
+      "$handover/$n.orig" >"$handover/now" 2>/dev/null; then
+      die "$file is not JSON the kit can read, so the kit's hook cannot come out of it, and release $tag cannot run that hook. Fix the file, then run this again; nothing was installed"
+    fi
+    ! jq -e --slurpfile was "$handover/$n.orig" '. == $was[0]' "$handover/now" >/dev/null || continue
+    if [ "$dry" -eq 1 ]; then echo "update: dry run; would take the kit's hook out of $file: release $tag cannot run it"; continue; fi
+    mkdir -p "$profile/$BACKUPS_PATH"; cp -p "$handover/$n.orig" "$profile/$BACKUPS_PATH/${name//\//-}.$stamp"
+    # Another program may write to this file too: what it added since the read is never overwritten.
+    [ "$(file_hash "$file")" = "$(file_hash "$handover/$n.orig")" ] || die "$file changed during the run; nothing was installed, run again"
+    # A hooks file of Codex or Grok that holds nothing was the kit's alone, as at uninstall.
+    if [ "$target" != "$TARGET_ANTIGRAVITY" ] && [ ! -L "$file" ] && [ "$(jq -c . "$handover/now")" = "$EMPTY_JSON" ]; then
+      printf '%s\t%s\t%s\n' "$n" "$name" "$LIB_HASH_ABSENT" >>"$handover/files"
+      rm -f "$file"
+    else
+      printf '%s\t%s\t%s\n' "$n" "$name" "$(file_hash "$handover/now")" >>"$handover/files"
+      replace_file "$handover/now" "$file" || die "could not write $file; nothing was installed"
+    fi
+    echo "update: took the kit's hook out of $file: release $tag cannot run it"
+    if [ "$target" = "$TARGET_CODEX" ] && jq -e --argjson gone "$gone" "$LIB_DROP_HOOKS_JQ"'any(.hooks[]?; shared_group(IN($gone[])))' "$handover/$n.orig" >/dev/null; then
+      echo "update: a hook of yours in the same group may have a new place: run /hooks in Codex and trust it again"
+    fi
+  done < <(jq -r --argjson gone "$gone" \
+    '[.[] | select([.item | .. | objects | .command? // empty] | any(IN($gone[]))) | .file] | unique[]' <<<"$records")
+  [ "$dry" -eq 0 ] || return 0
+  while IFS= read -r f; do
+    edit_manifest "$f" --slurpfile r "$handover/removed" '.settings = ((.settings // []) - $r[0])'
+  done < <(manifests)
+}
+
+# The hand-over failed: every entry that can run again goes back. A release that died halfway may have moved the home's
+# link to the kit, so a command whose script is now missing stays out, and the person is told.
+put_back() {
+  local n name hash file f cmd orig runs
+  [ -n "$handover" ] || return 0
+  while IFS="$(printf '\t')" read -r n name hash; do
+    file="$(settings_path "$profile" "$name")"; orig="$handover/$n.orig"
+    cmp -s "$orig" "$file" && continue   # not written after all
+    runs=1
+    while IFS= read -r cmd; do
+      [[ "$cmd" =~ $LIB_HOOK_SCRIPT_RE ]] && [ -f "${BASH_REMATCH[1]}" ] || runs=0
+    done < <(commands_of "$(jq --arg f "$name" '[.[] | select(.file == $f)]' "$handover/removed" 2>/dev/null || echo "$EMPTY_LIST")")
+    if [ "$runs" -eq 1 ] && [ "$(file_hash "$file")" = "$hash" ] &&
+      { if [ -f "$file" ]; then replace_file "$orig" "$file"; else cp -p "$orig" "$file"; fi; }; then
+      echo "update: the install failed; put the kit's hook back in $file" >&2
+      while IFS= read -r f; do
+        edit_manifest "$f" --slurpfile r "$handover/removed" --arg file "$name" \
+          '.settings = ((.settings // []) + [$r[0][] | select(.file == $file)] | unique)' || true
+      done < <(manifests)
+    else
+      echo "update: the install failed and could not put the kit's hook back in $file: $target runs without the kit's guard; run update again" >&2
+    fi
+  done <"$handover/files"
+  rm -rf "$handover"; handover=""
+}
+
+stage=""
+cleanup() {
+  put_back
+  [ -z "$LIB_REPLACE_TMP" ] || rm -f "$LIB_REPLACE_TMP"
+  if [ -n "$stage" ] && [ -d "$stage" ]; then chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"; fi
+}
+trap cleanup EXIT
+
+# Does this hooks file still run a guard of the kit whose script is there?
+has_guard() {   # has_guard FILE
+  local cmd
+  [ -f "$1" ] || return 1
+  while IFS= read -r cmd; do
+    if [[ "$cmd" =~ $LIB_HOOK_SCRIPT_RE ]] && [ -f "${BASH_REMATCH[1]}" ]; then
+      case "${BASH_REMATCH[1]}" in */"$LIB_GUARD_RUN"|*/"$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN") return 0 ;; esac
+    fi
+  done < <(jq -r '.. | objects | .command? | strings' "$1" 2>/dev/null)
+  return 1
+}
+
+# Runs the installer of the copy in $1 on the profile and passes its exit code on; the exit trap undoes take_out.
+run_install() {   # run_install COPY-DIR
+  local name file
+  local args=(--profile "$profile" --target "$target")
+  [ "$dry" -eq 0 ] || args+=(--dry-run)
+  [ "$keep_own" -eq 0 ] || args+=(--keep-own-rules)
+  take_out "$1"
+  echo "update: installing from $1"
+  AGENT_KIT_SOURCE="$top" "$1/$KIT_FOLDER/bin/install" "${args[@]}" || exit $?
+  [ -n "$handover" ] || return 0
+  while IFS="$(printf '\t')" read -r _ name _; do
+    file="$(settings_path "$profile" "$name")"
+    has_guard "$file" || echo "update: $file has no guard now: this release put none there, so $target runs without the kit's guard until you update again"
+  done <"$handover/files"
+  rm -rf "$handover"; handover=""
+}
+
+if [ "$rollback" -eq 1 ]; then
+  prev="$(jq -r '.previous_release // empty' <<<"$old")"
+  [ -n "$prev" ] || die "no previous release; reinstall from the checkout with kit/bin/install"
+  tag_name "$prev" || die "the manifest's previous release is not a tag name: $prev"
+  copy="$releases/$prev"
+  [ -d "$copy" ] || die "the previous release $prev is missing: $copy"
+  why="$(release_check "$copy")" || die "$why"
+  [ "$(jq -r '.tag' "$copy/$RELEASE_FILE")" = "$prev" ] || die "release copy $copy: RELEASE names another tag than $prev"
+  run_install "$copy"
+  exit 0
+fi
+
+# --- --tag: the tag must be the same commit here and on origin ------------------------------------
+tag_sha() { git -C "$top" rev-parse --verify -q "refs/tags/$tag^{commit}"; }
+if ! sha="$(tag_sha)"; then
+  # A tag pushed from another machine is not here yet: ask origin once before giving up. A failed fetch changes nothing.
+  # git also fails when another tag moved on origin, with the wanted tag fetched: so the tag decides, not the exit code.
+  fetched=1; why="$(GIT_TERMINAL_PROMPT=0 git -C "$top" fetch --tags -q origin 2>&1 </dev/null)" || fetched=0
+  if ! sha="$(tag_sha)"; then
+    [ "$fetched" -eq 1 ] || die "unknown tag $tag, and could not fetch the tags from origin (offline?); nothing changed in the profile: $(grep -m 1 -E "$GIT_REASON" <<<"$why" || head -n 1 <<<"$why")"
+    die "tag $tag does not exist: not in this checkout, and not on origin after fetching its tags"
+  fi
+fi
+remote="$(git -C "$top" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")" || die "cannot read origin to check tag $tag"
+# An annotated tag lists its commit on the ^{} line, a lightweight tag on the plain line.
+remote_sha="$(awk -v t="refs/tags/$tag" '$2 == t "^{}" {c = $1} $2 == t {p = $1} END {print (c != "" ? c : p)}' <<<"$remote")"
+[ -n "$remote_sha" ] || die "tag $tag is not on origin; push it first"
+[ "$remote_sha" = "$sha" ] || die "tag $tag points to $sha here but to $remote_sha on origin; they must be the same commit"
+
+copy="$releases/$tag"
+if [ -e "$copy" ]; then
+  why="$(release_check "$copy")" || die "$why"
+  [ "$(jq -r '.sha' "$copy/$RELEASE_FILE")" = "$sha" ] || die "release copy $copy: RELEASE names a different commit than tag $tag ($sha); sha mismatch"
+  [ "$(jq -r '.tag' "$copy/$RELEASE_FILE")" = "$tag" ] || die "release copy $copy: RELEASE names another tag than $tag"
+  echo "update: using the existing copy $copy"
+else
+  # Build next to the final place (a dry run builds in a temp folder instead) and move it in one step.
+  if [ "$dry" -eq 1 ]; then stage="$(mktemp -d)"; else mkdir -p "$releases"; stage="$(mktemp -d "$releases/$BUILD_TEMPLATE")"; fi
+  # Through a file: bsdtar stops at the end marker, so a pipe can end git with SIGPIPE and fail the run.
+  git -C "$top" archive --format=tar --output="$stage/$ARCHIVE_FILE" "$sha" "$KIT_FOLDER"
+  tar -x -C "$stage" -f "$stage/$ARCHIVE_FILE"
+  rm -f "$stage/$ARCHIVE_FILE"
+  [ -d "$stage/$KIT_FOLDER" ] || die "tag $tag has no kit/ folder"
+  jq -n --arg t "$tag" --arg s "$sha" --arg h "$(tree_hash "$stage/$KIT_FOLDER")" '{tag: $t, sha: $s, hash: $h}' >"$stage/$RELEASE_FILE"
+  if [ "$dry" -eq 1 ]; then
+    copy="$stage"
+    echo "update: dry run; built $tag in a temp folder, nothing under $releases"
+  else
+    chmod -R a-w "$stage"
+    [ ! -e "$copy" ] || die "release copy $copy appeared while building; run again"
+    mv "$stage" "$copy"
+    stage=""
+    echo "update: built $copy"
+  fi
+fi
+[ "$build_only" -eq 1 ] || run_install "$copy"

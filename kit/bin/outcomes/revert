@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# The one command that reverts an item or a release, and the only writer of `reverted` events in the outcome log.
+# Usage: kit/bin/outcomes/revert --item N | --release REF [--items N,M] [--date YYYY-MM-DD] [--dry-run]
+#   --item N       reverts the commit item N landed in, on the local dev branch (environments.dev.branch, default
+#                  main), which must be checked out with a clean tracked tree. The landing commit is the `landed`
+#                  event's commit in the outcome log for this project, else the commit `landed-refs N` finds. A merge
+#                  commit is reverted with -m 1. The new commit gets the trailer `Reverts: #N`. Nothing is pushed.
+#   --release REF  reverts a release merge commit on the production branch. Its items are the ones
+#                  `release-items --dev REF^2 --prod REF^1` lists; a REF with one parent (a squashed release) needs
+#                  --items N,M to name them. With `code_host.revert` in the adapter, that command runs with <sha>
+#                  replaced by REF's full sha and opens a change request: nothing in the checkout changes. Without it,
+#                  the production branch must be checked out with a clean tracked tree, and the revert commit gets
+#                  the trailer `Reverts: #A, #B`. Prints `release revert: <sha> (<n> items: A, B)`.
+#   One `reverted` event per item: {project, item, event, date, commit, via} plus `revert_commit` (when the kit made
+#   the commit) and, for --release, `release`. `commit` is the commit that was reverted: the item's landing commit, or
+#   the release commit. An item already recorded as reverted for that commit is skipped, so asking twice writes once.
+#   --dry-run prints what it would do and changes nothing. --date sets the event date (default today).
+#   Exit 1, with no event written: a conflict (the revert stays in progress for the owner), a failing
+#   code_host.revert, an item with no landing commit, the wrong branch checked out, a dirty tree.
+#   Exit 2: a usage error, a REF that is not a commit, a one-parent REF with no --items, a missing jq, outside a git
+#   worktree.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,22p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_ITEM=--item
+readonly OPT_RELEASE=--release
+readonly OPT_ITEMS=--items
+readonly OPT_DATE=--date
+readonly OPT_DRY_RUN=--dry-run
+readonly OPT_DEV=--dev
+readonly OPT_PROD=--prod
+readonly DATE_FORMAT=+%Y-%m-%d
+readonly DATE_PATTERN='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly PROD_BRANCH_KEY=.environments.prod.branch
+readonly CODE_HOST_REVERT_KEY=.code_host.revert
+readonly DEFAULT_BRANCH=main
+readonly REVERT_IN_PROGRESS=REVERT_HEAD
+readonly EVENT_LANDED=landed
+readonly EVENT_REVERTED=reverted
+readonly LANDED_REFS=landed-refs
+readonly RELEASE_ITEMS=release-items
+readonly SHA_PLACEHOLDER='<sha>'
+readonly VIA_ITEM="kit-bin/outcomes/revert --item"
+readonly VIA_RELEASE="kit-bin/outcomes/revert --release"
+readonly VIA_CODE_HOST=code_host.revert
+readonly MAINLINE_PARENT='^1'
+readonly MERGED_PARENT='^2'
+readonly MERGE_PARENTS=2
+readonly SHORT_SHA=7
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "revert: $*" >&2; exit "$EXIT_USAGE"; }
+refuse() { echo "revert: $*" >&2; exit 1; }
+item="" release="" items_arg="" date="" dry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_ITEM") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--item needs an item id"; item="${2#\#}"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_RELEASE") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--release needs a ref"; release="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_ITEMS") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--items needs ids, such as 11,12"; items_arg="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_DATE") [ $# -ge "$FLAG_AND_VALUE" ] || die "--date needs YYYY-MM-DD"; date="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_DRY_RUN") dry=1; shift ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+[ -n "$item$release" ] || die "usage: revert --item N | --release REF [--items N,M] [--dry-run]"
+[ -z "$item" ] || [ -z "$release" ] || die "--item and --release cannot be used together"
+[ -z "$items_arg" ] || [ -n "$release" ] || die "--items goes with --release"
+command -v jq >/dev/null 2>&1 || die "jq is required (the log is JSON)"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+if [ -z "$date" ]; then date="$(date "$DATE_FORMAT")"; fi
+[[ $date =~ $DATE_PATTERN ]] || die "--date '$date' is not YYYY-MM-DD"
+top="$(git rev-parse --show-toplevel)"
+project="$(main_worktree)"
+dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_BRANCH}"
+prod="$(project_key "$PROD_BRANCH_KEY")"; prod="${prod:-$DEFAULT_BRANCH}"
+
+current_branch() { git -C "$top" rev-parse --abbrev-ref HEAD 2>/dev/null; }
+require_clean() { [ -z "$(git -C "$top" status --porcelain --untracked-files=no)" ] || refuse "the working tree has uncommitted changes"; }
+parent_count() { git -C "$top" rev-list --parents -n 1 "$1" | wc -w | tr -d ' ' | awk '{ print $1 - 1 }'; }
+# add_trailer TEXT: amends the head commit's message with the trailer TEXT
+add_trailer() {
+  git -C "$top" log -1 --format=%B | git interpret-trailers --trailer "$1" | git -C "$top" commit -q --amend -F -
+}
+conflict() {
+  if git -C "$top" rev-parse -q --verify "$REVERT_IN_PROGRESS" >/dev/null 2>&1; then
+    echo "revert: the revert has conflicts. Resolve them and commit, or run git revert --abort. No event was written." >&2
+  else
+    echo "revert: git revert failed with no conflict in progress (the change may already be undone). No event was written." >&2
+  fi
+  exit 1
+}
+
+if [ -n "$item" ]; then
+  valid_item_id "$item" || die "'$item' is not an item id (letters, digits, '.', '_' and '-')"
+  log="$(outcome_log)"
+  sha=""
+  if [ -f "$log" ]; then
+    sha="$(jq -r --arg p "$project" --arg i "$item" --arg e "$EVENT_LANDED" 'select(.project == $p and .item == $i and .event == $e) | .commit' "$log" 2>/dev/null | tail -n 1)"
+  fi
+  if [ -z "$sha" ]; then
+    hit="$("$(kit_tool "$LANDED_REFS")" "$item" 2>/dev/null)" && sha="$(git -C "$top" rev-parse --verify --quiet "${hit%% *}^{commit}")"
+  fi
+  [ -n "$sha" ] || refuse "item $item has no landing commit (no landed event, and no commit with 'Refs: #$item' on the dev branch)"
+  git -C "$top" rev-parse --verify --quiet "$sha^{commit}" >/dev/null || refuse "the landing commit $sha of item $item is not in this repository"
+  if jq -e --arg p "$project" --arg i "$item" --arg c "$sha" --arg e "$EVENT_REVERTED" 'select(.project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1; then
+    echo "revert: item $item is already recorded as reverted (${sha:0:$SHORT_SHA})"; exit 0
+  fi
+  [ "$(current_branch)" = "$dev" ] || refuse "check out the dev branch '$dev' first (now on '$(current_branch)')"
+  require_clean
+  if [ "$dry" -eq 1 ]; then echo "revert: would revert item $item (landing commit ${sha:0:$SHORT_SHA}) on $dev"; exit 0; fi
+  flags=(--no-edit); [ "$(parent_count "$sha")" -gt 1 ] && flags+=(-m 1)
+  git -C "$top" revert "${flags[@]}" "$sha" >/dev/null 2>&1 || conflict
+  add_trailer "Reverts: #$item" || refuse "the revert commit was made but its trailer could not be added"
+  new="$(git -C "$top" rev-parse HEAD)"
+  outcome_record "$project" "$item" "$EVENT_REVERTED" "$date" "$sha" "$VIA_ITEM" "$(jq -nc --arg r "$new" '{revert_commit: $r}')" || die "could not write $(outcome_log)"
+  echo "revert: item $item reverted at ${new:0:$SHORT_SHA} (landing commit ${sha:0:$SHORT_SHA})"
+  exit 0
+fi
+
+# --release
+full="$(git -C "$top" rev-parse --verify --quiet "$release^{commit}")" || die "$release is not a commit here"
+short="$(git -C "$top" rev-parse --short "$full")"
+nparents="$(parent_count "$full")"
+ids=()
+if [ -n "$items_arg" ]; then
+  IFS=',' read -r -a given <<<"$items_arg"
+  for i in "${given[@]}"; do
+    i="${i#\#}"; valid_item_id "$i" || die "'$i' is not an item id (letters, digits, '.', '_' and '-')"
+    ids+=("$i")
+  done
+else
+  [ "$nparents" -ge "$MERGE_PARENTS" ] || die "$short has $nparents parent, so its items cannot be read from git: pass --items N,M to name them"
+  while IFS= read -r l; do
+    [ -n "$l" ] && ids+=("${l%% *}")
+  done < <(cd "$top" && "$(kit_tool "$RELEASE_ITEMS")" "$OPT_DEV" "$full$MERGED_PARENT" "$OPT_PROD" "$full$MAINLINE_PARENT" 2>/dev/null)
+fi
+[ "${#ids[@]}" -gt 0 ] || die "no items found in release $short: pass --items N,M to name them"
+list=""; for i in "${ids[@]}"; do list="$list${list:+, }$i"; done
+trailer_list=""; for i in "${ids[@]}"; do trailer_list="$trailer_list${trailer_list:+, }#$i"; done
+
+todo=()
+for i in "${ids[@]}"; do outcome_has "$project" "$i" "$EVENT_REVERTED" "$full" || todo+=("$i"); done
+if [ "${#todo[@]}" -eq 0 ]; then echo "revert: release $short is already recorded as reverted for items $list"; exit 0; fi
+if [ "$dry" -eq 1 ]; then echo "revert: would revert release $short (${#ids[@]} items: $list)"; exit 0; fi
+
+cmd="$(project_key "$CODE_HOST_REVERT_KEY")"
+extra="$(jq -nc --arg r "$full" '{release: $r}')"
+via="$VIA_RELEASE"
+new=""
+if [ -n "$cmd" ]; then
+  via="$VIA_CODE_HOST"
+  text="${cmd//"$SHA_PLACEHOLDER"/$full}"
+  if ! output="$(cd "$top" && sh -c "$text" </dev/null 2>&1)"; then
+    [ -z "$output" ] || echo "$output" >&2
+    refuse "code_host.revert failed; no event was written"
+  fi
+  [ -z "$output" ] || echo "$output"
+else
+  [ "$(current_branch)" = "$prod" ] || refuse "check out the production branch '$prod' first (now on '$(current_branch)')"
+  require_clean
+  flags=(--no-edit); [ "$nparents" -gt 1 ] && flags+=(-m 1)
+  git -C "$top" revert "${flags[@]}" "$full" >/dev/null 2>&1 || conflict
+  add_trailer "Reverts: $trailer_list" || refuse "the revert commit was made but its trailer could not be added"
+  new="$(git -C "$top" rev-parse HEAD)"
+  extra="$(jq -nc --arg r "$full" --arg n "$new" '{release: $r, revert_commit: $n}')"
+fi
+for i in "${todo[@]}"; do
+  outcome_record "$project" "$i" "$EVENT_REVERTED" "$date" "$full" "$via" "$extra" || die "could not write $(outcome_log)"
+done
+echo "release revert: $short (${#ids[@]} items: $list)"

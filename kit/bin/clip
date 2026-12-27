@@ -1,0 +1,182 @@
+#!/usr/bin/env perl
+# Copy text from stdin to the system clipboard, unless it looks unsafe to paste where other people read it.
+#
+# Usage: clip <<'CLIP'
+#        the text
+#        CLIP
+#   Takes the text on stdin only, so the shell never parses it: a quoted heredoc keeps quotes, $(...) and
+#   backticks literal. Final newlines are dropped and CRLF becomes a newline. Prints "copied N characters",
+#   never the text.
+#
+# Refuses (exit 1, nothing copied, the message gives the line and the reason, never the text) when the text has:
+#   - an access token (GitHub, GitLab, Slack, AWS, Google, Stripe, npm, sk- keys, a JWT, a Bearer header),
+#     a private key block, a webhook URL, or a value named like a secret (token=, password=, signature=, ...)
+#   - a URL with a password in it
+#   - a control character other than newline and tab, or a hidden one (zero-width, bidirectional, tag, filler,
+#     private use); a zero-width joiner inside an emoji and the tags of a flag emoji are allowed
+#   - a host that is not plain ASCII, mixes ASCII with other letters, or is punycode (look-alike domains);
+#     percent-encoded hosts and keys are decoded first
+#   - a Markdown link, whose visible text can differ from its target
+#   - a local path (a home folder, a temp folder, a file URL)
+#   - more than 20000 characters, or bytes that are not UTF-8
+# Exit 2: no text, text given as arguments, no usable clipboard tool (pbcopy; wl-copy with WAYLAND_DISPLAY; xclip or xsel
+# with DISPLAY), or the tool failed.
+# When nothing was copied for any reason except a secret, the message tells the agent to show the text in its
+# reply, so the owner copies it by hand. For a secret it says not to show the text.
+#
+# Why: what an agent copies gets pasted into chat, tickets and browsers. A written "never copy a secret" depends
+# on the agent noticing; these patterns do not. They catch known shapes only: an unknown token format, a
+# password in plain prose or a look-alike domain made of ASCII letters passes.
+use strict;
+use warnings;
+use Encode ();
+
+my $prog = 'clip';
+my $max = 20000;
+sub die_usage { print STDERR "$prog: $_[0]\n"; exit 2; }
+my $by_hand = "Show the text in your reply, in a code block, so the owner can copy it by hand.";
+sub die_no_copy { print STDERR "$prog: $_[0]. $by_hand\n"; exit 2; }
+
+if (@ARGV == 1 && ($ARGV[0] eq '--help' || $ARGV[0] eq '-h')) {
+  print "Usage: $prog <<'CLIP'\n       TEXT\n       CLIP\n",
+        "Copies TEXT from stdin to the clipboard. Refuses secrets, hidden characters, look-alike hosts,\n",
+        "Markdown links and local paths, and says which line and why.\n";
+  exit 0;
+}
+die_usage("pass the text on stdin (a quoted heredoc), not as arguments") if @ARGV;
+die_usage("no text on stdin (run it with a quoted heredoc; see --help)") if -t STDIN;
+
+binmode(STDIN);
+my $bytes = do { local $/; <STDIN> };
+$bytes = '' unless defined $bytes;
+
+my $probe;   # the text the checks read, set below
+sub refuse {   # refuse REASON [OFFSET into $probe]: the offset becomes a line number, the text is never printed
+  my ($reason, $offset) = @_;
+  my $where = defined $offset ? 'line ' . (1 + (substr($probe, 0, $offset) =~ tr/\n//)) . ' ' : '';
+  my $hint =$reason =~ /\b(?:token|private key|password|webhook|named like a secret)/ ? "Do not show the text; ask the owner to remove the secret" : $by_hand;
+  print STDERR "$prog: refused, ${where}$reason. Nothing was copied. $hint.\n";
+  exit 1;
+}
+
+my $text = eval { Encode::decode('UTF-8', my $copy = $bytes, Encode::FB_CROAK) };
+refuse("the text is not valid UTF-8") unless defined $text;
+$text =~ s/\A\x{FEFF}//; $text =~ s/\r\n/\n/g; $text =~ s/\n+\z//;
+die_usage("no text on stdin") if $text eq '';
+refuse("the text is longer than $max characters, too long for a link or a message") if length($text) > $max;
+
+# Emoji may hold a zero-width joiner (between two pictographs) or flag tags (after the black flag, closed by
+# the cancel tag). Drop only those, so every other hidden character is still caught. Newlines stay in place.
+$probe = $text;
+$probe =~ s/(\p{ExtPict}[\x{FE0F}\x{1F3FB}-\x{1F3FF}]?)\x{200D}(?=\p{ExtPict})/$1/g;
+$probe =~ s/\x{1F3F4}[\x{E0030}-\x{E0039}\x{E0061}-\x{E007A}]{1,7}\x{E007F}/\x{1F3F4}/g;
+
+my $pre    = qr/(?<![A-Za-z0-9])/;                              # a token may follow "_" or "=", not a letter
+my $scheme = qr/(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\//i;   # bounded, so a long run cannot go quadratic
+my $named  = qr/(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:passw|secret|token|signature|credential|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*=[^\s&]{4,}/i;
+my $query  = qr/[?&#;](?:sig|auth|authorization|jwt|session|sessionid)=[^\s&]/i;
+my $named_reason = "has a value named like a secret (token, password, signature or similar)";
+# A host position: the start of a word, or right after "://", ":/" or a backslash. Not a later path segment.
+my $hostpos = qr/(?:(?<![\w.\/\\-])|(?<=:\/\/)|(?<=:\/)|(?<=\\))/;
+
+my @checks = (
+  [ qr/[^\P{Cc}\n\t]/,                                 "has a control character (only newlines and tabs are allowed)" ],
+  [ qr/[\p{Cf}\p{Co}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\x{034F}\x{115F}\x{1160}\x{180B}-\x{180F}\x{2800}\x{3164}\x{FFA0}\x{13430}-\x{1345F}\x{E0100}-\x{E01EF}]/,
+                                                       "has a hidden character (zero-width, bidirectional, filler or similar)" ],
+  [ qr/-----BEGIN [A-Z ]*PRIVATE KEY-----/,            "holds a private key block" ],
+  [ qr/${pre}gh[pousr]_[A-Za-z0-9]{30,}/,              "looks like it holds a GitHub token" ],
+  [ qr/${pre}github_pat_[A-Za-z0-9_]{20,}/,            "looks like it holds a GitHub token" ],
+  [ qr/${pre}gl[a-z]{2,6}-[A-Za-z0-9_-]{20,}/,         "looks like it holds a GitLab token" ],
+  [ qr/${pre}(?:xox[a-z]-[0-9]|xapp-[0-9]-)[A-Za-z0-9-]{8,}/, "looks like it holds a Slack token" ],
+  [ qr/${pre}(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/,   "looks like it holds an AWS access token" ],
+  [ qr/${pre}AIza[0-9A-Za-z_-]{30,}/,                  "looks like it holds a Google API token" ],
+  [ qr/${pre}[sr]k_(?:live|test)_[A-Za-z0-9]{12,}/,    "looks like it holds a Stripe token" ],
+  [ qr/${pre}npm_[A-Za-z0-9]{30,}/,                    "looks like it holds an npm token" ],
+  [ qr/${pre}sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}/, "looks like it holds an API token" ],
+  [ qr/${pre}eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/, "looks like it holds a JWT token" ],
+  [ qr/\bBearer\s+[A-Za-z0-9._~+\/=-]{20,}/,           "has a Bearer token" ],
+  [ qr/hooks\.slack\.com\/services\/|webhook\.office\.com\/|discord(?:app)?\.com\/api\/webhooks\//i,
+                                                       "has a webhook URL, which works as a secret" ],
+  [ qr/$scheme[^\s\/@]{0,256}:[^\s@]{0,256}@/,         "has a URL with a password in it" ],
+  [ $named,                                            $named_reason ],
+  [ $query,                                            $named_reason ],
+  [ qr/\]\(\s*(?:[a-z][a-z0-9+.-]{0,31}:|www\.)/i,     "has a Markdown link, whose visible text can differ from its target" ],
+  [ qr/\bfile:\//i,                                    "has a local path (file URL)" ],
+  [ qr/(?<![\w.\/-])~\/[\w.]/,                         "has a local path (home folder)" ],
+  [ qr/\$HOME\b|\$\{HOME\}/,                           "has a local path (home folder)" ],
+  [ qr/(?<![\w.-])\/(?:private\/(?:tmp|var)|var\/folders|Volumes|root)\//, "has a local path" ],
+  [ qr/\b[A-Za-z]:\\Users\\/,                          "has a local path (user folder)" ],
+);
+
+sub host_reason {   # the reason a text has a look-alike host, or undef; sets $main::at to the offset
+  my ($t) = @_;
+  if ($t =~ /(?<![A-Za-z0-9-])xn--[a-z0-9]/i) { $main::at = $-[0]; return "has a punycode host (look-alike risk)"; }
+  while ($t =~ /$scheme([^\s\/?#\\]*)/g) {
+    my ($host, $at) = ($1, $-[1]);
+    $host =~ s/^.*@//;
+    if ($host =~ /[^\x00-\x7F]/) { $main::at = $at; return "has a URL whose host is not plain ASCII (look-alike risk)"; }
+  }
+  while ($t =~ /$hostpos([\w-]+(?:\.[\w-]+)+)/g) {
+    my ($name, $at) = ($1, $-[1]);
+    if ($name =~ /[A-Za-z]/ && $name =~ /[^\x00-\x7F]/) { $main::at = $at; return "has a look-alike host or name (ASCII mixed with other letters)"; }
+  }
+  return undef;
+}
+our $at;
+
+for my $c (@checks) {
+  refuse($c->[1], $-[0]) if $probe =~ $c->[0];
+}
+# A home folder path, unless it is the path part of an http(s) URL.
+while ($probe =~ /\/(?:Users\/[\w.-]+|home\/[\w.-]+\/)/g) {
+  my $off = $-[0];
+  my ($word) = substr($probe, 0, $off) =~ /(\S*)\z/;
+  next if $word =~ /(?<![a-z0-9+.-])https?:\/\//i;
+  refuse("has a local path with a user folder", $off);
+}
+if (defined(my $r = host_reason($probe))) { refuse($r, $at); }
+# The same host and key checks on the percent-decoded text: %74oken= is token=, %D0%B0 is a Cyrillic letter.
+if ($probe =~ /%[0-9A-Fa-f]{2}/) {
+  my $raw = Encode::encode('UTF-8', $probe);
+  $raw =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+  my $dec = eval { Encode::decode('UTF-8', $raw, Encode::FB_CROAK) };
+  if (defined $dec) {
+    refuse("$named_reason, percent-encoded") if $dec =~ $named || $dec =~ $query;
+    if (defined(my $r = host_reason($dec))) { refuse("$r, percent-encoded"); }
+  }
+}
+
+# The clipboard tools in order, each with the variable that says it can work here (none: always). A Linux tool
+# needs a session: wl-copy a Wayland display, xclip and xsel an X display. Without one it is installed but unusable.
+my @tools = (
+  ['pbcopy', undef],
+  ['wl-copy', 'WAYLAND_DISPLAY'],
+  ['xclip', 'DISPLAY', '-selection', 'clipboard'],
+  ['xsel', 'DISPLAY', '--clipboard', '--input'],
+);
+my $tool;
+my @args;
+TOOL: for my $t (@tools) {
+  my ($name, $needs, @rest) = @$t;
+  next if defined $needs && ($ENV{$needs} // '') eq '';
+  for my $dir (split /:/, ($ENV{PATH} // '')) {
+    next if $dir eq '';
+    if (-f "$dir/$name" && -x _) { $tool = "$dir/$name"; @args = @rest; last TOOL; }
+  }
+}
+die_no_copy("no clipboard tool is usable here (this looks like a server): pbcopy, wl-copy in a Wayland session, or xclip or xsel in an X session is needed") unless defined $tool;
+if ($^O eq 'darwin') { delete $ENV{LC_ALL}; $ENV{LC_CTYPE} = 'UTF-8'; }   # pbcopy reads its input in the locale's encoding
+$SIG{PIPE} = 'IGNORE';
+# wl-copy, xclip and xsel go to the background to hold the clipboard. They must not keep the caller's output open,
+# or a caller that reads it to the end would wait for as long as the clipboard is held.
+my $pid = open(my $out, '|-') // die_no_copy("could not start the clipboard tool");
+if (!$pid) {
+  open(STDOUT, '>', '/dev/null') && open(STDERR, '>', '/dev/null') or exit 127;
+  exec { $tool } $tool, @args;
+  exit 127;
+}
+my $ok = 1;
+binmode($out); $ok = print {$out} Encode::encode('UTF-8', $text);
+$ok = close($out) && $ok;
+die_no_copy("the clipboard tool failed; nothing reliable is on the clipboard") unless $ok;
+printf "copied %d characters\n", length($text);

@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# code-host-gitlab: the kit's code-host driver for GitLab (gitlab.com or a self-managed host), over `glab api`.
+# Usage: code-host-gitlab COMMAND [ARGS...]; the commands, their output and the exit codes are kit-docs/code-host-driver.md.
+# Run it through kit-bin/host/code-host, which picks it for this repository. A change request is a merge request, given as its
+# link or as its number (iid) in the `origin` project. A check is a job of the merge request's head pipeline, its id the
+# job's id; a job with allow_failure is not required. A pipeline for an older commit than the head is one pending check.
+# A merged-results pipeline counts only when the head is a parent of its merge commit.
+# Draft is the title's `Draft:` prefix. The merge method is the project's: `merge_methods` in `info` says which apply.
+# `list BASE` prints the open merge requests into BASE, oldest first, drafts included.
+# `label CR add|remove NAME` adds or removes a label; GitLab creates a label on first use.
+# Never forces a push, deletes a branch, closes a merge request or skips a rule.
+set -euo pipefail
+
+readonly FULL_COMMIT_SHA='^([0-9a-f]{40}|[0-9a-f]{64})$'
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly SHORT_SHA=7
+readonly LOG_LINES=200
+readonly PER_PAGE=100
+readonly NEWEST_ONLY=1
+readonly OPTION_WORDS=2
+readonly REMOTE=origin
+readonly MR_URL_RE='^https?://([^/]+)/(.+)/-/merge_requests/([0-9]+)([/?#].*)?$'
+readonly NUM_RE='^[!#]?([0-9]+)$'
+readonly REMOTE_RE='^([a-z]+://)?([^@/]+@)?([^/:]+)(:[0-9]+)?[:/](.+)$'
+readonly REMOTE_HOST_GROUP=3
+readonly REMOTE_PATH_GROUP=5
+readonly URL_PATH_GROUP=2
+readonly URL_NUMBER_GROUP=3
+readonly NOT_FOUND_RE='404'
+readonly DRAFT_PREFIX='Draft: '
+
+die() { echo "code-host-gitlab: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
+  die "${why:-the owner must land}" "$EXIT_FAILED"
+fi
+command -v glab >/dev/null 2>&1 || die "glab is not on PATH"
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+
+origin() {   # sets HOST and PROJECT (the path) from the origin remote
+  local url
+  url="$(git remote get-url "$REMOTE" 2>/dev/null)" || die "no remote '$REMOTE' in this repository"
+  [[ "$url" =~ $REMOTE_RE ]] || die "cannot read the host and project from '$url'"
+  HOST="${BASH_REMATCH[$REMOTE_HOST_GROUP]}" PROJECT="${BASH_REMATCH[$REMOTE_PATH_GROUP]%.git}"; PROJECT="${PROJECT%/}"
+  P="projects/$(jq -rn --arg p "$PROJECT" '$p | @uri')"
+}
+
+target() {   # target CR: sets HOST, PROJECT, P (the API path of the project), IID and MR (its API path)
+  [ -n "${1:-}" ] || die "no change request given. Did a variable expand to nothing?"
+  if [[ "$1" =~ $MR_URL_RE ]]; then
+    HOST="${BASH_REMATCH[1]}" PROJECT="${BASH_REMATCH[$URL_PATH_GROUP]}" IID="${BASH_REMATCH[$URL_NUMBER_GROUP]}"
+    P="projects/$(jq -rn --arg p "$PROJECT" '$p | @uri')"
+  elif [[ "$1" =~ $NUM_RE ]]; then
+    IID="${BASH_REMATCH[1]}"; origin
+  else
+    die "'$1' is not a merge request number or link"
+  fi
+  [ "$IID" -gt 0 ] || die "'$1' is not a valid merge request number"
+  MR="$P/merge_requests/$IID"
+}
+
+api() {   # api [glab api args...] PATH: prints the answer; exit 2 when GitLab cannot find it, 1 on another failure
+  local out err rc=0
+  err="$(mktemp)"
+  out="$(glab api --hostname "$HOST" "$@" 2>"$err")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -qE "$NOT_FOUND_RE" "$err" || [[ "$out" =~ $NOT_FOUND_RE ]]; then rm -f "$err"; die "GitLab cannot find ${*: -1}"; fi
+    echo "code-host-gitlab: glab failed: $(tail -1 "$err")" >&2; rm -f "$err"; exit "$EXIT_FAILED"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+# GitLab's answers as the contract's snapshot. $mr, $jobs, $notes (the discussions), $user, $commit, $plparents (the parents
+# of a merged-results pipeline's merge commit, else []).
+# A bot's note counts at its last edit, but resolving its thread also moves updated_at: an edit no later than resolved_at
+# is the resolve, so the note keeps its created_at.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly SNAPSHOT='
+def utc: if . == null then null else sub("\\.[0-9]+"; "") |
+  if test("Z$") then . else
+    ([capture("^(?<t>.{19})(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")] | first) as $c |
+    if $c == null then . else
+      (($c.t + "Z") | fromdateiso8601) - (($c.s + "1" | tonumber) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60))
+      | todateiso8601 end end end;
+def isbot: test("^(project|group)_[0-9]+_bot|bot$|-bot([^a-z]|$)"; "i");
+$mr.sha as $head | ($head[0:$short]) as $sh | ($mr.head_pipeline // null) as $pl |
+{
+  url: $mr.web_url, state: ({opened: "open", merged: "merged", closed: "closed", locked: "open"}[$mr.state] // "open"),
+  draft: ($mr.draft // false), title: $mr.title, body: ($mr.description // ""), base: $mr.target_branch, branch: $mr.source_branch,
+  head: $head, head_date: ($commit.committed_date | utc), labels: ($mr.labels // []), created: ($mr.created_at | utc),
+  merge: ($mr.detailed_merge_status as $s |
+    if $s == "mergeable" then "clean" elif $s == "conflict" then "dirty" elif $s == "need_rebase" then "behind"
+    elif $s == "draft_status" then "draft"
+    elif ($s | IN("checking", "unchecked", "preparing", "approvals_syncing", "ci_must_pass", "ci_still_running",
+                  "discussions_not_resolved", "not_open")) then "unknown"
+    else "blocked" end),
+  decision: ($mr.detailed_merge_status as $s |
+    if $s == "requested_changes" then "changes_requested" elif $s == "not_approved" then "review_required" else "none" end),
+  queued: ($mr.state == "opened" and (($mr.merge_when_pipeline_succeeds // false) or (($mr.auto_merge // false) | . != false and . != null))),
+  merge_commit: ($mr.merge_commit_sha // $mr.squash_commit_sha // (if $mr.state == "merged" then $head else null end)),
+  viewer: $user.username,
+  checks: (if $pl == null then []
+    elif ($pl.sha != $head and ((($pl.ref // "") | startswith("refs/merge-requests/") | not) or ($plparents | index($head) | not))) then
+      [{id: "", name: "pipeline", required: true, url: ($pl.web_url // ""), started: "", bucket: "pending"}]
+    else [$jobs[] | {id: (.id | tostring), name: .name, required: ((.allow_failure // false) | not), url: (.web_url // ""),
+        started: (.started_at // .created_at // "9999"),
+        bucket: (.status as $st | if ($st | IN("success", "skipped")) then "pass"
+                 elif $st == "manual" then (if .allow_failure then "pass" else "pending" end)
+                 elif ($st | IN("failed", "canceled")) then "fail" else "pending" end)}]
+      | group_by(.name) | map(max_by(.started)) end),
+  talk: [$notes[] | .id as $t | (.notes[0].position.new_path // null) as $path | (.notes | any(.resolvable)) as $resolvable
+    | .notes[] | select(.system | not)
+    | {kind: (if $path then "thread comment on " + $path elif $resolvable then "thread comment" else "comment" end),
+       who: (.author.username // "ghost"), bot: ((.author.username // "") | isbot),
+       at: ((if ((.author.username // "") | isbot)
+             and ((.resolved_at // null) == null or ((.updated_at // "") | utc) > ((.resolved_at // "") | utc))
+             then ([.created_at, .updated_at] | map(select(. != null)) | max) else .created_at end) | utc),
+       url: ($mr.web_url + "#note_" + (.id | tostring)), body: (.body // ""), thread: (if $resolvable then $t else null end)}],
+  head_marks: [$notes[].notes[] | select((.system | not) and .author.username != null)
+    | {who: .author.username, on_head: ((.body // "") | contains($sh))}],
+  unresolved: [$notes[] | select(any(.notes[]; .resolvable and (.resolved | not)))
+    | {thread: .id, url: ($mr.web_url + "#note_" + (.notes[0].id | tostring))}]
+}'
+
+cmd_snapshot() {
+  local mr jobs="[]" notes user commit pid plsha plparents="[]"
+  target "${1:-}"
+  mr="$(api "$MR")"
+  pid="$(jq -r '.head_pipeline.id // empty' <<<"$mr")"
+  plsha="$(jq -r 'if (.head_pipeline.ref // "") | startswith("refs/merge-requests/") then .head_pipeline.sha // empty else empty end' <<<"$mr")"
+  if [ -n "$plsha" ] && [ "$plsha" != "$(jq -r .sha <<<"$mr")" ]; then
+    plparents="$(api "$P/repository/commits/$plsha" | jq -c '.parent_ids // []')"
+  fi
+  if [ -n "$pid" ]; then jobs="$(api --paginate "$P/pipelines/$pid/jobs?per_page=$PER_PAGE" | jq -cs 'add // []')"; fi
+  notes="$(api --paginate "$MR/discussions?per_page=$PER_PAGE" | jq -cs 'add // []')"
+  user="$(api user)"
+  commit="$(api "$P/repository/commits/$(jq -r .sha <<<"$mr")")"
+  jq -nc --argjson mr "$mr" --argjson jobs "$jobs" --argjson notes "$notes" --argjson user "$user" --argjson commit "$commit" \
+    --argjson plparents "$plparents" --argjson short "$SHORT_SHA" "$SNAPSHOT"
+}
+
+cmd_info() {
+  local user proj
+  origin
+  user="$(api user)"; proj="$(api "$P")"
+  jq -nc --argjson u "$user" --argjson p "$proj" '{
+    driver: "gitlab", change_requests: true, viewer: $u.username, default_branch: $p.default_branch,
+    merge_methods: ((if $p.merge_method == "ff" then ["rebase"] else ["merge"] end)
+                    + (if ($p.squash_option // "default_off") == "never" then [] else ["squash"] end)),
+    closes: "Closes #<N>"}'
+}
+
+cmd_item() {
+  local n
+  [[ "${1:-}" =~ $NUM_RE ]] || die "an item here is an issue number, got '${1:-}'"
+  n="${BASH_REMATCH[1]}"; origin
+  api "$P/issues/$n" | jq -c '{title, body: (.description // ""), url: .web_url, state: (if .state == "opened" then "open" else "closed" end)}'
+}
+
+cmd_find() {
+  [ -n "${1:-}" ] || die "usage: find BRANCH"
+  origin
+  api -X GET "$P/merge_requests" -f state=opened -f source_branch="$1" | jq -r '.[0].web_url // empty'
+}
+
+cmd_list() {
+  [ -n "${1:-}" ] || die "usage: list BASE"
+  origin
+  api --paginate -X GET "$P/merge_requests" -f state=opened -f target_branch="$1" -f per_page="$PER_PAGE" \
+    | jq -rs 'add // [] | sort_by(.created_at) | .[].web_url'
+}
+
+cmd_label() {   # label CR add|remove NAME: GitLab creates a label on use and ignores a repeat
+  local verb="${2:-}" name="${3:-}" field
+  target "${1:-}"
+  case "$verb" in add) field=add_labels ;; remove) field=remove_labels ;; *) die "usage: label CR add|remove NAME" ;; esac
+  [ -n "$name" ] || die "usage: label CR add|remove NAME"
+  case "$name" in *,*) die "a label name has no comma here: GitLab reads a comma as two labels" ;; esac
+  api -X PUT "$MR" -f "$field=$name" >/dev/null
+  if [ "$verb" = add ]; then echo "labelled $name"; else echo "unlabelled $name"; fi
+}
+
+cmd_open() {
+  local base="${1:-}" branch title body existing iid
+  [ -n "$base" ] || die "usage: open BASE (title and description on stdin)"
+  branch="$(git symbolic-ref --short -q HEAD)" || die "open needs a branch, not a detached HEAD"
+  [ "$branch" != "$base" ] || die "open runs from the change's branch, not from the base branch '$base'"
+  origin
+  IFS= read -r title || true
+  body="$(cat)"
+  existing="$(cmd_find "$branch")"
+  if [ -z "$existing" ] && { [ -z "$title" ] || [ -z "$body" ]; }; then die "no merge request is open: a title and a description are needed on stdin"; fi
+  git push -u "$REMOTE" "$branch" >&2 || die "the push of '$branch' was rejected" "$EXIT_FAILED"
+  if [ -n "$existing" ]; then
+    if [ -n "$title" ]; then
+      [[ "$existing" =~ $MR_URL_RE ]] && iid="${BASH_REMATCH[$URL_NUMBER_GROUP]}"
+      api -X PUT "$P/merge_requests/$iid" -f title="$title" -f description="$body" >/dev/null
+      echo "text: written"
+    fi
+    echo "$existing"; return 0
+  fi
+  api -X POST "$P/merge_requests" -f source_branch="$branch" -f target_branch="$base" -f title="$title" -f description="$body" \
+    | jq -r '"text: written", .web_url'
+}
+
+cmd_merge() {
+  local cr="${1:-}" method="" message="" expected="" mr squash msg out
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --expected-head) [ $# -ge "$OPTION_WORDS" ] && [ -z "$expected" ] || die "merge needs one --expected-head SHA"; expected="$2"; shift "$OPTION_WORDS" ;;
+      --method) [ $# -ge "$OPTION_WORDS" ] || die "--method needs a value"; method="$2"; shift "$OPTION_WORDS" ;;
+      --message) [ $# -ge "$OPTION_WORDS" ] || die "--message needs a value"; message="$2"; shift "$OPTION_WORDS" ;;
+      *) die "merge: unknown argument '$1'" ;;
+    esac
+  done
+  [[ "$expected" =~ $FULL_COMMIT_SHA ]] || die "merge needs --expected-head with a full commit SHA"
+  case "$method" in merge|rebase) squash=false ;; squash) squash=true ;; *) die "merge needs --method merge, squash or rebase" ;; esac
+  target "$cr"
+  mr="$(api "$MR")" || die "could not read the merge request" "$EXIT_FAILED"
+  [ "$(jq -r .sha <<<"$mr")" = "$expected" ] || die "merge request head changed" "$EXIT_FAILED"
+  # GitLab's own message, with TEXT as the last paragraph so a trailer in it is read as one.
+  msg="$(jq -r --arg text "$message" --arg q "'" '"Merge branch \($q)\(.source_branch)\($q) into \($q)\(.target_branch)\($q)\n\n\(.title)\n\nSee merge request \(.references.full)"
+    + (if $text != "" then "\n\n" + $text else "" end)' <<<"$mr")"
+  if [ "$squash" = true ]; then
+    out="$(api -X PUT "$MR/merge" -F squash=true -f sha="$expected" \
+      -f squash_commit_message="$(jq -r --arg text "$message" '.title + (if $text != "" then "\n\n" + $text else "" end)' <<<"$mr")")"
+  else
+    out="$(api -X PUT "$MR/merge" -F squash=false -f sha="$expected" -f merge_commit_message="$msg")"
+  fi || die "GitLab rejected the merge" "$EXIT_FAILED"
+  jq -er 'if .state == "merged" then "merged " + (.merge_commit_sha // .squash_commit_sha )
+          elif (.merge_when_pipeline_succeeds // false) then "queued" else empty end' <<<"$out" \
+    || die "GitLab answered, but the merge request is neither merged nor queued" "$EXIT_FAILED"
+}
+
+cmd_hold() {
+  target "${1:-}"
+  if [ "$(api "$MR" | jq -r '(.merge_when_pipeline_succeeds // false) or ((.auto_merge // false) | . != false and . != null)')" = true ]; then
+    api -X POST "$MR/cancel_merge_when_pipeline_succeeds" >/dev/null; echo held
+  else
+    echo "nothing to hold"
+  fi
+}
+
+cmd_draft() {
+  local title
+  target "${1:-}"
+  title="$(api "$MR" | jq -r '.title | sub("^(\\[[Dd]raft\\]|\\([Dd]raft\\)|[Dd]raft:|WIP:)\\s*"; "")')"
+  case "${2:-}" in
+    on) title="$DRAFT_PREFIX$title" ;;
+    off) ;;
+    *) die "usage: draft CR on|off" ;;
+  esac
+  api -X PUT "$MR" -f title="$title" | jq -r .web_url
+}
+
+cmd_reply() {
+  local body note url
+  target "${1:-}"
+  body="$(cat)"; [ -n "$body" ] || die "reply needs its text on stdin"
+  url="$(api "$MR" | jq -r .web_url)"
+  if [ -n "${2:-}" ]; then note="$(api -X POST "$MR/discussions/$2/notes" -f body="$body")"
+  else note="$(api -X POST "$MR/notes" -f body="$body")"; fi
+  echo "$url#note_$(jq -r .id <<<"$note")"
+}
+
+cmd_resolve() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || die "usage: resolve CR THREAD"
+  api -X PUT "$MR/discussions/$2" -F resolved=true | jq -r .id
+}
+
+cmd_log() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || { echo "no log: this check is the pipeline itself; open its link"; return 0; }
+  api "$P/jobs/$2/trace" | tail -n "$LOG_LINES"
+}
+
+cmd_rerun() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || die "this check has no job to rerun"
+  api -X POST "$P/jobs/$2/retry" | jq -r .web_url
+}
+
+# Fields confirmed against the docs (20 Dec 2026): GET /projects/:id/pipelines takes ref, order_by, sort and per_page and answers id,
+# sha, ref, status, web_url (https://docs.gitlab.com/api/pipelines/). status is created, waiting_for_resource, preparing,
+# waiting_for_callback, pending, running, success, failed, canceling, canceled, skipped, manual or scheduled. success is success;
+# failed, canceled and canceling are failed; skipped is none (nothing ran); the rest are running. per_page has no stated maximum.
+cmd_pipeline() {   # pipeline REF: the newest pipeline on the branch REF as {state, url, sha}; state none when it has none
+  local ref pipelines
+  [ -n "${1:-}" ] || die "usage: pipeline REF"
+  origin
+  ref="$(jq -rn --arg r "$1" '$r | @uri')"
+  pipelines="$(api "$P/pipelines?ref=$ref&order_by=id&sort=desc&per_page=$NEWEST_ONLY")"
+  # shellcheck disable=SC2016  # $vars below are jq's
+  jq -c '(.[0] // null) as $r
+    | if $r == null then {state: "none", url: "", sha: ""}
+      else {state: ($r.status | if . == "success" then "success"
+                    elif IN("failed", "canceled", "canceling") then "failed"
+                    elif . == "skipped" then "none"
+                    else "running" end),
+            url: ($r.web_url // ""), sha: ($r.sha // "")} end' <<<"$pipelines"
+}
+
+[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline ..."
+c="$1"; shift
+case "$c" in
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline) "cmd_$c" "$@" ;;
+  *) die "unknown command '$c'" ;;
+esac

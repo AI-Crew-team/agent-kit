@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Scan text before it is posted where other people read it: secrets, and the owner's private phrases.
+#
+# Usage: kit-bin/checks/scan-text NAME FILE [NAME FILE...]     NAME is what a message calls the text in FILE (title, description)
+#
+# Secrets: gitleaks with its default rules. A `gitleaks:allow` comment, a repo's .gitleaks.toml or .gitleaksignore and the
+#   GITLEAKS_CONFIG variables do not count. This pass always runs.
+#   gitleaks guesses a file type from the bytes at the start and skips, without a word, what looks like a program or an
+#   archive. So every text gets blank lines in front that reach past every file signature, and a marker line behind it that
+#   gitleaks must report: no marker, and the text counts as not read (exit 2).
+# Private phrases: only on a machine that has ~/.config/agent-kit/brain-denylists.txt, one path of a phrase list per line.
+#   A list has one phrase per line; blank lines and # lines do not count. A phrase matches in any letter case and across line
+#   breaks, also inside a Markdown quote, and one of several words also matches joined by -, _, . or nothing. No such file: no phrase pass. A file or a
+#   list that is missing, unreadable or empty: nothing can be decided (exit 2).
+# There is no option or variable that skips a pass.
+#
+# Exit 0  nothing found.
+#      1  a hit: one line on stdout for each, `NAME, line N: secret` or `NAME, line N: private phrase`. Never the matched text.
+#      2  it could not scan; stderr says why.
+set +x
+set -uo pipefail
+unset CDPATH
+
+readonly EXIT_HIT=1
+readonly EXIT_CANNOT=2
+readonly LEAKS_EXIT=42   # asked of gitleaks, so that a hit and a gitleaks error stay apart
+readonly PHRASES_CLEAN=40   # not 0: a phrase pass that never ran must not pass for a clean one
+readonly INDEX_FILE="$HOME/.config/agent-kit/brain-denylists.txt"
+readonly SCANNER=gitleaks
+readonly PAIR=2
+# Further than the last signature gitleaks knows (ISO 9660, at byte 32773). A multiple of 10000, the read size of early 8.x,
+# so that their chunks of the text stay where they were.
+readonly PAD_LINES=40000
+readonly MARKER='#scan-text-read-proof#'
+readonly MARKER_RULE=scan-text-read-proof
+readonly UNREAD=unread
+readonly LINES_TO_MARKER=2   # the line of the marker: the newlines of the text, its last line, then the marker's own
+
+die() { echo "scan-text: $*" >&2; exit "$EXIT_CANNOT"; }
+
+[ "$#" -ge "$PAIR" ] && [ $(($# % PAIR)) -eq 0 ] || die "usage: scan-text NAME FILE [NAME FILE...]"
+for t in "$SCANNER" jq perl mktemp; do command -v "$t" >/dev/null 2>&1 || die "$t is not installed"; done
+work="$(mktemp -d 2>/dev/null)" || die "no temporary folder"
+trap 'rm -rf "$work"' EXIT
+trap 'exit "$EXIT_CANNOT"' INT TERM HUP
+printf '[extend]\nuseDefault = true\n[[rules]]\nid = "%s"\nregex = "%s"\n' "$MARKER_RULE" "$MARKER" >"$work/gitleaks.toml" \
+  || die "could not write the scanner's settings"
+perl -e 'print "\n" x shift' "$PAD_LINES" >"$work/pad" || die "could not write the blank lines in front of a text"
+
+hit=0
+
+# secrets NAME FILE
+secrets() {
+  local code=0 lines line newlines
+  rm -f "$work/report.json"
+  newlines="$(wc -l <"$2")" && { cat "$work/pad" "$2" && printf '\n%s\n' "$MARKER"; } >"$work/scanned" \
+    || die "could not prepare the text of $1"
+  "$SCANNER" stdin --no-banner --log-level error --config "$work/gitleaks.toml" --gitleaks-ignore-path "$work" \
+    --ignore-gitleaks-allow --redact --exit-code "$LEAKS_EXIT" --report-format json --report-path "$work/report.json" \
+    <"$work/scanned" >/dev/null 2>&1 || code=$?
+  case "$code" in 0 | "$LEAKS_EXIT") ;; *) die "$SCANNER failed (exit $code)" ;; esac
+  # A line counts from where the marker was found, which undoes the blank lines and the count from 0 of early 8.x.
+  lines="$(jq -rs --arg rule "$MARKER_RULE" --arg unread "$UNREAD" --argjson marker "$((newlines + LINES_TO_MARKER))" '
+    if length == 1 and (.[0] | type) == "array" then
+      .[0] | ([.[] | select(.RuleID == $rule) | .StartLine] | max) as $found
+      | if $found == null then $unread else [.[] | select(.RuleID != $rule) | .StartLine - $found + $marker] | unique | .[] end
+    else error("no list") end' "$work/report.json" 2>/dev/null)" \
+    || die "$SCANNER gave no report that can be read"
+  [ "$lines" != "$UNREAD" ] || die "$SCANNER did not read the whole text of $1"
+  for line in $lines; do
+    printf '%s, line %s: secret\n' "$1" "$line"
+    hit=1
+  done
+}
+
+# phrases INDEX NAME FILE [NAME FILE...]: exit PHRASES_CLEAN, EXIT_HIT with the hits printed, or EXIT_CANNOT
+phrases() {
+  perl -e '
+    use strict; use warnings;
+    use Encode ();
+    my @separators = ("-", "_", ".", "");
+    my ($clean, $hit, $cannot) = (shift @ARGV, shift @ARGV, shift @ARGV);   # before any call of cannot, which reads them
+    sub cannot { print STDERR "scan-text: $_[0]\n"; exit $cannot; }
+    sub lines_of {   # lines_of PATH WHAT: the lines of a UTF-8 file, without line ends
+      my ($path, $what) = @_;
+      cannot("$what is missing: $path") unless -f $path;
+      open(my $in, "<:raw", $path) or cannot("$what is unreadable: $path");
+      local $/;
+      my $bytes = <$in>;
+      $bytes = "" unless defined $bytes;
+      my $text = eval { Encode::decode("UTF-8", $bytes, Encode::FB_CROAK()) };
+      cannot("$what is unreadable (not UTF-8): $path") unless defined $text;
+      $text =~ s/\A\x{FEFF}//;
+      return split /\r?\n/, $text;
+    }
+    sub normal { my $s = lc shift; $s =~ s/\s+/ /g; $s =~ s/\A | \z//g; return $s; }
+    sub entries { return grep { !/\A\s*(?:#|\z)/ } @_; }
+
+    my $index = shift @ARGV;
+    my @lists = entries(lines_of($index, "the list of phrase lists"));
+    cannot("the list of phrase lists is empty: $index") unless @lists;
+    my %phrases;
+    for my $list (@lists) {
+      (my $path = $list) =~ s/\A~/$ENV{HOME}/;
+      my @found = grep { $_ ne "" } map { normal($_) } entries(lines_of($path, "a phrase list"));
+      cannot("a phrase list is empty: $path") unless @found;
+      for my $phrase (@found) {
+        $phrases{$phrase} = 1;
+        next unless $phrase =~ / /;
+        for my $sep (@separators) { (my $joined = $phrase) =~ s/ /$sep/g; $phrases{$joined} = 1; }
+      }
+    }
+
+    my $status = $clean;
+    while (@ARGV) {
+      my ($name, $file) = (shift @ARGV, shift @ARGV);
+      open(my $in, "<:raw", $file) or cannot("could not read the text of $name");
+      local $/;
+      my $bytes = <$in>;
+      my $text = Encode::decode("UTF-8", defined $bytes ? $bytes : "");
+      # One string with every run of space and line breaks as one space, built in every mix of two readings: a line that
+      # ends in "-" joins the next one with or without a space, and the ">" marks of a Markdown quote stay or go.
+      my %hits;
+      for my $glue (0, 1) {
+        for my $unquote (0, 1) {
+          my ($hay, $number, @starts) = ("", 0);
+          for my $line (split /\n/, $text) {
+            $number++;
+            my $part = normal($line);
+            $part =~ s/\A(?:> ?)+// if $unquote;
+            next if $part eq "";
+            $hay .= " " if $hay ne "" && !($glue && $hay =~ /-\z/);
+            push @starts, [length $hay, $number];
+            $hay .= $part;
+          }
+          for my $phrase (keys %phrases) {
+            for (my $at = index($hay, $phrase); $at >= 0; $at = index($hay, $phrase, $at + 1)) {
+              my $at_line;
+              for my $start (@starts) { last if $start->[0] > $at; $at_line = $start->[1]; }
+              $hits{$at_line} = 1;
+            }
+          }
+        }
+      }
+      for my $line (sort { $a <=> $b } keys %hits) { print "$name, line $line: private phrase\n"; $status = $hit; }
+    }
+    exit $status;
+  ' "$PHRASES_CLEAN" "$EXIT_HIT" "$EXIT_CANNOT" "$@"
+}
+
+args=("$@")
+while [ "$#" -gt 0 ]; do
+  [ -f "$2" ] && [ -r "$2" ] || die "could not read the text of $1"
+  secrets "$1" "$2"
+  shift "$PAIR"
+done
+
+# A file that is there, a broken link or a folder nobody can look into is a config that must work.
+if [ -e "$INDEX_FILE" ] || [ -L "$INDEX_FILE" ] || { [ -d "${INDEX_FILE%/*}" ] && [ ! -x "${INDEX_FILE%/*}" ]; }; then
+  code=0
+  phrases "$INDEX_FILE" "${args[@]}" || code=$?
+  case "$code" in
+    "$PHRASES_CLEAN") ;;
+    "$EXIT_HIT") hit=1 ;;
+    "$EXIT_CANNOT") exit "$EXIT_CANNOT" ;;
+    *) die "the phrase pass failed (exit $code)" ;;
+  esac
+fi
+
+[ "$hit" -eq 0 ] || exit "$EXIT_HIT"
+exit 0

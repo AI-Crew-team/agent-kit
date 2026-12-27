@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# cr-record: records which session opened a change request, and reads that session's activity, so a later step (auto-land)
+# can tell whether the owner is still typing there or the session waits for an answer.
+# Usage: kit/bin/host/cr-record add --branch BRANCH --origin workflow|other [--item N] [--cr LINK] [--session ID] [--config-dir DIR] [--part]
+#        kit/bin/host/cr-record show BRANCH
+#        kit/bin/host/cr-record owns BRANCH LINK
+#        kit/bin/host/cr-record activity BRANCH
+#        kit/bin/host/cr-record restart BRANCH
+#        kit/bin/host/cr-record forget BRANCH
+#   Run inside a project's worktree. A record is one JSON object in <git common dir>/agent-kit/requests/<BRANCH>.json (a
+#   slash in the branch is a folder, as under proof/), shared by every linked worktree: branch, origin, item (or null), cr
+#   (or null), session (or null), config_dir (or null), part (true or false) and opened (UTC, YYYY-MM-DDTHH:MM:SSZ).
+#   add: --session defaults to $CLAUDE_CODE_SESSION_ID, --config-dir to $CLAUDE_CONFIG_DIR, else $HOME/.claude. --part (no value) sets `part` true: the request
+#     does not finish its item (a plan, a first step), so auto-land merges it without calling the item landed; only with
+#     origin `other` (with `workflow`: exit 2). A second add
+#     for a branch replaces origin, item, cr, session, config_dir and part and keeps the first `opened`. An origin of `workflow`
+#     is never replaced by `other`: that call changes nothing, says so in one line and exits 0. Written through a temp file
+#     and a rename.
+#   show: prints the record. Exit 1 and nothing when there is none; exit 2 with one line when the file is not valid JSON.
+#   owns: exit 0, printing nothing, when the record of BRANCH names the request LINK (its `cr`; the two name one request when
+#     the whole links are equal without a query, a fragment and a final slash, so the same number in another repository does
+#     not count). That is the proof that agents of this clone opened it. Exit 1
+#     when there is no record or it names another request; exit 2 with one line when the file is not valid JSON or names none.
+#   activity: prints one JSON object: session, transcript (the one file <config_dir>/projects/*/<session>.jsonl, else
+#     null), owner_last (UTC time of the last message the owner typed in that session, else null), open_question and
+#     opened. open_question is true when no owner message comes after the session's last agent message and that last turn
+#     has an AskUserQuestion call with no tool result yet; a question in its text does not count
+#     (see session_activity in lib.sh for what counts as an owner or an agent message). No session in the record or no
+#     such file gives transcript null, owner_last null and open_question false: a session that no longer exists holds
+#     nothing back. Exit 1 when there is no record.
+#   restart: sets `opened` to now, so auto-land's quiet time starts again (/playtest runs it when it hands the request to the
+#     owner). Exit 1 when there is no record.
+#   forget: removes the record and any folder it leaves empty under requests/. Exit 0 also when there was none.
+#   Exit 2 on a usage error, an item id valid_item_id refuses, an unknown origin, outside a git worktree, or no jq.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_NONE=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,34p'
+readonly OPTION_WORDS=2
+readonly OPT_PART=--part
+readonly STATE_DIR=agent-kit
+readonly REQUESTS_DIR=requests
+readonly RECORD_SUFFIX=.json
+readonly PROJECTS_DIR=projects
+readonly TRANSCRIPT_SUFFIX=.jsonl
+readonly DEFAULT_CONFIG_SUBDIR=.claude
+readonly ORIGIN_WORKFLOW=workflow
+readonly ORIGIN_OTHER=other
+readonly SUB_ADD=add
+readonly SUB_SHOW=show
+readonly SUB_OWNS=owns
+readonly OWNS_ARGS=2
+readonly SUB_ACTIVITY=activity
+readonly SUB_FORGET=forget
+readonly SUB_RESTART=restart
+readonly TIME_FORMAT='%Y-%m-%dT%H:%M:%SZ'
+case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "cr-record: $*" >&2; exit "$EXIT_USAGE"; }
+
+command -v jq >/dev/null 2>&1 || die "jq is required"
+[ $# -ge 1 ] || die "usage: cr-record add|show|owns|activity|restart|forget ... (try --help)"
+sub="$1"; shift
+branch=""; origin=""; item=""; cr=""; link=""; part=0; session="${CLAUDE_CODE_SESSION_ID:-}"; config_dir="${CLAUDE_CONFIG_DIR:-$HOME/$DEFAULT_CONFIG_SUBDIR}"
+case "$sub" in
+  "$SUB_ADD")
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "$OPT_PART" ]; then part=1; shift; continue; fi
+      [ $# -ge "$OPTION_WORDS" ] || die "$1 needs a value"
+      case "$1" in
+        --branch) branch="$2" ;;
+        --origin) origin="$2" ;;
+        --item) item="$2" ;;
+        --cr) cr="$2" ;;
+        --session) session="$2" ;;
+        --config-dir) config_dir="$2" ;;
+        *) die "unknown argument: $1 (try --help)" ;;
+      esac
+      shift "$OPTION_WORDS"
+    done
+    [ -n "$branch" ] || die "add needs --branch"
+    case "$origin" in "$ORIGIN_WORKFLOW" | "$ORIGIN_OTHER") ;; *) die "add needs --origin $ORIGIN_WORKFLOW|$ORIGIN_OTHER" ;; esac
+    { [ "$part" -eq 0 ] || [ "$origin" = "$ORIGIN_OTHER" ]; } || die "--part goes with --origin $ORIGIN_OTHER only: a workflow request finishes its item"
+    [ -z "$item" ] || valid_item_id "$item" || die "'$item' is not an item id (letters, digits, '.', '_' and '-')" ;;
+  "$SUB_SHOW" | "$SUB_ACTIVITY" | "$SUB_RESTART" | "$SUB_FORGET")
+    [ $# -eq 1 ] && [ -n "$1" ] || die "$sub needs one BRANCH"
+    branch="$1" ;;
+  "$SUB_OWNS")
+    [ $# -eq "$OWNS_ARGS" ] && [ -n "$1" ] && [ -n "$2" ] || die "$sub needs a BRANCH and a LINK"
+    branch="$1"; link="$2" ;;
+  *) die "unknown subcommand '$sub' (add, show, owns, activity, restart, forget)" ;;
+esac
+case "$branch" in /* | *..* | */) die "'$branch' is not a usable branch name" ;; esac
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+requests="$common/$STATE_DIR/$REQUESTS_DIR"
+file="$requests/$branch$RECORD_SUFFIX"
+
+# valid_record: exit 0 when $file holds one JSON object.
+valid_record() { jq -e 'type == "object"' "$file" >/dev/null 2>&1; }
+# require_record: leaves exit 1 (none) or 2 (broken) to the caller of the subcommand.
+require_record() {
+  [ -f "$file" ] || exit "$EXIT_NONE"
+  valid_record || die "$file is not valid JSON"
+}
+
+# request_link LINK: the link without a query, a fragment and a final slash: what two links of one request share.
+request_link() { local v="${1%%[?#]*}"; printf '%s' "${v%/}"; }
+
+case "$sub" in
+  "$SUB_ADD")
+    opened="$(date -u +"$TIME_FORMAT")"
+    if [ -f "$file" ] && valid_record; then
+      old_opened="$(jq -r '.opened // empty' "$file")"; old_origin="$(jq -r '.origin // empty' "$file")"
+      [ -z "$old_opened" ] || opened="$old_opened"
+      if [ "$old_origin" = "$ORIGIN_WORKFLOW" ] && [ "$origin" = "$ORIGIN_OTHER" ]; then
+        echo "cr-record: $branch is a workflow request; the record is left as it is"
+        exit 0
+      fi
+    fi
+    mkdir -p "$(dirname "$file")" || die "cannot make $(dirname "$file")"
+    tmp="$(mktemp "$file.XXXXXX")" || die "cannot write $file"
+    if jq -n --arg branch "$branch" --arg origin "$origin" --arg item "$item" --arg cr "$cr" --arg session "$session" \
+        --arg config_dir "$config_dir" --arg opened "$opened" --argjson part "$part" '
+        def orn: if . == "" then null else . end;
+        {branch: $branch, origin: $origin, item: ($item | orn), cr: ($cr | orn), session: ($session | orn),
+         config_dir: ($config_dir | orn), part: ($part == 1), opened: $opened}' >"$tmp" && mv "$tmp" "$file"; then exit 0; fi
+    rm -f "$tmp"; die "cannot write $file" ;;
+  "$SUB_SHOW") require_record; jq . "$file" ;;
+  "$SUB_OWNS")
+    require_record
+    cr="$(jq -r '.cr | if type == "string" then . else empty end' "$file")"
+    [ -n "$cr" ] || die "$file names no request"
+    [ "$(request_link "$cr")" = "$(request_link "$link")" ] || exit "$EXIT_NONE" ;;
+  "$SUB_ACTIVITY")
+    require_record
+    session="$(jq -r '.session // empty' "$file")"; config_dir="$(jq -r '.config_dir // empty' "$file")"
+    transcript=""
+    if [ -n "$session" ] && [ -n "$config_dir" ]; then
+      for t in "$config_dir/$PROJECTS_DIR"/*/"$session$TRANSCRIPT_SUFFIX"; do
+        [ -f "$t" ] && { transcript="$t"; break; }
+      done
+    fi
+    seen='{"owner_last":null,"open_question":false}'
+    [ -z "$transcript" ] || seen="$(session_activity "$transcript")"
+    jq --argjson seen "$seen" --arg transcript "$transcript" \
+      '{session, transcript: (if $transcript == "" then null else $transcript end), owner_last: $seen.owner_last,
+        open_question: $seen.open_question, opened}' "$file" ;;
+  "$SUB_RESTART")
+    require_record
+    tmp="$(mktemp "$file.XXXXXX")" || die "cannot write $file"
+    if jq --arg opened "$(date -u +"$TIME_FORMAT")" '.opened = $opened' "$file" >"$tmp" && mv "$tmp" "$file"; then exit 0; fi
+    rm -f "$tmp"; die "cannot write $file" ;;
+  "$SUB_FORGET")
+    rm -f "$file"
+    d="$(dirname "$file")"
+    while [ "$d" != "$requests" ] && [ "${d#"$requests"/}" != "$d" ]; do rmdir "$d" 2>/dev/null || break; d="$(dirname "$d")"; done
+    exit 0 ;;
+esac

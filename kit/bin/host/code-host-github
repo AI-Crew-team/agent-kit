@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# code-host-github: the kit's code-host driver for GitHub (github.com or a GitHub Enterprise host), over the `gh` command.
+# Usage: code-host-github COMMAND [ARGS...]; the commands, their output and the exit codes are kit-docs/code-host-driver.md.
+# Run it through kit-bin/host/code-host, which picks it for this repository. A change request is a pull request, given as its
+# link or as its number in the `origin` repository. A check's id is its workflow run's id; a status from an outside
+# service has none. Talk from CI and deploy bots (github-actions, vercel, netlify) is left out: their news arrives as checks.
+# `list BASE` prints the open pull requests into BASE, oldest first, drafts included.
+# `label CR add|remove NAME` adds or removes a label; it creates the label in the repository first when it is not defined.
+# `pipeline REF` prints {state, url, sha} for the newest workflow run on the branch REF.
+# Never forces a push, deletes a branch, closes a pull request or merges with --admin.
+set -euo pipefail
+
+readonly FULL_COMMIT_SHA='^([0-9a-f]{40}|[0-9a-f]{64})$'
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly SHORT_SHA=7
+readonly ANSWER_PREVIEW_CHARS=200
+readonly OPTION_WORDS=2
+readonly REMOTE=origin
+readonly LIST_LIMIT=1000
+readonly RUN_FIELDS='status,conclusion,url,headSha,databaseId'
+readonly NEWEST_ONLY=1
+readonly PR_URL_RE='^https://([^/]+)/([^/]+/[^/]+)/pull/([0-9]+)([/?#].*)?$'
+readonly NUM_RE='^#?([0-9]+)$'
+readonly REMOTE_RE='^([a-z]+://)?([^@/]+@)?([^/:]+)(:[0-9]+)?[:/](.+)$'
+readonly REMOTE_HOST_GROUP=3
+readonly REMOTE_PATH_GROUP=5
+readonly URL_REPO_GROUP=2
+readonly URL_NUMBER_GROUP=3
+readonly NOT_FOUND_RE='Could not resolve to a (PullRequest|Repository)'
+readonly STATUS_BOTS='^(github-actions|vercel|netlify)(\[bot\])?$'
+
+die() { echo "code-host-github: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
+  die "${why:-the owner must land}" "$EXIT_FAILED"
+fi
+command -v gh >/dev/null 2>&1 || die "gh is not on PATH"
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+
+origin() {   # sets HOST and REPO (owner/name) from the origin remote
+  local url
+  url="$(git remote get-url "$REMOTE" 2>/dev/null)" || die "no remote '$REMOTE' in this repository"
+  [[ "$url" =~ $REMOTE_RE ]] || die "cannot read the host and repository from '$url'"
+  HOST="${BASH_REMATCH[$REMOTE_HOST_GROUP]}" REPO="${BASH_REMATCH[$REMOTE_PATH_GROUP]%.git}"; REPO="${REPO%/}"
+}
+
+target() {   # target CR: sets HOST, REPO, NUMBER and R (the -R value)
+  [ -n "${1:-}" ] || die "no change request given. Did a variable expand to nothing?"
+  if [[ "$1" =~ $PR_URL_RE ]]; then
+    HOST="${BASH_REMATCH[1]}" REPO="${BASH_REMATCH[$URL_REPO_GROUP]}" NUMBER="${BASH_REMATCH[$URL_NUMBER_GROUP]}"
+  elif [[ "$1" =~ $NUM_RE ]]; then
+    NUMBER="${BASH_REMATCH[1]}"; origin
+  else
+    die "'$1' is not a pull request number or link"
+  fi
+  [ "$NUMBER" -gt 0 ] || die "'$1' is not a valid pull request number"
+  R="$HOST/$REPO"
+}
+
+graphql() {   # graphql QUERY [gh api -f/-F args...]: prints the answer; exit 2 when GitHub cannot find it
+  local q="$1" raw rc=0; shift
+  raw="$(gh api --hostname "$HOST" graphql -f query="$q" "$@" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && [[ "$raw" =~ $NOT_FOUND_RE ]]; then die "$R#${NUMBER:-}: GitHub cannot find it"; fi
+  [ "$rc" -eq 0 ] || die "gh failed: ${raw##*$'\n'}" "$EXIT_FAILED"
+  printf '%s\n' "$raw"
+}
+
+readonly SNAPSHOT_QUERY='query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      url state title body isDraft baseRefName headRefName mergeStateStatus reviewDecision headRefOid isInMergeQueue
+      autoMergeRequest { enabledAt } mergeCommit { oid } createdAt labels(first: 100) { nodes { name } }
+      commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name status conclusion detailsUrl startedAt isRequired(pullRequestNumber: $number)
+          checkSuite { workflowRun { databaseId workflow { name } } } }
+        ... on StatusContext { context state targetUrl createdAt isRequired(pullRequestNumber: $number) }
+      } } } } } }
+      comments(last: 100) { nodes { author { login __typename } publishedAt lastEditedAt url body } }
+      reviews(last: 100) { nodes { author { login __typename } submittedAt commit { oid } url body state } }
+      reviewThreads(last: 100) { nodes { id isResolved path
+        comments(last: 50) { nodes { author { login __typename } publishedAt url body } } } }
+    }
+  }
+}'
+
+# GitHub's answer as the contract's snapshot.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly SNAPSHOT='
+.data as $d | $d.repository.pullRequest as $p | ($p.commits.nodes[0].commit // {}) as $c | $p.headRefOid as $head |
+($head[0:$short]) as $sh |
+def bot: .author.__typename == "Bot";
+def who: .author.login // "ghost";
+{
+  url: $p.url, state: ($p.state | ascii_downcase), draft: $p.isDraft, title: $p.title, body: ($p.body // ""), base: $p.baseRefName,
+  branch: $p.headRefName, head: $head, head_date: $c.committedDate, labels: [($p.labels.nodes // [])[].name], created: $p.createdAt,
+  merge: ({CLEAN: "clean", HAS_HOOKS: "clean", UNSTABLE: "unstable", DIRTY: "dirty", BEHIND: "behind",
+           BLOCKED: "blocked", DRAFT: "draft"}[$p.mergeStateStatus // ""] // "unknown"),
+  decision: ({APPROVED: "approved", CHANGES_REQUESTED: "changes_requested",
+              REVIEW_REQUIRED: "review_required"}[$p.reviewDecision // ""] // "none"),
+  queued: (($p.isInMergeQueue // false) or ($p.autoMergeRequest != null)),
+  merge_commit: ($p.mergeCommit.oid // null), viewer: $d.viewer.login,
+  checks: ([($c.statusCheckRollup.contexts.nodes // [])[] |
+      if .__typename == "CheckRun" then
+        {id: ((.checkSuite.workflowRun.databaseId // "") | tostring),
+         name: ((.checkSuite.workflowRun.workflow.name // "") as $w | if $w == "" then .name else $w + " / " + .name end),
+         required: (.isRequired // false), url: (.detailsUrl // ""), started: (.startedAt // "9999"),
+         bucket: (if .status != "COMPLETED" then "pending"
+                  elif (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "pass" else "fail" end)}
+      else
+        {id: "", name: .context, required: (.isRequired // false), url: (.targetUrl // ""), started: (.createdAt // "9999"),
+         bucket: (if .state == "SUCCESS" then "pass" elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end)}
+      end]
+    | group_by(.name) | map(max_by(.started) + {required: any(.[]; .required)})),
+  talk: ([
+    ($p.comments.nodes[] | {kind: "comment", who: who, bot: bot,
+      at: (if bot then ([.publishedAt, .lastEditedAt] | map(select(. != null)) | max) else .publishedAt end),
+      url, body: (.body // ""), thread: null}),
+    ($p.reviews.nodes[] | select((.body // "") != "" or (.state | IN("APPROVED", "CHANGES_REQUESTED")))
+      | {kind: ("review (" + (.state | ascii_downcase | gsub("_"; " ")) + ")"), who: who, bot: bot,
+         at: .submittedAt, url, body: (.body // ""), thread: null}),
+    ($p.reviewThreads.nodes[] | .path as $path | .id as $t | .comments.nodes[]
+      | {kind: ("thread comment on " + $path), who: who, bot: bot, at: .publishedAt, url, body: (.body // ""), thread: $t})
+  ] | map(select(.at != null and (.who | test($ci_bots) | not)))),
+  head_marks: [($p.comments.nodes[] | select(.author.login != null) | {who: .author.login, on_head: ((.body // "") | contains($sh))}),
+               ($p.reviews.nodes[] | select(.author.login != null) | {who: .author.login, on_head: ((.commit.oid // "") == $head)})],
+  unresolved: [$p.reviewThreads.nodes[] | select(.isResolved | not) | {thread: .id, url: (.comments.nodes[0].url // "")}]
+}'
+
+cmd_snapshot() {
+  local raw
+  target "${1:-}"
+  raw="$(graphql "$SNAPSHOT_QUERY" -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$NUMBER")"
+  if ! jq -e '.data.repository.pullRequest' >/dev/null 2>&1 <<<"$raw"; then
+    jq -e '.data.repository' >/dev/null 2>&1 <<<"$raw" && die "$R#$NUMBER: GitHub cannot find this pull request"
+    die "no pull request in gh's answer: $(head -c "$ANSWER_PREVIEW_CHARS" <<<"$raw")" "$EXIT_FAILED"
+  fi
+  jq -c --argjson short "$SHORT_SHA" --arg ci_bots "$STATUS_BOTS" "$SNAPSHOT" <<<"$raw"
+}
+
+cmd_info() {
+  local q='query($owner: String!, $name: String!) { viewer { login }
+    repository(owner: $owner, name: $name) { defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }'
+  origin; R="$HOST/$REPO"
+  graphql "$q" -f owner="${REPO%%/*}" -f name="${REPO#*/}" | jq -c '.data as $d | $d.repository as $r | {
+    driver: "github", change_requests: true, viewer: $d.viewer.login, default_branch: $r.defaultBranchRef.name,
+    merge_methods: ([if $r.mergeCommitAllowed then "merge" else empty end, if $r.squashMergeAllowed then "squash" else empty end,
+                     if $r.rebaseMergeAllowed then "rebase" else empty end]),
+    closes: "Fixes #<N>"}'
+}
+
+cmd_item() {
+  local n
+  [[ "${1:-}" =~ $NUM_RE ]] || die "an item here is an issue number, got '${1:-}'"
+  n="${BASH_REMATCH[1]}"; origin
+  gh issue view "$n" -R "$HOST/$REPO" --json title,body,url,state \
+    | jq -c '{title, body: (.body // ""), url, state: (.state | ascii_downcase)}' || die "gh issue view failed" "$EXIT_FAILED"
+}
+
+cmd_find() {
+  [ -n "${1:-}" ] || die "usage: find BRANCH"
+  origin
+  gh pr list -R "$HOST/$REPO" --head "$1" --state open --json url --jq '.[0].url // empty' || die "gh pr list failed" "$EXIT_FAILED"
+}
+
+cmd_list() {
+  [ -n "${1:-}" ] || die "usage: list BASE"
+  origin
+  gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url,createdAt \
+    --jq 'sort_by(.createdAt) | .[].url' || die "gh pr list failed" "$EXIT_FAILED"
+}
+
+cmd_label() {   # label CR add|remove NAME: the request's label set is read first, so a repeat edits nothing
+  local verb="${2:-}" name="${3:-}" on="" have defined
+  target "${1:-}"
+  case "$verb" in add|remove) ;; *) die "usage: label CR add|remove NAME" ;; esac
+  [ -n "$name" ] || die "usage: label CR add|remove NAME"
+  have="$(gh pr view "$NUMBER" -R "$R" --json labels --jq '.labels[].name')" || die "gh pr view failed" "$EXIT_FAILED"
+  if grep -Fxq -- "$name" <<<"$have"; then on=1; fi
+  if [ "$verb" = add ]; then
+    if [ -z "$on" ]; then
+      defined="$(gh label list -R "$R" --limit "$LIST_LIMIT" --json name --jq '.[].name')" || die "gh label list failed" "$EXIT_FAILED"
+      if ! grep -Fxq -- "$name" <<<"$defined"; then gh label create "$name" -R "$R" >&2 || die "gh label create failed" "$EXIT_FAILED"; fi
+      gh pr edit "$NUMBER" -R "$R" --add-label "$name" >&2 || die "gh pr edit failed" "$EXIT_FAILED"
+    fi
+    echo "labelled $name"
+  else
+    if [ -n "$on" ]; then gh pr edit "$NUMBER" -R "$R" --remove-label "$name" >&2 || die "gh pr edit failed" "$EXIT_FAILED"; fi
+    echo "unlabelled $name"
+  fi
+}
+
+cmd_open() {
+  local base="${1:-}" branch title body existing url
+  [ -n "$base" ] || die "usage: open BASE (title and description on stdin)"
+  branch="$(git symbolic-ref --short -q HEAD)" || die "open needs a branch, not a detached HEAD"
+  [ "$branch" != "$base" ] || die "open runs from the change's branch, not from the base branch '$base'"
+  origin
+  IFS= read -r title || true
+  body="$(cat)"
+  existing="$(cmd_find "$branch")"
+  if [ -z "$existing" ] && { [ -z "$title" ] || [ -z "$body" ]; }; then die "no pull request is open: a title and a description are needed on stdin"; fi
+  git push -u "$REMOTE" "$branch" >&2 || die "the push of '$branch' was rejected" "$EXIT_FAILED"
+  if [ -n "$existing" ]; then
+    if [ -n "$title" ]; then
+      printf '%s' "$body" | gh pr edit "$existing" --title "$title" --body-file - >/dev/null || die "gh pr edit failed" "$EXIT_FAILED"
+      echo "text: written"
+    fi
+    echo "$existing"; return 0
+  fi
+  url="$(printf '%s' "$body" | gh pr create -R "$HOST/$REPO" --base "$base" --head "$branch" --title "$title" --body-file - | tail -1)" \
+    || die "gh pr create failed" "$EXIT_FAILED"
+  echo "text: written"; echo "$url"
+}
+
+cmd_merge() {
+  local cr="${1:-}" method="" message="" expected="" flag state title
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --expected-head) [ $# -ge "$OPTION_WORDS" ] && [ -z "$expected" ] || die "merge needs one --expected-head SHA"; expected="$2"; shift "$OPTION_WORDS" ;;
+      --method) [ $# -ge "$OPTION_WORDS" ] || die "--method needs a value"; method="$2"; shift "$OPTION_WORDS" ;;
+      --message) [ $# -ge "$OPTION_WORDS" ] || die "--message needs a value"; message="$2"; shift "$OPTION_WORDS" ;;
+      *) die "merge: unknown argument '$1'" ;;
+    esac
+  done
+  [[ "$expected" =~ $FULL_COMMIT_SHA ]] || die "merge needs --expected-head with a full commit SHA"
+  case "$method" in merge|squash|rebase) flag="--$method" ;; *) die "merge needs --method merge, squash or rebase" ;; esac
+  target "$cr"
+  if [ -n "$message" ] && [ "$method" = squash ]; then
+    # A squash lands one commit whose subject is the request's title, not GitHub's default (the first commit's subject).
+    title="$(gh pr view "$NUMBER" -R "$R" --json title --jq .title)" && [ -n "$title" ] || die "gh pr view could not read the title" "$EXIT_FAILED"
+    gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --subject "$title" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
+  elif [ -n "$message" ]; then gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
+  else gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" >&2 || die "gh pr merge failed" "$EXIT_FAILED"; fi
+  state="$(gh pr view "$NUMBER" -R "$R" --json state,mergeCommit,isInMergeQueue,autoMergeRequest \
+    --jq 'if .state == "MERGED" then "merged " + .mergeCommit.oid elif (.isInMergeQueue or .autoMergeRequest != null) then "queued" else "" end')"
+  [ -n "$state" ] || die "gh pr merge returned, but the pull request is neither merged nor queued" "$EXIT_FAILED"
+  echo "$state"
+}
+
+cmd_hold() {
+  local facts did=""
+  target "${1:-}"
+  facts="$(gh pr view "$NUMBER" -R "$R" --json id,isInMergeQueue,autoMergeRequest)" || die "gh pr view failed" "$EXIT_FAILED"
+  if [ "$(jq -r '.autoMergeRequest != null' <<<"$facts")" = true ]; then
+    gh pr merge "$NUMBER" -R "$R" --disable-auto >&2 || die "gh pr merge --disable-auto failed" "$EXIT_FAILED"; did=1
+  fi
+  if [ "$(jq -r '.isInMergeQueue' <<<"$facts")" = true ]; then
+    graphql 'mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' -f id="$(jq -r .id <<<"$facts")" >/dev/null
+    did=1
+  fi
+  if [ -n "$did" ]; then echo held; else echo "nothing to hold"; fi
+}
+
+cmd_draft() {
+  target "${1:-}"
+  case "${2:-}" in
+    on) gh pr ready "$NUMBER" -R "$R" --undo >&2 || die "gh pr ready --undo failed" "$EXIT_FAILED" ;;
+    off) gh pr ready "$NUMBER" -R "$R" >&2 || die "gh pr ready failed" "$EXIT_FAILED" ;;
+    *) die "usage: draft CR on|off" ;;
+  esac
+  gh pr view "$NUMBER" -R "$R" --json url --jq .url
+}
+
+cmd_reply() {
+  local body
+  target "${1:-}"
+  body="$(cat)"; [ -n "$body" ] || die "reply needs its text on stdin"
+  if [ -n "${2:-}" ]; then
+    graphql 'mutation($t: ID!, $b: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $t, body: $b}) { comment { url } } }' \
+      -f t="$2" -f b="$body" | jq -r '.data.addPullRequestReviewThreadReply.comment.url'
+  else
+    printf '%s' "$body" | gh pr comment "$NUMBER" -R "$R" --body-file - | tail -1 || die "gh pr comment failed" "$EXIT_FAILED"
+  fi
+}
+
+cmd_resolve() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || die "usage: resolve CR THREAD"
+  graphql 'mutation($t: ID!) { resolveReviewThread(input: {threadId: $t}) { thread { id } } }' -f t="$2" \
+    | jq -r '.data.resolveReviewThread.thread.id'
+}
+
+cmd_log() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || { echo "no log: this check is a status from an outside service; open its link"; return 0; }
+  gh run view "$2" -R "$R" --log-failed || die "gh run view failed" "$EXIT_FAILED"
+}
+
+cmd_rerun() {
+  target "${1:-}"
+  [ -n "${2:-}" ] || die "this check has no run to rerun"
+  gh run rerun "$2" -R "$R" --failed >&2 || die "gh run rerun failed" "$EXIT_FAILED"
+  gh run view "$2" -R "$R" --json url --jq .url
+}
+
+# Fields confirmed against the docs (20 Dec 2026): `gh run list --branch B --limit N --json` offers status, conclusion, url, headSha,
+# databaseId (https://cli.github.com/manual/gh_run_list). The REST list
+# (https://docs.github.com/en/rest/actions/workflows-and-actions/workflow-runs) has the same facts as status, conclusion, html_url,
+# head_sha, id. status is queued, in_progress, completed, waiting, requested or pending, and conclusion is null until completed;
+# that split is inferred, the docs list both kinds together. completed with success, neutral or skipped is success, any other
+# conclusion is failed, every other status is running.
+cmd_pipeline() {   # pipeline REF: the newest workflow run on the branch REF as {state, url, sha}; state none when it has no run
+  local runs
+  [ -n "${1:-}" ] || die "usage: pipeline REF"
+  origin
+  runs="$(gh run list -R "$HOST/$REPO" --branch "$1" --limit "$NEWEST_ONLY" --json "$RUN_FIELDS")" || die "gh run list failed" "$EXIT_FAILED"
+  # shellcheck disable=SC2016  # $vars below are jq's
+  jq -c '(.[0] // null) as $r
+    | if $r == null then {state: "none", url: "", sha: ""}
+      else {state: (if $r.status != "completed" then "running"
+                    elif ($r.conclusion | IN("success", "neutral", "skipped")) then "success"
+                    else "failed" end),
+            url: ($r.url // ""), sha: ($r.headSha // "")} end' <<<"$runs"
+}
+
+[ $# -ge 1 ] || die "usage: code-host-github info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline ..."
+c="$1"; shift
+case "$c" in
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline) "cmd_$c" "$@" ;;
+  *) die "unknown command '$c'" ;;
+esac

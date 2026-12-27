@@ -1,0 +1,417 @@
+#!/usr/bin/env bash
+# sweep: removes the worktrees and recorded processes of items that are already released, or the worktrees merged into dev.
+# Usage: kit/bin/landing/sweep [--dry-run] [--prod REF]...
+#        kit/bin/landing/sweep [--dry-run] --merged-into BRANCH
+#        kit/bin/landing/sweep [--dry-run] --landed
+#   Without --merged-into or --landed: run by catch-up, auto-land and /release. Prod refs: the --prod values, else the local
+#   environments.prod.branch (default main) and origin/<that> when it exists (docs/project-adapter.md).
+#   A linked worktree is released when its HEAD commit h is in the branch of a landed item: some merge commit M
+#   reachable from a prod ref has a `Refs:` trailer, h is an ancestor of M^2 and not of M^1. A worktree that is only
+#   an ancestor of dev, or sits at the dev tip it was cut from, is not released. A branch that landed as one squash
+#   commit (no merge, so no ancestry) is released by a second rule: its name holds the item id (`feat/7-x`,
+#   `fix/ABC-12-x`), and ANY one-parent commit on a prod ref's line that has the item's `Refs:` trailer is a landing
+#   that releases it when all hold: the branch has commits that landing lacks; the branch tip's committer time is not
+#   later than the landing's; every file the branch changed since its merge base with the landing has the same content in
+#   the landing as at the branch head. A second branch of the item (a fix round, a later slice) lands later and may touch
+#   the same files; the first branch still passes against its own landing. A commit added after the landing is later
+#   (even an empty one, or one that sets a file back), so the branch stays. A branch rebased after its landing has a later
+#   tip and stays too: the safe side.
+#   The main folder and the worktree the command runs in are never touched. Only what sessions made is removed: a worktree
+#   goes only when it is below `.worktrees/` or `.claude/worktrees/` in the main folder, below `<main folder>.worktrees/`, or
+#   below `~/.t3/worktrees/`, each by real path (worktree-guard.sh). A worktree anywhere else stays, whatever its state; this is
+#   the first check, and only --dry-run names it (`kept PATH: REASON`). --merged-into does not apply it. A released worktree
+#   goes unless the machine's settings say `"remove_finished_worktrees": "none"` (as --landed below). It is removed through
+#   `retire-worktree` (same folder) and prints `removed worktree PATH (BRANCH)`. Ignored files that exist only there do not keep
+#   it: retire-worktree moves them into the holding folder (`kit/bin/stages/held`, 30 days) first. It stays
+#   when it is locked, has uncommitted or untracked files, files whose changes git was told to skip, an unfinished rebase, merge or
+#   bisect, or another worktree inside (the same in all three modes), and, but for --merged-into, when a process uses it (--landed
+#   below says what counts). A normal run says nothing about a worktree that stays;
+#   --dry-run prints `kept PATH: REASON` for each, every time it runs.
+#   A recorded process (`started`) of a released item, one a commit reachable from a prod ref lists in a `Refs:`
+#   trailer, is stopped as `started stop` does. A branch, a handoff folder and any file outside a removed worktree
+#   stay. --dry-run prints `would remove ...` and `would stop ...` and changes nothing. The last line, when it did
+#   something: `Cleaned: N worktree(s), M process(es)`. Nothing else is printed when there is nothing to do.
+#   Exit 0. Exit 2 on a usage error, a --prod that is not a commit, a missing jq when an adapter exists, or outside a
+#   git worktree.
+#   --merged-into BRANCH is the other scan, for /build: only worktrees whose HEAD is in the second-parent side of a merge
+#   on BRANCH's own first-parent line (a slice merged into its integration branch; no `Refs:` trailer needed) are removed,
+#   as above, and no recorded process is stopped. A merge that sits on the local dev branch's first-parent line, or whose
+#   second parent does, is not a slice (the dev branch came in), so what it merged stays. The worktree that has BRANCH
+#   checked out stays, and so does one whose HEAD is on that line (another item cut from dev). Excludes --prod.
+#   --landed is the scan for the start of every stage and after a change request merged: every linked worktree whose branch is
+#   merged into the dev branch (environments.dev.branch, default main), whoever made it; no `Refs:` trailer needed for a
+#   merge. It removes them unless the machine's settings file ($AGENT_KIT_SETTINGS, else ~/.config/agent-kit/settings.json)
+#   has `"remove_finished_worktrees": "none"`; no file, no such key and `"all"` mean on. With `"none"` it removes nothing: it prints `finished
+#   worktree PATH (BRANCH)` for each on every run, --dry-run too, and one line on how to remove them. A file it cannot read or
+#   another value is one line on stderr and counts as `"none"`. It first fetches the dev branch into origin/<dev> (no local branch, checkout or FETCH_HEAD moves; a failed fetch is
+#   one line on stderr) and reads the local branch and origin/<dev>; --dry-run fetches too. A branch is merged when its head
+#   is in one of them and its reflog shows work of its own: the newest entry is a commit, cherry-pick, am, revert or real
+#   merge. A branch created from the origin branch of the same name, with no work here, counts when a merge on the dev branch
+#   names it and brought its head in. A rename, or a rebase that kept commits, is looked through; so is a fast-forward or a
+#   rebase that kept none, unless it left the head on the first-parent line of the dev branch or another long-lived one. So a
+#   new worktree stays, and so does one whose reflog is gone. A squash landing counts by the `Refs:` rule above, read on the
+#   dev branch. Any other squash landing stays: git cannot prove it. These stay without a word: a detached HEAD, a branch
+#   named in `environments` or main, the main folder, the worktree the command runs in. These stay, and --dry-run names them:
+#   `uncommitted files`; `locked`; `in use by process PID` (it has its folder or an open file there; `cannot
+#   tell whether a process uses it` when lsof gives no answer); `files whose changes git was told to skip` (assume-unchanged,
+#   skip-worktree); `another worktree is inside it`. Ignored files such as `.env` do not keep a
+#   worktree: `git worktree remove` would delete them, so retire-worktree holds them first (what a tool makes again, logs, links
+#   and files equal to the same path in the main folder are not held). No recorded process is stopped. Excludes --prod and --merged-into.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,60p'
+readonly OPTION_WORDS=2
+readonly STATE_DIR=agent-kit
+readonly STARTED_FILE=started.tsv
+readonly STARTED_TOOL=started
+readonly STARTED_LIST=list
+readonly STARTED_STOP=stop
+readonly KEY_PROD_BRANCH=.environments.prod.branch
+readonly DEFAULT_PROD_BRANCH=main
+readonly HEADS_PREFIX=refs/heads/
+readonly ORIGIN_REFS_PREFIX=refs/remotes/origin/
+readonly ORIGIN_PREFIX=origin/
+readonly DETACHED_LABEL=detached
+readonly STATE_ALIVE=alive
+readonly LANDING_FIELDS=3
+readonly ITEM_NUMBER_PATTERN='^([0-9]+)-'
+readonly ITEM_KEY_PATTERN='^([A-Z][A-Z0-9]*-[0-9]+)-'
+readonly COMM_COMMON=-12
+readonly SECOND_PARENT_SUFFIX='^2'
+readonly KEY_ENVIRONMENT_BRANCHES='.environments[]?.branch'
+readonly FETCH_SECONDS=30
+readonly WHY_UNKNOWN_USE="cannot tell whether a process uses it"
+readonly TOOL_RETIRE=retire-worktree
+readonly WHY_OUTSIDE="it is not in a folder where sessions make worktrees"
+# own_work reads a branch's reflog, newest entry first: `sha TAB message`. It prints `made` (the newest move is work done on the
+# branch, or a rebase of it that kept commits), `moved` (work under a fast-forward or a rebase that ended at its target),
+# `host` (created from the origin branch of the same name, no work here) or nothing. OWN is the branch name.
+readonly OWN_WORK_PROGRAM='{ m = $0; sub(/^[^\t]*\t/, "", m) }
+  m ~ /^(commit|cherry-pick|am|revert)( \([a-z]+\))?: / || m ~ /: Merge made by / { print (over ? "moved" : "made"); exit }
+  m == "branch: Created from refs/remotes/origin/" ENVIRON["OWN"] || m == "branch: Created from origin/" ENVIRON["OWN"] { print "host"; exit }
+  m ~ /^rebase / { if (m !~ / onto / || m ~ " onto " $1 "$") over = 1; next }
+  m ~ /: Fast-forward$/ { over = 1; next }
+  m ~ /^Branch: renamed / { next }
+  { exit }'
+# host_merge reads `parents TAB subject` of merges: prints the parents of each one whose subject names the branch OWN, as
+# GitLab and git (`Merge branch 'OWN'`) or GitHub (`from OWNER/OWN`) write it.
+readonly HOST_MERGE_PROGRAM='{ s = $0; sub(/^[^\t]*\t/, "", s); n = split(s, w, " "); q = sprintf("%c", 39)
+    for (i = 2; i <= n; i++) { v = w[i]; gsub(q, "", v); if (w[i - 1] == "from") sub(/^[^\/]*\//, "", v)
+      if (v == ENVIRON["OWN"] && (w[i - 1] == "from" || w[i - 1] == "branch")) { sub(/\t.*/, ""); print; break } } }'
+readonly LANDINGS_OF_PROGRAM='BEGIN { id = ENVIRON["WANT_ID"] ""; tip = ENVIRON["WANT_TIP"] + 0 }
+  $2 + 0 >= tip { n = split($3, a, ","); for (i = 1; i <= n; i++) { v = a[i] ""; gsub(/[[:space:]]/, "", v); sub(/^#/, "", v); if (v == id) { print $1; break } } }'
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+source "$here/worktree-guard.sh"
+source "$here/removal-setting.sh"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "sweep: $*" >&2; exit "$EXIT_USAGE"; }
+
+dry=0; prods=""; into=""; landed=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1; shift ;;
+    --prod) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--prod needs a ref"; prods="$prods$2"$'\n'; shift "$OPTION_WORDS" ;;
+    --merged-into) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--merged-into needs a branch"; into="$2"; shift "$OPTION_WORDS" ;;
+    --landed) landed=1; shift ;;
+    *) die "unknown argument: $1 (usage: sweep [--dry-run] [--prod REF]... | sweep [--dry-run] --merged-into BRANCH | sweep [--dry-run] --landed)" ;;
+  esac
+done
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+if [ -n "$(project_config)" ]; then command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"; fi
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+main="$(dirname "$common")"
+
+# fetch_dev BRANCH: origin/BRANCH as the host has it now. Only the remote-tracking ref moves. perl ends a fetch that hangs.
+fetch_dev() {
+  local err
+  git remote get-url "$LIB_ORIGIN" >/dev/null 2>&1 || return 0
+  err="$(GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV' "$FETCH_SECONDS" git fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules \
+    "$LIB_ORIGIN" "+$HEADS_PREFIX$1:$ORIGIN_REFS_PREFIX$1" 2>&1 </dev/null)" ||
+    echo "sweep: could not fetch $1 from $LIB_ORIGIN (${err%%$'\n'*}); using the refs at hand" >&2
+}
+
+removal_allowed() { wt_removal_allowed sweep; }
+
+if [ "$landed" -eq 1 ]; then
+  [ -z "$prods$into" ] || die "--landed excludes --prod and --merged-into"
+  dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; dev="${dev:-$LIB_DEFAULT_BRANCH}"
+  fetch_dev "$dev"
+  for r in "$HEADS_PREFIX$dev" "$ORIGIN_REFS_PREFIX$dev"; do
+    git show-ref --verify --quiet "$r" && prods="$prods$r"$'\n'
+  done
+elif [ -n "$into" ]; then
+  [ -z "$prods" ] || die "--merged-into and --prod exclude each other"
+  git rev-parse --verify --quiet "$into^{commit}" >/dev/null || die "--merged-into $into is not a commit here"
+  prods="$into"$'\n'
+elif [ -z "$prods" ]; then
+  p="$(project_key "$KEY_PROD_BRANCH")"; p="${p:-$DEFAULT_PROD_BRANCH}"
+  git show-ref --verify --quiet "$HEADS_PREFIX$p" && prods="$p"$'\n'
+  git show-ref --verify --quiet "$ORIGIN_REFS_PREFIX$p" && prods="${prods}$ORIGIN_PREFIX$p"$'\n'
+else
+  while IFS= read -r r; do
+    [ -z "$r" ] || git rev-parse --verify --quiet "$r^{commit}" >/dev/null || die "--prod $r is not a commit here"
+  done <<<"$prods"
+fi
+[ -n "$prods" ] || exit 0
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+real() { ( cd "$1" 2>/dev/null && pwd -P ); }
+here_top="$(real "$(git rev-parse --show-toplevel)")"
+
+# Ids that a commit reachable from a prod ref lists in a Refs trailer.
+: >"$tmp/released"
+while IFS= read -r r; do
+  [ -n "$r" ] || continue
+  git log --format='%(trailers:key=Refs,valueonly,separator=%x2C)' "$r" 2>/dev/null
+done <<<"$prods" | tr ',' '\n' | sed 's/[[:space:]]//g; s/^#//' | awk 'NF' | sort -u >"$tmp/released"
+
+# landed_in_prod H: h is in the branch of a merge with a Refs trailer that a prod ref reaches.
+landed_in_prod() {
+  local h="$1" r line p1 p2 refs m
+  if [ -n "$into" ]; then
+    # Only merges on BRANCH's own first-parent line, and not the ones that came in from the dev branch.
+    while IFS=' ' read -r m p1 p2 _; do
+      [ -n "$p2" ] || continue
+      git merge-base --is-ancestor "$h" "$p2" 2>/dev/null || continue
+      git merge-base --is-ancestor "$h" "$p1" 2>/dev/null && continue
+      return 0
+    done <"$tmp/intomerges"
+    return 1
+  fi
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    while IFS=$'\t' read -r line refs; do
+      [ -n "$refs" ] || [ -n "$into" ] || continue
+      set -- $line; p1="${2:-}"; p2="${3:-}"
+      [ -n "$p2" ] || continue
+      git merge-base --is-ancestor "$h" "$p2" 2>/dev/null || continue
+      git merge-base --is-ancestor "$h" "$p1" 2>/dev/null && continue
+      return 0
+    done < <(git log --merges --ancestry-path --format='%H %P%x09%(trailers:key=Refs,valueonly,separator=%x2C)' "$h..$r" 2>/dev/null)
+  done <<<"$prods"
+  return 1
+}
+
+# squash_landings: one line per commit that a prod ref's line holds and that has a `Refs:` trailer: sha, committer time, ids
+# (comma-separated; git decides what a trailer is). The line is each ref's first-parent history plus the first-parent history of
+# every release merge's second parent, the way `landed-refs` reads a prod ref. Two git processes per prod ref plus one walk,
+# whatever the history holds: `git log --first-parent --merges --format=%H^2 REF` names the second parents, and one
+# `landing_line --stdin` (lib.sh) walks the refs and all of them, a squash behind a merge commit included. A ref at a commit another prod ref has is
+# walked once. Built once, on first use. The walk may list a dev-line commit an earlier release already carried: a landing too.
+squash_landings() {
+  [ -f "$tmp/landings" ] && return 0
+  local r sha seen=" "
+  : >"$tmp/walk"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    sha="$(git rev-parse --verify --quiet "$r^{commit}" 2>/dev/null)" || continue
+    case "$seen" in *" $sha "*) continue ;; esac
+    seen="$seen$sha "
+    echo "$sha" >>"$tmp/walk"
+    git log --first-parent --merges --format="%H$SECOND_PARENT_SUFFIX" "$sha" 2>/dev/null >>"$tmp/walk"
+  done <<<"$prods"
+  : >"$tmp/landings"
+  [ -s "$tmp/walk" ] || return 0
+  # landing_line also lists a squash behind a merge commit, which a first-parent walk skips: the host's merge on the dev line.
+  landing_line --stdin <"$tmp/walk" | git log --no-walk=unsorted --no-merges --stdin --format='%H%x09%ct%x09%(trailers:key=Refs,valueonly,separator=%x2C)' 2>/dev/null |
+    awk -F'\t' -v want="$LANDING_FIELDS" 'NF >= want && $want != ""' >"$tmp/landings"
+}
+
+# landings_of ID TIP: the shas of the landings that list ID and are not older than TIP, in one awk pass over the list. ID and TIP
+# go through the environment; ids compare as text, so `#5` is not `#50`.
+landings_of() {
+  WANT_ID="$1" WANT_TIP="$2" awk -F'\t' "$LANDINGS_OF_PROGRAM" "$tmp/landings"
+}
+
+# squash_landed H BRANCHREF: the branch's work is in one of its item's landings that has one parent. The item comes from the
+# branch name. Any landing of the item on a prod ref that passes all of these releases it: the branch has commits the landing
+# lacks (a worktree cut from the tip with no work is not released); the branch tip's committer time is not later than the
+# landing's (a commit added afterwards, an empty one or one that sets a file back, keeps the worktree; a branch rebased after
+# its landing has a later tip and stays, the safe side); and no file the branch changed since the merge base differs between
+# the landing and H. One diff lists the branch's files, one lists the files that differ from the landing; the sets must not meet.
+squash_landed() {
+  local h="$1" name="${2#"$HEADS_PREFIX"}" rest id sha tip base
+  [ -n "$2" ] || return 1
+  rest="${name#*/}"
+  if [[ $rest =~ $ITEM_NUMBER_PATTERN ]]; then id="${BASH_REMATCH[1]}"
+  elif [[ $rest =~ $ITEM_KEY_PATTERN ]]; then id="${BASH_REMATCH[1]}"
+  else return 1; fi
+  squash_landings
+  tip="$(git show -s --format=%ct "$h" 2>/dev/null)" || return 1
+  while IFS= read -r sha; do
+    [ -n "$sha" ] || continue
+    [ -n "$(git rev-list -n 1 "$sha..$h" 2>/dev/null)" ] || continue
+    base="$(git merge-base "$sha" "$h" 2>/dev/null)" || continue
+    git diff --name-only --no-renames "$base" "$h" 2>/dev/null | sort -u >"$tmp/branchfiles"
+    git diff --name-only --no-renames "$sha" "$h" 2>/dev/null | sort -u >"$tmp/differing"
+    # On the dev branch an item's sibling lands first, so a branch that changed no file proves nothing.
+    [ "$landed" -eq 0 ] || [ -s "$tmp/branchfiles" ] || continue
+    # No file the branch changed differs from the landing (git quotes an odd name the same way in both lists).
+    [ -z "$(comm "$COMM_COMMON" "$tmp/branchfiles" "$tmp/differing")" ] && return 0
+  done <<<"$(landings_of "$id" "$tip")"
+  return 1
+}
+
+# in_dev H: a dev ref holds H.
+in_dev() {
+  local r
+  while IFS= read -r r; do
+    [ -z "$r" ] || ! git merge-base --is-ancestor "$1" "$r" 2>/dev/null || return 0
+  done <<<"$prods"
+  return 1
+}
+
+# host_merged H NAME: a merge on the dev branch's first-parent line names branch NAME and brought H in. A branch made on the host
+# from another branch has no such merge, so it stays.
+host_merged() {
+  local r p1 p2
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    while read -r p1 p2 _; do
+      git merge-base --is-ancestor "$1" "$p2" 2>/dev/null && ! git merge-base --is-ancestor "$1" "$p1" 2>/dev/null && return 0
+    done < <(git log --first-parent --merges --format='%P%x09%s' "$r" 2>/dev/null | OWN="$2" awk "$HOST_MERGE_PROGRAM")
+  done <<<"$prods"
+  return 1
+}
+
+# merged_in_dev H BRANCHREF: the --landed test (see the header). The branch has work of its own, and the dev branch has that work.
+merged_in_dev() {
+  local h="$1" ref="$2" own
+  [ -n "$ref" ] || return 1
+  ! grep -qxF -- "${ref#"$HEADS_PREFIX"}" "$tmp/longlived" || return 1
+  own="$(git reflog show --format='%H%x09%gs' "$ref" -- 2>/dev/null | OWN="${ref#"$HEADS_PREFIX"}" awk "$OWN_WORK_PROGRAM")"
+  [ -n "$own" ] || return 1
+  if in_dev "$h"; then
+    case "$own" in
+      made) return 0 ;;
+      host) host_merged "$h" "${ref#"$HEADS_PREFIX"}" ;;
+      *) ! grep -qxF "$h" "$tmp/devline" ;;
+    esac
+  else
+    squash_landed "$h" "$ref"
+  fi
+}
+
+# keep PATH WHY: a dry run prints `kept PATH: WHY`; a normal run says nothing about a worktree that stays.
+keep() { [ "$dry" -eq 0 ] || echo "kept $1: $2"; }
+
+# outside_session_folders PATH: every mode but --merged-into. Exit 0, with the reason kept (printed by --dry-run), when a finished worktree is not
+# in a folder where sessions make them: the owner's own worktrees stay. This is the first check, before any other.
+outside_session_folders() {
+  [ -z "$into" ] || return 1
+  ! wt_in_session_folder "$1" "$main" || return 1
+  keep "$1" "$WHY_OUTSIDE"
+}
+
+# loses_work PATH: every mode. Exit 0, with the reason kept (printed by --dry-run), when a removal would lose or hide a file.
+loses_work() {
+  local why
+  why="$(wt_keep_reason "$1")" || return 1
+  keep "$1" "$why"
+}
+
+# must_stay PATH REALPATH: every mode but --merged-into. Exit 0, with the reason kept, when a finished worktree must stay.
+must_stay() {
+  local pid rc
+  if loses_work "$1"; then return 0; fi
+  pid="$(wt_users "$2")"; rc=$?
+  case "$rc" in
+    0) keep "$1" "in use by process $pid"; return 0 ;;
+    "$WT_USE_NONE") return 1 ;;
+    *) keep "$1" "$WHY_UNKNOWN_USE"; return 0 ;;
+  esac
+}
+
+nwt=0; nproc=0; nlisted=0; remove=1
+if [ -z "$into" ] && ! removal_allowed; then remove=0; fi
+: >"$tmp/devline"
+if [ "$landed" -eq 1 ]; then
+  while IFS= read -r r; do
+    [ -z "$r" ] || git rev-list --first-parent "$r" 2>/dev/null
+  done <<<"$prods" >"$tmp/devline"
+  { echo "$LIB_DEFAULT_BRANCH"; echo "$dev"; project_key "$KEY_ENVIRONMENT_BRANCHES"; } | sort -u >"$tmp/longlived"
+  # The other long-lived lines too: a branch brought up to production has its head there.
+  while IFS= read -r b; do
+    for r in "$HEADS_PREFIX$b" "$ORIGIN_REFS_PREFIX$b"; do
+      git show-ref --verify --quiet "$r" && git rev-list --first-parent "$r" 2>/dev/null
+    done
+  done <"$tmp/longlived" >>"$tmp/devline"
+fi
+if [ -n "$into" ]; then
+  dref="$(local_dev_ref)"
+  [ -z "$dref" ] || git rev-list --first-parent "$dref" >"$tmp/devline" 2>/dev/null
+fi
+: >"$tmp/intomerges"
+if [ -n "$into" ]; then
+  # M p1 p2 of each merge on BRANCH's first-parent line, less a merge that sits on the dev branch's own first-parent
+  # line (landed there) or whose second parent does (the dev branch merged in): those are not slices of BRANCH.
+  git log --first-parent --merges --format='%H %P' "$into" 2>/dev/null | while read -r m p1 p2 _; do
+    [ -n "$p2" ] || continue
+    if [ -s "$tmp/devline" ] && { grep -qxF "$m" "$tmp/devline" || grep -qxF "$p2" "$tmp/devline"; }; then continue; fi
+    echo "$m $p1 $p2"
+  done >"$tmp/intomerges"
+fi
+# worktrees: porcelain blocks, the first is the main folder
+git worktree list --porcelain >"$tmp/wl"
+path=""; head=""; branch=""; first=1
+flush() {
+  [ -n "$path" ] || return 0
+  local was_first="$first"; first=0
+  [ "$was_first" -eq 0 ] || return 0
+  [ -d "$path" ] || return 0
+  local rp; rp="$(real "$path")"
+  [ "$rp" != "$here_top" ] && [ "$rp" != "$(real "$main")" ] || return 0
+  if [ -n "$into" ] && [ "$branch" = "$HEADS_PREFIX$into" ]; then return 0; fi
+  # A worktree at a commit of the dev branch's own line is another item just cut from it, never a merged slice.
+  if [ -n "$into" ] && [ -s "$tmp/devline" ] && grep -qxF "$head" "$tmp/devline"; then return 0; fi
+  if [ "$landed" -eq 1 ]; then
+    merged_in_dev "$head" "$branch" || return 0
+  else
+    landed_in_prod "$head" || { [ -z "$into" ] && squash_landed "$head" "$branch"; } || return 0
+  fi
+  if outside_session_folders "$path"; then return 0; fi
+  if [ -n "$into" ]; then
+    if loses_work "$path"; then return 0; fi
+  elif must_stay "$path" "$rp"; then return 0; fi
+  # A commit or a switch made while the checks ran: another session is at work, and the next run looks again.
+  [ "$(git -C "$path" symbolic-ref -q HEAD 2>/dev/null) $(git -C "$path" rev-parse HEAD 2>/dev/null)" = "$branch $head" ] || return 0
+  local label="${branch#"$HEADS_PREFIX"}"; [ -n "$branch" ] || label="$DETACHED_LABEL"
+  if [ "$remove" -eq 0 ]; then echo "finished worktree $path ($label)"; nlisted=$((nlisted + 1)); return 0; fi
+  if [ "$dry" -eq 1 ]; then echo "would remove worktree $path ($label)"; return 0; fi
+  if out="$("$(kit_tool "$TOOL_RETIRE")" "$path" 2>/dev/null)"; then echo "$out"; nwt=$((nwt + 1)); fi
+}
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    "worktree "*) flush; path="${line#worktree }"; head=""; branch="" ;;
+    "HEAD "*) head="${line#HEAD }" ;;
+    "branch "*) branch="${line#branch }" ;;
+  esac
+done <"$tmp/wl"
+flush
+[ "$nlisted" -eq 0 ] || echo "Nothing was removed: $WT_SETTING_KEY stops it in $(wt_settings_file). To remove one: git worktree remove <path>. To turn removal on: remove that key or set it to $WT_REMOVE_ALL."
+
+# recorded processes of released items (not with --merged-into or --landed: what they remove is not released)
+[ -z "$into" ] && [ "$landed" -eq 0 ] || { if [ "$dry" -eq 0 ] && [ "$nwt" -gt 0 ]; then echo "Cleaned: $nwt worktree(s), 0 process(es)"; fi; exit 0; }
+tsv="$common/$STATE_DIR/$STARTED_FILE"
+if [ -f "$tsv" ] && [ -s "$tmp/released" ]; then
+  awk -F'\t' '{ print $1 }' "$tsv" | sort -u | while IFS= read -r it; do
+    grep -qxF -- "$it" "$tmp/released" && echo "$it"
+  done >"$tmp/items"
+  while IFS= read -r it; do
+    [ -n "$it" ] || continue
+    if [ "$dry" -eq 1 ]; then
+      "$(kit_tool "$STARTED_TOOL")" "$STARTED_LIST" --item "$it" | while IFS=$'\t' read -r pid _ lb st; do
+        [ "$st" = "$STATE_ALIVE" ] && echo "would stop $pid $lb (item $it)"
+      done
+    else
+      out="$("$(kit_tool "$STARTED_TOOL")" "$STARTED_STOP" --item "$it" 2>&1)"
+      [ -z "$out" ] || echo "$out"
+      nproc=$((nproc + $(grep -c '^stopped ' <<<"$out")))
+    fi
+  done <"$tmp/items"
+fi
+
+if [ "$dry" -eq 0 ] && [ $((nwt + nproc)) -gt 0 ]; then echo "Cleaned: $nwt worktree(s), $nproc process(es)"; fi
+exit 0

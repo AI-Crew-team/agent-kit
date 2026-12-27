@@ -1,0 +1,4 @@
+# Handoff folders, Playwright output and the local adapter (agent-kit)
+private/
+# Item worktrees (agent-kit)
+.worktrees/

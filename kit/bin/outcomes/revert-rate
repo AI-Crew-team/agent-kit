@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Items landed, items reverted and the revert rate, per month, from the outcome log.
+# Usage: kit/bin/outcomes/revert-rate [--project DIR] [--since YYYY-MM]
+#   Prints one row per calendar month, from --since (default: the month of the project's first event) to the
+#   current month: `month landed reverted rate unattributed releases`.
+#     landed       distinct items with a `landed` event dated in the month
+#     reverted     distinct items with a `reverted` event dated in the month
+#     rate         reverted / landed as a whole percent, `n/a` when nothing landed that month
+#     unattributed reverts git shows in that month that the kit did not record (kit-bin/outcomes/revert-audit)
+#     releases     distinct release reverts in the month (their items count under `reverted`)
+#   A month before the project's first event (of any kind) prints `no data`. The log is $AGENT_KIT_OUTCOME_LOG, else
+#   ~/.local/state/agent-kit/outcomes.jsonl; /playtest writes `landed` events and kit-bin/outcomes/revert the `reverted` ones.
+#   A fix-forward commit that undoes an item without a revert is not counted. A project with no events prints a
+#   message and the audit's unattributed total. --project DIR reads the repository DIR is in.
+#   Exit 0 whenever it ran. Exit 2: a usage error, a --since that is not YYYY-MM, a missing jq, outside a git worktree.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_PROJECT=--project
+readonly OPT_SINCE=--since
+readonly OPT_LIST=--list
+readonly MONTH_PATTERN='^[0-9]{4}-(0[1-9]|1[0-2])$'
+readonly MONTH_NOW=+%Y-%m
+readonly MONTH_FORMAT='%04d-%02d'
+readonly EVENT_LANDED=landed
+readonly EVENT_REVERTED=reverted
+readonly AUDIT=revert-audit
+readonly NO_RATE=n/a
+readonly PERCENT=100
+readonly DECIMAL=10
+readonly MONTHS_PER_YEAR=12
+readonly YEAR_MONTH_LENGTH=7
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "revert-rate: $*" >&2; exit "$EXIT_USAGE"; }
+project_dir="." since=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_PROJECT") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "--project needs a folder"; project_dir="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_SINCE") [ $# -ge "$FLAG_AND_VALUE" ] || die "--since needs YYYY-MM"; since="$2"; shift "$FLAG_AND_VALUE" ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+[ -z "$since" ] || [[ $since =~ $MONTH_PATTERN ]] || die "--since '$since' is not YYYY-MM"
+command -v jq >/dev/null 2>&1 || die "jq is required (the log is JSON)"
+cd "$project_dir" 2>/dev/null || die "$project_dir is not a folder"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+project="$(main_worktree)"
+
+logf="$(outcome_log)"
+events="$(mktemp)"; unattr="$(mktemp)"; trap 'rm -f "$events" "$unattr"' EXIT
+if [ -f "$logf" ]; then
+  jq -Rr --arg p "$project" --argjson month_len "$YEAR_MONTH_LENGTH" 'fromjson? | select(.project == $p) | [.date[0:$month_len], .event, .item, (.release // "")] | @tsv' "$logf" >"$events" 2>/dev/null || true
+fi
+"$here/$AUDIT" "$OPT_PROJECT" "$project" "$OPT_LIST" 2>/dev/null | awk '{ print $1 }' >"$unattr"
+
+if [ ! -s "$events" ]; then
+  echo "revert-rate: no events recorded for $project yet; items landed through /playtest are recorded from now on"
+  "$here/$AUDIT" "$OPT_PROJECT" "$project" | tail -n 1
+  exit 0
+fi
+
+first="$(awk -F'\t' '{ print $1 }' "$events" | sort | head -n 1)"
+start="${since:-$first}"
+now="$(date "$MONTH_NOW")"
+
+printf '%-8s %7s %9s %5s %12s %9s\n' month landed reverted rate unattributed releases
+m="$start"
+while [[ "$m" < "$now" || "$m" == "$now" ]]; do
+  if [[ "$m" < "$first" ]]; then
+    echo "$m no data"
+  else
+    l="$(awk -F'\t' -v m="$m" -v e="$EVENT_LANDED" '$1 == m && $2 == e { print $3 }' "$events" | sort -u | grep -c . || true)"
+    r="$(awk -F'\t' -v m="$m" -v e="$EVENT_REVERTED" '$1 == m && $2 == e { print $3 }' "$events" | sort -u | grep -c . || true)"
+    rel="$(awk -F'\t' -v m="$m" -v e="$EVENT_REVERTED" '$1 == m && $2 == e && $4 != "" { print $4 }' "$events" | sort -u | grep -c . || true)"
+    u="$(grep -c "^$m\$" "$unattr" || true)"
+    if [ "$l" -gt 0 ]; then rate="$((PERCENT * r / l))%"; else rate="$NO_RATE"; fi
+    printf '%-8s %7s %9s %5s %12s %9s\n' "$m" "$l" "$r" "$rate" "$u" "$rel"
+  fi
+  y="${m%-*}"; mo="$((${DECIMAL}#${m#*-}))"
+  mo=$((mo + 1)); if [ "$mo" -gt "$MONTHS_PER_YEAR" ]; then mo=1; y=$((y + 1)); fi
+  # shellcheck disable=SC2059 # the format is a named constant
+  m="$(printf "$MONTH_FORMAT" "$y" "$mo")"
+done
+exit 0

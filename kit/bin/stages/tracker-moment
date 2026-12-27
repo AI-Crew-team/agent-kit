@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# A stage announces a moment; the project's tracker.moments map and its write mode decide what happens.
+# Usage: kit/bin/stages/tracker-moment [--run] [--slices] MOMENT N [N...]
+#   MOMENT is planning-started, spec-approved, build-started, build-finished, landed, release-checked, released or
+#   sent-back, or autoloop-stopped or autoloop-resumed (the loop's: a missing key is `nothing`). Reads tracker.writes (auto, ask or never) and tracker.moments.<MOMENT>, and prints one line per id:
+#   `ran: CMD` (a command, mode auto, or mode ask with --run, run with sh -c in the repo root, <N> replaced),
+#   `proposed: CMD` (a command, mode ask without --run), `agent: TEXT` (an `agent:` value in mode auto, or in mode ask
+#   with --run: the session carries it out), `proposed-agent: TEXT` (an `agent:` value in mode ask: the session shows it
+#   and carries it out on a yes), `owner: TEXT` (an `owner:` value in any mode, or any command or `agent:` value in mode
+#   never: the owner does it by hand) or `nothing` (null). Every id is tried.
+#   build-finished, landed, release-checked and released also take in the filed slices of each id by themselves: the `Slices:` line of
+#   its playtest-handoff.md, or of its playtest.md when it has no handoff, read from shipped/N-*/ when the archive already took the
+#   features/ folder (a second shipped folder for N is named on stderr, exit 1, the item still runs). --slices does the same for another moment (sent-back, when
+#   the whole item goes back). An id given twice runs once. The item comes before its slices; for released its slices come first, and
+#   when the command of a slice failed the item is not run either (exit 1). A `Slices:` line that cannot be read is named on stderr, exit 1.
+#   tracker.parent_only true: build-finished, landed and release-checked do nothing for a slice and print `nothing`. A slice is
+#   an id on the `Slices:` line of such a file under <private_dir>/features/ or <private_dir>/shipped/.
+#   Exit 0 when every line is one of those. Exit 1 for the slice cases above and when a command it ran failed, with the command's stderr; a tracker
+#   failure never blocks a stage. Exit 2 on a usage error, an id with other characters than letters, digits, `.`, `_`
+#   and `-`, no adapter, an unknown moment, a missing or unknown `writes`, a `parent_only` that is not true or false, a missing `moments` map, or a missing moment key.
+#   Four moments also tell the Lanify connector what the session is (live-note): planning-started and build-started give the session its
+#   role, build-finished and landed end it. Nothing is printed or changed for that, with or without a connector.
+#   Each id appends one JSON line {ts, repo, moment, id, outcome} to moments.jsonl in the folder of $AGENT_KIT_CHECK_LOG,
+#   else ~/.local/state/agent-kit/; a write failure changes nothing else.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+source "$(dirname "$0")/tracker-lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,26p'
+readonly MIN_ARGS=2
+readonly OPT_RUN=--run
+readonly OPT_SLICES=--slices
+readonly TOOL=tracker-moment
+readonly MOMENT_RELEASED=released
+readonly SLICE_MOMENTS="build-finished landed release-checked $MOMENT_RELEASED"   # an item's filed slices always move with it here
+readonly MOMENTS="planning-started spec-approved build-started build-finished landed release-checked released sent-back"
+readonly OPTIONAL_MOMENTS="autoloop-stopped autoloop-resumed"   # the loop's moments: a missing key is `nothing`, not an error
+readonly PARENT_ONLY_MOMENTS="build-finished landed release-checked"   # what tracker.parent_only keeps from the slices
+readonly FAST_TRACK_FILE=playtest.md
+readonly SHIPPED_DIR=shipped
+readonly MODE_AUTO=auto
+readonly MODE_ASK=ask
+readonly MODE_NEVER=never
+readonly NULL_VALUE=@null
+readonly ITEM_PLACEHOLDER='<N>'
+readonly PREFIX_OWNER=owner:
+readonly PREFIX_AGENT=agent:
+readonly OUTCOME_NOTHING=nothing
+readonly OUTCOME_OWNER=owner
+readonly OUTCOME_AGENT=agent
+readonly OUTCOME_PROPOSED_AGENT=proposed-agent
+readonly OUTCOME_PROPOSED=proposed
+readonly OUTCOME_RAN=ran
+readonly OUTCOME_FAILED=failed
+readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
+readonly MOMENT_LOG=moments.jsonl
+readonly GIT_DIR_NAME=.git
+readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
+readonly TOOL_LIVE_NOTE=live-note
+readonly ROLE_PLANNING=Planning
+readonly ROLE_BUILD=Build
+readonly ROLE_PLAYTEST=Playtest
+readonly NOTE_END=SUCCEEDED
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+run=0; with_slices=0
+while :; do
+  case "${1:-}" in "$OPT_RUN") run=1 ;; "$OPT_SLICES") with_slices=1 ;; *) break ;; esac
+  shift
+done
+[ $# -ge "$MIN_ARGS" ] && [ -n "$1" ] || { echo "usage: tracker-moment [--run] [--slices] MOMENT N [N...]" >&2; exit "$EXIT_USAGE"; }
+moment="$1"; shift
+die() { echo "tracker-moment: $*" >&2; exit "$EXIT_USAGE"; }
+case " $MOMENTS $OPTIONAL_MOMENTS " in *" $moment "*) ;; *) die "unknown moment '$moment' (use one of: $MOMENTS $OPTIONAL_MOMENTS)" ;; esac
+for id in "$@"; do
+  id="${id#\#}"
+  case "$id" in '' | .* | *[!A-Za-z0-9._-]*) die "'$id' is not an item id (letters, digits, '.', '_' and '-')" ;; esac
+done
+command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
+cfg="$(project_config)"
+[ -n "$cfg" ] || die "no agent-kit.json: this project has no adapter (docs/project-adapter.md)"
+jq -e '.tracker | type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg has no tracker block"
+
+mode="" value=""
+if jq -e '.tracker.moments | type == "object"' "$cfg" >/dev/null 2>&1; then
+  mode="$(jq -r '.tracker.writes // "" | if type == "string" then . else "?" end' "$cfg")"
+  case "$mode" in "$MODE_AUTO"|"$MODE_ASK"|"$MODE_NEVER") ;; *) die "tracker.writes in $cfg is '${mode:-missing}': use auto, ask or never" ;; esac
+  for k in $MOMENTS; do
+    jq -e --arg k "$k" '.tracker.moments | has($k)' "$cfg" >/dev/null 2>&1 ||
+      die "tracker.moments in $cfg has no '$k' key (null means nothing happens; a missing key is not a decision)"
+  done
+  jq -e --arg k "$moment" '.tracker.moments[$k] | . == null or type == "string"' "$cfg" >/dev/null 2>&1 ||
+    die "tracker.moments.$moment in $cfg is not a string or null"
+  value="$(jq -r --arg k "$moment" '.tracker.moments[$k] // ""' "$cfg")"
+  jq -e --arg k "$moment" '.tracker.moments[$k] == null' "$cfg" >/dev/null 2>&1 && value="$NULL_VALUE"
+else
+  die "tracker.moments is missing in $cfg: run /scaffold in this project to add it"
+fi
+
+jq -e '.tracker | if has("parent_only") then (.parent_only | type) == "boolean" else true end' "$cfg" >/dev/null 2>&1 ||
+  die "tracker.parent_only in $cfg must be true or false"
+slices=" "   # the filed slices this moment leaves alone, each between spaces
+if jq -e '.tracker.parent_only == true' "$cfg" >/dev/null 2>&1; then
+  case " $PARENT_ONLY_MOMENTS " in *" $moment "*)
+    private="$(project_key "$LIB_KEY_PRIVATE_DIR")"
+    main="$(main_worktree)" || main=.
+    base="$main/${private:-$LIB_PRIVATE_DIR}"
+    for f in "$base/$LIB_FEATURES_DIR"/*/{"$LIB_HANDOFF_FILE","$FAST_TRACK_FILE"} "$base/$SHIPPED_DIR"/*/{"$LIB_HANDOFF_FILE","$FAST_TRACK_FILE"}; do
+      [ -f "$f" ] || continue
+      slices+="$(handoff_slices "$f") "
+    done ;;
+  esac
+fi
+
+top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$top/$GIT_DIR_NAME")"
+repo="$(basename "$(dirname "$common")")"
+checklog="${AGENT_KIT_CHECK_LOG:-$DEFAULT_CHECK_LOG}"
+momentlog="$(dirname "$checklog")/$MOMENT_LOG"
+log() {   # log ID OUTCOME: one row per id, never fatal
+  { mkdir -p "$(dirname "$momentlog")" && jq -nc --arg ts "$(date -u "$UTC_STAMP")" --arg repo "$repo" --arg moment "$moment" \
+      --arg id "$1" --arg outcome "$2" '{ts: $ts, repo: $repo, moment: $moment, id: $id, outcome: $outcome}' >>"$momentlog"; } 2>/dev/null || true
+}
+errf="$(mktemp)"; trap 'rm -f "$errf"' EXIT
+note_tool="$(kit_tool "$TOOL_LIVE_NOTE")"
+note_moment() {   # note_moment ID: the note for the connector; it prints nothing and never fails
+  case "$moment" in
+    planning-started) "$note_tool" role "$ROLE_PLANNING" "$1" ;;
+    build-started) "$note_tool" role "$ROLE_BUILD" "$1" ;;
+    build-finished) "$note_tool" end "$NOTE_END" --role "$ROLE_BUILD" --task "$1" ;;
+    landed) "$note_tool" end "$NOTE_END" --role "$ROLE_BUILD,$ROLE_PLAYTEST" --task "$1" ;;
+  esac >/dev/null 2>&1 </dev/null || true
+}
+
+rc=0
+case " $SLICE_MOMENTS " in *" $moment "*) with_slices=1 ;; esac
+# shipped_dir ID: the one folder <private_dir>/shipped/ID-*/ of the main worktree, or nothing. Exit 1, with a line on stderr, for several.
+shipped_dir() {
+  local private d matches=()
+  private="$(project_key "$LIB_KEY_PRIVATE_DIR")"
+  for d in "$(main_worktree)/${private:-$LIB_PRIVATE_DIR}/$SHIPPED_DIR"/"$1"-*/; do
+    [ -d "$d" ] && matches+=("${d%/}")
+  done
+  case "${#matches[@]}" in
+    0) return 0 ;;
+    1) printf '%s\n' "${matches[0]}" ;;
+    *) echo "$TOOL: more than one folder matches $1-* in $SHIPPED_DIR/: ${matches[*]##*/}" >&2; return 1 ;;
+  esac
+}
+# item_slices ID: the filed slices of an item, one per line. Exit 1, with a line on stderr, when they cannot be read.
+item_slices() {
+  local dir file s bad=0 found
+  git rev-parse --git-dir >/dev/null 2>&1 || return 0   # no project folder to look in
+  dir="$(handoff_dir "$TOOL" "$1")" || { [ $? -eq 1 ] || return 1; dir="$(shipped_dir "$1")" || return 1; [ -n "$dir" ] || return 0; }
+  file="$dir/$LIB_HANDOFF_FILE"; [ -f "$file" ] || file="$dir/$FAST_TRACK_FILE"
+  [ -f "$file" ] || return 0
+  read -r -a found <<<"$(handoff_slices "$file")"
+  for s in ${found[@]+"${found[@]}"}; do
+    if valid_item_id "$s"; then echo "$s"; else echo "$TOOL: '$s' on the $LIB_SLICES_KEY line of $file is not an item id" >&2; bad=1; fi
+  done
+  return "$bad"
+}
+queue=""   # the ids to run, in order, each once
+enqueue() { case " $queue " in *" $1 "*) ;; *) queue="$queue $1" ;; esac; }
+for id in "$@"; do
+  id="${id#\#}"; own=""
+  if [ "$with_slices" -eq 1 ]; then own="$(item_slices "$id")" || rc=1; fi
+  [ "$moment" = "$MOMENT_RELEASED" ] || enqueue "$id"
+  for s in $own; do enqueue "$s"; done
+  enqueue "$id"
+done
+failed=" "   # the ids whose command failed, each between spaces
+# open_slice ID: for released, the first slice of the item whose command failed; the item must not close around it.
+open_slice() {
+  local s
+  [ "$moment" = "$MOMENT_RELEASED" ] && [ "$failed" != " " ] || return 1
+  for s in $(item_slices "$1" 2>/dev/null); do case "$failed" in *" $s "*) echo "$s"; return 0 ;; esac; done
+  return 1
+}
+
+for id in $queue; do
+  note_moment "$id"
+  case "$slices" in *" $id "*) echo "$OUTCOME_NOTHING"; log "$id" "$OUTCOME_NOTHING"; continue ;; esac
+  if [ "$value" = "$NULL_VALUE" ]; then echo "$OUTCOME_NOTHING"; log "$id" "$OUTCOME_NOTHING"; continue; fi
+  text="${value//"$ITEM_PLACEHOLDER"/$id}"
+  case "$text" in
+    "$PREFIX_OWNER"*) text="${text#"$PREFIX_OWNER"}"; echo "owner: ${text# }"; log "$id" "$OUTCOME_OWNER" ;;
+    "$PREFIX_AGENT"*)
+      text="${text#"$PREFIX_AGENT"}"; text="${text# }"
+      case "$mode" in
+        "$MODE_NEVER") echo "owner: $text"; log "$id" "$OUTCOME_OWNER" ;;
+        "$MODE_ASK") if [ "$run" -eq 1 ]; then echo "agent: $text"; log "$id" "$OUTCOME_AGENT"; else echo "proposed-agent: $text"; log "$id" "$OUTCOME_PROPOSED_AGENT"; fi ;;
+        *) echo "agent: $text"; log "$id" "$OUTCOME_AGENT" ;;
+      esac ;;
+    *)
+      if [ "$mode" = "$MODE_NEVER" ]; then echo "owner: $text"; log "$id" "$OUTCOME_OWNER"
+      elif [ "$mode" = "$MODE_ASK" ] && [ "$run" -eq 0 ]; then echo "proposed: $text"; log "$id" "$OUTCOME_PROPOSED"
+      elif still="$(open_slice "$id")"; then
+        echo "$TOOL: $moment $id was not run: the command for its slice $still failed, so the slice is still open" >&2
+        log "$id" "$OUTCOME_FAILED"; failed="$failed$id "; rc=1
+      elif (cd "$top" && sh -c "$text" >/dev/null 2>"$errf" </dev/null); then
+        echo "ran: $text"
+        log "$id" "$OUTCOME_RAN"
+      else
+        cat "$errf" >&2
+        echo "tracker-moment: the command for $moment $id failed: $text" >&2
+        log "$id" "$OUTCOME_FAILED"; failed="$failed$id "; rc=1
+      fi ;;
+  esac
+done
+exit "$rc"

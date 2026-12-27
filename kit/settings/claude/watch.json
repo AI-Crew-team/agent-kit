@@ -1,0 +1,5 @@
+{"hooks": {
+  "PreToolUse": [{"matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/watch/run.sh", "timeout": 5}]}],
+  "PostToolUse": [{"matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/watch/run.sh", "timeout": 5}]}],
+  "PostToolUseFailure": [{"matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/watch/run.sh", "timeout": 5}]}]
+}}

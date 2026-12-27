@@ -1,0 +1,9 @@
+[Unit]
+Description=agent-kit auto-land: merges ready change requests
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -- "@PROGRAM@"
+Environment="PATH=@PATH@"
+StandardOutput=append:@LOG@
+StandardError=append:@LOG@

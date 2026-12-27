@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# owner-word COMMAND [ARGS...]: may this process land? The landing tools (catch-up, auto-land, code-host merge, a project's
+# land.sh and code-host script) ask it before they change anything; COMMAND is the landing as a person would type it.
+#   Exit 0, no output: no agent tool's session is around it, by its variables or its process (Claude Code has its own hook,
+#     merge-word), or the owner's latest
+#     message in this Codex, Grok or Antigravity session approves this landing.
+#   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1), a session nothing proves the owner typed in, no
+#     approval, or an approval of another item.
+# The guard hook (hooks/command-guard) makes the same check before the command starts. This one holds where that hook does
+# not run. A landing tool that starts another (auto-land the merge, catch-up the project's land command) does not vouch for it:
+# each asks for itself, so a word for item 6 opens no other item below it, and one the owner takes back meanwhile is gone.
+# The rules are merge-word's: it is called with the owner's messages of this session (owner-record.sh).
+set -uo pipefail
+here="${BASH_SOURCE[0]}"
+while [ -L "$here" ]; do t="$(readlink "$here")"; case "$t" in /*) here="$t" ;; *) here="$(dirname "$here")/$t" ;; esac; done
+here="$(cd -P "$(dirname "$here")" && pwd -P)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+# shellcheck source=owner-record.sh
+source "$here/owner-record.sh"
+readonly EXIT_REFUSED=1
+readonly LOOP_ON=1
+readonly NO_ITEM=NOITEM-0
+readonly MERGE_WORD="$here/../../hooks/merge-word/run.sh"
+readonly HOW="Ask the owner to type \"merge\" in this session, or to run it in their own terminal"
+
+refuse() { printf 'the owner must land: %s. %s.\n' "$1" "$HOW" >&2; exit "$EXIT_REFUSED"; }
+
+[ "${AGENT_KIT_LOOP:-}" != "$LOOP_ON" ] || { echo "the owner must land: this is the headless loop, which never lands." >&2; exit "$EXIT_REFUSED"; }
+# The tool is found by its process too, so a command that unsets the tool's variables is still one of its session.
+above="$(or_tool_above)" || refuse "$OR_NO_PROCESSES"
+read -r above above_pid below_pid <<<"$above"
+[ "$above" != agy ] || above="$OR_ANTIGRAVITY"
+tool="" id="" id_name="" count=0
+if [ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]; then tool="$OR_CODEX" id="${CODEX_THREAD_ID:-}" id_name=CODEX_THREAD_ID count=$((count + 1)); fi
+if [ "${GROK_AGENT:-}" = "$LIB_GROK_MARKER_ON" ] || [ -n "${GROK_SESSION_ID:-}" ]; then tool="$OR_GROK" id="${GROK_SESSION_ID:-}" id_name=GROK_SESSION_ID count=$((count + 1)); fi
+if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then tool="$OR_ANTIGRAVITY" id="$ANTIGRAVITY_CONVERSATION_ID" id_name=ANTIGRAVITY_CONVERSATION_ID count=$((count + 1)); fi
+[ -n "$above$tool" ] || exit 0
+[ -n "$tool" ] || refuse "a $above session runs this command, and its session id is missing from the environment"
+if [ "$count" -ne 1 ] || { [ -n "$above" ] && [ "$above" != "$tool" ]; }; then refuse "one agent's session runs inside another's here"; fi
+[ -n "$above" ] || refuse "no $tool process is above this command, so nothing shows which session runs it"
+or_same_session "$id_name" "$id" "$below_pid" || refuse "this command names another $tool session than its own ($OWNER_WHY)"
+or_homes_hold "$above_pid" || refuse "nothing shows where this $tool session's record is ($OWNER_WHY)"
+
+record="$(mktemp "${TMPDIR:-/tmp}/owner-word.XXXXXX")" || refuse "no temporary file could be made"
+trap 'rm -f "$record"' EXIT
+owner_record "$tool" "$id" "" "$record" || refuse "this $tool session does not prove what the owner typed ($OWNER_WHY)"
+names="$(project_key '[.environments | objects | (.dev, .prod) | objects | .branch | strings] | join(" ")')"
+# shellcheck disable=SC2086  # the branch names are separate arguments
+named="$(owner_merge_items "$record" $names)"; approved=$?
+[ "$approved" -ne 0 ] || [ -n "$named" ] || exit 0
+# Any other message may still open this one: "merge #7" and "merge PR 12" name what they allow, and a typed /auto-ship opens the
+# merges of its run. merge-word knows those rules and which items a command lands. It says nothing about a command it does not
+# know, so it is asked first with an approval of an item that does not exist, which it has to refuse.
+command="$(printf '%q ' "$@")"
+judge() {   # judge TRANSCRIPT: merge-word's answer to COMMAND, nothing when it lets it through
+  jq -nc --arg c "${command% }" --arg d "$PWD" --arg t "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, transcript_path: $t}' \
+    | env -u AGENT_KIT_MERGE_WORD "${@:2}" bash "$MERGE_WORD"
+}
+probe="$record.probe"; trap 'rm -f "$record" "$probe"' EXIT
+jq -nc --arg t "merge $NO_ITEM" '{type: "user", origin: {kind: "human"}, message: {role: "user", content: $t}}' >"$probe"
+answer="$(judge "$probe" AGENT_KIT_MERGE_WORD_LOG=/dev/null)" && [ -n "$answer" ] ||
+  refuse "$([ -z "$named" ] && echo "the owner's latest message in this $tool session does not say \"merge\"" || echo "the owner named item $(paste -sd ' ' - <<<"$named"), and nothing says which item this lands")"
+answer="$(judge "$record")" || refuse "the check of the named item failed"
+[ -z "$answer" ] || refuse "$(jq -r '.hookSpecificOutput.permissionDecisionReason // "the check of the named item failed"' <<<"$answer" 2>/dev/null)"

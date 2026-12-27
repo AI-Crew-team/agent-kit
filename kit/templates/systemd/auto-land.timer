@@ -1,0 +1,10 @@
+[Unit]
+Description=agent-kit auto-land timer
+
+[Timer]
+OnActiveSec=@INTERVAL@s
+OnUnitActiveSec=@INTERVAL@s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

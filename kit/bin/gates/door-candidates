@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Name the changed paths that a revert would not undo: the diff's paths that match the adapter's `one_way_paths`.
+# Report only; exit 0 whenever it ran, 2 on bad input.
+# Usage: kit/bin/gates/door-candidates [--base REF | --commit SHA]
+#   --base REF    the change is every file that differs from the merge base with REF, committed or not (REF defaults
+#                 as for touched-features: adapter `base`, else origin/<environments.dev.branch>, else origin/main)
+#   --commit SHA  the paths one commit changed against its first parent (for a merge commit, SHA^1..SHA)
+#   `one_way_paths` is a JSON array of globs in agent-kit.json (docs/project-adapter.md); `*` matches across folders.
+#   Output: one matching path per line. A project with no `one_way_paths` key gets a line on stderr and no output.
+#   Exit 2: a usage error, --base with --commit, a ref that is not a commit, no merge base, a one_way_paths that is
+#   not an array of strings, a missing jq, outside a git worktree.
+set -uo pipefail
+here="$(dirname "$0")"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,13p'
+readonly FLAG_AND_VALUE=2
+readonly OPT_BASE=--base
+readonly OPT_COMMIT=--commit
+readonly SHAPE_OK=ok
+readonly SHAPE_BAD=bad
+readonly SHAPE_MISSING=missing
+readonly HAS_KEY=true
+base="" commit=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_BASE") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "door-candidates: --base needs a ref" >&2; exit "$EXIT_USAGE"; }; base="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_COMMIT") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "door-candidates: --commit needs a sha" >&2; exit "$EXIT_USAGE"; }; commit="$2"; shift "$FLAG_AND_VALUE" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "door-candidates: unknown argument: $1 (try --help)" >&2; exit "$EXIT_USAGE" ;;
+  esac
+done
+[ -z "$base" ] || [ -z "$commit" ] || { echo "door-candidates: --base and --commit cannot be used together" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null 2>&1 || { echo "door-candidates: jq is required (the adapter is JSON)" >&2; exit "$EXIT_USAGE"; }
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "door-candidates: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+
+cfg="$(project_config)"
+globs=""
+if [ -n "$cfg" ]; then
+  shape="$(jq -r --arg ok "$SHAPE_OK" --arg bad "$SHAPE_BAD" --arg missing "$SHAPE_MISSING" 'if has("one_way_paths") | not then $missing
+    elif (.one_way_paths | type) == "array" and all(.one_way_paths[]; type == "string") then $ok
+    else $bad end' "$cfg" 2>/dev/null)" || shape="$SHAPE_BAD"
+  case "$shape" in
+    "$SHAPE_OK") globs="$(jq -r '.one_way_paths[]' "$cfg")" ;;
+    "$SHAPE_BAD") echo "door-candidates: one_way_paths in ${cfg#"$top"/} must be an array of glob strings" >&2; exit "$EXIT_USAGE" ;;
+  esac
+fi
+if [ -z "$globs" ]; then
+  if [ -z "$cfg" ] || [ "$(jq -r 'has("one_way_paths")' "$cfg" 2>/dev/null)" != "$HAS_KEY" ]; then
+    echo "door-candidates: no one_way_paths in agent-kit.json; the door is judged without a path list" >&2
+  fi
+fi
+
+if [ -n "$commit" ]; then
+  sha="$(git -C "$top" rev-parse --verify --quiet "$commit^{commit}")" || { echo "door-candidates: $commit is not a commit here" >&2; exit "$EXIT_USAGE"; }
+  if git -C "$top" rev-parse --verify --quiet "$sha^1" >/dev/null; then
+    changed="$(git -C "$top" diff --name-only "$sha^1" "$sha" --)"
+  else
+    changed="$(git -C "$top" diff-tree --no-commit-id --name-only -r --root "$sha")"
+  fi
+else
+  base="$(project_base "$base")"
+  git -C "$top" rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "door-candidates: $base is not a commit here" >&2; exit "$EXIT_USAGE"; }
+  mb="$(git -C "$top" merge-base "$base" HEAD 2>/dev/null)" || { echo "door-candidates: no merge base with $base" >&2; exit "$EXIT_USAGE"; }
+  changed="$(git -C "$top" diff --name-only "$mb" --)"
+fi
+
+[ -n "$globs" ] || exit 0
+while IFS= read -r c; do
+  [ -n "$c" ] || continue
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    # shellcheck disable=SC2053 # the glob is meant to match as a pattern
+    if [[ "$c" == $g ]]; then echo "$c"; break; fi
+  done <<<"$globs"
+done <<<"$changed"
+exit 0

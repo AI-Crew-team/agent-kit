@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# digest-notes: for one topic of kit/docs/digests/map.json, says which of its notes the owner's folder has.
+# Usage: digest-notes TOPIC
+#   One line per note, in the map's order: `found<TAB>NOTE` or `missing<TAB>NOTE`. NOTE is an id or a file name, as in
+#   the map. It prints no note text: read a found note with the sibling `vault-note NOTE`.
+#   A missing note, a missing folder and a missing config are never an error, because notes get renamed and
+#   merged; the digest then stands alone.
+#   Exit 0 on any topic of the map, 2 on a usage error or a topic the map does not have.
+set -uo pipefail
+readonly EXIT_USAGE=2
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly HERE
+readonly MAP="$HERE/../../docs/digests/map.json"
+readonly VAULT_NOTE="$HERE/vault-note"
+readonly STATUS_FOUND=found
+readonly STATUS_MISSING=missing
+
+[ "$#" -eq 1 ] && [ -n "$1" ] || { echo "usage: digest-notes TOPIC" >&2; exit "$EXIT_USAGE"; }
+topic="$1"
+[ -f "$MAP" ] || { echo "digest-notes: no map at $MAP" >&2; exit "$EXIT_USAGE"; }
+jq -e --arg t "$topic" 'has($t)' "$MAP" >/dev/null 2>&1 || { echo "digest-notes: no topic $topic in the map" >&2; exit "$EXIT_USAGE"; }
+
+while IFS= read -r note; do
+  if bash "$VAULT_NOTE" "$note" >/dev/null 2>&1; then status="$STATUS_FOUND"; else status="$STATUS_MISSING"; fi
+  printf '%s\t%s\n' "$status" "$note"
+done < <(jq -r --arg t "$topic" '.[$t].notes[]' "$MAP")
+exit 0

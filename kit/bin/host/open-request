@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# open-request: opens an item's change request through the adapter's `code_host.open_item`, records it, and says what still
+# blocks its merge, so a finished request merges by itself or the owner reads why not.
+# Usage: kit/bin/host/open-request [--item N] [--workflow] [--no-check] [--part]    the request's text on stdin
+#   The text is a title, a blank line and a description (kit-docs/change-requests.md). Run it from the item's branch, in its
+#   worktree. Each step stops the run with one line on stderr when it fails.
+#   1. Exit 2, nothing pushed: no jq, not a git worktree, no `code_host.open_item` in the adapter, a detached HEAD, a branch
+#      that is the dev or the production branch (environments.*.branch, production defaults to main), an empty stdin, an
+#      unknown argument or an item id that is not valid.
+#   2. The origin is `workflow` with --workflow or when the branch shows a sign of the delivery flow (request_flow_sign in
+#      lib.sh), else `other`. The item is --item (a leading # is dropped), else the id in the branch name. For `other`,
+#      auto-land reads the item from the branch name only, so a branch with no id, or with another id than --item, is
+#      refused (exit 2) with the line that says to name it `<type>/<id>-<slug>`. A `workflow` run with no item from either
+#      is refused (exit 2).
+#   3. `landing-message --file TEXT --item N` must compose the text (else its line and exit 1). The text handed on is its
+#      title, which ends with the task id (a title that has the suffix keeps one), and the original description unchanged.
+#   4. Unless --no-check, `check-commit` runs on HEAD with its output on stderr; when it fails the run exits with its code
+#      and nothing is opened. An adapter with no `check` key gets one line on stderr and the run goes on. --no-check is for
+#      /playtest, which opens the request while its checks run.
+#   5. The adapter's `code_host.open_item` runs with `sh -c` in the worktree's top folder, the text on stdin; its stdout is
+#      passed through, and a non-zero exit is exit 1. When no line of the output is a link (`http://` or `https://` first),
+#      as with `none (<reason>)`, the output is printed and the run ends with exit 0 and no record. A link without the line
+#      `text: written` makes stderr say that the adapter ignored the text and the title must be set by hand to the title.
+#   6. `cr-record add --branch B --origin O --item N --cr LINK` records the request; a failure is exit 1. The record is what
+#      lets the hourly merge merge it, on this clone only. The request counts as this clone's when `code-host find B` before
+#      step 5 succeeded and printed nothing, or a readable record here already names it (`cr-record owns`: the link `find`
+#      printed, or, when `find` failed, the link the adapter printed). Else nothing is written, a record that is there stays,
+#      and one line on stderr says why: open before this run without a record, `find` failed, or the record is unreadable.
+#      The exit code stays 0: the request was opened.
+#   7. What still blocks: the `auto-land --applies` line, then `merge: <decision>`, this request's line of
+#      `auto-land --project <main folder> --dry-run` without the project name and the link. While that reads `waits: merge
+#      state unknown` (the host is still computing) it reads again, up to 3 times, 5 seconds apart ($AGENT_KIT_OPEN_REQUEST_POLL
+#      sets the seconds). A run with no such line prints `merge: not known (<first line of its output>)`. Nothing in this step
+#      changes the exit code.
+#   --part is for a request that does not finish its item: a plan, a first step, anything after which the item is still open.
+#      The text composes with `landing-message --part` (the title keeps no task id, the trailer is `Part-of:`, no `Refs:`) and
+#      the record gets `cr-record add --part`. Such a request merges by itself but the item stays open: nothing calls it
+#      landed. With --workflow, or on a branch that shows a sign of the delivery flow, it is refused (exit 2, one line).
+#   Running it again on an open request updates the text, the record and the answer: that is how the text is changed.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+source "$here/../lib.sh"
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,39p'
+readonly OPTION_WORDS=2
+readonly ORIGIN_WORKFLOW=workflow
+readonly ORIGIN_OTHER=other
+readonly KEY_OPEN=.code_host.open_item
+readonly KEY_CHECK=.check
+readonly KEY_PROD_BRANCH=.environments.prod.branch
+readonly DEFAULT_PROD_BRANCH=main
+readonly TOOL_LANDING_MESSAGE=landing-message
+readonly TOOL_CHECK_COMMIT=check-commit
+readonly TOOL_CR_RECORD=cr-record
+readonly TOOL_CODE_HOST=code-host
+readonly RECORD_NAMES_IT=0   # cr-record owns: the record names this request
+readonly RECORD_NONE=1       # cr-record owns: no record, or one of another request
+readonly TOOL_AUTO_LAND=auto-land
+readonly LINK_RE='^https?://'
+readonly TEXT_WRITTEN='text: written'
+readonly UNKNOWN_STATE='waits: merge state unknown'
+readonly POLL_RETRIES=3
+readonly DEFAULT_POLL_SECONDS=5
+readonly NAME_FORM='<type>/<id>-<slug>'
+case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "open-request: $*" >&2; exit "$EXIT_USAGE"; }
+fail() { echo "open-request: $*" >&2; exit "$EXIT_FAILED"; }
+
+item="" workflow=0 run_check=1 part=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --item) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--item needs an item id"; item="${2#\#}"; shift "$OPTION_WORDS" ;;
+    --workflow) workflow=1; shift ;;
+    --no-check) run_check=0; shift ;;
+    --part) part=1; shift ;;
+    -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+command -v jq >/dev/null 2>&1 || die "jq is required"
+[ -z "$item" ] || valid_item_id "$item" || die "'$item' is not an item id (letters, digits, '.', '_' and '-')"
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree"
+cd "$top" || die "cannot enter $top"
+open_cmd="$(project_key "$KEY_OPEN")"
+[ -n "$open_cmd" ] || die "the adapter has no code_host.open_item"
+branch="$(git symbolic-ref --short -q HEAD)" || die "HEAD is detached: run it from the item's branch"
+dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+prod="$(project_key "$KEY_PROD_BRANCH")"
+{ [ "$branch" != "${dev:-$DEFAULT_PROD_BRANCH}" ] && [ "$branch" != "${prod:-$DEFAULT_PROD_BRANCH}" ]; } \
+  || die "'$branch' is the dev or the production branch: run it from the item's own branch"
+
+scratch="$(mktemp -d)" || die "cannot make a temp folder"
+trap 'rm -rf "$scratch"' EXIT
+cat >"$scratch/in.md"
+[ -n "$(tr -d '[:space:]' <"$scratch/in.md")" ] || die "the request's text on stdin is empty"
+
+# Origin and item.
+origin="$ORIGIN_OTHER"
+if [ "$workflow" -eq 1 ] || request_flow_sign "$branch"; then origin="$ORIGIN_WORKFLOW"; fi
+[ "$part" -eq 0 ] || [ "$origin" = "$ORIGIN_OTHER" ] || die "--part goes with a request made another way: a workflow request finishes its item"
+branch_item="$(item_from_name "$branch")" || branch_item=""
+if [ "$origin" = "$ORIGIN_WORKFLOW" ]; then
+  [ -n "$item" ] || item="$branch_item"
+  [ -n "$item" ] || die "no item id: name the branch $NAME_FORM or pass --item"
+else
+  if [ -z "$branch_item" ] || { [ -n "$item" ] && [ "$item" != "$branch_item" ]; }; then
+    die "auto-land reads the item from the branch name only: rename '$branch' to ${NAME_FORM/<id>/${item:-<id>}}"
+  fi
+  item="$branch_item"
+fi
+
+# The text.
+part_opt=(); [ "$part" -eq 0 ] || part_opt=(--part)
+if ! composed="$("$(kit_tool "$TOOL_LANDING_MESSAGE")" --file "$scratch/in.md" --item "$item" ${part_opt[@]+"${part_opt[@]}"} 2>"$scratch/lm.err")"; then
+  fail "$(head -n 1 "$scratch/lm.err")"
+fi
+title="$(head -n 1 <<<"$composed")"
+{ printf '%s\n' "$title"; sed '1d' "$scratch/in.md"; } >"$scratch/text.md"
+
+# The check.
+if [ "$run_check" -eq 1 ]; then
+  if [ -z "$(project_key "$KEY_CHECK")" ]; then
+    echo "open-request: the adapter has no check key: nothing was checked" >&2
+  else
+    "$(kit_tool "$TOOL_CHECK_COMMIT")" "$(git rev-parse HEAD)" >&2; rc=$?
+    [ "$rc" -eq 0 ] || exit "$rc"
+  fi
+fi
+
+# Whose request this is, asked before the adapter runs: afterwards a request is open either way.
+# doubt_unless_recorded LINK WHY: sets `doubt` unless the record here names LINK; an unreadable record is its own reason.
+doubt=""
+doubt_unless_recorded() {
+  "$(kit_tool "$TOOL_CR_RECORD")" owns "$branch" "$1" >/dev/null 2>&1
+  case $? in
+    "$RECORD_NAMES_IT") ;;
+    "$RECORD_NONE") doubt="$2" ;;
+    *) doubt="the request record of $branch is unreadable" ;;
+  esac
+}
+find_failed=0
+found="$("$(kit_tool "$TOOL_CODE_HOST")" find "$branch" </dev/null 2>/dev/null)" || { found=""; find_failed=1; }
+[ -z "$found" ] || doubt_unless_recorded "$found" "$found was open before this run and no record here names it"
+
+# The adapter.
+sh -c "$open_cmd" <"$scratch/text.md" >"$scratch/open.out"; rc=$?
+cat "$scratch/open.out"
+[ "$rc" -eq 0 ] || fail "the adapter's open_item failed (exit $rc)"
+link="$(/usr/bin/grep -m 1 -E "$LINK_RE" "$scratch/open.out" || true)"
+[ -n "$link" ] || exit 0
+/usr/bin/grep -qxF -- "$TEXT_WRITTEN" "$scratch/open.out" \
+  || echo "open-request: the adapter ignored the text: set the request's title by hand to: $title" >&2
+
+# The record.
+[ "$find_failed" -eq 0 ] || doubt_unless_recorded "$link" "code-host find failed and no record here names $link"
+if [ -n "$doubt" ]; then
+  echo "open-request: $doubt: not recorded, so the hourly merge leaves it alone" >&2
+else
+  "$(kit_tool "$TOOL_CR_RECORD")" add --branch "$branch" --origin "$origin" --item "$item" --cr "$link" ${part_opt[@]+"${part_opt[@]}"} >/dev/null \
+    || fail "cr-record could not record the request"
+fi
+
+# What still blocks.
+main="$(main_worktree .)" || exit 0
+al="$(kit_tool "$TOOL_AUTO_LAND")"
+"$al" --applies --project "$main" 2>/dev/null
+tries=0
+while :; do
+  dry="$("$al" --project "$main" --dry-run 2>&1)"
+  line="$(awk -v k=" $link: " 'i = index($0, k) { print substr($0, i + length(k)); exit }' <<<"$dry")"
+  [ "$line" = "$UNKNOWN_STATE" ] && [ "$tries" -lt "$POLL_RETRIES" ] || break
+  tries=$((tries + 1)); sleep "${AGENT_KIT_OPEN_REQUEST_POLL:-$DEFAULT_POLL_SECONDS}"
+done
+if [ -n "$line" ]; then echo "merge: $line"; else echo "merge: not known ($(head -n 1 <<<"$dry"))"; fi
+exit 0

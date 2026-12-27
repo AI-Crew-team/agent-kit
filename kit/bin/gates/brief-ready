@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Can a build start from these files, or do they still hold questions only the owner can answer?
+# Usage: kit/bin/gates/brief-ready FILE...
+#        kit/bin/gates/brief-ready --slice FILE        (run in the project worktree)
+#   An owner question is a line that starts with `Owner question:` (after a list mark or bold), or a list item under a
+#   heading whose text holds "question". Settled, and not counted: an item that starts with `Decided:` or with clarify's
+#   `My call: <decision> (<why>)` (the agent settled it),#   and clarify's `Open: <question>? Default for now: <X>.` Lines inside ``` code blocks are skipped.
+#   Prints FILE:LINE: TEXT for each owner question, then `Build status: ready` (exit 0) or
+#   `Build status: not ready, N owner questions` (exit 1). Exit 2 on a usage error or a file that cannot be read.
+#   The handoff and clarify skills run it, so a handoff cannot pass open owner questions to the next session.
+#   --slice checks one slice brief: the owner-question count above, then three more checks, each refusal printed.
+#   Fields: a heading (any level, any case) for each of Goal, Done when, Must not break, Decisions, Seams and
+#   "Existing tests this change can break", each with text under it (down to the next heading of the same or a higher
+#   level); `none (<reason>)` is text. A missing or empty one is named.
+#   Paths: a backticked text with no space that has a `/` or ends in a file extension must exist in the worktree, unless
+#   `(new)` follows its closing backtick. A URL, a glob, a `kit-bin/` or `kit-docs/` name and text starting with `~`,
+#   `$` or `-` are not paths. A miss prints `FILE:LINE: no such path: PATH`.
+#   "Nothing else changes" (any case) is refused while "Existing tests this change can break" lists a path:
+#   a backticked path (by the rule above) or a line whose first field is a tracked file (the form `affected-tests` prints,
+#   `PATH<TAB>REASON`). Prose and `none (<reason>)` list none.
+#   Then `Brief status: ready` (exit 0) or `Brief status: not ready, N problems` (exit 1). Exit 2 on a usage error.
+#   A slice that says "Nothing else changes" can still break existing tests, so the claim is checked.
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,22p'
+readonly OPT_SLICE=--slice
+slice=0
+case "${1:-}" in
+  -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "$OPT_SLICE") slice=1; shift ;;
+esac
+if [ "$slice" -eq 1 ]; then
+  [ $# -eq 1 ] || { echo "usage: brief-ready --slice FILE" >&2; exit "$EXIT_USAGE"; }
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "brief-ready: --slice runs in a git worktree" >&2; exit "$EXIT_USAGE"; }
+  [ -f "$1" ] && [ -r "$1" ] || { echo "brief-ready: cannot read $1" >&2; exit "$EXIT_USAGE"; }
+  set -- "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  cd "$top" || exit "$EXIT_USAGE"
+fi
+[ $# -ge 1 ] || { echo "usage: brief-ready FILE... | brief-ready --slice FILE" >&2; exit "$EXIT_USAGE"; }
+for f in "$@"; do [ -f "$f" ] && [ -r "$f" ] || { echo "brief-ready: cannot read $f" >&2; exit "$EXIT_USAGE"; }; done
+BRIEF_SLICE="$slice" perl -e '
+  my $slice = $ENV{BRIEF_SLICE};
+  my $n = 0;
+  my @FIELDS = ("Goal", "Done when", "Must not break", "Decisions", "Seams", "Existing tests this change can break");
+  my $TESTS_FIELD = "existing tests this change can break";
+  sub looks_like_path {   # the path rule: no space, no URL, glob, name under `kit-bin/` or `kit-docs/`, or ~ $ - start; a / or an extension
+    my ($p) = @_;
+    return 0 if $p =~ /\s/ || $p =~ m{^[a-zA-Z][a-zA-Z0-9+.-]*://} || $p =~ /[*?\[\]{}]/;
+    return 0 if $p =~ m{^(?:kit-bin|kit-docs)/} || $p =~ /^[~\$-]/;
+    return 0 unless $p =~ m{^[\w@+.,/-]+$};
+    return 0 unless $p =~ m{/} || $p =~ /\.[A-Za-z][A-Za-z0-9]*$/;
+    return 1;
+  }
+  my %tracked;
+  if ($slice) { open(my $g, "-|", "git", "ls-files", "-z") or die; local $/ = "\0"; while (my $t = <$g>) { chomp $t; $tracked{$t} = 1 } close $g }
+  sub lists_a_path {   # does the existing-tests section hold a path: a backticked one, or a first field that is a tracked file?
+    my ($body) = @_;
+    for my $l (split /\n/, $body) {
+      while ($l =~ /`([^`]+)`/g) { return 1 if looks_like_path($1) }
+      (my $first = $l) =~ s/^\s*(?:[-*+]|\d+[.)])\s+//;
+      $first =~ s/\t.*//;
+      return 1 if $tracked{$first};
+    }
+    return 0;
+  }
+  for my $f (@ARGV) {
+    open(my $h, "<", $f) or die "brief-ready: cannot read $f\n";
+    my ($fence, $qsec) = (0, 0);
+    my @rows;   # {no, text, fenced, lvl (heading level or 0), head (heading text)}
+    while (my $l = <$h>) {
+      chomp $l; $l =~ s/\r$//;
+      my $isfence = ($l =~ /^\s*```/) ? 1 : 0;
+      my $inside = $fence;
+      my ($lvl, $htext) = (0, "");
+      if (!$isfence && !$fence && $l =~ /^(#+)\s+(.*)/) { ($lvl, $htext) = (length($1), $2) }
+      push @rows, { no => $., text => $l, fenced => ($isfence || $inside), lvl => $lvl, head => $htext };
+      if ($isfence) { $fence = !$fence; next }
+      next if $fence;
+      if ($lvl) { $qsec = ($htext =~ /question/i) ? 1 : 0; next }
+      (my $t = $l) =~ s/^\s*(?:[-*+]|\d+[.)])\s+//;
+      my $item = ($t ne $l);
+      $t =~ s/^\*\*([^*]+?)\*\*/$1/;
+      my $ask = ($t =~ /^Owner question:/i) || ($qsec && $item);
+      next unless $ask;
+      next if $t =~ /^(?:Decided|My call):/i || $t =~ /^Open:.*Default for now:\s*\S/i;
+      print "$f:$.: $l\n"; $n++;
+    }
+    close $h;
+    next unless $slice;
+    # Fields: the text under each required heading, down to the next heading of the same or a higher level.
+    my %body;
+    for my $i (0 .. $#rows) {
+      my $lvl = $rows[$i]{lvl};
+      next unless $lvl;
+      (my $name = lc $rows[$i]{head}) =~ s/[\s*:]+$//; $name =~ s/^[\s*]+//;
+      my $text = "";
+      for my $j ($i + 1 .. $#rows) {
+        my $row = $rows[$j];
+        last if $row->{lvl} && $row->{lvl} <= $lvl;
+        $text .= "$row->{text}\n" if $row->{text} =~ /\S/ && !($row->{fenced} && $row->{text} =~ /^\s*```\s*$/);
+      }
+      $body{$name} = (defined $body{$name} ? $body{$name} : "") . $text;
+    }
+    for my $field (@FIELDS) {
+      my $b = $body{lc $field};
+      if (!defined $b) { print "$f: missing section: $field\n"; $n++ }
+      elsif ($b !~ /\S/) { print "$f: empty section: $field\n"; $n++ }
+    }
+    # Paths: backticked text that looks like a repo path must exist, unless (new) follows it.
+    for my $r (@rows) {
+      my ($no, $l) = ($r->{no}, $r->{text});
+      next if $r->{fenced};
+      while ($l =~ /`([^`]+)`(\s*\(new\))?/g) {
+        my ($p, $new) = ($1, $2);
+        next if $new;
+        next unless looks_like_path($p);
+        next if -e $p;
+        print "$f:$no: no such path: $p\n"; $n++;
+      }
+    }
+    # "Nothing else changes" while the existing-tests section lists something.
+    my $tests = $body{$TESTS_FIELD};
+    if (defined $tests && lists_a_path($tests)) {
+      for my $r (@rows) {
+        next if $r->{fenced};
+        if ($r->{text} =~ /nothing else changes/i) {
+          print "$f:$r->{no}: \"Nothing else changes\" while \"Existing tests this change can break\" lists a path\n"; $n++; last;
+        }
+      }
+    }
+  }
+  if ($slice) {
+    if ($n) { print "Brief status: not ready, $n problem" . ($n == 1 ? "" : "s") . "\n"; exit 1 }
+    print "Brief status: ready\n"; exit 0;
+  }
+  if ($n) { print "Build status: not ready, $n owner question" . ($n == 1 ? "" : "s") . "\n"; exit 1 }
+  print "Build status: ready\n"; exit 0;
+' "$@"

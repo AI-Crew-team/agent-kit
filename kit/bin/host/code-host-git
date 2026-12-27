@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# code-host-git: the kit's code-host driver for a host without change requests (a bare server, a plain git remote).
+# Usage: code-host-git COMMAND [ARGS...]; the contract is kit-docs/code-host-driver.md.
+#   info     says `"change_requests": false`.
+#   open BASE  pushes the current branch to `origin`, never forced, and prints `none (...)`: the project's land command
+#              lands the branch on BASE as one squash commit; with no land command, the commands that squash it into BASE with
+#              a message from `landing-message --file`. The driver keeps no title or description: the caller writes the file.
+#              It never pushes BASE: the owner runs those commands.
+#   pipeline REF  says state none: this host runs no pipelines.
+#   Every other command exits 3: this host has no change requests and no items.
+set -euo pipefail
+
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly EXIT_NONE=3
+readonly REMOTE=origin
+readonly REMOTE_HEAD="refs/remotes/$REMOTE/HEAD"
+
+die() { echo "code-host-git: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
+  die "${why:-the owner must land}" "$EXIT_FAILED"
+fi
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+
+default_branch() {
+  local b
+  b="$(git symbolic-ref --short -q "$REMOTE_HEAD" 2>/dev/null)" && { echo "${b#"$REMOTE"/}"; return 0; }
+  git ls-remote --symref "$REMOTE" HEAD 2>/dev/null | awk '/^ref:/ { sub("refs/heads/", "", $2); print $2; exit }'
+}
+
+[ $# -ge 1 ] || die "usage: code-host-git info | open BASE"
+case "$1" in
+  info)
+    jq -nc --arg b "$(default_branch)" '{driver: "git", change_requests: false, viewer: null,
+      default_branch: (if $b == "" then null else $b end), merge_methods: ["merge"], closes: null}' ;;
+  open)
+    base="${2:-}"; [ -n "$base" ] || die "usage: open BASE"
+    branch="$(git symbolic-ref --short -q HEAD)" || die "open needs a branch, not a detached HEAD"
+    [ "$branch" != "$base" ] || die "open runs from the change's branch, not from the base branch '$base'"
+    cat >/dev/null
+    git push -u "$REMOTE" "$branch" >&2 || die "the push of '$branch' was rejected" "$EXIT_FAILED"
+    echo "none (this host has no change requests; to land it as one squash commit, run the project's land command from the branch; with none, run these steps in the folder that has $base checked out (the main checkout in a flow project), not in the item's worktree, and only when git diff --cached --quiet finds nothing staged there (staged files are a blocker: name them, merge nothing): write the change request's title, a blank line and its description to a file, run kit-bin/landing/landing-message --file THAT_FILE --item <N> > MESSAGE_FILE (a summary of what was done, then the Refs: trailer; a non-zero exit means nothing is merged), then git fetch $REMOTE, then git switch $base only when that folder is on another branch, then git merge --squash $REMOTE/$branch && git commit -F MESSAGE_FILE, then kit-bin/landing/landing-message --check HEAD --item <N>, then git push $REMOTE $base)" ;;
+  pipeline)
+    [ -n "${2:-}" ] || die "usage: pipeline REF"
+    echo '{"state":"none","url":"","sha":""}' ;;
+  item|find|list|snapshot|merge|hold|draft|reply|resolve|log|rerun|label)
+    echo "code-host-git: this host has no change requests or items ($1)" >&2; exit "$EXIT_NONE" ;;
+  *) die "unknown command '$1'" ;;
+esac

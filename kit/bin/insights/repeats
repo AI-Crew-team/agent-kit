@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Bash commands that repeat across sessions, normalized: candidates for bin/ scripts. See repeats.mjs and --help.
+readonly SCRIPT=repeats.mjs
+exec node "$(dirname "$0")/$SCRIPT" "$@"

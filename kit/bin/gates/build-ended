@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# May an /build N session end its turn now, or did it stop between the last review and the handoff?
+# Usage: kit/bin/gates/build-ended N
+#   Reads the item's handoff folder <private_dir>/features/N-*/ in the main worktree. A slice is the folder itself
+#   when it holds brief.md (a lone item), and each subfolder that holds brief.md. A slice is reviewed when the last
+#   `Verdict:` line of its highest-numbered review-K.md says `merge` or `merge (autoloop: <n> open findings)`.
+#   Exit 1, with one line, when playtest-handoff.md exists and kit-bin/gates/playtest-handoff N fails, or when there is no
+#   playtest-handoff.md and no build-progress.md, every slice is reviewed, and there are at least as many slices
+#   as lines under `## Build order` in planning-handoff.md: step 5 (bring the dev branch in, write the handoff) is
+#   not done. A failing handoff is fine once the item landed: playtest.md's last `Verdict:` is `ready` or
+#   `ready (owner accepted: ...)` or `ready (autoloop accepted: ...)` and the handoff's integration branch is no longer a local branch.
+#   Exit 0 otherwise: a current handoff, a landed item, a resume file, or work still under way (a slice not reviewed,
+#   a slice not started, a tiny-change slice without a review file, a question to the owner before any review).
+#   Exit 2 on a usage error, a missing jq, outside a git worktree, no folder, or several folders matching N-*.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly TOOL=build-ended
+readonly PLAYTEST_TOOL=playtest-handoff
+readonly SUMMARY_FILE=playtest.md
+readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
+readonly PROGRESS_FILE=build-progress.md
+readonly PLAN_FILE=planning-handoff.md
+readonly BRIEF_FILE=brief.md
+readonly REVIEW_PREFIX=review-
+readonly REVIEW_SUFFIX=.md
+readonly VERDICT_READY=ready
+readonly VERDICT_MERGE=merge
+readonly MERGE_WITH_FINDINGS='^merge \(autoloop: [0-9]+ open findings\)$'
+readonly INTEGRATION_LABEL="Integration branch: "
+readonly HEADS_PREFIX=refs/heads/
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: build-ended N" >&2; exit "$EXIT_USAGE"; }
+n="${1#\#}"
+dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
+[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+[ "$rc" -eq 0 ] || { echo "build-ended: no folder matches $n-* under features/" >&2; exit "$EXIT_USAGE"; }
+fail() { echo "build-ended: /build $n is not finished: $*"; exit 1; }
+
+# landed: /playtest said ready in playtest.md and the land command deleted the integration branch. /build is over.
+landed() {
+  local v branch main summary handoff
+  summary="$(handoff_file "$dir" "$SUMMARY_FILE")" || return 1
+  handoff="$(handoff_file "$dir" "$PLAYTEST_HANDOFF_FILE")" || return 1
+  v="$(awk '/^Verdict:/ { v = $0; sub(/^Verdict:[ \t]*/, "", v); gsub(/[ \t\r]+$/, "", v) } END { print v }' "$summary")"
+  case "$v" in "$VERDICT_READY" | "ready (owner accepted:"*")" | "ready (autoloop accepted:"*")") ;; *) return 1 ;; esac
+  branch="$(awk -v label="$INTEGRATION_LABEL" 'index($0, label) == 1 { v = substr($0, length(label) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit }' "$handoff")"
+  [ -n "$branch" ] || return 1
+  main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  ! git -C "$main" show-ref --verify --quiet "$HEADS_PREFIX$branch"
+}
+
+if handoff_file "$dir" "$PLAYTEST_HANDOFF_FILE" >/dev/null; then
+  out="$("$here/$PLAYTEST_TOOL" "$n" 2>&1)" || landed ||
+    fail "playtest-handoff.md fails its check (${out#"$PLAYTEST_TOOL": }). Finish step 5 and run kit-bin/gates/playtest-handoff $n until it exits 0."
+  exit 0
+fi
+! handoff_file "$dir" "$PROGRESS_FILE" >/dev/null || exit 0
+
+# verdict FOLDER: the last Verdict: value of the highest-numbered review-K.md, or nothing.
+verdict() {
+  local f best="" k bestk=-1
+  for f in "$1"/"$REVIEW_PREFIX"*"$REVIEW_SUFFIX"; do
+    [ -f "$f" ] || continue
+    k="${f##*/"$REVIEW_PREFIX"}"; k="${k%"$REVIEW_SUFFIX"}"
+    case "$k" in '' | *[!0-9]*) continue ;; esac
+    [ "$k" -gt "$bestk" ] && { bestk="$k"; best="$f"; }
+  done
+  [ -n "$best" ] || return 0
+  awk '/^Verdict:/ { v = $0; sub(/^Verdict:[ \t]*/, "", v); gsub(/[ \t\r]+$/, "", v) } END { print v }' "$best"
+}
+
+slices=0
+for s in "$dir" "$dir"/*/; do
+  s="${s%/}"
+  [ -f "$s/$BRIEF_FILE" ] || continue
+  slices=$((slices + 1))
+  # `merge (autoloop: <n> open findings)` is the autoloop's merge with findings left open (docs/stages.md).
+  v="$(verdict "$s")"
+  [ "$v" = "$VERDICT_MERGE" ] || [[ $v =~ $MERGE_WITH_FINDINGS ]] || exit 0
+done
+[ "$slices" -gt 0 ] || exit 0
+if plan="$(handoff_file "$dir" "$PLAN_FILE")"; then
+  planned="$(awk '/^## / { on = ($0 ~ /^## Build order/); next } on && /^[ \t]*([-*]|[0-9]+\.)[ \t]/ { c++ } END { print c + 0 }' "$plan")"
+  [ "$slices" -ge "$planned" ] || exit 0
+fi
+fail "every slice is reviewed (Verdict: merge) but there is no playtest-handoff.md. Do step 5: bring the dev branch in, rerun the check, write the handoff, set the item to review; every item goes through /playtest."

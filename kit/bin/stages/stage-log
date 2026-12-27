@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# Log real tokens, minutes, model, result and flags for each finished kit-agent run, read from the subagent transcripts
+# already on disk, and report on the log.
+# Usage: kit/bin/stages/stage-log [--profile DIR] [--since YYYY-MM-DD] [--log FILE] [--report | --flags | --rebuild | --running [--idle MIN] [--max-idle MIN]]
+#   Scans DIR/projects/*/*/subagents/agent-*.meta.json (DIR defaults to $CLAUDE_CONFIG_DIR, else ~/.claude). Keeps runs
+#   whose agentType is a kit agent (a name in kit/agents/*.md) and whose meta says finished: true; one JSON row per
+#   run is appended to the log ($AGENT_KIT_STAGE_LOG, else ~/.local/state/agent-kit/stages.jsonl), once per agent id.
+#   A row's `result` comes from the run's final report (the last SubagentHandback message, else the last text block).
+#   A reviewer's is `merge` or `fix-first`, from the last handback (else text block) that has a verdict: its last line
+#   with "verdict" anywhere or a review or round label ("#302 review 1: ok to merge"), else its last `Result:` line,
+#   else lone `merge` / `fix first` lines. ship, ready, ok and ok to merge count as merge. Any other agent's is
+#   `RESULT: done|blocked|disputed|needs-input`, else null; a brief-reader's non-empty report counts as `done`.
+#   `friction` is the text after its last `FRICTION:`, masked and cut to 200 characters. `flags` lists no-result,
+#   no-item (`item` is null and the agent is not researcher, source-reader or transcript-reader, which have no item
+#   by nature; an id is `#<id>` or KEY-N, with letters, digits, `.`, `_` and `-`) and no-round (item not followed by
+#   ` rN`).
+#   `item` is the first id in the description; `item_source` says where it came from: `start` (the description starts
+#   with it), `description` (elsewhere in it), `handoff` (the run's first user prompt names a path with
+#   `features/<id>-` or `shipped/<id>-`) or `prompt` (that prompt holds exactly one distinct `#N` or KEY-N, ignoring look-alikes such as `UTF-8` or `SHA-256`; two or more
+#   leave `item` null). The prompt is read while parsing and never stored. `machine` is the first 8 hex characters of
+#   the SHA-256 of the lowercase short host name ($AGENT_KIT_MACHINE overrides it); `tool`, `tool_version` and `cwd`
+#   are the `entrypoint`, `version` and `cwd` of the transcript's first line. Every key is always present, null when
+#   unknown. `profile`, `kit_rev` and `agent_sha` say where the run came from; the last two are set
+#   once, when the run is first logged.
+#   A row's `verify` is true when the run called a project verify skill's script (.claude/skills/verify-*/scripts/).
+#   --report prints a table per agent and model, the reviewer's fix-first rate and flag counts per agent; --since limits
+#   it to runs on or after that date. It also counts runs per item_source, the no-item share among the agents that
+#   can have an item, runs per tool and per machine, and one line from later-fixes --summary (n/a when it prints
+#   nothing, `failed (exit N)` when it fails). It ends with a done-claims line counted from check-commit's log
+#   ($AGENT_KIT_CHECK_LOG, else ~/.local/state/agent-kit/checks.jsonl). --flags lists flagged runs, one per line.
+#   --rebuild re-parses every finished kit run still on disk in DIR and rewrites the log atomically: rows with the same
+#   agent id are replaced (keeping their kit_rev, agent_sha and a machine that is set; a null machine gets this
+#   machine's), other rows kept, with the keys above added as null. Item, item_source, tool, tool_version, cwd and
+#   flags are recomputed from the transcript; a row whose transcript is gone keeps its old fields. --running lists unfinished kit runs
+#   idle for MIN minutes (default 15) or more but not more than --max-idle minutes (default 1440, one day, so runs
+#   from sessions that ended do not bury a fresh stall); it only reads and kills nothing.
+set -euo pipefail
+readonly EXIT_USAGE=2
+readonly OPTION_WORDS=2
+readonly HELP_LINES='2,36p'
+readonly DEFAULT_PROFILE="$HOME/.claude"
+readonly DEFAULT_STAGE_LOG="$HOME/.local/state/agent-kit/stages.jsonl"
+readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
+readonly NO_ITEM_AGENTS='["researcher","docs-lookup","source-reader","transcript-reader"]'   # agents with no item by nature; docs-lookup is the old name of researcher, still in older rows
+readonly MACHINE_ENV=AGENT_KIT_MACHINE
+readonly MACHINE_CHARS=8
+readonly ADDED_KEYS='["item_source","machine","tool","tool_version","cwd"]'   # keys a row from before them gets as null
+readonly NOT_PROMPT_KEYS='["UTF","SHA","MD","ISO","RFC","CVE","AES","RSA","TLS","SSL","HTTP","UTC","GMT","GPT","ES","ECMA","IEEE"]'   # KEY-N look-alikes that are never an item key in a prompt
+readonly LATER_FIXES=later-fixes
+readonly NOT_AVAILABLE=n/a
+readonly UNKNOWN_LABEL=unknown
+readonly DEFAULT_IDLE_MINUTES=15
+readonly DEFAULT_MAX_IDLE_MINUTES=1440
+readonly MODE_APPEND=append
+readonly MODE_REPORT=report
+readonly MODE_FLAGS=flags
+readonly MODE_REBUILD=rebuild
+readonly MODE_RUNNING=running
+readonly PROJECTS_DIR=projects
+readonly AGENTS_DIR=agents
+readonly AGENT_EXT=.md
+readonly META_EXT=.meta.json
+readonly TRANSCRIPT_EXT=.jsonl
+readonly AGENT_PREFIX=agent-
+readonly META_DEPTH=4
+readonly META_GLOB='*/subagents/agent-*.meta.json'
+readonly MANIFEST_PATH=.agent-kit/manifest.json
+readonly SHA_ALGORITHM=256
+readonly AGENT_SHA_CHARS=12
+readonly NEW_ROWS_FILE=new.jsonl
+readonly LOG_FILE_MODE=644
+readonly TAIL_LINES=50
+readonly SECONDS_PER_MINUTE=60
+readonly SECONDS_PER_TENTH_MINUTE=6
+readonly TENTHS=10
+readonly HALVES=2
+readonly PERCENT=100
+readonly DATE_CHARS=10
+readonly DESCRIPTION_CHARS=80
+readonly LABEL_MAX_CHARS=80
+readonly MASK_MIN_CHARS=24
+readonly FRICTION_CHARS=200
+readonly COL_AGENT=16
+readonly COL_MODEL=24
+readonly COL_RUNS=6
+readonly COL_MEDIAN_MIN=12
+readonly COL_CONTEXT=16
+readonly COL_OUTPUT=14
+profile="${CLAUDE_CONFIG_DIR:-$DEFAULT_PROFILE}"
+log="${AGENT_KIT_STAGE_LOG:-$DEFAULT_STAGE_LOG}"
+since="" mode="$MODE_APPEND" idle="$DEFAULT_IDLE_MINUTES" max_idle="$DEFAULT_MAX_IDLE_MINUTES"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) profile="${2:?--profile needs a folder}"; shift "$OPTION_WORDS" ;;
+    --since) since="${2:?--since needs a date}"; shift "$OPTION_WORDS" ;;
+    --log) log="${2:?--log needs a file}"; shift "$OPTION_WORDS" ;;
+    --idle) idle="${2:?--idle needs minutes}"; shift "$OPTION_WORDS" ;;
+    --max-idle) max_idle="${2:?--max-idle needs minutes}"; shift "$OPTION_WORDS" ;;
+    --report) mode="$MODE_REPORT"; shift ;;
+    --flags) mode="$MODE_FLAGS"; shift ;;
+    --rebuild) mode="$MODE_REBUILD"; shift ;;
+    --running) mode="$MODE_RUNNING"; shift ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "stage-log: unknown argument: $1 (try --help)" >&2; exit "$EXIT_USAGE" ;;
+  esac
+done
+case "$idle" in ''|*[!0-9]*) echo "stage-log: --idle needs whole minutes" >&2; exit "$EXIT_USAGE" ;; esac
+case "$max_idle" in ''|*[!0-9]*) echo "stage-log: --max-idle needs whole minutes" >&2; exit "$EXIT_USAGE" ;; esac
+
+# A log is read as an array of its rows; a line that is not a JSON object (a write cut short) is skipped.
+rows_of='[inputs | fromjson? | select(type == "object")]'
+
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ "$mode" = "$MODE_REPORT" ]; then
+  checks="${AGENT_KIT_CHECK_LOG:-$DEFAULT_CHECK_LOG}"
+  done_claims() {
+    [ -f "$checks" ] || { echo "done-claims: no log"; return 0; }
+    jq -Rrn --arg since "$since" --argjson date_chars "$DATE_CHARS" "$rows_of"'
+      | map(select((.ts // "" | tostring)[0:$date_chars] >= $since)) as $r
+      | ($r | map(select(.result == "refused")) | length) as $refused
+      | "done-claims checked: \($r | length - $refused), refuted: \($r | map(select(.result == "fail")) | length) (fail), refused: \($refused)"
+    ' "$checks"
+  }
+  [ -f "$log" ] || { echo "stage-log: no log at $log"; done_claims; exit 0; }
+  jq -Rrn --arg since "$since" --argjson halves "$HALVES" --argjson tenths "$TENTHS" --argjson percent "$PERCENT" \
+    --argjson c_agent "$COL_AGENT" --argjson c_model "$COL_MODEL" --argjson c_runs "$COL_RUNS" \
+    --argjson c_median "$COL_MEDIAN_MIN" --argjson c_context "$COL_CONTEXT" --argjson c_output "$COL_OUTPUT" \
+    --argjson no_item_agents "$NO_ITEM_AGENTS" --arg unknown "$UNKNOWN_LABEL" --arg na "$NOT_AVAILABLE" "$rows_of"'
+    | def pad($n): tostring | . + (" " * ([$n - length, 1] | max));
+    def median: sort | length as $n | if $n == 0 then null elif $n % $halves == 1 then .[($n - 1) / $halves] else (.[$n / $halves - 1] + .[$n / $halves]) / $halves end;
+    def one: ((. * $tenths | round)) as $r | "\($r / $tenths | floor).\($r % $tenths)";
+    def nflag($f): map(select((.flags // []) | index($f) != null)) | length;
+    def source($s): map(select(.item_source == $s)) | length;
+    def tally(f): group_by(f) | map({k: (.[0] | f), n: length}) | sort_by([-.n, .k]) | map("\(.k) \(.n)") | join(", ");
+    map(select(.date >= $since)) as $rows
+    | "stage-log: \($rows | length) runs" + (if $since != "" then " since \($since)" else "" end),
+      "",
+      ("agent" | pad($c_agent)) + ("model" | pad($c_model)) + ("runs" | pad($c_runs)) + ("median-min" | pad($c_median)) + ("median-context" | pad($c_context)) + ("total-output" | pad($c_output)) + "verify-runs",
+      ($rows | group_by([.agent, .model]) | .[]
+        | (.[0].agent | pad($c_agent)) + ((.[0].model // "-") | pad($c_model)) + (length | pad($c_runs))
+          + ((map(.minutes) | median | one) | pad($c_median)) + ((map(.context_peak) | median | round) | pad($c_context))
+          + ((map(.output_tokens) | add) | pad($c_output)) + (map(select(.verify == true)) | length | tostring)),
+      ($rows | map(select(.agent == "reviewer")) as $rv
+        | if ($rv | length) == 0 then empty else
+            ($rv | map(select(.result == "merge")) | length) as $m
+            | ($rv | map(select(.result == "fix-first")) | length) as $f
+            | ($rv | map(select(.result != "merge" and .result != "fix-first")) | length) as $n
+            | "",
+              "reviewer fix-first rate: " + (if $m + $f == 0 then "n/a" else "\($f * $percent / ($m + $f) | round)%" end)
+                + " (\($f) of \($m + $f); merge \($m), fix-first \($f), null \($n))"
+          end),
+      "",
+      "flags per agent",
+      ($rows | group_by(.agent) | .[]
+        | (.[0].agent | pad($c_agent)) + "no-result \(nflag("no-result"))  no-item \(nflag("no-item"))  no-round \(nflag("no-round"))"),
+      "",
+      "item source: start \($rows | source("start"))  description \($rows | source("description"))  handoff \($rows | source("handoff"))  prompt \($rows | source("prompt"))  none \($rows | map(select(.item_source == null)) | length)",
+      ($rows | map(select(.agent | IN($no_item_agents[]) | not)) as $can
+        | "no-item among agents with an item: " + (if ($can | length) == 0 then $na else "\($can | nflag("no-item")) of \($can | length) (\($can | nflag("no-item") * $percent / ($can | length) | round)%)" end)),
+      "runs per tool: " + ($rows | tally(.tool // $unknown)),
+      "runs per machine: " + ($rows | tally(.machine // $unknown))
+  ' "$log"
+  later_rc=0
+  later="$("$here/../outcomes/$LATER_FIXES" --summary --log "$log")" || later_rc=$?
+  if [ "$later_rc" -ne 0 ]; then echo "later fixes: failed (exit $later_rc)"; else echo "later fixes: ${later:-$NOT_AVAILABLE}"; fi
+  done_claims
+  exit 0
+fi
+
+if [ "$mode" = "$MODE_FLAGS" ]; then
+  [ -f "$log" ] || { echo "stage-log: no log at $log"; exit 0; }
+  jq -Rrn --arg since "$since" --argjson date_chars "$DATE_CHARS" --argjson desc_chars "$DESCRIPTION_CHARS" "$rows_of"'
+    | .[] | select(.date >= $since and ((.flags // []) | length) > 0)
+    | "\(.date[0:$date_chars])  \(.agent)  \(.agent_id)  \(.flags | join(","))  \((.description // "")[0:$desc_chars])"
+  ' "$log"
+  exit 0
+fi
+
+kit="$(cd "$(dirname "$0")/../.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/stages/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/../.." && pwd)"
+names="$(for f in "$kit/$AGENTS_DIR"/*"$AGENT_EXT"; do [ -f "$f" ] && basename "$f" "$AGENT_EXT"; done | jq -R . | jq -sc .)"
+[ -n "$names" ] || names='[]'
+[ -d "$profile/$PROJECTS_DIR" ] || exit 0
+
+metas() { find "$profile/$PROJECTS_DIR" -mindepth "$META_DEPTH" -maxdepth "$META_DEPTH" -path "$META_GLOB" | LC_ALL=C sort; }
+is_kit_run() { jq -e --argjson k "$names" '.agentType | IN($k[])' "$1" >/dev/null 2>&1; }
+is_finished() { jq -e '.finished == true' "$1" >/dev/null 2>&1; }
+
+if [ "$mode" = "$MODE_RUNNING" ]; then
+  echo "stage-log: unfinished kit runs idle for $idle minutes or more (up to $max_idle)"
+  metas | while IFS= read -r metaf; do
+    is_kit_run "$metaf" && ! is_finished "$metaf" || continue
+    tr="${metaf%"$META_EXT"}$TRANSCRIPT_EXT"; [ -s "$tr" ] || continue
+    id="$(basename "$metaf" "$META_EXT")"; id="${id#"$AGENT_PREFIX"}"
+    # The last lines are enough to find the last event that has a timestamp.
+    tail -n "$TAIL_LINES" "$tr" | jq -Rrn --slurpfile meta "$metaf" --arg id "$id" --argjson idle "$idle" --argjson max "$max_idle" \
+      --argjson minute "$SECONDS_PER_MINUTE" '
+      [inputs | fromjson? | select(type == "object" and (.timestamp | type == "string"))] | last // empty
+      | ((now - (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) / $minute | floor) as $m
+      | select($m >= $idle and $m <= $max)
+      | "\($id)  \($meta[0].agentType)  \($meta[0].description // "")  \($m) min idle  last event: \(.type // "unknown")"
+    '
+  done
+  exit 0
+fi
+
+pname="$(basename "${profile%/}")"
+manifest="$profile/$MANIFEST_PATH"
+kit_rev=""
+[ ! -f "$manifest" ] || kit_rev="$(jq -r '.release // .kit_rev // empty' "$manifest" 2>/dev/null || true)"
+
+# This machine: the first characters of the SHA-256 of the lowercase short host name, unless $AGENT_KIT_MACHINE is set.
+machine="${!MACHINE_ENV:-}"
+[ -n "$machine" ] || machine="$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -d '\n' | shasum -a "$SHA_ALGORITHM" | cut -c"1-$MACHINE_CHARS")"
+
+# One finished kit run as a row. kit_rev and agent_sha describe the profile now: only a run logged for the first time
+# keeps them as they are here; --rebuild puts an old row's values back.
+parse_run() {   # parse_run METAFILE
+  local metaf="$1" id tr sub sess proj agent sha=""
+  id="$(basename "$metaf" "$META_EXT")"; id="${id#"$AGENT_PREFIX"}"
+  tr="${metaf%"$META_EXT"}$TRANSCRIPT_EXT"; [ -s "$tr" ] || return 0
+  sub="$(dirname "$metaf")"; sess="$(basename "$(dirname "$sub")")"; proj="$(basename "$(dirname "$(dirname "$sub")")")"
+  agent="$(jq -r '.agentType' "$metaf")"
+  [ ! -f "$profile/$AGENTS_DIR/$agent$AGENT_EXT" ] || sha="$(shasum -a "$SHA_ALGORITHM" "$profile/$AGENTS_DIR/$agent$AGENT_EXT" | cut -c"1-$AGENT_SHA_CHARS")"
+  jq -nRc --slurpfile meta "$metaf" --arg id "$id" --arg proj "$proj" --arg sess "$sess" \
+    --arg profile "$pname" --arg kit_rev "$kit_rev" --arg agent_sha "$sha" --arg machine "$machine" --argjson no_item_agents "$NO_ITEM_AGENTS" --argjson not_keys "$NOT_PROMPT_KEYS" \
+    --argjson label_max "$LABEL_MAX_CHARS" --argjson mask_min "$MASK_MIN_CHARS" --argjson friction_chars "$FRICTION_CHARS" \
+    --argjson tenth_minute "$SECONDS_PER_TENTH_MINUTE" --argjson tenths "$TENTHS" '
+    $meta[0] as $m
+    | [inputs | fromjson? | select(type == "object")] as $l
+    | [$l[] | .timestamp | select(type == "string")] as $ts
+    | [$l[] | select(.type == "assistant" and (.message | type == "object"))] as $a
+    | ($a | group_by(.message.id // .uuid) | map(.[0].message.usage // {})) as $u
+    | def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+      def sum(f): [$u[] | (f // 0)] | add // 0;
+      def norm: gsub("[*_`]"; "") | sub("^[#>\\s-]+"; "") | sub("[.!\\s]+$"; "") | ascii_downcase;
+      ($m.description // "") as $d
+    | select($ts | length > 0)
+    | ($d | capture("(?<![A-Za-z0-9])(?<item>#[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|[A-Z][A-Z0-9]*-[0-9]+)"; "") // {}) as $it
+    | ($d | capture("(?i)(?<![A-Za-z0-9])(?:round +|r)(?<n>[0-9]+)(?![0-9A-Za-z])") // {}) as $rd
+    | ($d | test("^(#[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|[A-Z][A-Z0-9]*-[0-9]+)")) as $starts_item
+    # The first user prompt of the run is read here to find an item and never stored in the row.
+    | def ptext: if type == "string" then . elif type == "array" then [.[] | select(type == "object" and .type == "text") | .text | strings] | join("\n") else "" end;
+      ([$l[] | select(.type == "user") | .message | objects | .content | ptext] | first // "") as $prompt
+    | ($prompt | capture("(?:features|shipped)/(?<id>[0-9]+|[A-Z][A-Z0-9]*-[0-9]+)-") // {} | .id // null | if . == null then null elif test("^[0-9]+$") then "#" + . else . end) as $handoff
+    | ([$prompt | scan("(?<![A-Za-z0-9&])#[0-9]+(?![0-9A-Za-z])"), (scan("(?<![A-Za-z0-9-])[A-Z][A-Z0-9]*-[0-9]+(?![0-9A-Za-z])") | select(sub("-[0-9]+$"; "") | IN($not_keys[]) | not))] | unique) as $pids
+    | ($it.item // null) as $ditem
+    | (if $ditem != null then $ditem elif $handoff != null then $handoff elif ($pids | length) == 1 then $pids[0] else null end) as $item
+    | (if $ditem != null then (if $starts_item then "start" else "description" end) elif $handoff != null then "handoff" elif $item != null then "prompt" else null end) as $item_source
+    | ($l[0] // {}) as $first
+    | ($d | test("^(#[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|[A-Z][A-Z0-9]*-[0-9]+) r[0-9]+([^0-9A-Za-z]|$)")) as $starts_round
+    | ([$a[] | .message.content | arrays | .[] | select(type == "object" and .type == "tool_use" and .name == "SubagentHandback")
+         | .input.message | strings] | last) as $hand
+    | ([$a[] | .message.content | arrays | .[] | select(type == "object" and .type == "text") | .text | strings]) as $texts
+    | ($hand // ($texts | last) // "") as $report
+    | ($report | split("\n")) as $raw
+    | ($raw | map(norm)) as $nl
+    | (if $m.agentType == "reviewer" then
+         # A verdict value: what follows "verdict" (any place in the line, "for X", "is" and a colon optional), or the
+         # value of a "Result:" line or of a label that names the review or round ("#302 review 1: ok to merge").
+         def vclass: if test("^(fix[ -]first|do not merge|don.t merge|not merge)") then "fix-first"
+                     elif test("^(ok to merge|merge|ship|ready|ok|approved?)\\b") then "merge"
+                     elif test("fix[ -]first|do not merge|don.t merge|not merge") then "fix-first" else null end;
+         def labelled($p): capture("^(?<p>[^:]{1,\($label_max)}):\\s*(?<v>.*)$") | select(.p | test($p)) | .v;
+         def verdictval: (capture("\\bverdict\\b(?: for [^:]*?)?(?: is)?\\s*:?\\s*(?<v>.*)$") | .v) // labelled("\\breview\\b|\\bround\\b");
+         def lastval($n; f): [range(0; $n | length) as $i | ($n[$i] | f) as $v
+               | (if $v == "" then ([$n[$i + 1:][] | select(. != "")] | first // "") else $v end) | vclass | select(. != null)]
+             | last;
+         # One message: the last verdict line decides (a bare "Verdict" heading takes the next non-empty line), then the
+         # last Result: line, then lone "merge" / "fix first" lines, where any fix first wins.
+         def decide: (split("\n") | map(norm)) as $n
+           | (lastval($n; verdictval) // lastval($n; labelled("^result$"))) as $byv
+           | if $byv != null then $byv
+             else [$n[] | select(. == "merge" or . == "fix first" or . == "fix-first")] as $lone
+               | if ($lone | length) == 0 then null elif ($lone | any(. != "merge")) then "fix-first" else "merge" end
+             end;
+         # The report is the handbacks if any, else the text blocks; the last one with a verdict decides, so a closing
+         # note ("my timer ended") does not hide the verdict before it.
+         ([$a[] | .message.content | arrays | .[] | select(type == "object" and .type == "tool_use" and .name == "SubagentHandback")
+           | .input.message | strings]) as $hands
+         | [(if ($hands | length) > 0 then $hands else $texts end) | reverse[] | decide | select(. != null)] | first
+       else
+         ([$nl[] | select(test("^result: *(done|blocked|disputed|needs-input)$"))] | last
+          | if . == null then null else sub("^result: *"; "") end) as $labelled
+         | if $labelled != null then $labelled
+           elif $m.agentType == "brief-reader" and ($report | test("\\S")) then "done"
+           else null end
+       end) as $result
+    | ([$raw[] | capture("^[\\s*_`>#-]*FRICTION:[*_`]*\\s*(?<t>.*)$") | .t] | last
+       | if . == null then null
+         else sub("\\s+$"; "") | gsub("[A-Za-z0-9_\\-+/=]{\($mask_min),}"; "<masked>") | .[0:$friction_chars] | if . == "" then null else . end end) as $friction
+    | {agent_id: $id, date: $ts[0], project: $proj, session: $sess, agent: $m.agentType,
+       model: ([$a[] | .message.model | select(type == "string" and . != "<synthetic>")] | first // $m.model),
+       description: $d, item: $item, item_source: $item_source, round: (if $rd.n then "r" + $rd.n else null end),
+       minutes: ((($ts[-1] | secs) - ($ts[0] | secs)) / $tenth_minute | round / $tenths),
+       tool_uses: ([$a[] | .message.content[]? | select(.type == "tool_use") | .id] | unique | length),
+       output_tokens: sum(.output_tokens), input_tokens: sum(.input_tokens),
+       cache_read_tokens: sum(.cache_read_input_tokens), cache_creation_tokens: sum(.cache_creation_input_tokens),
+       verify: ([$a[] | .message.content[]? | select(.type == "tool_use") | (.input.command? // "") | strings
+                 | select(test("\\.claude/skills/verify-[^/ ]+/scripts/"))] | length > 0),
+       context_peak: ([$u[] | (.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0)] | max // 0),
+       result: $result, friction: $friction,
+       flags: [if $result == null then "no-result" else empty end,
+               if $item != null or ($m.agentType | IN($no_item_agents[])) then empty else "no-item" end,
+               if $starts_round then empty else "no-round" end],
+       profile: $profile, machine: $machine,
+       tool: ($first.entrypoint // null), tool_version: ($first.version // null), cwd: ($first.cwd // null),
+       tool_errors: ([$l[] | select(.type == "user") | .message | objects | .content | arrays | .[]
+                      | select(type == "object" and .type == "tool_result" and .is_error == true)] | length),
+       kit_rev: (if $kit_rev == "" then null else $kit_rev end),
+       agent_sha: (if $agent_sha == "" then null else $agent_sha end)}
+  ' "$tr"
+}
+
+mkdir -p "$(dirname "$log")"; touch "$log"
+
+if [ "$mode" = "$MODE_REBUILD" ]; then
+  work="$(mktemp -d)"; out="$(mktemp "$log.XXXXXX")"
+  trap 'rm -rf "$work" "$out"' EXIT
+  metas | while IFS= read -r metaf; do
+    is_kit_run "$metaf" && is_finished "$metaf" || continue
+    parse_run "$metaf"
+  done >"$work/$NEW_ROWS_FILE"
+  # A row with the same agent id is replaced in place, keeping its kit_rev, agent_sha and a machine that is set (null if
+  # it had none; a null machine gets this machine's, which the new row carries). A row with no transcript left keeps its
+  # fields and gets the newer keys as null. Every other line stays as written; runs the log did not have yet are added
+  # at the end.
+  jq -Rrs --slurpfile new "$work/$NEW_ROWS_FILE" --argjson added "$ADDED_KEYS" '
+    ($new | map({key: .agent_id, value: .}) | from_entries) as $n
+    | (split("\n") | map(select(. != ""))) as $lines
+    | ($lines | map(fromjson? | objects | .agent_id)) as $old
+    | ($lines[] | . as $line | (try ($line | fromjson) catch null) as $o
+        | if ($o | type) == "object" and ($n[$o.agent_id // ""] != null)
+          then ($n[$o.agent_id] + {kit_rev: ($o.kit_rev // null), agent_sha: ($o.agent_sha // null), machine: ($o.machine // $n[$o.agent_id].machine)}) | tojson
+          elif ($o | type) == "object" then (($added | map({key: ., value: null}) | from_entries) + $o) | tojson
+          else $line end),
+      ($new[] | select(.agent_id as $i | $old | index($i) | not) | tojson)
+  ' "$log" >"$out"
+  chmod "$LOG_FILE_MODE" "$out"
+  mv "$out" "$log"
+  exit 0
+fi
+
+seen="$(jq -rR 'fromjson? | objects | .agent_id' "$log" 2>/dev/null || true)"
+metas | while IFS= read -r metaf; do
+  is_kit_run "$metaf" && is_finished "$metaf" || continue
+  id="$(basename "$metaf" "$META_EXT")"; id="${id#"$AGENT_PREFIX"}"
+  grep -qxF -- "$id" <<<"$seen" && continue
+  parse_run "$metaf" >>"$log"
+done

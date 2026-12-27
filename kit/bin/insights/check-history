@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# check-commit calls by result and week. See check-history.mjs and --help.
+readonly SCRIPT=check-history.mjs
+exec node "$(dirname "$0")/$SCRIPT" "$@"

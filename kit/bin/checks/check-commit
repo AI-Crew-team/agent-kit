@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Verify "checks are green" on the exact commit, in the project worktree you are standing in.
+# Usage: kit/bin/checks/check-commit SHA
+#   Exit 2 when HEAD is not SHA, the tree is not clean (untracked files count), or the adapter has no readable `check`: the
+#   declared check is resolved first, so no recorded pass is read without it.
+#   A pass belongs to that check: lib.sh check_identity (the check, check_passed, parts and check_inputs of the adapter, the
+#   content of each file or folder check_inputs names, this platform and a policy version). A `check_inputs` that is not an
+#   array of non-empty path strings, or an input that exists and cannot be read, makes the identity unreadable: exit 2. A pass
+#   is recorded at <git common dir>/agent-kit/checks/<full sha> with its identity and time and passes without a rerun for a
+#   week, until the check, an input or the platform changes. Otherwise a tree pass in `check-ledger` with the same identity
+#   (the same file contents passed before, even under another commit), the adapter's `check_passed` (exit 0 = the project has
+#   its own recorded pass) or its `check` decides; `check` runs with `sh -c` in the worktree, output streamed. A pass from the
+#   ledger is copied to this commit's marker with the time of the run that earned it and no new ledger row, so copying never
+#   makes a pass younger; a week after that run it passes no more and `check` runs. A new pass is also recorded as a tree pass
+#   in `check-ledger`. A check that leaves the tree changed, changes the adapter or a `check_inputs` file, or moves HEAD
+#   records nothing and exits 1 (reason changed-during-check); a run that is cancelled records nothing. A check that fails
+#   removes this commit's marker and records the failure for the tree and identity in `check-ledger`, which cancels an earlier
+#   pass of the same tree and identity in both stores. Records from before the identity (a bare date) prove nothing.
+#   One full check at a time on the machine: before it runs `check` (never for a recorded or tree pass, or `check_passed`),
+#   it runs it under the kernel file lock of lib.sh (check_lock_run, check-lock.pl: AGENT_KIT_CHECK_LOCK_DIR, _TIMEOUT,
+#   _POLL, AGENT_KIT_CHECK_LOCK=off). The kernel frees the lock when its holder dies; nothing goes stale.
+#   It prints `check lock: waiting for PID <n>` on stderr when the first attempt fails and `check lock: waited <N>s` (at
+#   least 1) when it gets the lock; exit 2 when the wait passes the timeout, or when Perl
+#   is missing or the lock file cannot be opened (the check never runs unlocked).
+#   Exit 1 when `check` fails.
+#   Every run that gets past argument and commit checks appends one JSON line {ts, repo, sha, result, reason, waited_s,
+#   ran_s, load_start, load_end, cpus} to $AGENT_KIT_CHECK_LOG, else ~/.local/state/agent-kit/checks.jsonl; a write failure
+#   changes nothing else. The last four hold how long `check` ran (lock wait left out), the 1-minute load average right
+#   before and after it and the CPUs online (machine-load); null when `check` did not run or a number cannot be read.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,30p'
+readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
+readonly KEY_CHECK=.check
+readonly KEY_CHECK_PASSED=.check_passed
+readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
+readonly RESULT_REFUSED=refused
+readonly RESULT_FAIL=fail
+readonly RESULT_PASS=pass
+readonly RESULT_PASS_LEDGER=pass-ledger
+readonly RESULT_PASS_ADAPTER=pass-adapter
+readonly RESULT_PASS_RECORDED=pass-recorded
+readonly REASON_HEAD_MISMATCH=head-mismatch
+readonly REASON_DIRTY_TREE=dirty-tree
+readonly REASON_NO_CHECK_KEY=no-check-key
+readonly REASON_CHANGED=changed-during-check
+waited=0
+source "$(dirname "$0")/../lib.sh"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 1 ] || { echo "usage: check-commit SHA" >&2; exit "$EXIT_USAGE"; }
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "check-commit: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+want="$(git rev-parse --verify --quiet "$1^{commit}")" || { echo "check-commit: $1 is not a commit here" >&2; exit "$EXIT_USAGE"; }
+head="$(git rev-parse HEAD)"
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+checklog="${AGENT_KIT_CHECK_LOG:-$DEFAULT_CHECK_LOG}"
+# log RESULT [REASON]: one row per run, never fatal.
+log() {
+  { mkdir -p "$(dirname "$checklog")" && jq -nc --arg ts "$(date -u "$UTC_STAMP")" --arg repo "$(basename "$(dirname "$common")")" \
+      --arg sha "$want" --arg result "$1" --arg reason "${2:-}" --argjson waited "$waited" --argjson load "$(load_fields)" \
+      '{ts: $ts, repo: $repo, sha: $sha, result: $result, reason: (if $reason == "" then null else $reason end), waited_s: $waited} + $load' >>"$checklog"; } 2>/dev/null || true
+}
+[ "$head" = "$want" ] || { log "$RESULT_REFUSED" "$REASON_HEAD_MISMATCH"; echo "check-commit: HEAD is $head, not $want; check out that commit first" >&2; exit "$EXIT_USAGE"; }
+tree_clean || { log "$RESULT_REFUSED" "$REASON_DIRTY_TREE"; echo "check-commit: the tree is not clean, or git status failed (untracked files count); commit or remove the changes first" >&2; exit "$EXIT_USAGE"; }
+
+cmd="$(project_key "$KEY_CHECK")"
+[ -n "$cmd" ] || { log "$RESULT_REFUSED" "$REASON_NO_CHECK_KEY"; echo "check-commit: no \`check\` key: put the project's full check command under \"check\" in agent-kit.json (docs/project-adapter.md)" >&2; exit "$EXIT_USAGE"; }
+identity="$(check_identity)" || { log "$RESULT_REFUSED" "$REASON_NO_CHECK_KEY"; echo "check-commit: the adapter's \`check\` or \`check_inputs\` cannot be read (check_inputs is an array of non-empty path strings, and each path that exists must be readable); fix agent-kit.json (docs/project-adapter.md)" >&2; exit "$EXIT_USAGE"; }
+record="$(check_marker_file "$head")"
+# pass RESULT [ORIGIN]: record the pass, then exit 0. ORIGIN is the epoch of the ledger pass it copies, which keeps its age.
+pass() {
+  check_pass_record "$head" "$identity" "${2:-}" || { log "$RESULT_FAIL" "$REASON_CHANGED"; echo "check-commit: the tree or the check's inputs changed while the check ran; no pass recorded for $head" >&2; exit 1; }
+  log "$1"; echo "check-commit: $head passed"; exit 0
+}
+if check_marker_valid "$head" "$identity"; then log "$RESULT_PASS_RECORDED"; echo "check-commit: $head passed before ($(head -n 1 "$record"))"; exit 0; fi
+
+if origin="$(check_ledger_pass_epoch "$head" "$identity")"; then pass "$RESULT_PASS_LEDGER" "$origin"; fi
+passed="$(project_key "$KEY_CHECK_PASSED")"
+if [ -n "$passed" ] && (cd "$top" && sh -c "$passed" >/dev/null 2>&1); then pass "$RESULT_PASS_ADAPTER"; fi
+cd "$top" || exit "$EXIT_USAGE"
+check_lock_run "$cmd"; check_rc=$?
+waited="$LIB_LOCK_WAITED"
+[ "$LIB_LOCK_FAILED" -eq 0 ] || { log "$RESULT_REFUSED" "$LIB_LOCK_REASON"; exit "$EXIT_USAGE"; }
+if [ "$check_rc" -eq 0 ]; then pass "$RESULT_PASS"; fi
+check_fail_record "$head" "$identity"
+log "$RESULT_FAIL"
+echo "check-commit: the check failed on $head" >&2
+exit 1

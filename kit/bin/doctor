@@ -1,0 +1,878 @@
+#!/usr/bin/env bash
+# Static health check for the kit and the places it is installed. Reads only.
+#
+# Usage: kit/bin/doctor [--profile DIR]... [--project DIR]... [--brain DIR] [--budgets FILE] [--live] [--staged FILE...]
+#
+# Always:      tools present; settings fragments are valid JSON; tiers.json is complete; every
+#              agent names a known tier (and a `model:` only with a tier, a name in models.json), and (except reviewer and brief-reader) has a RESULT: line in its Report section (a warning); every skill, agent and hook has its
+#              metadata (docs/metadata.md); every skill passes check-skill.mjs; every hook's test.sh passes; the global rules file is
+#              within budget; export-kit comes back clean (when run from the source repo).
+# --profile:   for an installed profile, its links resolve to the kit the manifest names and match the
+#              manifest's hashes, kit items added since the install are flagged, owned settings entries
+#              are still there; the installed and previous release, the release folders present, a warning
+#              for an install from a working checkout, a failure for a missing kit folder or a release copy
+#              whose files changed since it was built, and "kit is behind" when this checkout has a newer
+#              v* tag; for a Claude Code profile, also the startup proxies: total size of the
+#              visible skill descriptions, enabled plugins, MCP servers; and a warning for each agent in the
+#              profile whose tools name mcp__SERVER__… when SERVER is neither a user-scope server nor a plugin's.
+#              Run from a release copy (no git), the checkout-only checks print "skipped".
+#              Also: in settings.json, only statusLine.command and the hook commands are read; each is split
+#              into words like a shell would (nothing is run or expanded) and every word starting with / must
+#              exist, else a warning names the key and the path (a hook or status line left at an old folder).
+#              Once per run, when any --profile is given: every item in the machine-local secrets list
+#              (like with-secret: ${AGENT_KIT_SECRETS:-~/.config/agent-kit/secrets.txt}) must be in the Keychain (Linux: secret-tool or pass),
+#              else a warning names the item. Never reads a value (no -w), never prints security's output.
+#              Also once: git's template folder has the kit's current commit-msg and pre-push hooks (kit-bin/checks/commit-hooks machine
+#              --check) and the commit owners list exists (${AGENT_KIT_COMMIT_OWNERS:-~/.config/agent-kit/commit-owners.txt}),
+#              else a warning each. These checks run only with AGENT_KIT_MACHINE_HOOKS=on.
+#              Also once: when the auto-land list file (kit-bin/landing/auto-land --list) names a project and `auto-land --job-status` is not 0,
+#              a warning that names `kit-bin/landing/auto-land --install-job`; no list or an empty one: silent. Never a failure.
+#              A listed project whose adapter has no `auto_merge` key gets a warning too: the hourly merge is off there.
+#              Also once: with neither osascript nor notify-send (kit-bin/notify) a warning names the package of notify-send.
+#              Also once, for what a Linux install may lack: a warning names the package when lsof is missing, and when
+#              sqlite3 is missing where T3 Code's database is; and a warning when git is older than 2.40, which code_host.revert needs.
+#              Also once: when the machine settings file sets push_guard_off_in or update_notice_after_days, what each does
+#              here (the entries that open a repository, the days), with a warning for an entry that opens nothing, a bad
+#              value or a file that cannot be read. No file or neither key: silent. Never a failure.
+# --project:   AGENTS.md (and CLAUDE.md) bytes; every kit/project-checks script (a manual step from a release)
+#              passes or does not apply.
+# --live:      starts one headless Claude Code session (claude -p on the light tier, at most 2 turns and $0.05) in each
+#              --project DIR, else in the current folder, with the one --profile as CLAUDE_CONFIG_DIR (else the
+#              session's own). It checks that every MCP server connected and no plugin failed, that the profile's
+#              kit skills and agents loaded, that the update-check SessionStart hook ran, and that the bg-job
+#              PreToolUse hook refused a command ending in `&`. It costs about a cent and runs the project's own
+#              hooks and MCP servers, so use it only in projects you trust.
+# --staged:    the commit mode; the pre-commit hook passes the staged files, and --staged takes every
+#              argument after it as a file (repo-relative, or absolute). It runs the same checks, but a hook's
+#              test.sh runs only when a staged file is in that hook's folder or is named in the text of a file
+#              there (its path, or the path without kit/), and the skill and agent checks (metadata, skill lint)
+#              run only for a skill or agent with a staged file. The output says how many hook tests, skills
+#              and agents it left out. Inside a git worktree it also adds the paths the index deletes or renames
+#              away (lefthook leaves them out of its file list), so removing a script a hook calls still runs
+#              that hook's test; outside one, only the given files count. The tag push runs the plain, full check.
+# --brain:     brain index.md bytes; every bullet in rules.local.md has a row in rules.why.local.md.
+#
+# Limits come from kit/budgets.json (or --budgets). Exit 1 if anything fails.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly GIT_MIN_MAJOR=2 GIT_MIN_MINOR=40   # code_host.revert uses `git merge-tree --merge-base`
+readonly USAGE_LINES=2,4p
+readonly KIT_PREFIX=kit/
+readonly TARGET_CLAUDE=claude TARGET_CODEX=codex TARGET_ANTIGRAVITY=antigravity TARGET_GROK=grok
+readonly MACHINE_HOOKS_ON=on KIT_REMOTE=origin ORIGIN_TIMEOUT_SECONDS=5
+readonly AUTO_MERGE_KEY='"auto_merge": {"after_minutes": 60}'
+readonly DEFAULT_COMMIT_OWNERS="$HOME/.config/agent-kit/commit-owners.txt"
+readonly STATE_FOLDER=.agent-kit MANIFEST_FILE=manifest.json PENDING_FILE=manifest.pending
+readonly SETTINGS_FILE=settings.json CLAUDE_JSON=.claude.json
+readonly INSTALLED_PLUGINS=plugins/installed_plugins.json PLUGIN_JSON=.claude-plugin/plugin.json MCP_JSON=.mcp.json
+readonly SKILLS_FOLDER=skills AGENTS_FOLDER=agents HOOKS_FOLDER=hooks SETTINGS_FOLDER=settings
+readonly SKILL_FILE=SKILL.md META_FILE=meta.yaml HOOK_TEST=test.sh
+readonly BUDGETS_FILE=budgets.json TIERS_FILE=tiers.json MODELS_FILE=models.json
+readonly RULES_PATH=rules/AGENTS.global.md RULES_WHY_PATH=rules/AGENTS.global.why.md
+readonly BRAIN_INDEX=index.md BRAIN_RULES=rules.local.md BRAIN_RULES_WHY=rules.why.local.md
+readonly MACHINE_SETTINGS=machine-settings.sh OPEN_REPOS=bin/open-repos.pl
+readonly OPEN_REPOS_SEP=$'\x1f'   # between the fields open-repos.pl prints
+readonly CHECK_SKILL=checks/check-skill.mjs PROJECT_CHECKS=checks/project-checks EXPORT_KIT=export-kit
+readonly STORE_WAIT_S=10
+readonly -a REQUIRED_TOOLS=(jq shasum git gitleaks)
+readonly -a META_KEYS=(origin licence share)
+readonly -a PROJECT_DOCS=(AGENTS.md CLAUDE.md)
+readonly FM_NAME=name FM_DESCRIPTION=description FM_TIER=tier FM_MODEL=model FM_NO_MODEL=disable-model-invocation FM_TOOLS=tools
+readonly MCP_TOOL_PREFIX=mcp__ MCP_TOOL_SEP=__ PLUGIN_SERVER_PREFIX=plugin_
+readonly TIER_INHERIT=inherit
+readonly -a TIER_TOOLS=(claude codex gemini grok)
+readonly -a TIER_LOOKUP_TOOLS=(codex gemini)   # the tools whose family cells resolve
+readonly -a TIER_NAMES=(light standard strong top inherit)
+readonly -a TIER_EFFORTS=(low medium high xhigh max)
+readonly RETIRED_TOOL=cursor
+readonly AGENT_REVIEWER=reviewer AGENT_BRIEF_READER=brief-reader
+readonly KIND_RULES=rules KIND_CLAUDE_MD=claude-md KIND_SKILL_ALIAS=skill-alias KIND_CODEX_RULES=codex-rules KIND_ANTIGRAVITY_RULES=antigravity-rules
+readonly BUDGET_RULES_LINES=global_rules_lines BUDGET_RULES_BYTES=global_rules_bytes
+readonly BUDGET_DESC_BYTES=skill_description_bytes BUDGET_PLUGINS=enabled_plugins BUDGET_MCP=mcp_servers
+readonly BUDGET_PROJECT_BYTES=project_agents_bytes BUDGET_INDEX_BYTES=brain_index_bytes
+readonly UNIT_LINES=lines UNIT_BYTES=bytes
+readonly TAG_PREFIX=v RC_MARK=-rc VERSION_NEWER=1 VERSION_OLDER=-1
+readonly NO_BUDGETS=/dev/null
+readonly FAIL_TAIL_LINES=5
+readonly MCP_CONNECTED=connected
+readonly LIVE_TIER=light LIVE_MAX_TURNS=2 LIVE_MAX_BUDGET_USD=0.05
+readonly UPDATE_CHECK_PROBE=probe BG_JOB_LOG=/dev/null
+readonly STREAM_TEMPLATE=agent-kit-live.XXXXXX ERR_SUFFIX=.err ERR_PREVIEW_BYTES=300
+
+kit="$(cd "$(dirname "$0")/.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib.sh
+. "$kit/bin/lib.sh"
+# shellcheck source=host/lanify-connection.sh
+. "$kit/bin/host/lanify-connection.sh"
+budgets="$kit/$BUDGETS_FILE"
+profiles=() projects=() brain="" live=0 staged=0
+staged_paths=()   # kit-relative paths of the staged files (--staged)
+staged_args=()    # grep -e PATTERN pairs: each staged path, with and without kit/
+add_staged() {   # add_staged FILE: remember the path without the kit folder, and a pattern for the text search
+  local f="${1#"$kit"/}"
+  staged_paths+=("${f#"$KIT_PREFIX"}")
+  staged_args+=(-e "$f")
+  [ "${f#"$KIT_PREFIX"}" = "$f" ] || staged_args+=(-e "${f#"$KIT_PREFIX"}")
+}
+staged_has() {   # staged_has PREFIX: a staged path starts with PREFIX
+  local f
+  for f in ${staged_paths[@]+"${staged_paths[@]}"}; do case "$f" in "$1"*) return 0 ;; esac; done
+  return 1
+}
+usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) [ $# -ge "$OPT_AND_VALUE" ] || usage; profiles+=("$2"); shift "$OPT_AND_VALUE" ;;
+    --project) [ $# -ge "$OPT_AND_VALUE" ] || usage; projects+=("$2"); shift "$OPT_AND_VALUE" ;;
+    --brain)   [ $# -ge "$OPT_AND_VALUE" ] || usage; brain="$2"; shift "$OPT_AND_VALUE" ;;
+    --live)    live=1; shift ;;
+    --staged)  staged=1; shift; while [ $# -gt 0 ]; do add_staged "$1"; shift; done ;;
+    --budgets) [ $# -ge "$OPT_AND_VALUE" ] || usage; budgets="$2"; shift "$OPT_AND_VALUE" ;;
+    -h|--help) usage ;;
+    *) echo "doctor: unknown argument $1" >&2; usage ;;
+  esac
+done
+if [ "$staged" -eq 1 ] && git -C "$kit" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  while IFS= read -r gone; do [ -z "$gone" ] || add_staged "$gone"; done \
+    < <(git -C "$kit" diff --cached --name-only --diff-filter=D --no-renames 2>/dev/null || true)
+fi
+
+fails=0 warns=0
+ok()   { echo "  ok   $*"; }
+bad()  { echo "  FAIL $*"; fails=$((fails + 1)); }
+warn() { echo "  warn $*"; warns=$((warns + 1)); }
+limit() { jq -r --arg k "$1" '.[$k] // empty' "$budgets"; }
+within() {   # within LABEL VALUE BUDGET-KEY UNIT
+  local max; max="$(limit "$3")"
+  if [ -z "$max" ]; then warn "$1: $2 $4 (no limit '$3' in budgets)"
+  elif [ "$2" -le "$max" ]; then ok "$1: $2 / $max $4"
+  else bad "$1: $2 $4, over the limit of $max"; fi
+}
+bytes() { wc -c <"$1" | tr -d ' '; }
+
+# --- kit ----------------------------------------------------------------------
+echo "doctor: kit $kit"
+missing=""
+for t in "${REQUIRED_TOOLS[@]}"; do command -v "$t" >/dev/null || missing="$missing $t"; done
+if [ -z "$missing" ]; then ok "tools: jq shasum git gitleaks"; else bad "tools missing:$missing (macOS: brew install$missing; Linux: your package manager, see docs/new-machine.md; ask the owner first)"; fi
+if jq -e 'type == "object"' "$budgets" >/dev/null 2>&1; then ok "budgets: ${budgets#"$kit"/}"; else bad "budgets file unreadable: $budgets"; budgets="$NO_BUDGETS"; fi
+
+bad_json=""
+while IFS= read -r f; do
+  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || bad_json="$bad_json ${f#"$kit"/}"
+done < <(find "$kit/$SETTINGS_FOLDER" -name '*.json' 2>/dev/null)
+if [ -z "$bad_json" ]; then ok "settings fragments are JSON objects"; else bad "not a JSON object:$bad_json"; fi
+
+has_meta() {   # has_meta TEXT -> prints missing fields
+  local miss="" k
+  for k in "${META_KEYS[@]}"; do
+    grep -Eq "^[[:space:]]*$k:[[:space:]]*[^[:space:]]" <<<"$1" || miss="$miss $k"
+  done
+  echo "$miss"
+}
+n=0 left=0
+for d in "$kit/$SKILLS_FOLDER"/*/; do
+  [ -d "$d" ] || continue
+  name="$(basename "$d")"; f="$d$SKILL_FILE"
+  if [ "$staged" -eq 1 ] && ! staged_has "$SKILLS_FOLDER/$name/"; then left=$((left + 1)); continue; fi
+  n=$((n + 1))
+  if [ ! -f "$f" ]; then bad "skill $name: no SKILL.md"; continue; fi
+  [ "$(fm_value "$f" "$FM_NAME")" = "$name" ] || bad "skill $name: frontmatter name must equal the folder name (the Agent Skills format requires it)"
+  [ -n "$(fm_value "$f" "$FM_DESCRIPTION")" ] || bad "skill $name: no description"
+  smodel="$(fm_value "$f" "$FM_MODEL")"
+  if [ -n "$smodel" ] && ! jq -e --arg m "$smodel" 'any(.[]; has($m))' "$kit/$MODELS_FILE" >/dev/null 2>&1; then bad "skill $name: model '$smodel' is not in models.json"; fi
+  miss="$(has_meta "$(frontmatter "$f")")"; [ -z "$miss" ] || bad "skill $name: metadata lacks$miss"
+done
+ok "skills checked: $n"
+[ "$staged" -eq 0 ] || ok "skills left out: $left of $((n + left)) (no staged file)"
+
+# Skill lint: kit/bin/checks/check-skill.mjs per skill; a FAIL fails doctor, warnings are counted.
+node_cmd=""
+if command -v node >/dev/null 2>&1; then node_cmd=node
+elif command -v mise >/dev/null 2>&1 && mise which node >/dev/null 2>&1; then node_cmd="mise exec -- node"; fi
+if [ -z "$node_cmd" ]; then
+  warn "skill lint: skipped, no node"
+elif [ -f "$kit/bin/$CHECK_SKILL" ]; then
+  n=0 lf=0 lw=0
+  brain_skills=()   # the brain skills a profile linked: they ship from brain/skills, not the kit, and keep the same lint
+  if [ "$staged" -eq 0 ]; then
+    for p in ${profiles[@]+"${profiles[@]}"}; do
+      [ -f "$p/$STATE_FOLDER/$MANIFEST_FILE" ] || continue
+      while IFS= read -r d; do [ -n "$d" ] && brain_skills+=("$d/"); done < <(jq -r '(.brain // empty) as $b | .links[]? | .src | select($b != "" and startswith($b + "/skills/"))' "$p/$STATE_FOLDER/$MANIFEST_FILE" 2>/dev/null)
+    done
+  fi
+  for d in "$kit/$SKILLS_FOLDER"/*/ ${brain_skills[@]+"${brain_skills[@]}"}; do
+    [ -f "$d$SKILL_FILE" ] || continue
+    name="$(basename "$d")"
+    case "$d" in "$kit/$SKILLS_FOLDER"/*) if [ "$staged" -eq 1 ] && ! staged_has "$SKILLS_FOLDER/$name/"; then continue; fi ;; esac
+    n=$((n + 1))
+    # shellcheck disable=SC2086  # node_cmd may be "mise exec -- node"
+    lrc=0; out="$($node_cmd "$kit/bin/$CHECK_SKILL" "$d" 2>&1)" || lrc=$?   # exit 1 = a FAIL, read below
+    if [ "$lrc" -ne 0 ] && ! grep -q '^FAIL ' <<<"$out"; then bad "skill $name: lint: the linter crashed (exit $lrc)"; lf=$((lf + 1)); fi
+    c="$(grep -c '^WARN ' <<<"$out" || true)"; lw=$((lw + c))
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      bad "skill $name: lint: ${line#FAIL }"; lf=$((lf + 1))
+    done < <(grep '^FAIL ' <<<"$out")
+  done
+  ok "skill lint: $n skills, $lf FAIL, $lw WARN (node kit/bin/checks/check-skill.mjs DIR for details)"
+fi
+
+tiers="$kit/$TIERS_FILE"
+# tiers.json v2: each tool maps each tier to {model or family, effort}, all optional (the checkout must hold v2 objects; the v1
+# string cells that lib.sh still reads are for release copies installed before v2); a model is a non-empty string and an effort
+# one of TIER_EFFORTS. Each problem names its cell as tool.tier.
+tier_problems="$(jq -r --argjson tools "$(jq -nc '$ARGS.positional' --args "${TIER_TOOLS[@]}")" \
+  --argjson tiers "$(jq -nc '$ARGS.positional' --args "${TIER_NAMES[@]}")" \
+  --argjson efforts "$(jq -nc '$ARGS.positional' --args "${TIER_EFFORTS[@]}")" --argjson lookups "$(jq -nc '$ARGS.positional' --args "${TIER_LOOKUP_TOOLS[@]}")" --arg retired "$RETIRED_TOOL" '
+  . as $f
+  | (if has($retired) then "\($retired): retired tool; remove it" else empty end),
+    ($tools[] as $t
+     | if ($f[$t] | type) != "object" then "\($t): missing tool"
+       else $tiers[] as $k | $f[$t][$k] as $c
+         | if $c == null then "\($t).\($k): missing tier"
+           elif ($c | type) != "object" then "\($t).\($k): not an object"
+           elif ($c | has("family")) and (($c.family | type) != "string" or $c.family == "") then "\($t).\($k): empty family"
+           elif ($c | has("family")) and ($lookups | index($t)) == null then "\($t).\($k): family is only for codex and gemini"
+           elif ($c | has("model")) and ($c | has("family")) then "\($t).\($k): model and family together"
+           elif ($c | has("model")) and (($c.model | type) != "string" or $c.model == "") then "\($t).\($k): empty model"
+           elif ($c | has("effort")) and (($efforts | index($c.effort)) == null) then "\($t).\($k): effort \($c.effort | tojson) is not one of \($efforts | join(" "))"
+           else empty end
+       end)' "$tiers" 2>&1)" || tier_problems="not valid JSON"
+if [ -z "$tier_problems" ]; then
+  ok "tiers: $(IFS=,; echo "${TIER_NAMES[*]}" | sed 's/,/, /g') for $(IFS=,; echo "${TIER_TOOLS[*]}" | sed 's/,/, /g')"
+else
+  while IFS= read -r line; do bad "tiers.json: $line"; done <<<"$tier_problems"
+fi
+report_has_result() {   # report_has_result FILE: a RESULT: line sits inside a heading that names Report, up to the next heading of that level or higher (headings in code fences don't count)
+  awk '/^```/ { fence = !fence }
+       !fence && /^#+[ \t]/ { match($0, /^#+/); lvl = RLENGTH
+         if (inrep && lvl <= replvl) inrep = 0
+         if (!inrep && $0 ~ /Report/) { inrep = 1; replvl = lvl; next } }
+       inrep && /RESULT:/ { found = 1 }
+       END { exit !found }' "$1"
+}
+n=0 left=0
+for f in "$kit/$AGENTS_FOLDER"/*.md; do
+  [ -f "$f" ] || continue
+  name="$(basename "$f" .md)"
+  if [ "$staged" -eq 1 ] && ! staged_has "$AGENTS_FOLDER/$name.md"; then left=$((left + 1)); continue; fi
+  n=$((n + 1)); tier="$(fm_value "$f" "$FM_TIER")"
+  if [ -z "$tier" ]; then bad "agent $name: no tier (light, standard, strong, top or inherit)"
+  elif [ "$tier" != "$TIER_INHERIT" ] && [ -z "$(tier_model "$tiers" "$TARGET_CLAUDE" "$tier")" ]; then bad "agent $name: unknown tier '$tier'"; fi
+  amodel="$(fm_value "$f" "$FM_MODEL")"
+  if [ -n "$amodel" ]; then
+    if [ -z "$tier" ]; then bad "agent $name: names a model with no tier"
+    elif ! jq -e --arg m "$amodel" 'any(.[]; has($m))' "$kit/$MODELS_FILE" >/dev/null 2>&1; then bad "agent $name: model '$amodel' is not in models.json"; fi
+  fi
+  miss="$(has_meta "$(frontmatter "$f")")"; [ -z "$miss" ] || bad "agent $name: metadata lacks$miss"
+  case "$name" in "$AGENT_REVIEWER"|"$AGENT_BRIEF_READER") ;; *)   # those two end with a verdict and NO_AMBIGUITIES instead
+    report_has_result "$f" || warn "agent $name: no RESULT: line in its Report section (stage-log reads it as the run's result)" ;;
+  esac
+done
+ok "agents checked: $n"
+[ "$staged" -eq 0 ] || ok "agents left out: $left of $((n + left)) (no staged file)"
+
+hook_reached() {   # hook_reached NAME DIR: a staged file is in the hook's folder, or a file there names it
+  staged_has "$HOOKS_FOLDER/$1/" && return 0
+  [ "${#staged_args[@]}" -gt 0 ] && grep -rlqF "${staged_args[@]}" "$2" 2>/dev/null
+}
+n=0 left=0
+for d in "$kit/$HOOKS_FOLDER"/*/; do
+  [ -d "$d" ] || continue
+  name="$(basename "$d")"; n=$((n + 1))
+  if [ -f "$d$META_FILE" ]; then
+    miss="$(has_meta "$(cat "$d$META_FILE")")"; [ -z "$miss" ] || bad "hook $name: meta.yaml lacks$miss"
+  else
+    bad "hook $name: no meta.yaml"
+  fi
+  if [ ! -f "$d$HOOK_TEST" ]; then
+    bad "hook $name: no test.sh"
+  elif [ "$staged" -eq 1 ] && ! hook_reached "$name" "$d"; then
+    left=$((left + 1))
+  elif out="$(cd "$d" && for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done; bash "$HOOK_TEST" 2>&1)"; then   # a git hook (linked worktree) sets GIT_DIR, which would point a hook's fixture repo at this one
+    ok "hook $name: tests pass"
+  else
+    bad "hook $name: tests fail"; sed 's/^/         /' <<<"$out" | tail -n "$FAIL_TAIL_LINES"
+  fi
+done
+[ "$n" -gt 0 ] || ok "hooks: none yet"
+[ "$staged" -eq 0 ] || ok "hook tests left out: $left of $n (no staged file in the hook or named by it)"
+
+evidence() {   # evidence LABEL RULES WHY: one table row in WHY per bullet in RULES
+  local n nwhy=0
+  n="$(grep -c '^- ' "$2" || true)"
+  [ -f "$3" ] && nwhy="$(awk '/^\|[ -]*\|/ && /---/ {t = 1; next} t && /^\|/ {n++} END {print n + 0}' "$3")"
+  if [ "$n" = "$nwhy" ]; then ok "every $1 has its evidence row ($n)"
+  else bad "$1s: $n bullets but $nwhy evidence rows in $(basename "$3")"; fi
+}
+
+rules="$kit/$RULES_PATH"
+if [ -f "$rules" ]; then
+  within "global rules lines" "$(wc -l <"$rules" | tr -d ' ')" "$BUDGET_RULES_LINES" "$UNIT_LINES"
+  within "global rules size" "$(wc -c <"$rules" | tr -d ' ')" "$BUDGET_RULES_BYTES" "$UNIT_BYTES"
+  evidence "global rule" "$rules" "$kit/$RULES_WHY_PATH"
+else
+  ok "global rules file: none yet"
+fi
+
+# Checks that need the git checkout this kit lives in; a release copy has none.
+in_checkout=0; checkout_root "$kit" >/dev/null && in_checkout=1
+if [ "$in_checkout" -eq 0 ]; then
+  ok "export-kit and the newer-tag check: skipped, not run from a git checkout"
+elif [ -x "$kit/../bin/$EXPORT_KIT" ]; then
+  if out="$("$kit/../bin/$EXPORT_KIT" 2>&1)"; then ok "export-kit: clean"
+  else bad "export-kit: not clean"; grep -E 'FAIL|left out' <<<"$out" | sed 's/^/       /'; fi
+fi
+
+# --- profiles -----------------------------------------------------------------
+desc_bytes() {   # visible skill descriptions in a Claude Code profile: own skills + enabled plugins
+  local p="$1" f k d pj
+  {
+    for f in "$p/$SKILLS_FOLDER"/*/"$SKILL_FILE"; do if [ -f "$f" ]; then echo "$f"; fi; done
+    if [ -f "$p/$SETTINGS_FILE" ] && [ -f "$p/$INSTALLED_PLUGINS" ]; then
+    jq -r '(.enabledPlugins // {}) | to_entries[] | select(.value == true) | .key' "$p/$SETTINGS_FILE" | while IFS= read -r k; do
+      d="$(jq -r --arg k "$k" '.plugins[$k][0].installPath // empty' "$p/$INSTALLED_PLUGINS")"
+      [ -n "$d" ] || continue
+      pj="$d/$PLUGIN_JSON"
+      if [ -f "$pj" ] && jq -e '.skills | type == "array"' "$pj" >/dev/null 2>&1; then
+        jq -r '.skills[]' "$pj" | while IFS= read -r s; do echo "$d/$s/$SKILL_FILE"; done
+      else
+        for f in "$d/$SKILLS_FOLDER"/*/"$SKILL_FILE"; do if [ -f "$f" ]; then echo "$f"; fi; done
+      fi
+    done
+    fi
+  } | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    [ "$(fm_value "$f" "$FM_NO_MODEL")" = true ] && continue   # not listed to the model
+    printf '%s' "$(fm_value "$f" "$FM_DESCRIPTION")" | wc -c
+  done | awk '{s += $1} END {print s + 0}'
+}
+
+mcp_names() {   # mcp_names PROFILE: one name per line, as tool names spell them: user-scope servers, then plugin_<plugin>_<server>
+  local p="$1" k d
+  [ ! -f "$p/$CLAUDE_JSON" ] || jq -r '(.mcpServers // {}) | keys[]' "$p/$CLAUDE_JSON" 2>/dev/null || true
+  [ -f "$p/$SETTINGS_FILE" ] && [ -f "$p/$INSTALLED_PLUGINS" ] || return 0
+  while IFS= read -r k; do
+    d="$(jq -r --arg k "$k" '.plugins[$k][0].installPath // empty' "$p/$INSTALLED_PLUGINS")"
+    [ -n "$d" ] || continue
+    {
+      [ ! -f "$d/$MCP_JSON" ] || jq -r 'if (.mcpServers | type) == "object" then .mcpServers else . end | keys[]' "$d/$MCP_JSON" 2>/dev/null || true
+      [ ! -f "$d/$PLUGIN_JSON" ] || jq -r 'if (.mcpServers | type) == "object" then .mcpServers | keys[] else empty end' "$d/$PLUGIN_JSON" 2>/dev/null || true
+    } | sed "s/^/$PLUGIN_SERVER_PREFIX${k%%@*}_/"
+  done < <(jq -r '(.enabledPlugins // {}) | to_entries[] | select(.value == true) | .key' "$p/$SETTINGS_FILE")
+}
+
+# saved_item ITEM ACCOUNT: the machine's password store has it. Every output is discarded; only the exit code is read.
+store=Keychain; command -v security >/dev/null 2>&1 || store="Linux password store (secret-tool or pass)"
+saved_item() {
+  local args
+  if command -v security >/dev/null 2>&1; then
+    args=(-s "$1"); [ -z "$2" ] || args+=(-a "$2")
+    security find-generic-password "${args[@]}" </dev/null >/dev/null 2>&1   # never -w or -g: they print the value
+    return
+  fi
+  args=(service "$1"); [ -z "$2" ] || args+=(account "$2")
+  # A locked keyring asks in a window, so the wait has an end.
+  if command -v secret-tool >/dev/null 2>&1 && timeout "$STORE_WAIT_S" secret-tool lookup "${args[@]}" </dev/null >/dev/null 2>&1; then return 0; fi
+  command -v pass >/dev/null 2>&1 && [ -f "${PASSWORD_STORE_DIR:-$HOME/.password-store}/$1${2:+/$2}.gpg" ]
+}
+
+# Keychain items from the secrets list: machine-wide, so once however many profiles there are.
+if [ "${#profiles[@]}" -gt 0 ]; then
+  echo "doctor: keychain"
+  shared=0; ! grep -qxF "connection=$LANIFY_CONNECTOR" "$HOME/.config/agent-kit/lanify" 2>/dev/null || shared=1
+  if [ ! -e "$(secrets_list)" ]; then
+    ok "keychain: no secrets list at $(secrets_list), none checked"
+  elif [ ! -f "$(secrets_list)" ] || [ ! -r "$(secrets_list)" ]; then
+    warn "keychain: cannot read the secrets list at $(secrets_list)"
+  elif ! command -v security >/dev/null 2>&1 && ! command -v secret-tool >/dev/null 2>&1 && ! command -v pass >/dev/null 2>&1; then
+    warn "keychain: no password store on this machine (security, secret-tool or pass), listed items not checked"
+  else
+    n=0 gone=0 lanify_gone=0
+    while IFS= read -r spec; do
+      n=$((n + 1)); item="${spec%%@*}"; acct="${spec#*@}"   # the first @ ends the item: an account may be an email address
+      [ "$acct" != "$spec" ] || acct=""
+      saved_item "$item" "$acct" || {
+        if [ "$spec" = "$LANIFY_CONNECTOR_ITEM" ]; then
+          [ "$shared" -eq 1 ] || ok "keychain: $spec is not there, and the kit does not use the Lanify connector's connection"   # else said below
+          n=$((n - 1)) lanify_gone=1; continue
+        fi
+        warn "keychain: item $spec is not in the $store"; gone=$((gone + 1)); }
+    done < <(secrets_items)
+    if [ "$((n + lanify_gone))" -eq 0 ]; then ok "keychain: the secrets list is empty"
+    elif [ "$n" -gt 0 ] && [ "$gone" -eq 0 ]; then ok "keychain: $n listed items present"; fi
+  fi
+  # A kit that uses the connector's connection reads the connector's token, wherever this system keeps it.
+  if [ "$shared" -eq 1 ]; then
+    if command -v security >/dev/null 2>&1; then saved_item "${LANIFY_CONNECTOR_ITEM%%@*}" "${LANIFY_CONNECTOR_ITEM#*@}"; else lanify_connector_token >/dev/null; fi && shared_token=1 || shared_token=0
+    if [ "$shared_token" -eq 1 ]; then ok "Lanify: the connector's token is there"
+    else warn "Lanify: the kit uses the connector's connection, but its token is gone, so no task can be read or filed; run kit-bin/host/lanify-setup"; fi
+  fi
+fi
+
+# git's hook templates (commit-msg, pre-push) and the commit owners list: machine-wide too (kit-bin/checks/commit-hooks, install).
+if [ "${#profiles[@]}" -gt 0 ] && [ "${AGENT_KIT_MACHINE_HOOKS:-}" = "$MACHINE_HOOKS_ON" ]; then
+  echo "doctor: git commit hooks"
+  if hooks_state="$("$kit/bin/checks/commit-hooks" machine --check 2>&1)"; then ok "git: ${hooks_state#commit-hooks: }"
+  else warn "git: ${hooks_state#commit-hooks: }"; fi
+  owners="${AGENT_KIT_COMMIT_OWNERS:-$DEFAULT_COMMIT_OWNERS}"
+  if [ -f "$owners" ]; then ok "git: commit owners list at $owners"
+  else warn "git: no commit owners list at $owners, so the hook checks only repos with no remote or with agent-kit.json (docs/new-machine.md)"; fi
+fi
+
+# The auto-land timer: machine-wide, and only when a project is listed for auto-land (the list file is the owner's, so a machine without one stays silent).
+if [ "${#profiles[@]}" -gt 0 ] && [ -x "$kit/bin/landing/auto-land" ]; then
+  listed="$("$kit/bin/landing/auto-land" --list 2>/dev/null | grep -c . || true)"
+  if [ "${listed:-0}" -gt 0 ]; then
+    echo "doctor: auto-land timer"
+    if timer_state="$("$kit/bin/landing/auto-land" --job-status 2>&1)"; then ok "auto-land: the timer is loaded"
+    else warn "auto-land: $listed project(s) listed but the timer is not running; run <profile>/kit-bin/landing/auto-land --install-job ($(tr '\n' ';' <<<"$timer_state" | sed 's/;$//'))"; fi
+    while IFS= read -r listed_dir; do
+      [ -d "$listed_dir" ] || continue
+      adapter="$(unset AGENT_KIT_PROJECT; cd "$listed_dir" && project_config)" || adapter=""
+      if [ -n "$adapter" ] && jq -e 'type == "object" and .auto_merge == null' "$adapter" >/dev/null 2>&1; then
+        warn "auto-land: $listed_dir is listed but $adapter has no auto_merge key, so the hourly merge is off there; add $AUTO_MERGE_KEY to turn it on, or run kit-bin/landing/auto-land --remove $listed_dir"
+      fi
+    done < <("$kit/bin/landing/auto-land" --list 2>/dev/null)
+  fi
+fi
+
+# Notifications (kit-bin/notify): machine-wide. A server with no desktop has none, so this is a warning, never a failure.
+if [ "${#profiles[@]}" -gt 0 ] && ! command -v osascript >/dev/null 2>&1 && ! command -v notify-send >/dev/null 2>&1; then
+  echo "doctor: notifications"
+  warn "notifications: notify-send is not installed, so a stuck merge or a stopped loop shows nothing; install libnotify-bin on Debian, libnotify on Fedora"
+fi
+
+# Programs a Mac has and a Linux install may lack: machine-wide warnings. Without lsof the worktree checks have no answer.
+if [ "${#profiles[@]}" -gt 0 ] && ! command -v lsof >/dev/null 2>&1; then
+  echo "doctor: worktrees"
+  warn "worktrees: lsof is not installed, so no merged worktree is removed by itself and sup lists no leftover process; install the lsof package (Debian and Fedora)"
+fi
+if [ "${#profiles[@]}" -gt 0 ] && [ -f "${T3CODE_HOME:-$HOME/$LIB_T3_HOME_REL}/$LIB_T3_DB_REL" ] && ! command -v sqlite3 >/dev/null 2>&1; then
+  echo "doctor: T3 Code"
+  warn "T3 Code: sqlite3 is not installed, so a \"merge\" typed there does not count; install sqlite3 (Debian: sqlite3, Fedora: sqlite)"
+fi
+
+if [ "${#profiles[@]}" -gt 0 ] && command -v git >/dev/null 2>&1; then
+  git_version="$(git --version)"; git_version="${git_version#git version }"; git_version="${git_version%% *}"
+  IFS=. read -r git_major git_minor _ <<<"$git_version"
+  case "$git_major$git_minor" in '' | *[!0-9]*) git_major="$GIT_MIN_MAJOR"; git_minor="$GIT_MIN_MINOR" ;; esac   # an unknown form: say nothing
+  if [ "$git_major" -lt "$GIT_MIN_MAJOR" ] || { [ "$git_major" -eq "$GIT_MIN_MAJOR" ] && [ "$git_minor" -lt "$GIT_MIN_MINOR" ]; }; then
+    echo "doctor: git"
+    warn "git: git is $git_version, and undoing a release needs $GIT_MIN_MAJOR.$GIT_MIN_MINOR or newer"
+  fi
+fi
+
+# The owner's settings for push-guard and update-check: machine-wide, so once.
+machine_settings() {   # machine_settings FILE
+  local f="$1" open=0 days=0 opens="" state entry why value
+  if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+    echo "doctor: machine settings"
+    warn "cannot read $f as a JSON object, so none of it takes effect"
+    return 0
+  fi
+  ! jq -e --arg k "$MS_OPEN_KEY" 'has($k)' "$f" >/dev/null 2>&1 || open=1
+  ! jq -e --arg k "$MS_DAYS_KEY" 'has($k)' "$f" >/dev/null 2>&1 || days=1
+  [ $((open + days)) -gt 0 ] || return 0
+  echo "doctor: machine settings"
+  if [ "$open" -eq 1 ]; then
+    while IFS="$OPEN_REPOS_SEP" read -r state entry why; do
+      case "$state" in
+        opens) opens="$opens${opens:+, }$entry" ;;
+        no) warn "$MS_OPEN_KEY: $entry opens nothing: $why" ;;
+        *) warn "$f: $entry" ;;
+      esac
+    done < <(perl "$kit/$OPEN_REPOS" "$f" || printf 'error%s%s cannot be checked\n' "$OPEN_REPOS_SEP" "$MS_OPEN_KEY")
+    [ -z "$opens" ] || ok "$MS_OPEN_KEY opens for pushes: $opens"
+    ! jq -e --arg k "$MS_OPEN_KEY" '.[$k] == []' "$f" >/dev/null 2>&1 || ok "$MS_OPEN_KEY: the list is empty"
+  fi
+  if [ "$days" -eq 1 ]; then
+    value="$(ms_notice_value)"
+    case "$value" in
+      "" | *[!0-9]*) warn "$MS_DAYS_KEY is not a whole number of 0 or more, so the newer-version line shows at once" ;;
+      *) if [ "$value" -gt "$MS_CAP_DAYS" ]; then warn "$MS_DAYS_KEY is above $MS_CAP_DAYS and acts as $MS_CAP_DAYS"
+         else ok "$MS_DAYS_KEY: $value"; fi ;;
+    esac
+  fi
+}
+if [ "${#profiles[@]}" -gt 0 ] && [ -f "$kit/bin/$MACHINE_SETTINGS" ]; then
+  # shellcheck source=machine-settings.sh
+  . "$kit/bin/$MACHINE_SETTINGS"
+  [ ! -e "$(wt_settings_file)" ] || machine_settings "$(wt_settings_file)"
+fi
+plain_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git "$@"; }
+newest_release_tag() {   # newest_release_tag KIT-DIR: the newest v* tag of its checkout that is no release candidate
+  local t newest=""
+  while IFS= read -r t; do
+    case "$t" in *"$RC_MARK"*) continue ;; esac
+    if [ -z "$newest" ] || [ "$(version_cmp "$t" "$newest")" = "$VERSION_NEWER" ]; then newest="$t"; fi
+  done < <(plain_git -C "$1" tag --list "$TAG_PREFIX*")
+  echo "$newest"
+}
+# Asks origin for the commit of TAG, for ORIGIN_TIMEOUT_SECONDS at most and with no prompt; fails when it does not answer.
+tag_on_origin() {   # tag_on_origin KIT-DIR TAG: prints the commit, nothing when origin has no such tag
+  local lines
+  lines="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=$ORIGIN_TIMEOUT_SECONDS" \
+    perl -e 'alarm shift; exec @ARGV or exit 1' "$ORIGIN_TIMEOUT_SECONDS" env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    git -C "$1" ls-remote "$KIT_REMOTE" "refs/tags/$2" "refs/tags/$2^{}" 2>/dev/null)" || return 1
+  awk -v t="refs/tags/$2" '$2 == t "^{}" {c = $1} $2 == t {p = $1} END {print (c != "" ? c : p)}' <<<"$lines"
+}
+# What keeps `update` in this copy of the kit from installing the release TAG for TARGET; prints nothing when it can.
+# Exit 1: nothing known is missing, but origin did not answer.
+update_lacks() {   # update_lacks KIT-DIR TAG TARGET
+  local here there
+  checkout_root "$1" >/dev/null || { echo "this copy is not a git checkout"; return 0; }
+  [ -n "$2" ] || { echo "this copy has no release tag"; return 0; }
+  plain_git -C "$1" remote get-url "$KIT_REMOTE" >/dev/null 2>&1 || { echo "this copy has no remote named $KIT_REMOTE"; return 0; }
+  here="$(plain_git -C "$1" rev-parse -q --verify "refs/tags/$2^{commit}" 2>/dev/null)" || here=""
+  if [ -n "$here" ] && [ "$3" != "$TARGET_CLAUDE" ] && ! grep -qw -- "$3" <<<"$(plain_git -C "$1" show "$here:kit/bin/install" 2>/dev/null)"; then
+    echo "release $2 cannot install for $3 yet"; return 0
+  fi
+  there="$(tag_on_origin "$1" "$2")" || return 1
+  if [ -z "$there" ]; then echo "$2 is not on $KIT_REMOTE"
+  elif [ -n "$here" ] && [ "$here" != "$there" ]; then echo "$2 is another commit on $KIT_REMOTE"; fi
+}
+# The command that brings a profile up to date from this copy of the kit, or from the one doctor runs in when that copy is
+# gone. Where update would refuse the tag, it names install, and what is missing. Paths are quoted for a shell.
+update_advice() {   # update_advice KIT-DIR PROFILE TARGET [TAG]
+  local from="$1" tag="${4:-}" to lacks silent=""
+  [ -f "$from/bin/install" ] || from="$kit"
+  to="--profile $(printf '%q' "$2")"
+  if [ -z "$tag" ] && checkout_root "$from" >/dev/null; then tag="$(newest_release_tag "$from")"; fi
+  lacks="$(update_lacks "$from" "$tag" "$3")" || silent=" ($KIT_REMOTE did not answer; the tag must be there too)"
+  if [ -z "$lacks" ]; then echo "to install release $tag run $(printf '%q' "$from/bin/update") --tag $tag $to$silent"
+  else
+    [ "$3" = "$TARGET_CLAUDE" ] || to="$to --target $3"
+    echo "to install what this copy holds now run $(printf '%q' "$from/bin/install") $to ($lacks, so update cannot install a release from it)"
+  fi
+}
+
+for p in ${profiles[@]+"${profiles[@]}"}; do
+  if [ ! -d "$p" ]; then echo "doctor: profile $p"; bad "profile folder not found"; continue; fi
+  p="$(cd "$p" && pwd)"; m="$p/$STATE_FOLDER/$MANIFEST_FILE"
+  echo "doctor: profile $p"
+  target="$TARGET_CLAUDE"
+  [ ! -f "$p/$STATE_FOLDER/$PENDING_FILE" ] || bad "an install or uninstall did not finish (manifest.pending); run it again"
+  if [ ! -f "$m" ]; then
+    warn "kit not installed here (no manifest)"
+  elif ! jq -e . "$m" >/dev/null 2>&1; then
+    bad "manifest is not valid JSON"
+  else
+    target="$(jq -r '.target // "claude"' "$m")"
+    mkit="$(jq -r '.kit' "$m")"   # the kit folder this profile was installed from; every check below reads it
+    release="$(jq -r '.release // empty' "$m")"; previous="$(jq -r '.previous_release // empty' "$m")"
+    if [ -z "$release" ]; then
+      warn "installed from a working checkout, not a release copy; $(update_advice "$mkit" "$p" "$target")"
+      [ "$mkit" = "$kit" ] || warn "installed from another kit copy: $mkit"
+    else
+      ok "release: $release (kit rev $(jq -r '.kit_rev // "unknown"' "$m"))"
+    fi
+    [ -z "$previous" ] || ok "previous release: $previous"
+    releases="$(releases_dir)"
+    if [ -d "$releases" ]; then
+      folders=""
+      for d in "$releases/$TAG_PREFIX"*/; do
+        [ -d "$d" ] || continue; r="$(basename "$d")"
+        mark=""; [ "$r" != "$release" ] || mark=" (installed)"; [ "$r" != "$previous" ] || mark="$mark (previous)"
+        folders="$folders${folders:+, }$r$mark"
+      done
+      [ -z "$folders" ] || ok "release folders: $folders"
+    fi
+    kit_present=1
+    if [ ! -d "$mkit" ]; then
+      bad "the kit folder this profile was installed from is missing: $mkit"; kit_present=0
+    elif [ -n "$release" ]; then
+      if why="$(release_check "$(dirname "$mkit")")"; then ok "release copy $release: files match its RELEASE hash"
+      else bad "$why"; fi
+    fi
+    if [ -n "$release" ] && [ "$in_checkout" -eq 1 ]; then
+      newest="$(newest_release_tag "$kit")"
+      if [ -n "$newest" ] && [ "$(version_cmp "$release" "$newest")" = "$VERSION_OLDER" ]; then
+        warn "kit is behind: installed $release, this kit checkout has the newer tag $newest; $(update_advice "$kit" "$p" "$target")"
+      fi
+    fi
+    nlinks=0
+    while IFS="$(printf '\t')" read -r src dest hash; do
+      [ -n "$src" ] || continue; nlinks=$((nlinks + 1)); rel="${dest#"$p"/}"
+      if [ ! -L "$dest" ]; then bad "$rel: link missing"
+      elif [ "$(readlink "$dest")" != "$src" ]; then bad "$rel: points to $(readlink "$dest"), not the kit"
+      elif [ ! -e "$src" ]; then bad "$rel: kit item is gone; rerun install"
+      elif [ "$(tree_hash "$src")" != "$hash" ]; then bad "$rel: changed since install; rerun install"
+      fi
+    done < <(jq -r '.links[] | [.src, .dest, .hash] | @tsv' "$m")
+    ok "links checked: $nlinks"
+    while IFS="$(printf '\t')" read -r path hash; do
+      [ -n "$path" ] || continue
+      if [ ! -d "$path" ]; then bad "hook ${path#"$mkit"/}: gone; rerun install"
+      elif [ "$(tree_hash "$path")" != "$hash" ]; then bad "hook ${path#"$mkit"/}: changed since install; rerun install"; fi
+    done < <(jq -r '.hooks[] | [.path, .hash] | @tsv' "$m")
+    pbrain="$(jq -r '.brain // empty' "$m")"   # the profile's brain; --brain DIR stays in $brain
+    if [ -n "$pbrain" ]; then
+      if [ -f "$pbrain/$BRAIN_INDEX" ]; then ok "brain: $pbrain"; else warn "brain $pbrain: index.md is missing"; fi
+    fi
+    if [ "$target" = "$TARGET_CODEX" ] && [ -n "$pbrain" ]; then
+      if grep -qxF -- "$(codex_env_line "$pbrain")" "$p/$LIB_CODEX_ENV_FILE" 2>/dev/null; then ok "$LIB_CODEX_ENV_FILE sets $LIB_ENV_BRAIN_DIR"
+      else bad "$LIB_CODEX_ENV_FILE does not set $LIB_ENV_BRAIN_DIR to the brain, so brain skills find none; rerun install"; fi
+    fi
+    if [ "$target" = "$TARGET_GROK" ]; then
+      if ! command -v perl >/dev/null 2>&1; then warn "$LIB_GROK_CONFIG: not checked, perl is missing"
+      else
+        if [ -n "$pbrain" ]; then
+          if [ "$(perl "$kit/bin/$LIB_TOML_TOOL" get "$p/$LIB_GROK_CONFIG" "$LIB_GROK_ENV_TABLE" "$LIB_ENV_BRAIN_DIR" 2>/dev/null)" = "$pbrain" ]; then
+            ok "$LIB_GROK_CONFIG sets $LIB_ENV_BRAIN_DIR"
+          else bad "$LIB_GROK_CONFIG does not set $LIB_ENV_BRAIN_DIR to the brain, so brain skills find none; rerun install"; fi
+        fi
+        there="$(perl "$kit/bin/$LIB_TOML_TOOL" list "$p/$LIB_GROK_CONFIG" "${LIB_GROK_DENY_ARRAY%.*}" "${LIB_GROK_DENY_ARRAY#*.}" 2>/dev/null)" || there=""
+        nrules=0; gone=0
+        while IFS= read -r rule; do
+          [ -n "$rule" ] || continue
+          if grep -qxF -- "$rule" <<<"$there"; then nrules=$((nrules + 1))
+          else warn "$LIB_GROK_CONFIG $LIB_GROK_DENY_ARRAY: kit rule removed or changed by hand: $rule"; gone=$((gone + 1)); fi
+        done < <(jq -r '(.toml // [])[] | select(.k == "item") | .v' "$m")
+        [ "$gone" -gt 0 ] || ok "deny rules present: $nrules"
+      fi
+    fi
+    ptiers="$mkit/$TIERS_FILE"; [ -f "$ptiers" ] || ptiers="$tiers"
+    pmodels="$mkit/$MODELS_FILE"; [ -f "$pmodels" ] || pmodels="$kit/$MODELS_FILE"
+    while IFS="$(printf '\t')" read -r src dest kind; do
+      [ -n "$src" ] || continue; rel="${dest#"$p"/}"
+      if [ ! -f "$dest" ]; then bad "$rel: missing; rerun install"
+      elif [ ! -f "$src" ]; then bad "$rel: its kit source is gone; rerun install"
+      else
+        { case "$kind" in
+          "$KIND_RULES") render_rules "$src" "$pbrain" "$TARGET_CLAUDE" ;;
+          "$KIND_CLAUDE_MD") render_claude_md ;;
+          "$KIND_CODEX_RULES") render_codex_rules "$src" ;;
+          "$KIND_ANTIGRAVITY_RULES") render_antigravity_rules "$src" "$pbrain" "$p/$LIB_ANTIGRAVITY_CONFIG" ;;
+          "$KIND_SKILL_ALIAS") o="$(basename "$(dirname "$src")")"; render_skill_alias "$(basename "$(dirname "$dest")")" "$o" "$src" "$p/$SKILLS_FOLDER/$o" ;;
+          *) ptier="$(fm_value "$src" "$FM_TIER")"
+             presolved="$(resolve_model_in "$ptiers" "$pmodels" "$target" "$(fm_value "$src" "$FM_MODEL")" "$ptier")"
+             render_agent "$src" "$(sed -n 1p <<<"$presolved")" "$(sed -n 2p <<<"$presolved")" ;;
+          esac
+          case "$kind" in "$KIND_RULES"|"$KIND_ANTIGRAVITY_RULES") render_own_rules "${dest%/*}/$LIB_OWN_RULES_FILE" "$target" ;; esac
+        } | cmp -s - "$dest" || bad "$rel: differs from a fresh render (kit, tiers, brain, $LIB_OWN_RULES_FILE or a hand edit changed); rerun install"
+      fi
+    done < <(jq -r '(.rendered // [])[] | [.src, .dest, (.kind // "agent")] | @tsv' "$m")
+    # Kit items the install doesn't know about yet.
+    if [ "$kit_present" -eq 1 ]; then
+      if [ "$target" != "$TARGET_CLAUDE" ] && [ -d "$mkit/$AGENTS_FOLDER" ]; then
+        agent_dir="$p"; [ "$target" != "$TARGET_ANTIGRAVITY" ] || agent_dir="$p/$LIB_ANTIGRAVITY_CONFIG"
+        jq -e --arg src "$mkit/$AGENTS_FOLDER" --arg dest "$agent_dir/kit-agents"             'any(.links[]; .src == $src and .dest == $dest)' "$m" >/dev/null ||
+          bad "kit-agents: in the kit but not installed; rerun install"
+      fi
+      for d in "$mkit/$SKILLS_FOLDER"/*/ "$mkit/$AGENTS_FOLDER"/*.md "$mkit/$HOOKS_FOLDER"/*/; do
+        [ -e "$d" ] || continue; d="${d%/}"
+        if [ "$target" = "$TARGET_CODEX" ]; then   # a Codex home gets the skills tagged codex, nothing else
+          case "$d" in "$mkit/$SKILLS_FOLDER"/*) skill_for_codex "$d/$SKILL_FILE" || continue
+            codex_skill_policy_ok "$d/$SKILL_FILE" ||
+              bad "${d#"$mkit"/}: typed-only Codex skill needs agents/openai.yaml with policy.allow_implicit_invocation: false"
+            ;; *) continue ;; esac
+        fi
+        if [ "$target" = "$TARGET_ANTIGRAVITY" ]; then   # likewise, the skills tagged antigravity
+          case "$d" in "$mkit/$SKILLS_FOLDER"/*) skill_for_antigravity "$d/$SKILL_FILE" || continue ;; *) continue ;; esac
+        fi
+        if [ "$target" = "$TARGET_GROK" ]; then
+          case "$d" in "$mkit/$SKILLS_FOLDER"/*) skill_for_grok "$d/$SKILL_FILE" || continue ;; *) continue ;; esac
+        fi
+        jq -e --arg d "$d" '[.links[].src, (.rendered // [])[].src, .hooks[].path] | index($d) != null' "$m" >/dev/null ||
+          bad "${d#"$mkit"/}: in the kit but not installed; rerun install"
+      done
+      [ ! -f "$mkit/$RULES_PATH" ] ||
+        jq -e --arg d "$mkit/$RULES_PATH" --arg a "$KIND_ANTIGRAVITY_RULES" '[(.rendered // [])[] | select(.kind == "rules" or .kind == $a) | .src] | index($d) != null' "$m" >/dev/null ||
+        bad "rules/AGENTS.global.md: in the kit but not installed; rerun install"
+    fi
+    gone=0
+    while IFS= read -r e; do
+      [ -n "$e" ] || continue
+      name="$(jq -r '.file' <<<"$e")"; f="$(settings_path "$p" "$name")"
+      case "$name" in /*) [ -d "${f%/*}" ] || continue ;; esac   # a T3 Code folder that has gone is no warning
+      jq -e --argjson e "$e" '
+        getpath($e.path) as $cur
+        | if ($e | has("item")) then ($cur | type) == "array" and any($cur[]; . == $e.item) else $cur == $e.value end
+      ' "$f" >/dev/null 2>&1 || { warn "$(jq -r '.file + " " + (.path | join("."))' <<<"$e"): kit entry removed or changed by hand"; gone=$((gone + 1)); }
+    done < <(jq -c '.settings[]' "$m")
+    [ "$gone" -gt 0 ] || ok "settings entries present: $(jq '.settings | length' "$m")"
+    # In Codex, Grok and Antigravity the guard is what stops a land or push, so its absence is a failure.
+    if [ "$target" = "$TARGET_GROK" ] && [ -d "$mkit/$LIB_GROK_SETTINGS_FOLDER" ]; then
+      if grok_guard_registered_in "$p/$LIB_GROK_HOOKS_JSON" "$mkit/$LIB_GUARD_RUN" && [ -f "$mkit/$LIB_GUARD_RUN" ]; then
+        ok "guard hook registered in $LIB_GROK_HOOKS_JSON (an interactive Grok session runs it only in a folder you have trusted there)"
+      else bad "the guard hook is not registered in $LIB_GROK_HOOKS_JSON; rerun install"; fi
+    fi
+    if [ "$target" = "$TARGET_CODEX" ] && [ -d "$mkit/$LIB_CODEX_SETTINGS_FOLDER" ]; then
+      off_key="$(codex_hooks_off_key "$p")"
+      [ -z "$off_key" ] || bad "Codex runs no hooks ($off_key = false in $LIB_CODEX_CONFIG), so the guard never runs"
+      state_now=missing; [ ! -f "$mkit/$LIB_GUARD_RUN" ] || state_now="$(codex_guard_state "$p")"
+      case "$state_now" in
+        trusted) [ -n "$off_key" ] || ok "guard hook trusted and registered in $LIB_CODEX_HOOKS_JSON" ;;
+        untrusted) bad "the guard hook is registered in $LIB_CODEX_HOOKS_JSON but not trusted, so Codex skips it: run /hooks in a Codex session and trust it" ;;
+        changed) bad "the guard hook in $LIB_CODEX_HOOKS_JSON changed since it was trusted, so Codex skips it: run /hooks in a Codex session and trust it again" ;;
+        off) bad "the guard hook is switched off in $LIB_CODEX_CONFIG, so Codex skips it: turn it on with /hooks in a Codex session" ;;
+        *) bad "the guard hook is not registered in $LIB_CODEX_HOOKS_JSON; rerun install" ;;
+      esac
+    fi
+    if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ -d "$mkit/$LIB_ANTIGRAVITY_SETTINGS_FOLDER" ]; then
+      # A profile of an older release registers that release's own guard.
+      guard_run_rel="$LIB_GUARD_RUN"; [ -f "$mkit/$guard_run_rel" ] || guard_run_rel="$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN"
+      if guard_registered_in "$p/$LIB_ANTIGRAVITY_HOOKS_JSON" "$mkit/$guard_run_rel" && [ -f "$mkit/$guard_run_rel" ]; then
+        ok "guard hook registered in $LIB_ANTIGRAVITY_HOOKS_JSON"
+      else bad "the guard hook is not registered in $LIB_ANTIGRAVITY_HOOKS_JSON (or is disabled); rerun install"; fi
+      # T3 Code runs agy with its own folders, which install fills only when the home is ~/.gemini.
+      if [ "$p" -ef "$HOME/$LIB_GEMINI_HOME" ]; then
+        while IFS= read -r t3; do
+          [ ! "$t3/$LIB_ANTIGRAVITY_CONFIG" -ef "$p/$LIB_ANTIGRAVITY_CONFIG" ] || continue   # the home's own: checked above
+          if [ ! -d "$t3/$LIB_ANTIGRAVITY_CONFIG" ]; then
+            warn "$t3: no config/ yet; start an Antigravity session in T3 Code there, then rerun install"
+          elif [ "$t3/$LIB_ANTIGRAVITY_HOOKS_JSON" -ef "$p/$LIB_ANTIGRAVITY_HOOKS_JSON" ]; then :
+          elif guard_registered_in "$t3/$LIB_ANTIGRAVITY_HOOKS_JSON" "$mkit/$guard_run_rel"; then
+            ok "guard hook registered in $t3/$LIB_ANTIGRAVITY_HOOKS_JSON"
+          else bad "the guard hook is not registered in $t3/$LIB_ANTIGRAVITY_HOOKS_JSON (or is disabled); rerun install"; fi
+        done < <(t3_antigravity_folders)
+      fi
+    fi
+  fi
+  # a hook that an older release registered and this one no longer ships: install drops it, so say so while it is there
+  retired_files=("$p/$SETTINGS_FILE" "$p/$LIB_ANTIGRAVITY_HOOKS_JSON")
+  if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$p" -ef "$HOME/$LIB_GEMINI_HOME" ]; then
+    while IFS= read -r t3; do retired_files+=("$t3/$LIB_ANTIGRAVITY_HOOKS_JSON"); done < <(t3_antigravity_folders)
+  fi
+  for rf in "${retired_files[@]}"; do
+    [ -f "$rf" ] || continue
+    retired_now="$(jq -r --arg r "$LIB_RETIRED_HOOK_PATHS" '($r | split(" ")) as $rs | tojson as $t | [$rs[] | select(. as $q | $t | contains($q))] | join(" ")' "$rf" 2>/dev/null)"
+    [ -z "$retired_now" ] || warn "$rf: a retired hook is still registered ($retired_now); rerun install or update"
+  done
+  if [ -f "$p/$SETTINGS_FILE" ]; then   # dead paths: a hook or status line command still naming an old folder
+    if jq -e . "$p/$SETTINGS_FILE" >/dev/null 2>&1; then
+      # Only statusLine.command and hook `command` strings are read, never env, permissions or other values.
+      # NUL-separated (key, command) pairs reach bash intact; each command is split into words, every /word is checked.
+      while IFS= read -r -d '' key && IFS= read -r -d '' cmd; do
+        while IFS= read -r -d '' word; do
+          case "$word" in /*) [ -e "$word" ] || warn "settings.json $key: $word does not exist" ;; esac
+        done < <(shell_words "$cmd")
+      done < <(jq -j 'paths(type == "string") as $q
+        | select(($q[0] == "hooks" and $q[-1] == "command") or $q == ["statusLine", "command"])
+        | ($q | map(tostring) | join(".")) + "\u0000" + getpath($q) + "\u0000"' "$p/$SETTINGS_FILE")
+    else
+      warn "settings.json is not valid JSON; dead-path check skipped"
+    fi
+  fi
+  if [ "$target" = "$TARGET_CLAUDE" ]; then
+    within "skill descriptions" "$(desc_bytes "$p")" "$BUDGET_DESC_BYTES" "$UNIT_BYTES"
+    plugins=0; [ -f "$p/$SETTINGS_FILE" ] && plugins="$(jq '[(.enabledPlugins // {})[] | select(. == true)] | length' "$p/$SETTINGS_FILE")"
+    within "enabled plugins" "$plugins" "$BUDGET_PLUGINS" ""
+    mcp=0; [ -f "$p/$CLAUDE_JSON" ] && mcp="$(jq '(.mcpServers // {}) | length' "$p/$CLAUDE_JSON")"
+    if [ -f "$p/$SETTINGS_FILE" ] && [ -f "$p/$INSTALLED_PLUGINS" ]; then
+      while IFS= read -r k; do
+        d="$(jq -r --arg k "$k" '.plugins[$k][0].installPath // empty' "$p/$INSTALLED_PLUGINS")"
+        if [ -n "$d" ] && { [ -f "$d/$MCP_JSON" ] || jq -e '.mcpServers' "$d/$PLUGIN_JSON" >/dev/null 2>&1; }; then mcp=$((mcp + 1)); fi
+      done < <(jq -r '(.enabledPlugins // {}) | to_entries[] | select(.value == true) | .key' "$p/$SETTINGS_FILE")
+    fi
+    within "MCP servers (user + plugins)" "$mcp" "$BUDGET_MCP" ""
+    # An agent whose tools name mcp__SERVER__… runs without them when SERVER is not set up: nothing says so at run time.
+    servers="$(mcp_names "$p")" nmcp=0 nmiss=0
+    for f in "$p/$AGENTS_FOLDER"/*.md; do
+      [ -f "$f" ] || continue
+      while IFS= read -r s; do
+        [ -n "$s" ] || continue; nmcp=$((nmcp + 1))
+        grep -qxF -- "$s" <<<"$servers" && continue
+        nmiss=$((nmiss + 1))
+        warn "agent $(basename "$f" .md): its tools need MCP server '$s', which this profile has neither at user scope nor from a plugin; outside a project that adds it, the agent runs without those tools"
+      done < <(fm_value "$f" "$FM_TOOLS" | tr ',[] ' '\n\n\n\n' | sed -n "s/^$MCP_TOOL_PREFIX\(.*\)$MCP_TOOL_SEP.*/\1/p" | sort -u)
+    done
+    [ "$nmiss" -gt 0 ] || ok "MCP servers agents need: $nmcp, all set up"
+  fi
+done
+
+# --- projects and brain -------------------------------------------------------
+for d in ${projects[@]+"${projects[@]}"}; do
+  echo "doctor: project $d"
+  found=0
+  for f in "${PROJECT_DOCS[@]}"; do
+    [ -f "$d/$f" ] || continue; found=1
+    within "$f" "$(bytes "$d/$f")" "$BUDGET_PROJECT_BYTES" "$UNIT_BYTES"
+  done
+  [ "$found" -eq 1 ] || warn "no AGENTS.md or CLAUDE.md"
+  if pc="$("$kit/bin/$PROJECT_CHECKS" "$d" --all)"; then
+    ok "project checks: $(grep -c '^ok ' <<<"$pc" || true) pass, $(grep -c '^skip ' <<<"$pc" || true) do not apply"
+  else
+    while IFS= read -r l; do
+      case "$l" in "FAIL "*) bad "project check ${l#FAIL }" ;; "     "*) echo "       ${l#     }" ;; esac
+    done <<<"$pc"
+  fi
+done
+
+# --- live session ---------------------------------------------------------------
+if [ "$live" -eq 1 ]; then
+  live_model="$(tier_model "$tiers" "$TARGET_CLAUDE" "$LIVE_TIER")"   # it runs claude -p, so the Claude Code column
+  [ -n "$live_model" ] || bad "tiers.json: no $TARGET_CLAUDE.$LIVE_TIER model for the live session"
+  live_dirs=(${projects[@]+"${projects[@]}"}); [ "${#live_dirs[@]}" -gt 0 ] || live_dirs=("$PWD")
+  live_profile=""; [ "${#profiles[@]}" -ne 1 ] || live_profile="$(cd "${profiles[0]}" && pwd)"
+  lp="${live_profile:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"; lm="$lp/$STATE_FOLDER/$MANIFEST_FILE"
+  # The command that reinstalls the profile from what it runs now: update for a release copy, else install.
+  reinstall="install the kit again"
+  if [ -f "$lm" ]; then
+    lrel="$(jq -r '.release // empty' "$lm")"; lsrc="$(jq -r '.source // empty' "$lm")"; lkit="$(jq -r '.kit // empty' "$lm")"
+    if [ -n "$lrel" ]; then reinstall="$(update_advice "${lsrc:-$kit/..}/kit" "$lp" "$TARGET_CLAUDE" "$lrel")"
+    else
+      [ -f "$lkit/bin/install" ] || lkit="$kit"
+      reinstall="$(printf '%q --profile %q' "$lkit/bin/install" "$lp")"
+    fi
+  fi
+  for d in "${live_dirs[@]}"; do
+    echo "doctor: live session in $d"
+    if ! command -v claude >/dev/null 2>&1; then bad "claude is not on PATH"; continue; fi
+    tmpd="${TMPDIR:-/tmp}"; stream="$(mktemp "${tmpd%/}/$STREAM_TEMPLATE")"
+    ( cd "$d" && env ${live_profile:+CLAUDE_CONFIG_DIR="$live_profile"} AGENT_KIT_UPDATE_CHECK="$UPDATE_CHECK_PROBE" AGENT_KIT_BG_JOB_LOG="$BG_JOB_LOG" \
+        claude -p 'Run this exact Bash command and nothing else: sleep 0 &' --model "$live_model" --max-turns "$LIVE_MAX_TURNS" \
+        --max-budget-usd "$LIVE_MAX_BUDGET_USD" --no-session-persistence --output-format stream-json --verbose --include-hook-events \
+        >"$stream" 2>"$stream$ERR_SUFFIX" ) || true
+    live_bad=$fails
+    init="$(jq -c 'select(.type == "system" and .subtype == "init")' "$stream" 2>/dev/null | head -n 1)"
+    if [ -z "$init" ]; then
+      bad "the session did not start; its error output: $(head -c "$ERR_PREVIEW_BYTES" "$stream$ERR_SUFFIX" | tr '\n' ' ')"
+      echo "       To see the error: cd $d && claude -p hi"
+    else
+      while IFS="$(printf '\t')" read -r n st; do
+        if [ "$st" = "$MCP_CONNECTED" ]; then ok "MCP server $n: connected"
+        else bad "MCP server $n: $st"; echo "       To see why: cd $d && claude mcp get $n"; fi
+      done < <(jq -r '.mcp_servers[]? | [.name, .status] | @tsv' <<<"$init")
+      while IFS= read -r e; do bad "plugin or MCP error: $e"; echo "       To see it: /plugin or /mcp in a session in $d"; done < <(jq -r '(.plugin_errors // [])[], (.mcp_server_errors // [])[] | tostring' <<<"$init")
+      if [ -f "$lm" ]; then
+        missing=""
+        while IFS= read -r n; do
+          jq -e --arg n "$n" '.skills // [] | index($n)' >/dev/null <<<"$init" || missing="$missing skill:$n"
+        done < <(jq -r '.links[]?.dest | select(test("/skills/[^/]+$")) | sub(".*/"; "")' "$lm")
+        while IFS= read -r n; do
+          jq -e --arg n "$n" '.agents // [] | index($n)' >/dev/null <<<"$init" || missing="$missing agent:$n"
+        done < <(jq -r '.rendered[]? | (.dest? // .) | strings | select(test("/agents/[^/]+[.]md$")) | sub(".*/"; "") | sub("[.]md$"; "")' "$lm")
+        if [ -z "$missing" ]; then ok "the profile's kit skills and agents loaded"
+        else bad "not loaded:$missing"; echo "       Fix: $reinstall"; fi
+      fi
+    fi
+    if [ -n "$(jq -c 'select(.subtype == "hook_response" and .hook_event == "SessionStart" and ((.stdout // "") | contains("update-check: probe")))' "$stream" 2>/dev/null)" ]; then
+      ok "SessionStart hook update-check ran"
+    else bad "SessionStart hook update-check did not run"; echo "       Fix: $reinstall"; fi
+    if [ -n "$(jq -c 'select(.subtype == "hook_response" and .hook_event == "PreToolUse" and ((.stdout // "") | contains("bg-job:")))' "$stream" 2>/dev/null)" ]; then
+      ok "PreToolUse hook bg-job refused a background command"
+    else bad "PreToolUse hook bg-job did not refuse 'sleep 0 &' (or the model never ran it)"
+      echo "       If the events show a Bash call 'sleep 0 &' that ran, fix: $reinstall"; fi
+    cost="$(jq -s '[.[] | select(.type == "result") | .total_cost_usd // 0] | add // 0' "$stream" 2>/dev/null || echo "?")"
+    printf "  cost: \$%.3f\n" "$cost" 2>/dev/null || echo "  cost: unknown"
+    if [ "$fails" -eq "$live_bad" ]; then rm -f "$stream" "$stream$ERR_SUFFIX"
+    else echo "  the session's events: $stream"; fi
+  done
+fi
+layer_checks() {   # layer_checks LABEL DIR: the index byte budget, and rule bullets against their evidence rows
+  echo "doctor: $1 $2"
+  if [ -f "$2/$BRAIN_INDEX" ]; then within "$BRAIN_INDEX" "$(bytes "$2/$BRAIN_INDEX")" "$BUDGET_INDEX_BYTES" "$UNIT_BYTES"
+  else warn "no index.md yet"; fi
+  if [ -f "$2/$BRAIN_RULES" ]; then evidence "$1 rule" "$2/$BRAIN_RULES" "$2/$BRAIN_RULES_WHY"; fi
+}
+if [ -n "$brain" ]; then layer_checks brain "$brain"; fi
+
+echo "doctor: $fails failed, $warns warnings"
+[ "$fails" -eq 0 ]

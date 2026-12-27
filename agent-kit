@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# agent-kit                    choose an account from the list and start it
+# agent-kit claude-seo         start that account; anything after the name goes to the tool
+# agent-kit claude             start your only Claude Code account, or choose one
+# agent-kit add claude-seo     add an account: a new settings folder, or one you already have
+#                              (--folder DIR, --brain DIR, --no-brain)
+# agent-kit accounts           list your accounts
+# agent-kit update             move every account to the newest version
+# agent-kit check [ACCOUNT]    test that every part works (a few minutes)
+# agent-kit lanify             connect the kit to Lanify, in one step
+# agent-kit remove [ACCOUNT]   take the kit out of one account, or of all; your brain stays
+set -euo pipefail
+
+readonly HELP_LINES=2,11p
+readonly SOURCE="$HOME/.local/share/agent-kit/source" COMMAND_FOLDER="$HOME/.local/bin"
+readonly COMMAND="$COMMAND_FOLDER/agent-kit" SHARED_BRAIN="$HOME/brain"
+# One line per account: name, tool, settings folder. Which brain an account uses is in the kit's own manifest there.
+readonly ACCOUNTS="$HOME/.config/agent-kit/accounts.tsv"
+readonly LAST_USED="$HOME/.local/state/agent-kit/last-used.tsv"   # project folder, account
+readonly MANIFEST=.agent-kit/manifest.json TERMINAL=/dev/tty TAB=$'\t'
+readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+$' NAME_RE='^[a-z]+-[a-z0-9][a-z0-9-]*$'
+readonly KEEP_FLAG=--keep-own-rules
+readonly FIRST_ACCOUNT=main NO_BRAIN=none OPT_AND_VALUE=2
+readonly READY=ready MANY=many ONE=one
+
+# To add a tool: one row here, and a --target of the same name in kit/bin/install.
+# name | command | variable that names the settings folder | its usual folder | shown as | can the kit install into it | accounts
+readonly TOOLS="claude|claude|CLAUDE_CONFIG_DIR|.claude|Claude Code|$READY|$MANY
+codex|codex|CODEX_HOME|.codex|Codex|$READY|$MANY
+antigravity|agy||.gemini|Antigravity|$READY|$ONE
+grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY"
+
+stop() { echo "agent-kit: $*" >&2; exit 1; }
+
+# tool_row NAME: sets t_command, t_variable, t_folder, t_label, t_state and t_accounts; fails for an unknown tool.
+tool_row() {
+  local row; row="$(grep "^$1|" <<<"$TOOLS")" || return 1
+  IFS='|' read -r _ t_command t_variable t_folder t_label t_state t_accounts <<<"$row"
+}
+
+# account_row NAME: sets a_name, a_tool and a_folder; fails when there is no such account.
+account_row() {
+  local line
+  [ -f "$ACCOUNTS" ] || return 1
+  line="$(awk -F "$TAB" -v n="$1" '$1 == n' "$ACCOUNTS")"
+  [ -n "$line" ] || return 1
+  IFS="$TAB" read -r a_name a_tool a_folder <<<"$line"
+}
+
+# names [TOOL]: the account names, one per line.
+names() {
+  local name tool
+  [ -f "$ACCOUNTS" ] || return 0
+  while IFS="$TAB" read -r name tool _; do
+    case "$tool" in "${1:-$tool}") echo "$name" ;; esac
+  done <"$ACCOUNTS"
+}
+
+# put FILE KEY REST...: replaces the line that starts with KEY, or adds it. With no REST the line goes.
+put() {
+  local file="$1" key="$2" new; shift; shift
+  mkdir -p "$(dirname "$file")"; touch "$file"
+  new="$(mktemp "$file.XXXXXX")"
+  {
+    KEY="$key" awk -F "$TAB" '$1 != ENVIRON["KEY"]' "$file"
+    if [ $# -gt 0 ]; then printf '%s' "$key"; printf '\t%s' "$@"; echo; fi
+  } >"$new"
+  mv "$new" "$file"
+}
+
+# Questions go to the terminal itself: under `curl ... | bash` standard input is the script.
+can_ask() { { : <"$TERMINAL"; } 2>/dev/null; }
+ask() { local answer; printf '%s ' "$1" >"$TERMINAL"; IFS= read -r answer <"$TERMINAL" || stop "stopped"; echo "$answer"; }
+
+# Runs a kit tool, silent when it works; what it says about switching the kit's guard on is kept in trust_notes for add.
+# When it fails, shows the lines that name a conflict (`  ! ...`), else everything.
+trust_notes=""
+quiet() {
+  local out
+  if out="$("$@" 2>&1)"; then
+    trust_notes="$(printf '%s\n' "$trust_notes" "$(sed -n 's/^.*by hand: \(.*guard.*\)$/\1/p' <<<"$out")" | awk 'NF && !seen[$0]++')"
+    return 0
+  fi
+  grep '^  ! ' <<<"$out" >&2 || echo "$out" >&2
+  stop "that did not work; the lines above say why"
+}
+
+newest() {
+  GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin ||
+    stop "could not download. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
+  version="$(git -C "$SOURCE" tag --sort=-v:refname | grep -E "$VERSION_RE" | sed -n 1p)" || true
+  [ -n "$version" ] || stop "no released version found"
+  git -C "$SOURCE" checkout --quiet "$version"
+}
+
+# own_rules TOOL FOLDER: sets keep to the installer's flag when the folder has rules of its own and the person agrees to
+# move them. The installer names the flag in a trial run when it is needed.
+own_rules() {
+  local trial answer
+  keep=()
+  [ -e "$2" ] || return 0
+  trial="$("$SOURCE/kit/bin/install" --target "$1" --profile "$2" --no-brain --dry-run 2>&1)" || true
+  grep -q -e "$KEEP_FLAG" <<<"$trial" || return 0
+  can_ask || stop "$2 has its own rules file; run this in a terminal, so it can ask what to do with it"
+  {
+    echo "This folder has its own CLAUDE.md or AGENTS.md."
+    echo "The kit can move your text into AGENTS.md, below its own rules. You edit it in AGENTS.own.md from then on."
+    echo "The original is backed up, and agent-kit remove puts your text back."
+  } >"$TERMINAL"
+  answer="$(ask "Move it? Type y for yes, or press Enter to stop:")"
+  case "$answer" in y|Y|yes|Yes) keep=("$KEEP_FLAG") ;; *) stop "nothing was changed in $2" ;; esac
+}
+
+# install_into TOOL FOLDER BRAIN: BRAIN is a folder, "none", or empty to keep what the folder has.
+install_into() {
+  local tool="$1" folder="$2" brain="$3" flags=() keep=()
+  [ -e "$folder/$MANIFEST" ] || own_rules "$tool" "$folder"
+  if [ -z "$brain" ] && [ ! -e "$folder/$MANIFEST" ]; then brain="$SHARED_BRAIN"; fi
+  case "$brain" in
+    "") ;;
+    "$NO_BRAIN") flags=(--no-brain) ;;
+    *) [ -e "$brain" ] || { cp -R "$SOURCE/brain-template" "$brain"; echo "Made a brain in $brain"; }
+       flags=(--brain "$brain") ;;
+  esac
+  mkdir -p "$folder"
+  # The installer remembers the brain; the update after it moves the account onto a fixed copy of this version.
+  [ -z "$brain" ] || quiet "$SOURCE/kit/bin/install" --target "$tool" --profile "$folder" "${flags[@]}" ${keep[@]+"${keep[@]}"}
+  quiet "$SOURCE/kit/bin/update" --target "$tool" --profile "$folder" --tag "$version"
+}
+
+# Tells the Lanify connector, also when it comes later, which folder each account uses. It never stops the kit's own work.
+tell_lanify() {
+  local name pairs=() program="$SOURCE/kit/bin/host/lanify-folders"
+  [ -x "$program" ] || return 0
+  for name in $(names); do account_row "$name"; pairs+=("$a_tool" "$a_folder"); done
+  [ "${#pairs[@]}" -eq 0 ] || "$program" "${pairs[@]}" || true
+}
+
+add() {
+  local name="${1:-}" folder="" brain="" tool other
+  [ -n "$name" ] || stop "give the account a name, such as: agent-kit add claude-work"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --folder) [ $# -ge "$OPT_AND_VALUE" ] || stop "--folder needs a folder"; folder="$2"; shift "$OPT_AND_VALUE" ;;
+      --brain) [ $# -ge "$OPT_AND_VALUE" ] || stop "--brain needs a folder"; brain="$2"; shift "$OPT_AND_VALUE" ;;
+      --no-brain) brain="$NO_BRAIN"; shift ;;
+      *) stop "unknown option $1" ;;
+    esac
+  done
+  [[ "$name" =~ $NAME_RE ]] || stop "a name is the tool and a word, such as claude-work or codex-main"
+  tool="${name%%-*}"
+  tool_row "$tool" || stop "the name must start with claude, codex, antigravity or grok"
+  [ "$t_state" = "$READY" ] || stop "$t_label is not supported yet"
+  if account_row "$name"; then stop "$name exists already, in $a_folder"; fi
+  if [ "$t_accounts" = "$ONE" ]; then
+    other="$(names "$tool")"
+    [ -z "$other" ] || stop "$t_label can have one account, and you have $other"
+    [ -z "$folder" ] || [ "$folder" = "$HOME/$t_folder" ] || stop "$t_label always uses $HOME/$t_folder"
+    folder="$HOME/$t_folder"
+  fi
+  [ -n "$folder" ] || folder="$HOME/.$name"
+  case "$folder" in /*) ;; *) folder="$PWD/$folder" ;; esac
+  folder="${folder%/}"
+  other="$([ ! -f "$ACCOUNTS" ] || awk -F "$TAB" -v f="$folder" '$3 == f { print $1 }' "$ACCOUNTS")"
+  [ -z "$other" ] || stop "$folder already belongs to $other"
+  [ -n "${version:-}" ] || newest
+  [ ! -d "$folder" ] || echo "Using the folder you have: $folder"
+  trust_notes=""
+  install_into "$tool" "$folder" "$brain"
+  put "$ACCOUNTS" "$name" "$tool" "$folder"
+  echo "Added $name"
+  [ -z "$trust_notes" ] || sed 's/^/  One step for you: /' <<<"$trust_notes"
+}
+
+# Asks which of the tools on this computer to set up. AGENT_KIT_TOOLS="claude codex" answers it without a terminal.
+choose_tools() {
+  local tool n=0 found=() answer number
+  while IFS='|' read -r tool _; do
+    tool_row "$tool"
+    command -v "$t_command" >/dev/null || continue
+    if [ "$t_state" = "$READY" ]; then found+=("$tool"); else echo "Found $t_label, which the kit does not support yet." >&2; fi
+  done <<<"$TOOLS"
+  [ ${#found[@]} -gt 0 ] || stop "found none of Claude Code, Codex, Antigravity or Grok; install one, then run this again"
+  if [ -n "${AGENT_KIT_TOOLS:-}" ]; then echo "$AGENT_KIT_TOOLS"; return; fi
+  can_ask || stop "no terminal to ask in; name the tools in AGENT_KIT_TOOLS, such as AGENT_KIT_TOOLS='${found[*]}'"
+  echo "Found on this computer:" >"$TERMINAL"
+  for tool in "${found[@]}"; do n=$((n+1)); tool_row "$tool"; echo "  $n  $t_label" >"$TERMINAL"; done
+  while :; do
+    answer="$(ask "Which ones should use the kit? Type the numbers, or press Enter for all:")"
+    [ -n "$answer" ] || { echo "${found[*]}"; return; }
+    tool=""
+    for number in ${answer//,/ }; do
+      case "$number" in *[!0-9]*|0*|??*) tool=""; break ;; esac
+      [ "$number" -le "$n" ] || { tool=""; break; }
+      tool="$tool ${found[$((number-1))]}"
+    done
+    [ -z "$tool" ] || { echo "$tool"; return; }
+    echo "Please type numbers from 1 to $n." >"$TERMINAL"
+  done
+}
+
+setup() {
+  local tools tool
+  if [ -s "$ACCOUNTS" ]; then update
+  else
+    tools="$(choose_tools)"
+    newest
+    for tool in $tools; do add "$tool-$FIRST_ACCOUNT"; done
+    tell_lanify
+  fi
+  [ -z "${AGENT_KIT_FROM_BREW:-}" ] || return 0   # Homebrew put the command in place itself
+  mkdir -p "$COMMAND_FOLDER"
+  if [ -e "$COMMAND" ] && [ ! -L "$COMMAND" ]; then stop "$COMMAND is another program; move it away and run this again"; fi
+  ln -sfn "$SOURCE/agent-kit" "$COMMAND"
+  case ":$PATH:" in
+    *":$COMMAND_FOLDER:"*) echo "Start it with: agent-kit" ;;
+    *) echo "Start it with: $COMMAND"; echo "To type only agent-kit, add $COMMAND_FOLDER to your PATH." ;;
+  esac
+}
+
+update() {
+  local name
+  newest
+  for name in $(names); do account_row "$name"; install_into "$a_tool" "$a_folder" ""; echo "$name: $version"; done
+  tell_lanify
+}
+
+check() {
+  local name failed=0
+  [ -z "${1:-}" ] || account_row "$1" || stop "no account named $1"
+  for name in ${1:-$(names)}; do
+    account_row "$name"; echo "== $name"
+    "$SOURCE/kit/bin/doctor" --profile "$a_folder" || failed=1
+  done
+  return "$failed"
+}
+
+remove() {
+  local name
+  [ -s "$ACCOUNTS" ] || stop "there is no account to remove"
+  [ -z "${1:-}" ] || account_row "$1" || stop "no account named $1"
+  for name in ${1:-$(names)}; do
+    account_row "$name"
+    quiet "$SOURCE/kit/bin/install" --target "$a_tool" --profile "$a_folder" --uninstall
+    put "$ACCOUNTS" "$name"
+    echo "Took the kit out of $name. Its folder $a_folder stays, with your login."
+  done
+  [ ! -s "$ACCOUNTS" ] || return 0
+  if [ -n "${AGENT_KIT_FROM_BREW:-}" ]; then echo "Remove the command too: brew uninstall agent-kit"
+  elif [ -L "$COMMAND" ]; then rm "$COMMAND"; fi
+  echo "Your brain stays. You can delete the download: $(dirname "$SOURCE")"
+}
+
+project() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
+
+# show_accounts SELECTED NAME...: the numbered list.
+show_accounts() {
+  local selected="$1" name n=0 mark; shift
+  for name in "$@"; do
+    n=$((n+1)); account_row "$name"; tool_row "$a_tool"
+    mark=" "; [ "$name" != "$selected" ] || mark="*"
+    printf '%s %d  %-22s %s\n' "$mark" "$n" "$name" "$t_label"
+  done
+}
+
+# choose [TOOL]: shows the accounts and prints the chosen name. Enter takes the one last used in this project.
+choose() {
+  local list=() name last="" selected="" answer
+  while IFS= read -r name; do [ -z "$name" ] || list+=("$name"); done < <(names "${1:-}")
+  [ ! -f "$LAST_USED" ] || last="$(P="$(project)" awk -F "$TAB" '$1 == ENVIRON["P"] { print $2 }' "$LAST_USED")"
+  selected="${list[0]}"
+  for name in "${list[@]}"; do [ "$name" != "$last" ] || selected="$name"; done
+  can_ask || stop "no terminal to choose in; name the account, such as: agent-kit $selected"
+  show_accounts "$selected" "${list[@]}" >"$TERMINAL"
+  while :; do
+    answer="$(ask "Number, or Enter for $selected:")"
+    [ -n "$answer" ] || { echo "$selected"; return; }
+    case "$answer" in
+      *[!0-9]*|0*|???*) ;;
+      *) if [ "$answer" -le "${#list[@]}" ]; then echo "${list[$((answer-1))]}"; return; fi ;;
+    esac
+    echo "Please type a number from 1 to ${#list[@]}." >"$TERMINAL"
+  done
+}
+
+# start NAME ARGS...
+start() {
+  account_row "$1"; shift
+  tool_row "$a_tool"
+  command -v "$t_command" >/dev/null || stop "$t_label is not installed"
+  put "$LAST_USED" "$(project)" "$a_name"
+  # In its usual folder a tool must start without the variable: Claude Code keeps another login when it is set.
+  if [ -n "$t_variable" ]; then
+    unset "$t_variable"
+    [ "$a_folder" = "$HOME/$t_folder" ] || export "$t_variable=$a_folder"
+  fi
+  exec "$t_command" "$@"
+}
+
+main() {
+  local word="${1:-}" name
+  case "$word" in
+    help|-h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; return ;;
+    setup) setup; return ;;
+  esac
+  [ -s "$ACCOUNTS" ] || [ "$word" = add ] || [ "$word" = remove ] || setup   # the first start after a Homebrew install
+  case "$word" in
+    "") name="$(choose)"; start "$name" ;;
+    add) shift; add "$@"; tell_lanify ;;
+    accounts) # shellcheck disable=SC2046  # names have no spaces
+      show_accounts "" $(names) ;;
+    update) update ;;
+    check) check "${2:-}" ;;
+    lanify) exec "$SOURCE/kit/bin/host/lanify-setup" ;;
+    remove) remove "${2:-}" ;;
+    *) shift
+       if account_row "$word"; then start "$word" "$@"; fi
+       tool_row "$word" || stop "no account named $word; agent-kit accounts lists them"
+       name="$(names "$word")"
+       [ -n "$name" ] || stop "you have no $t_label account yet; add one: agent-kit add $word-$FIRST_ACCOUNT"
+       case "$name" in *$'\n'*) name="$(choose "$word")" ;; esac
+       start "$name" "$@" ;;
+  esac
+}
+main "$@"; exit

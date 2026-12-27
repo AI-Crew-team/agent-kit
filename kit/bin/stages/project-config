@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# project-config: prints the path of the project's agent-kit.json, the file a stage reads its keys from.
+# Usage: kit/bin/stages/project-config
+#   First hit wins (docs/project-adapter.md, "Where the file is found"): $AGENT_KIT_PROJECT when it names a file, then
+#   <git toplevel>/agent-kit.json, then <main worktree>/private/agent-kit.json (a linked worktree finds the main
+#   folder's file). Read the file it prints; never look for agent-kit.json at the root alone.
+#   Exit 0 and prints the path. Exit 1 when there is none, naming the places it looked. Exit 2 outside a git
+#   worktree or on a usage error.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_NONE=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,8p'
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "project-config: $*" >&2; exit "$EXIT_USAGE"; }
+[ $# -eq 0 ] || die "usage: project-config (no arguments)"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+
+f="$(project_config)"
+if [ -n "$f" ]; then echo "$f"; exit 0; fi
+top="$(git rev-parse --show-toplevel)"
+main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+{
+  echo "project-config: no $LIB_ADAPTER_FILE for this project. Looked at:"
+  echo "  \$AGENT_KIT_PROJECT (${AGENT_KIT_PROJECT:-unset})"
+  echo "  $top/$LIB_ADAPTER_FILE"
+  echo "  $main/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
+} >&2
+exit "$EXIT_NONE"

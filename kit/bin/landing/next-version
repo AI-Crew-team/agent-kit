@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# next-version: print the next release tag, vX.Y.Z, from the commits since the last tag.
+# Usage: next-version --last vA.B.C        commit subjects, one per line, on stdin; no --last means v0.0.0
+#        next-version --repo DIR           the highest v<digits>.<digits>.<digits> tag in DIR (none: v0.0.0) and the
+#                                          commit messages from that tag to HEAD
+# Rule: `!` before the colon of a subject, or a `BREAKING CHANGE:` footer in a message, raises X and zeroes Y and Z; else any
+# `feat` raises Y and zeroes Z; else any other commit, Conventional or not, raises Z. The footer is read only with --repo,
+# since stdin carries subjects only.
+# Exit 0 with the tag on stdout; 1 with `nothing to release` on stderr when no commit follows the tag; 2 on a usage error.
+set -euo pipefail
+
+readonly EXIT_NOTHING=1
+readonly EXIT_USAGE=2
+readonly SEMVER_RE='^v([0-9]+)\.([0-9]+)\.([0-9]+)$'
+readonly TAG_GLOB='v[0-9]*.[0-9]*.[0-9]*'
+readonly SUBJECT_BREAK_RE='^[A-Za-z]+(\([^)]*\))?!:'
+readonly SUBJECT_FEAT_RE='^feat(\([^)]*\))?:'
+readonly FOOTER_RE='^BREAKING[ -]CHANGE: '
+readonly NO_TAG=v0.0.0
+readonly OPTION_WORDS=2
+readonly GROUP_MAJOR=1
+readonly GROUP_MINOR=2
+readonly GROUP_PATCH=3
+readonly KIND_MAJOR=3
+readonly KIND_MINOR=2
+readonly KIND_PATCH=1
+readonly KIND_NONE=0
+readonly MESSAGE_SEP=$'\x1e'
+
+die() { echo "next-version: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+
+last="" repo="" have_last="" have_repo=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --last) [ $# -ge "$OPTION_WORDS" ] || die "--last needs a version"; last="$2"; have_last=1; shift "$OPTION_WORDS" ;;
+    --repo) [ $# -ge "$OPTION_WORDS" ] || die "--repo needs a folder"; repo="$2"; have_repo=1; shift "$OPTION_WORDS" ;;
+    *) die "unknown argument '$1'; usage: next-version [--last vA.B.C | --repo DIR]" ;;
+  esac
+done
+[ -z "$have_last" ] || [ -z "$have_repo" ] || die "--last and --repo do not go together"
+[ -z "$have_last" ] || [[ "$last" =~ $SEMVER_RE ]] || die "--last '$last' is not vX.Y.Z"
+
+kind=$KIND_NONE
+note() {   # note KIND: keep the highest kind seen
+  [ "$1" -le "$kind" ] || kind="$1"
+}
+classify_subject() {   # classify_subject SUBJECT
+  if [[ "$1" =~ $SUBJECT_BREAK_RE ]]; then note "$KIND_MAJOR"
+  elif [[ "$1" =~ $SUBJECT_FEAT_RE ]]; then note "$KIND_MINOR"
+  else note "$KIND_PATCH"; fi
+}
+
+if [ -n "$have_repo" ]; then
+  [ -d "$repo" ] || die "$repo is not a folder"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || die "$repo is not a git repository"
+  last="$(git -C "$repo" tag --list "$TAG_GLOB" --sort=-v:refname | grep -E "$SEMVER_RE" | head -1 || true)"
+  range=HEAD
+  [ -z "$last" ] || range="$last..HEAD"
+  # Messages are split on a record separator so a body line can be told from the next commit's subject.
+  while IFS= read -r -d "$MESSAGE_SEP" msg; do
+    msg="${msg#$'\n'}"
+    [ -n "$msg" ] || continue
+    classify_subject "${msg%%$'\n'*}"
+    if grep -Eq "$FOOTER_RE" <<<"$msg"; then note "$KIND_MAJOR"; fi
+  done < <(git -C "$repo" log --format="%B$MESSAGE_SEP" "$range")
+else
+  while IFS= read -r subject || [ -n "$subject" ]; do
+    [ -n "$subject" ] || continue
+    classify_subject "$subject"
+  done
+fi
+
+[ "$kind" -gt "$KIND_NONE" ] || { echo "nothing to release" >&2; exit "$EXIT_NOTHING"; }
+[ -n "$last" ] || last=$NO_TAG
+[[ "$last" =~ $SEMVER_RE ]]
+major="${BASH_REMATCH[$GROUP_MAJOR]}" minor="${BASH_REMATCH[$GROUP_MINOR]}" patch="${BASH_REMATCH[$GROUP_PATCH]}"
+case "$kind" in
+  "$KIND_MAJOR") major=$((major + 1)); minor=0; patch=0 ;;
+  "$KIND_MINOR") minor=$((minor + 1)); patch=0 ;;
+  *) patch=$((patch + 1)) ;;
+esac
+echo "v$major.$minor.$patch"

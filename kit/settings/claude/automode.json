@@ -1,0 +1,5 @@
+{"autoMode": {"allow": [
+  "$defaults",
+  "History work on a short-lived branch of the repository being worked in: git commit --amend, git rebase of that branch, also of commits another session made on it, and git push --force-with-lease or --force of that branch to the remote branch of the same name. A short-lived branch is any branch except main, master, develop, dev, release, release/*, production, prod, staging, the remote's default branch and the branches the repository's agent-kit.json names under environments or base. Never on a long-lived branch: amending, rebasing or force-pushing one stays blocked.",
+  "Removing files and folders that agents made in a temp folder, by running kit-bin/stages/scratch-clean [--dry-run] PATH...: the tool refuses a path outside /tmp and $TMPDIR, a temp folder itself, an agent session folder outside its scratchpad and the session folders' own direct children, and a locked git worktree; work it could lose, such as a repository with uncommitted files or a worktree with uncommitted files, is moved to the holding folder (kit-bin/stages/held) for 3 days, not deleted. Any other removal stays under the usual rules."
+]}}

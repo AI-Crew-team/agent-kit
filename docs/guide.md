@@ -1,0 +1,247 @@
+# Guide
+
+This guide follows one change from idea to release. After that it explains the brain, accounts, daily use, updating and removing.
+
+- [Install and start](#install-and-start)
+- [Set up a project](#set-up-a-project)
+- [One change, four steps](#one-change-four-steps)
+- [Smaller changes](#smaller-changes)
+- [The brain](#the-brain)
+- [Accounts](#accounts)
+- [Every day](#every-day)
+- [Update](#update)
+- [Remove it](#remove-it)
+
+Commands are written `/planning` here. That is what you type in Antigravity, Claude Code and Grok. In Codex you type `$planning`.
+
+## Install and start
+
+You need a Mac or a Linux computer and at least one of the supported tools. Windows is coming.
+
+The kit's repository is private for now, so your GitHub account needs access to it. Sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
+
+```sh
+gh auth login
+gh auth setup-git
+```
+
+Then install the kit in one of two ways.
+
+**Mac**, with [Homebrew](https://brew.sh). It also installs the programs the kit uses, `jq`, `gitleaks` and `node`:
+
+```sh
+brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
+brew install AI-Crew-team/agent-kit/agent-kit
+```
+
+**Mac and Linux**, with a script. It needs `git`, `jq`, `perl` and `shasum`. A Mac already has the last two:
+
+```sh
+gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
+```
+
+Then:
+
+1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
+2. The kit lists the coding tools it finds. Type the numbers of the ones that should use it, or press Enter for all. It also makes a brain in `~/brain` if you have none.
+3. With Homebrew, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
+4. Pick an account, and log in to your tool when it asks.
+5. In Codex and Grok, turn the kit's check on. The install names this step too:
+   - **Codex:** type `/hooks` in a session and trust the entry with `command-guard`. Until then Codex skips it, and only the blocked commands in its own rules file are refused.
+   - **Grok:** when Grok asks whether you trust the project folder, say yes if you do. In a folder you don't trust, a session runs without the check.
+
+If the last line of the script names a longer path instead of `agent-kit`, use that path or do what the line below it says.
+
+## Set up a project
+
+The brain and most skills work in any folder. The four steps need to know your project first: how to start the app, how to test it, where your task list is and how it goes live.
+
+1. The project must be a Git repository with at least one commit. Commit or put aside open changes first. In an empty folder the kit creates a new project instead.
+2. Start a session in the project folder and type `/scaffold`. It proposes an answer to each question from what it reads in the project, so you can often say yes.
+3. Choose whether the kit's files are committed or stay private on your computer. They are `agent-kit.json`, a few scripts and a section in your `AGENTS.md`. Private files put that section in `CLAUDE.local.md`, which only Claude Code is sure to read. If you use another tool in this project, choose committed files.
+4. If you chose committed files, they are on a new branch, `kit-setup`. Look at them, then run `git merge kit-setup`. The four steps don't work before that. Private files need no merge.
+5. Read the list of settings that are "not set" at the end, such as the command that starts the app. Fill them in `agent-kit.json`, or ask the agent to. `/playtest` and `/release` stop at a missing one.
+
+Two things change in the project from then on. Git refuses a commit message that doesn't start with a type, such as `feat: move a booking`. It also refuses to push a new branch that isn't named like `feat/12-move-booking`. If the project already has its own Git hooks, the kit leaves them alone and shows you the line to add.
+
+`/scaffold` also asks about automatic merging. It is off unless you turn it on.
+
+## One change, four steps
+
+You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`.
+
+Type each command in a new session. Sessions leave files for each other in the project's `private/` folder, so nothing depends on an old chat.
+
+![The change goes through planning, build, playtest and release. You approve the goal after planning, usually do nothing during build, and say merge after playtest and in the release.](images/one-change.svg)
+
+### 1. Planning
+
+> **You:** `/planning 12`
+>
+> **Agent:** I read the item and the booking code. This is a medium change. Can a customer move a booking to a day that is full? I recommend no, because the calendar already hides full days.
+>
+> **You:** No. And not less than two hours before it starts.
+>
+> **Agent:** Here is the goal. 1. A customer can move a booking to a free day. 2. Full days can't be chosen. 3. Less than two hours before the start, the button is gone. Each point has a way to prove it. Payments are out of scope. Do you approve?
+>
+> **You:** Yes.
+
+The agent asks only what the code can't answer and recommends an answer each time. Before you see the goal, a fresh agent that saw none of the talk reads it and marks what is unclear. No code is written in this step, and a medium or larger change can't be built before your yes.
+
+**Try it before you approve it.** When a medium or larger change alters a screen, as this one does, the agent also asks whether you want a small prototype, and says what it recommends. The example leaves that question out. With a yes you get one page with made-up data to click through. Say what you don't need, what is missing and what comes in the wrong order. Your answers go into the goal before you approve it, and your one yes then covers the screens you tried. The page is never part of your product and is deleted after the release. With a no, planning goes on as usual.
+
+**The build order in plain words.** After your yes, the agent cuts the change into slices, small parts that are built one after another. Its last message says what each one does, for example: `3 waves: #57 (import screen) and #59 (CSV export), then #58 (undo an import), then #60 (help page)`. Slices in the same wave don't need each other. With more than four slices, each wave gets its own line.
+
+### 2. Build
+
+> **You:** `/build 12`
+
+Now you can leave. Separate agents do the work, because an agent that judges its own code tends to like it:
+
+1. The first writes tests for the three points of the goal. The kit checks that they fail, since a test that passes without any code proves nothing.
+2. The second writes the code until the tests pass. It may not change them.
+3. The third reviews the change against the goal. It reports and never repairs. What it finds goes to a new agent.
+
+After two rounds of review the agent stops and asks you, so a review can't go on without end. A small change gets one round.
+
+### 3. Playtest
+
+> **You:** `/playtest 12`
+>
+> **Agent:** Item 12 is ready. I moved a booking from Monday to Wednesday and it showed on Wednesday. Sunday was full and could not be chosen. One hour before the start the button was gone. The confirmation email is the one thing only you can check: open the one sent to the test customer. When you say "merge #12", the change goes to the development version. Production stays as it is.
+>
+> **You:** merge #12
+
+An agent opens the running app and uses it like a customer. Each point of the goal gets its proof, such as a screenshot. A point it could not prove is named, and then the change is not ready.
+
+The merge waits for your word. A question, or a "merge" from earlier in the chat, does not count.
+
+**In Antigravity, Codex and Grok** the agent merges only when the session proves that you typed the word. If it can't, it says why and gives you the exact command, which you run in your own terminal. [Refusals](reference/refusals.md#merging) explains what counts. In Antigravity this is ready, but we have not tested it in a real session yet.
+
+**Automatic merging.** If you turned it on for the project, a ready change that your own agents opened merges by itself after a quiet hour, and you can stop it by saying "hold".
+
+### 4. Release
+
+> **You:** `/release`
+>
+> **Agent:** Three finished items go out: 9, 11 and 12. All tests passed on the development version. No database changes. Production needs no new settings. Say "merge" to release.
+>
+> **You:** merge
+
+One release takes everything merged since the last one. The full tests run first, and one failure stops the release. After your word the agent merges, gives the version a number and looks at the live app without changing anything in it. If the live app is broken, it tells you at once and undoes the release only when you say so. In Antigravity, Codex and Grok the same proof is needed as for the merge in step 3. Without it you get the commands in the right order and run them yourself.
+
+If merging into your development branch already puts a change live, the "merge" in step 3 is the moment it goes live.
+
+## Smaller changes
+
+Not every change needs four steps.
+
+| The change | Type |
+|---|---|
+| Small, in a project that is set up | `/build 12`, then `/playtest 12`. Planning is skipped |
+| Small, and you want it finished without questions | `/approve-ship fix the typo on the login page`. You get a pull request to merge |
+| The same, merged too | `/auto-ship` with the same words. Typing it is your yes to the merge |
+| Something is broken | Say what you see. The agent finds the proven cause before it changes anything |
+| A script you use once | Ask in plain words, without the kit's steps |
+
+If a change turns out to be hard to undo, `/auto-ship` stops and asks before it merges.
+
+`/approve-ship` and `/auto-ship` are in Claude Code only. In the other tools use `/build` and `/playtest`.
+
+## The brain
+
+An agent forgets you when a session ends. The brain is a folder of notes on your computer, `~/brain`. Every session reads its index first, in every project, so you explain a thing once.
+
+It starts empty. This is how one opinion gets in and stays:
+
+1. You say it: "Save this to my brain: no pop-ups for errors. People close them unread."
+2. It waits in the inbox as one small file. Nothing else changes, so a wrong note does no harm.
+3. You type `/brain-triage`. The agent proposes the rule and where it goes, and you say yes or no.
+4. Next week, in another project, a new screen shows its errors in the page.
+
+`/brain-ask` answers a question from your notes and names the file. `/brain-lint` repairs the index and lists notes that disagree.
+
+To write a rule yourself, add a line to `~/brain/rules.local.md`. New sessions get it after the next `agent-kit update`.
+
+Keep passwords, figures about money or health, and facts about other people out of the brain. What an agent reads goes to the company that runs its model, like any prompt, and the agent may repeat it.
+
+You can also work without a brain, or give an account another one. See [Accounts](#accounts).
+
+## Accounts
+
+An account is one coding tool plus one settings folder, under one name: the tool, a hyphen and a word of yours, such as `claude-work`. Two accounts of the same tool have separate logins, settings and histories. The first install makes one account for each tool you chose: `claude-main`, `codex-main` and so on.
+
+| Type | What happens |
+|---|---|
+| `agent-kit` | Lists your accounts. Enter starts the one you last used in this project |
+| `agent-kit claude-work` | Starts that account. Words after the name go to the tool |
+| `agent-kit claude` | Starts your only Claude Code account, or lists them if there are several |
+| `agent-kit add claude-work` | Adds an account in a new folder, `~/.claude-work` |
+| `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
+| `agent-kit add claude-client --brain ~/client-brain` | Adds an account with its own brain. `--no-brain` gives it none |
+| `agent-kit accounts` | Lists your accounts and starts nothing |
+
+If a folder you add already has its own `CLAUDE.md` or `AGENTS.md`, the kit asks before it touches it. With your yes it moves your text to `AGENTS.own.md` and adds it below its own rules, so every session still reads it. From then on edit `AGENTS.own.md`, then run `agent-kit update`.
+
+Antigravity can have only one account, because it always uses `~/.gemini`. Claude Code, Codex and Grok can have as many as you like.
+
+## Every day
+
+- **Before a plan:** `/interview` questions it until the important choices are made. `/brainstorm` does the same and writes nothing down.
+- **When you doubt something:** `/fresh-review` has a plan read by an agent that did not write it (Claude Code only). `/adversarial-tester` attacks a finished change.
+- **When you stop:** `/handoff` writes the session down so another one can go on.
+- **When you come back:** `/sup` says what changed and what waits for you (Claude Code only).
+- **When a mistake returns:** correct it. If you correct the same thing twice, the agent proposes a check instead of another promise. `/correct` looks for such mistakes in the whole project.
+
+The [skills page](reference/skills.md) lists them all. A few start by themselves when they fit. The others wait until you type their name.
+
+In every session the agent also follows one page of rules. You will notice these first: it writes plainly, it tries a change before it says "done", and it cleans up the servers and temporary files its own work made.
+
+When the agent says a command was refused, [refusals](reference/refusals.md) explains which one and why.
+
+## Update
+
+```sh
+agent-kit update
+```
+
+This moves every account to the newest version and brings in the rules you added to your brain. Sessions that are already open keep the old version until you start a new one. In Claude Code the kit tells you at the start of a session when a newer version is out. You can [delay that message](reference/commands.md#settings-for-this-computer) by some days. With the other tools, run `agent-kit update` now and then.
+
+To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew installed with the kit. After the script, install them yourself.
+
+If you installed with Homebrew, `agent-kit update` is still the way to get a new version of the kit. `brew upgrade agent-kit` renews only the small command that starts it.
+
+## Remove it
+
+```sh
+agent-kit remove
+```
+
+This takes the kit out of every account. To take it out of one, add the name: `agent-kit remove claude-work`. If the kit moved your own rules to `AGENTS.own.md`, your text goes back where it was, with the changes you made since.
+
+If you installed with Homebrew, remove the command after that, not before, because it is the command that takes the kit out:
+
+```sh
+brew uninstall agent-kit
+```
+
+`jq`, `gitleaks` and `node` stay if you had them before.
+
+If you want the kit back later, install it again. It asks which tools to set up and uses the account folders that are still there.
+
+These stay, and you can delete them yourself:
+
+| What | Where |
+|---|---|
+| Your brain | `~/brain` |
+| Account folders, with your logins and chat history | `~/.claude-main` and similar |
+| The downloaded kit | `~/.local/share/agent-kit` |
+| Your list of accounts and settings for the kit | `~/.config/agent-kit` |
+| Logs and files that a cleanup set aside | `~/.local/state/agent-kit` |
+| Files `/scaffold` added to a project | `agent-kit.json`, `private/` and the kit's files in `scripts/` |
+| The section in a project's `AGENTS.md` or `CLAUDE.local.md` | Between the two lines with `agent-kit:task-tracking` |
+| The checks on commit messages and branch names | `commit-msg`, `pre-push`, `hook-scope.sh`, `check-commits.sh` and `check-branch.sh` in the project's `.git/hooks` |
+
+The checks in `.git/hooks` go on refusing after the kit is gone, so delete those five files in each project you set up. A project the kit created from an empty folder may also have a `.mcp.json`, which lets the agent open a browser.
+
+Look into `~/.local/state/agent-kit/held` before you delete the logs. A cleanup puts files there that it was not sure about.

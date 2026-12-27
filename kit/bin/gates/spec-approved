@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Gate for /build: is the spec of item N approved?
+# Usage: kit/bin/gates/spec-approved N
+#   Reads <private_dir>/features/N-*/planning-handoff.md in the main worktree (private_dir from the adapter, default
+#   private). Exit 0 when its first line is exactly `Spec: approved`. Exit 1, with one line why, when the first line is
+#   anything else, the file is missing, or no folder matches. Exit 2 on a usage error, a missing jq, outside a git
+#   worktree, or when several folders match N-*.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,8p'
+readonly TOOL=spec-approved
+readonly HANDOFF_FILE=planning-handoff.md
+readonly APPROVED_LINE="Spec: approved"
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: spec-approved N" >&2; exit "$EXIT_USAGE"; }
+dir="$(handoff_dir "$TOOL" "$1")"; rc=$?
+[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+[ "$rc" -eq 0 ] || { echo "spec-approved: no folder matches $1-* under features/"; exit 1; }
+file="$(handoff_file "$dir" "$HANDOFF_FILE")" || { echo "spec-approved: $dir has no planning-handoff.md"; exit 1; }
+IFS= read -r first <"$file" || true
+[ "$first" = "$APPROVED_LINE" ] || { echo "spec-approved: first line of $file is '$first', not 'Spec: approved'"; exit 1; }

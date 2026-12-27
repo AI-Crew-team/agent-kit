@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# After done: shrink the handoff folder of item N to a small record in <private_dir>/shipped/, on the owner's yes.
+# Usage: kit/bin/landing/handoff-archive [--apply] N
+#   Finds <private_dir>/features/N-<slug>/ in the main worktree (private_dir from the adapter, default private). Keeps
+#   playtest.md, manual-check.md when it has an `## After release (exception)` heading (the checks left for
+#   production), a spec file inside the folder that planning-handoff.md names on a line with "spec", and
+#   playtest-handoff.md when its `Slices:` line names a slice (tracker-moment reads the slices from shipped/ once the
+#   folder is gone; with no such line, an empty one or `none` it is deleted). The flow reads
+#   no tracker status; /release step 10 runs this right after it announces `released`. An XL parent (no playtest.md, and its `## Build order` lists items) keeps status.md and
+#   planning-handoff.md. Without --apply (a dry run) it prints the kept paths, the deleted paths, and the worktrees
+#   and branches that planning-handoff.md and playtest-handoff.md name, and changes nothing. With --apply it copies
+#   the kept files to <private_dir>/shipped/N-<slug>/, then deletes the handoff folder. It never removes a worktree
+#   or a branch. Exit 0 when done. Exit 2, changing nothing, on a usage error, a missing jq, outside a git worktree,
+#   no folder or several folders matching N-*, an existing shipped/N-* folder, a symlinked folder, an XL parent with
+#   a build-order item that has no `<item> done` line in its status.md, or another item with no playtest.md (it was never merged). Exit 1 when
+#   a copy fails; the handoff folder is then left in place.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+source "$(dirname "$0")/../stages/tracker-lib.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,17p'
+readonly TOOL=handoff-archive
+readonly OPT_APPLY=--apply
+readonly SHIPPED_DIR=shipped
+readonly STATUS_FILE=status.md
+readonly PLAN_FILE=planning-handoff.md
+readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
+readonly SUMMARY_FILE=playtest.md
+readonly MANUAL_CHECK_FILE=manual-check.md
+readonly AFTER_RELEASE_HEADING='^##[[:space:]]+After release \(exception\)[[:space:]]*$'
+readonly SPEC_WORD=spec
+readonly STATUS_DONE="done"
+readonly DEV_BRANCH_KEY=.environments.dev.branch
+readonly PROD_BRANCH_KEY=.environments.prod.branch
+readonly HEADS_PREFIX=refs/heads/
+readonly PORCELAIN_WORKTREE="worktree "
+readonly PORCELAIN_BRANCH="branch $HEADS_PREFIX"
+readonly LEFT_BRANCH=branch:
+readonly LEFT_WORKTREE=worktree:
+readonly XL_YES=1
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+apply=0
+if [ "${1:-}" = "$OPT_APPLY" ]; then apply=1; shift; fi
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: handoff-archive [--apply] N" >&2; exit "$EXIT_USAGE"; }
+n="$1"
+refuse() { echo "handoff-archive: $*" >&2; exit "$EXIT_USAGE"; }
+
+dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
+[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+[ "$rc" -eq 0 ] || refuse "no folder matches $n-* under features/"
+[ ! -L "$dir" ] || refuse "$dir is a symlink; archive its target by hand"
+name="${dir##*/}"
+root="$(dirname "$(dirname "$dir")")"            # <main>/<private_dir>
+main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+for s in "$root/$SHIPPED_DIR"/*; do
+  [ -e "$s" ] || [ -L "$s" ] || continue
+  sn="${s##*/}"
+  [[ $sn == "$n"-* ]] && refuse "$s already exists"
+done
+ship="$root/$SHIPPED_DIR/$name"
+
+# The last status of ID in status.md: the second word of the last line whose first word is ID.
+status_of() { [ -f "$dir/$STATUS_FILE" ] && awk -v id="$1" '$1 == id { s = $2 } END { print s }' "$dir/$STATUS_FILE"; }
+
+# The planning handoff, under the name the folder has (planning-handoff.md, or the older name); empty when none.
+plan="$(handoff_file "$dir" "$PLAN_FILE")" || plan=""
+# The ids in the `## Build order` section of the planning handoff: the first word of each list line, without
+# Markdown marks, up to the next heading.
+build_order_ids() {
+  [ -n "$plan" ] || return 0
+  awk '
+    /^#/ { on = ($0 ~ /^##[ \t]+Build order[ \t]*$/); next }
+    on && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/ {
+      sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "")
+      gsub(/^[*_`#\[]+/, "")
+      if (match($0, /^[A-Za-z0-9._-]+/)) print substr($0, 1, RLENGTH)
+    }' "$plan"
+}
+
+keep=()
+xl=0
+summary="$(handoff_file "$dir" "$SUMMARY_FILE")" || summary=""
+if [ -z "$summary" ]; then
+  children="$(build_order_ids)"
+  [ -n "$children" ] || refuse "$dir has no playtest.md and no build order of items: item $n was never merged"
+  xl=1
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    [ "$(status_of "$c")" = "$STATUS_DONE" ] || refuse "XL parent $n: child $c has no '$c done' line in $dir/status.md"
+  done <<<"$children"
+  [ ! -f "$dir/$STATUS_FILE" ] || keep+=("$STATUS_FILE")
+  keep+=("${plan##*/}")
+else
+  keep+=("${summary##*/}")
+  # The checks left for production after done: keep the file that lists them.
+  if [ -f "$dir/$MANUAL_CHECK_FILE" ] && grep -qE "$AFTER_RELEASE_HEADING" "$dir/$MANUAL_CHECK_FILE"; then
+    keep+=("$MANUAL_CHECK_FILE")
+  fi
+  # A spec kept in the handoff folder: a path on a "spec" line of the planning handoff that resolves inside it.
+  if [ -n "$plan" ]; then
+    real_dir="$(cd "$dir" && pwd -P)"
+    while IFS= read -r p; do
+      for cand in "$p" "$main/$p" "$dir/$p"; do
+        case "$cand" in /*) ;; *) continue ;; esac
+        [ -f "$cand" ] && [ ! -L "$cand" ] || continue
+        real="$(cd "$(dirname "$cand")" && pwd -P)/${cand##*/}"
+        case "$real" in "$real_dir"/*) ;; *) continue ;; esac
+        rel="${real#"$real_dir"/}"
+        case " ${keep[*]} ${plan##*/} " in *" $rel "*) ;; *) keep+=("$rel") ;; esac
+        break
+      done
+    done < <(grep -i "$SPEC_WORD" "$plan" | grep -o '`[^`]*`' | tr -d '`' | grep -v '[[:space:]]')
+  fi
+fi
+
+# A playtest-handoff.md that names slices stays: tracker-moment finds them there after the archive.
+ph="$dir/$PLAYTEST_HANDOFF_FILE"
+if [ -f "$ph" ] && [ ! -L "$ph" ] && [ -n "$(handoff_slices "$ph")" ]; then
+  case " ${keep[*]} " in *" $PLAYTEST_HANDOFF_FILE "*) ;; *) keep+=("$PLAYTEST_HANDOFF_FILE") ;; esac
+fi
+
+is_kept() { case " ${keep[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
+deleted=()
+while IFS= read -r f; do
+  rel="${f#"$dir"/}"
+  is_kept "$rel" || deleted+=("$rel")
+done < <(find "$dir" \( -type f -o -type l \) | LC_ALL=C sort)
+
+# Worktrees and branches the handoffs name: backticked words and the values of "branch:" and "worktree:" lines that
+# are a local branch or a linked worktree. The main worktree and the dev, production and current branches are left out.
+named=()
+for h in "$PLAN_FILE" "$PLAYTEST_HANDOFF_FILE"; do
+  hf="$(handoff_file "$dir" "$h")" || continue
+  while IFS= read -r w; do [ -z "$w" ] || named+=("$w"); done < <(
+    grep -o '`[^`]*`' "$hf" | tr -d '`'
+    grep -iE '(branch|worktree)[^:]*:' "$hf" | sed -E 's/^[^:]*:[[:space:]]*//' | awk '{ print $1 }' | tr -d '`'
+  )
+done
+skip_branches=" $(project_key "$DEV_BRANCH_KEY") $(project_key "$PROD_BRANCH_KEY") $(git -C "$main" branch --show-current 2>/dev/null) "
+left=()
+add_left() { case " ${left[*]+"${left[*]}"} " in *" $1 "*) ;; *) left+=("$1") ;; esac; }
+wt_path="" wt_list=""
+while IFS= read -r line; do
+  case "$line" in
+    "$PORCELAIN_WORKTREE"*) wt_path="${line#"$PORCELAIN_WORKTREE"}"; [ ! -d "$wt_path" ] || wt_path="$(cd "$wt_path" && pwd -P)" ;;
+    "$PORCELAIN_BRANCH"*) wt_list="$wt_list$wt_path	${line#"$PORCELAIN_BRANCH"}"$'\n' ;;
+    "") [ -z "$wt_path" ] || case "$wt_list" in *"$wt_path	"*) ;; *) wt_list="$wt_list$wt_path	"$'\n' ;; esac; wt_path="" ;;
+  esac
+done < <(git -C "$main" worktree list --porcelain; echo)
+for w in ${named[@]+"${named[@]}"}; do
+  case "$skip_branches" in *" $w "*) continue ;; esac
+  if git -C "$main" show-ref --verify --quiet "$HEADS_PREFIX$w"; then add_left "$LEFT_BRANCH$w"; fi
+  case "$w" in /*) abs="$w" ;; *) abs="$main/$w" ;; esac
+  [ -d "$abs" ] || continue
+  abs="$(cd "$abs" && pwd -P)"
+  [ "$abs" != "$(cd "$main" && pwd -P)" ] || continue
+  case "$wt_list" in *"$abs	"*) add_left "$LEFT_WORKTREE$abs" ;; esac
+done
+while IFS=$'\t' read -r p b; do   # a linked worktree on a branch that a handoff names
+  [ -n "$p" ] && [ -n "$b" ] || continue
+  case " ${left[*]+"${left[*]}"} " in *" $LEFT_BRANCH$b "*) add_left "$LEFT_WORKTREE$p" ;; esac
+done <<<"$wt_list"
+
+list() { if [ $# -eq 0 ]; then echo "  none"; else printf '  %s\n' "$@"; fi; }
+echo "handoff-archive: $dir$([ "$xl" = "$XL_YES" ] && echo " (XL parent)")"
+echo "keep, in $ship/:"
+list "${keep[@]}"
+echo "delete:"
+list ${deleted[@]+"${deleted[@]}"}
+echo "left in place: remove them yourself"
+list ${left[@]+"${left[@]}"}
+
+if [ "$apply" = 0 ]; then echo "dry run: nothing changed; run with --apply on the owner's yes"; exit 0; fi
+mkdir -p "$ship" || { echo "handoff-archive: cannot create $ship" >&2; exit 1; }
+for f in "${keep[@]}"; do
+  mkdir -p "$ship/$(dirname "$f")" && cp -p "$dir/$f" "$ship/$f" ||
+    { echo "handoff-archive: copying $f failed; $dir is left in place" >&2; exit 1; }
+done
+rm -rf "$dir" || { echo "handoff-archive: deleting $dir failed" >&2; exit 1; }
+echo "archived: $ship"

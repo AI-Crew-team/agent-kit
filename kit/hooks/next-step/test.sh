@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# Tests for run.sh: feed Stop JSON with a last message, check block, warn or pass.
+# Run directly or through kit/bin/doctor. Exit code = number of failures.
+set -uo pipefail
+# A git hook or a debugging agent may set GIT_DIR and friends; the fixture repo must never see them.
+for v in $(env | sed -n "s/=.*//;/^GIT_/p"); do unset "$v"; done
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"; mkdir -p "$HOME"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export AGENT_KIT_NEXT_STEP_LOG="$tmp/state/next-step.jsonl"
+unset AGENT_KIT_NEXT_STEP AGENT_KIT_PROJECT CLAUDE_CONFIG_DIR   # the real profile's skills stay out of the run
+readonly LOAD_PROOF_BUDGET_S=600   # prose checks start after this many seconds at the latest: a loaded machine must not skip one
+export AGENT_KIT_NEXT_STEP_START_BUDGET_S="$LOAD_PROOF_BUDGET_S"
+readonly ITEM_READY=7
+readonly ITEM_LONE=12
+readonly ITEM_NEVER_BUILT=99
+readonly ITEM_INCIDENT=669
+readonly ITEM_RELEASE_PARENT=635
+readonly ITEM_AFTER_INCIDENT=670
+readonly READY_BRANCH=feature/7-ready
+readonly READY_DIR=7-ready
+readonly UNBUILT_DIR=8-unbuilt
+readonly DRAFT_DIR=9-draft
+readonly INCIDENT_DIR=669-release-review-fixes
+readonly LONE_DIR=12-lone
+readonly WANT_CHAIN_LENGTH=3
+readonly STEP_HANDOFF=5
+readonly ITEM_UNBUILT=8
+readonly ITEM_DRAFT=9
+readonly TAIL_LINES=20
+fails=0
+
+# A made-up project: item 7 is ready for /playtest, item 8 has no handoff, item 9's spec is still in progress.
+repo="$tmp/repo"
+g() { git -C "$repo" "$@"; }
+git init -q -b develop "$repo"
+g config user.email t@example.com; g config user.name t; g config commit.gpgsign false
+printf '{"environments": {"dev": {"branch": "develop"}}}\n' >"$repo/agent-kit.json"
+echo one >"$repo/f"; g add -A; g commit -q -m first
+g branch "$READY_BRANCH"
+feat="$repo/private/features"; mkdir -p "$feat/$READY_DIR" "$feat/$UNBUILT_DIR" "$feat/$DRAFT_DIR"
+printf 'Integration branch: feature/7-ready\nManual check: none (docs)\nHead: %s\n' "$(g rev-parse "$READY_BRANCH")" >"$feat/$READY_DIR/playtest-handoff.md"
+printf 'Spec: in progress\n' >"$feat/$DRAFT_DIR/planning-handoff.md"
+
+# run MESSAGE [STOP_HOOK_ACTIVE] [CWD]: prints the hook's stdout.
+run() {
+  local input out rc
+  input="$(jq -nc --arg m "$1" --argjson a "${2:-false}" --arg c "${3:-$repo}" --arg t "${TRANSCRIPT:-}" --arg s "${SESSION:-}" \
+    '{hook_event_name: "Stop", cwd: $c, stop_hook_active: $a, last_assistant_message: $m, transcript_path: $t}
+     + (if $s == "" then {} else {session_id: $s} end)')"
+  out="$(bash "$here/run.sh" <<<"$input")"; rc=$?
+  [ "$rc" = 0 ] || { echo "  exit $rc for: $1"; fails=$((fails + 1)); }
+  printf '%s' "$out"
+}
+block() {   # block LABEL WANT MESSAGE [CWD]: the hook blocks and the reason holds WANT
+  local got; got="$(run "$3" false "${4:-$repo}" | jq -r 'select(.decision == "block") | .reason' 2>/dev/null)"
+  case "$got" in *"$2"*) ;; *) echo "  $1: want a block naming '$2', got '${got}'"; fails=$((fails + 1)) ;; esac
+}
+pass() {   # pass LABEL MESSAGE [CWD]: no output at all
+  local got; got="$(run "$2" false "${3:-$repo}")"
+  [ -z "$got" ] || { echo "  $1: want no output, got $got"; fails=$((fails + 1)); }
+}
+
+stop_block() {   # stop_block COMMAND: a stop block in the kit's format
+  printf '## planning done: #635 Release fixes\nSize and route: XL, full\nWhat I did\n- planned\nRun next\n1. /clear\n2. %s\n' "$1"
+}
+
+# A one-line Run next can use inline formatting and name an item without a handoff.
+mkdir -p "$feat/$INCIDENT_DIR"
+incident=$'## planning done: #'"$ITEM_RELEASE_PARENT"$' Release review\nWhat I did\n- checked the children\n**Run next:** `/clear`, then `/playtest '"$ITEM_INCIDENT"$'`. Merge `origin/develop` into the branch first.'
+block "the incident's one-line Run next" "/build ${ITEM_INCIDENT}" "$incident"
+
+# Blocks: one stage command that would stop.
+block "playtest with no handoff" "/build ${ITEM_UNBUILT}" "$(stop_block '/playtest '"$ITEM_UNBUILT")"
+block "playtest, item never built (no folder)" "/build ${ITEM_NEVER_BUILT}" "$(stop_block '/playtest '"$ITEM_NEVER_BUILT")"
+block "build before the spec is approved" "/planning ${ITEM_DRAFT}" "$(stop_block '/build '"$ITEM_DRAFT")"
+block "bold Run next heading" "/build ${ITEM_UNBUILT}" $'Done.\n**Run next**\n1. new session\n2. `/playtest '"$ITEM_UNBUILT"$'`'
+block "markdown heading, issue mark" "/build ${ITEM_UNBUILT}" $'### Run next\n- /playtest #'"$ITEM_UNBUILT"
+block "other heading" "/build ${ITEM_UNBUILT}" $'## Next steps\nStart a new session and type /playtest 8.'
+block "plain prose" "/build ${ITEM_UNBUILT}" $'All done. You can now run /clear and then /playtest '"$ITEM_UNBUILT"$' in the main folder.'
+block "backtick between command and id" "/build ${ITEM_UNBUILT}" $'Next: `/playtest` '"$ITEM_UNBUILT"$''
+block "table cell" "/build ${ITEM_UNBUILT}" $'| Run next | /playtest '"$ITEM_UNBUILT"$' |'
+
+# Blocks: more than one stage command, even when each one is fine on its own.
+block "a chain" "2 stage commands" "$(stop_block '/build '"$ITEM_UNBUILT"', then /playtest '"$ITEM_UNBUILT")"
+block "a chain of good commands" "/playtest ${ITEM_READY}, /release" $'Run next\n1. /playtest '"$ITEM_READY"$'\n2. after the merge, /release'
+
+# Report the command chain and the refused command in the same block.
+incident_full=$'## planning done: #'"$ITEM_RELEASE_PARENT"$' Release review\nWhat I did\n- checked the children\n**Run next:** `/clear`, then `/playtest '"$ITEM_INCIDENT"$'`. Merge `origin/develop` first. After it lands, run `/playtest '"$ITEM_AFTER_INCIDENT"$'`, then `/release`.'
+block "the full incident: chain" "${WANT_CHAIN_LENGTH} stage commands" "$incident_full"
+block "the full incident: refusal in the same block" "/build ${ITEM_INCIDENT}" "$incident_full"
+
+# block_without LABEL WANT NOTWANT MESSAGE: the hook blocks, the reason holds WANT and not NOTWANT.
+block_without() {
+  local got; got="$(run "$4" | jq -r 'select(.decision == "block") | .reason' 2>/dev/null)"
+  case "$got" in *"$2"*) ;; *) echo "  $1: want a block naming '$2', got '${got}'"; fails=$((fails + 1)); return ;; esac
+  case "$got" in *"$3"*) echo "  $1: reason must not hold '$3', got '$got'"; fails=$((fails + 1)) ;; esac
+}
+
+# Stage commands above Run next are outside the next-step instructions.
+pass "a note above Run next names another item" "$(printf '## planning done: #635 Release fixes\nWhat I did\n- planned\nReview before continuing\n- do not run `/build 9` until it is approved; `/planning 9` can run any time\nRun next\n1. /clear\n2. /build 8\n')"
+pass "a /release note above Run next" "$(printf '## release done: v1\nWhat I did\n- shipped; the next `/release` warns you\nRun next\n1. /clear\n2. /planning '"$ITEM_UNBUILT"'\n')"
+pass "Run next says nothing, the body names a stage" "$(printf 'Item '"$ITEM_READY"': run `/build '"$ITEM_READY"'` later.\nRun next\n1. nothing: this session continues `/release` at step '"$STEP_HANDOFF"'\n')"
+
+# Prose: no chain rule; each item's earliest stage goes through next-step.
+pass "prose: planning first, then build, for one item" $'Item '"$ITEM_DRAFT"$' needs `/planning '"$ITEM_DRAFT"$'` first, then `/build '"$ITEM_DRAFT"$'`.'
+pass "prose: two items, each with its own next step" $'Next, /build '"$ITEM_UNBUILT"$' in a new session, and #'"$ITEM_READY"$' can then go out through /release.'
+block_without "prose: a refused stage is named, not a chain" "/planning ${ITEM_DRAFT}" "stage commands" $'Run `/build '"$ITEM_DRAFT"$'`. When it lands, run `/release` again.'
+block "prose: two items, first refused" "/build ${ITEM_UNBUILT}" $'/playtest '"$ITEM_UNBUILT"$' and /playtest '"$ITEM_NEVER_BUILT"$''
+block_without "prose: the block does not ask for a stop block" "/build ${ITEM_UNBUILT}" "end the turn with a stop block" $'You can run /playtest '"$ITEM_UNBUILT"$' next.'
+block_without "prose: at most two items checked" "/build ${ITEM_NEVER_BUILT}" "$ITEM_INCIDENT" $'/playtest '"$ITEM_UNBUILT"$', /playtest '"$ITEM_NEVER_BUILT"$' and /playtest '"$ITEM_INCIDENT"$''
+
+# An override that is no positive whole number falls back to the default and the hook still checks.
+readonly BAD_BUDGETS="abc 0 -5 1.5"   # none is a positive whole number
+for bad in $BAD_BUDGETS; do
+  AGENT_KIT_NEXT_STEP_START_BUDGET_S="$bad" block "prose: start budget '$bad' falls back" "/build ${ITEM_UNBUILT}" $'You can run /playtest '"$ITEM_UNBUILT"$' next.'
+done
+
+# Second try on a chain: a line for the owner, no block.
+got="$(run $'Run next\n1. /playtest '"$ITEM_UNBUILT"$', then /release' true)"
+jq -e 'has("decision") | not' <<<"$got" >/dev/null 2>&1 || { echo "  chain second try: must not block, got $got"; fails=$((fails + 1)); }
+[ -n "$(jq -r '.systemMessage // ""' <<<"$got" 2>/dev/null)" ] || { echo "  chain second try: want a systemMessage, got $got"; fails=$((fails + 1)); }
+
+# Passes.
+pass "playtest with a current handoff" "$(stop_block '/playtest '"$ITEM_READY")"
+pass "the right next stage" "$(stop_block '/build '"$ITEM_UNBUILT")"
+pass "planning has nothing to check" "$(stop_block '/planning '"$ITEM_UNBUILT")"
+pass "the same command twice" $'Run next: /playtest '"$ITEM_READY"$'\n(type /playtest '"$ITEM_READY"$' in the main folder)'
+pass "a stage named only above the tail" "$(printf '/playtest '"$ITEM_UNBUILT"' failed earlier.\n'; for i in $(seq "$TAIL_LINES"); do echo "line $i"; done)"
+pass "path, not a command" $'Run next\n1. read kit/skills/playtest '"$ITEM_UNBUILT"$' lines'
+pass "a command with no id" $'Run next: /playtest once a handoff exists'
+pass "the playtest block, two-way" $'## playtest done: #N Title\n\nChange request: none (no host)\n\n**Run next**\n\n### 1. See what changed\n\nReply `overview` and I\'ll open a page in your browser that explains this change. Optional, because this change is easy to undo.\n\n### 2. Decide\n\nMerging puts a new button into develop. Production stays untouched.\n\n- `merge #N` to merge now\n- `hold` to keep it open\n\n> **If you do nothing**, it merges by itself after M quiet minutes.'
+pass "the playtest block, one-way" $'**Run next**\n\n### 1. Review it first\n\n**This can\'t be fully undone:** a data migration.\n\nThe page that explains this change is open in your browser. Read it, then test the change by hand.\n\n### 2. Decide\n\nMerging puts a data change into develop.\n\n- `merge #N` to merge now\n\n> **Nothing merges by itself.** It waits for your `merge #N`.'
+# a stage command in the old overview wording still reads as before: the Run next line decides, not the prose under it
+block "the playtest block names a stage under Run next" "/build ${ITEM_UNBUILT}" $'**Run next**\n\n### 1. See what changed\n\nReply `overview`.\n\n1. /playtest '"$ITEM_UNBUILT"
+pass "not a git folder" "$(stop_block '/playtest '"$ITEM_UNBUILT")" "$tmp"
+plain="$tmp/plain"; git init -q -b main "$plain"
+pass "a git repo with no agent-kit.json" "$(stop_block '/playtest '"$ITEM_UNBUILT")" "$plain"
+pass "empty message" ""
+
+# A linked worktree of the project finds the main folder's handoffs.
+g worktree add -q "$tmp/wt" "$READY_BRANCH"
+block "from a linked worktree" "/build ${ITEM_UNBUILT}" "$(stop_block '/playtest '"$ITEM_UNBUILT")" "$tmp/wt"
+
+# A build with completed slice reviews still needs a handoff.
+mkdir -p "$feat/$LONE_DIR"; echo "# Brief" >"$feat/$LONE_DIR/brief.md"; printf 'Verdict: merge\n' >"$feat/$LONE_DIR/review-1.md"
+typed() {   # typed FILE ID...: a transcript in which the owner typed /build ID, in order
+  local f="$1"; shift; : >"$f"
+  for id in "$@"; do
+    jq -nc --arg c "<command-name>/build</command-name>"$'\n'"<command-args>$id</command-args>" \
+      '{type: "user", message: {role: "user", content: $c}}' >>"$f"
+    jq -nc '{type: "assistant", message: {role: "assistant", content: [{type: "text", text: "working"}]}}' >>"$f"
+  done
+}
+typed "$tmp/t12.jsonl" "$ITEM_LONE"
+landoffer=$'Round 1 says merge. Shall I write playtest.md with Verdict: ready (owner accepted: XS or S without a playtest) and run task land?'
+TRANSCRIPT="$tmp/t12.jsonl" block "build stopped before the handoff" "step ${STEP_HANDOFF}" "$landoffer"
+TRANSCRIPT="$tmp/t12.jsonl" block "both problems in one reason" "/build ${ITEM_UNBUILT}" "$(stop_block '/playtest '"$ITEM_UNBUILT")"
+got="$(TRANSCRIPT="$tmp/t12.jsonl" run "$(stop_block '/playtest '"$ITEM_UNBUILT")" | jq -r .reason)"
+case "$got" in *"step ${STEP_HANDOFF}"*) ;; *) echo "  both problems: want step ${STEP_HANDOFF} too, got $got"; fails=$((fails + 1)) ;; esac
+typed "$tmp/t7.jsonl" "$ITEM_LONE" "$ITEM_READY"
+TRANSCRIPT="$tmp/t7.jsonl" pass "the last /build counts (${ITEM_READY} has a current handoff)" "$landoffer"
+typed "$tmp/t99.jsonl" "$ITEM_NEVER_BUILT"
+TRANSCRIPT="$tmp/t99.jsonl" pass "an item with no folder" "$landoffer"
+# A later /playtest or /release ends the build check even after the build branch is deleted.
+said() {   # said FILE "COMMAND ARGS"...: a transcript in which the owner typed these commands, in order
+  local f="$1" c; shift; : >"$f"
+  for c in "$@"; do
+    jq -nc --arg c "<command-name>/${c%% *}</command-name>"$'\n'"<command-args>${c#* }</command-args>" \
+      '{type: "user", message: {role: "user", content: $c}}' >>"$f"
+  done
+}
+said "$tmp/tfc.jsonl" "build ${ITEM_LONE}" "playtest ${ITEM_LONE}"
+TRANSCRIPT="$tmp/tfc.jsonl" pass "an /build before a /playtest" "$landoffer"
+said "$tmp/tafter.jsonl" "playtest ${ITEM_READY}" "build ${ITEM_LONE}"
+TRANSCRIPT="$tmp/tafter.jsonl" block "an /build after a /playtest still counts" "step ${STEP_HANDOFF}" "$landoffer"
+# The shapes Claude Code writes: a command message line before the name, /release with no args tag, an array content.
+rel='<command-message>release</command-message>'$'\n''<command-name>/release</command-name>'
+said "$tmp/treal.jsonl" "build ${ITEM_LONE}"
+jq -nc --arg c "$rel" '{type: "user", message: {role: "user", content: $c}}' >>"$tmp/treal.jsonl"
+TRANSCRIPT="$tmp/treal.jsonl" pass "a /release with no args tag" "$landoffer"
+said "$tmp/tarr.jsonl" "build ${ITEM_LONE}"
+jq -nc --arg c "$rel"$'\n' '{type: "user", message: {role: "user", content: [{type: "text", text: $c}]}}' >>"$tmp/tarr.jsonl"
+TRANSCRIPT="$tmp/tarr.jsonl" pass "a /release as an array text block" "$landoffer"
+# A tool result that quotes a command is not the owner typing it.
+said "$tmp/ttool.jsonl" "build ${ITEM_LONE}"
+jq -nc --arg c "$rel" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: "x", content: $c}]}}' >>"$tmp/ttool.jsonl"
+jq -nc --arg c "$rel" '{type: "assistant", message: {role: "assistant", content: [{type: "text", text: $c}]}}' >>"$tmp/ttool.jsonl"
+TRANSCRIPT="$tmp/ttool.jsonl" block "a quoted /release in a tool result or reply does not count" "step ${STEP_HANDOFF}" "$landoffer"
+# A typed alias (install renders one per line of BRAIN/skill-names.tsv) counts as the stage it names.
+cfg="$tmp/cfg"; mkdir -p "$cfg/skills/go" "$cfg/skills/ship" "$cfg/skills/plan"
+printf -- '---\nname: go\n---\n<!-- agent-kit alias-of: build -->\n' >"$cfg/skills/go/SKILL.md"
+printf -- '---\nname: ship\n---\n<!-- agent-kit alias-of: playtest -->\n' >"$cfg/skills/ship/SKILL.md"
+printf -- '---\nname: plan\n---\n<!-- agent-kit alias-of: planning -->\n' >"$cfg/skills/plan/SKILL.md"
+said "$tmp/talias.jsonl" "go ${ITEM_LONE}"
+CLAUDE_CONFIG_DIR="$cfg" TRANSCRIPT="$tmp/talias.jsonl" block "a typed alias of /build (go) counts" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/talias2.jsonl" "build ${ITEM_LONE}" "ship ${ITEM_LONE}"
+CLAUDE_CONFIG_DIR="$cfg" TRANSCRIPT="$tmp/talias2.jsonl" pass "a typed alias of /playtest ends the /build" "$landoffer"
+TRANSCRIPT="$tmp/talias.jsonl" pass "without the alias skill, /go is not /build" "$landoffer"
+# The hook stays quiet while background work is still running. Use the transcript shapes for launch and completion.
+bg() {   # bg FILE ID: a background Bash command started
+  jq -nc --arg id "$2" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: "x", content: "running"}]},
+    toolUseResult: {stdout: "", backgroundTaskId: $id}}' >>"$1"
+}
+agent() {   # agent FILE ID: a background agent started
+  jq -nc --arg id "$2" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: "x", content: "launched"}]},
+    toolUseResult: {isAsync: true, status: "async_launched", agentId: $id}}' >>"$1"
+}
+note() {   # note FILE TEXT: a message the harness delivers as a user line
+  jq -nc --arg c "$2" '{type: "user", message: {role: "user", content: $c}}' >>"$1"
+}
+said "$tmp/tbg.jsonl" "build ${ITEM_LONE}"; bg "$tmp/tbg.jsonl" b26sbo7qt
+TRANSCRIPT="$tmp/tbg.jsonl" pass "a background command still running" "$landoffer"
+cp "$tmp/tbg.jsonl" "$tmp/tbgdone.jsonl"
+note "$tmp/tbgdone.jsonl" $'<task-notification>\n<task-id>b26sbo7qt</task-id>\n<status>completed</status>\n</task-notification>'
+TRANSCRIPT="$tmp/tbgdone.jsonl" block "a background command that finished" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/tag.jsonl" "build ${ITEM_LONE}"; agent "$tmp/tag.jsonl" a5bbe06ddb005afd0
+TRANSCRIPT="$tmp/tag.jsonl" pass "a background agent still running" "$landoffer"
+note "$tmp/tag.jsonl" $'<task-notification>\n<task-id>a5bbe06ddb005afd0</task-id>\n<status>completed</status>\n<result>This agent has not reported yet: it is waiting on its own background work</result>\n</task-notification>'
+TRANSCRIPT="$tmp/tag.jsonl" pass "an agent waiting on its own background work" "$landoffer"
+note "$tmp/tag.jsonl" $'Another Claude session sent a message:\n<agent-message from="a5bbe06ddb005afd0">\nVerdict: merge\n</agent-message>'
+TRANSCRIPT="$tmp/tag.jsonl" block "an agent that handed back" "step ${STEP_HANDOFF}" "$landoffer"
+# Pending background work also suppresses the stage check when prose mentions a later /playtest.
+cp "$tmp/tbg.jsonl" "$tmp/tplan.jsonl"
+TRANSCRIPT="$tmp/tplan.jsonl" pass "a plan that names a later stage while waiting" $'The reviewer is running. Then you run `/playtest '"$ITEM_UNBUILT"$'` in a new session.'
+# Only this turn's work counts: a task whose end the transcript never records must not switch the check off for good.
+said "$tmp/told.jsonl" "build ${ITEM_LONE}"; bg "$tmp/told.jsonl" b86mgvqk1
+note "$tmp/told.jsonl" $'Another Claude session sent a message:\n<agent-message from="other">\ndone\n</agent-message>'
+TRANSCRIPT="$tmp/told.jsonl" block "a background command from an earlier turn" "step ${STEP_HANDOFF}" "$landoffer"
+# During planning, prose can describe what the build of the same item is waiting for.
+said "$tmp/tsb.jsonl" "planning ${ITEM_DRAFT}"
+TRANSCRIPT="$tmp/tsb.jsonl" pass "a /planning playback names /build of the same item" $'- Q42: `/build '"$ITEM_DRAFT"$'` waits for DEMO-37.\nIs the playback right?'
+TRANSCRIPT="$tmp/tsb.jsonl" block "a /planning stop block that names /build before approval" "/planning ${ITEM_DRAFT}" "$(stop_block '/build '"$ITEM_DRAFT")"
+said "$tmp/tsb8.jsonl" "planning ${ITEM_UNBUILT}"
+TRANSCRIPT="$tmp/tsb8.jsonl" block "a /planning of another item still checks this one" "/planning ${ITEM_DRAFT}" $'Then run `/build '"$ITEM_DRAFT"$'`.'
+TRANSCRIPT="$tmp/missing.jsonl" pass "no transcript file" "$landoffer"
+pass "no transcript path" "$landoffer"
+
+# --- the old stage names are gone --------------------------------------------------------------------------------------------
+# /storyboard, /implement and /final-cut are no stage commands any more: the hook neither checks nor counts them. No alias skill is
+# installed here (CLAUDE_CONFIG_DIR is unset), so nothing else could map them either.
+pass "old /final-cut is not a stage: no handoff, no block" "$(stop_block '/final-cut '"$ITEM_UNBUILT")"
+pass "old /final-cut is not a stage: item never built, no block" "$(stop_block '/final-cut '"$ITEM_NEVER_BUILT")"
+pass "old /implement is not a stage: spec in progress, no block" "$(stop_block '/implement '"$ITEM_DRAFT")"
+pass "old /storyboard is not a stage" "$(stop_block '/storyboard '"$ITEM_UNBUILT")"
+# /assemble and /show-me-around are old names too: no stage, and no alias maps them.
+pass "old /assemble is not a stage: spec in progress, no block" "$(stop_block '/assemble '"$ITEM_DRAFT")"
+pass "old /assemble is not a stage: item never built, no block" "$(stop_block '/assemble '"$ITEM_NEVER_BUILT")"
+pass "old /assemble in prose is not checked" $'You can now run /assemble '"$ITEM_DRAFT"$' in a new session.'
+pass "old /show-me-around is not a stage" $'Run next\n1. In this session: /show-me-around --git develop...feature/7-ready --spec docs/7.md\n2. Say "merge" here'
+block_without "old /assemble does not count in a chain" "/planning ${ITEM_DRAFT}" "stage commands" $'Run next\n1. /assemble '"$ITEM_DRAFT"$', then /build '"$ITEM_DRAFT"$''
+block_without "old /storyboard does not count in a chain" "/planning ${ITEM_DRAFT}" "stage commands" $'Run next\n1. /storyboard '"$ITEM_DRAFT"$', then /build '"$ITEM_DRAFT"$''
+pass "an old name and /release are not a chain" $'Run next\n1. /final-cut '"$ITEM_UNBUILT"$', then /release'
+pass "an old name beside a new one: only the new one is a command" $'Run next\n1. /final-cut '"$ITEM_UNBUILT"$', then /playtest '"$ITEM_READY"$''
+pass "prose: an old name is not checked" $'You can now run /final-cut '"$ITEM_UNBUILT"$' in the main folder.'
+pass "an old name in a table cell is not checked" $'| Run next | /final-cut '"$ITEM_UNBUILT"$' |'
+# What the owner typed: an old name in the transcript is no stage.
+said "$tmp/told-impl.jsonl" "implement ${ITEM_LONE}"
+TRANSCRIPT="$tmp/told-impl.jsonl" pass "a typed old /implement is not /build: no item to end" "$landoffer"
+said "$tmp/told-asm.jsonl" "assemble ${ITEM_LONE}"
+TRANSCRIPT="$tmp/told-asm.jsonl" pass "a typed old /assemble is not /build: no item to end" "$landoffer"
+said "$tmp/told-asm2.jsonl" "build ${ITEM_LONE}" "assemble ${ITEM_READY}"
+TRANSCRIPT="$tmp/told-asm2.jsonl" block "a typed old /assemble does not replace a typed /build" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/told-sma.jsonl" "build ${ITEM_LONE}" "show-me-around ${ITEM_READY}"
+TRANSCRIPT="$tmp/told-sma.jsonl" block "a typed old /show-me-around does not end a typed /build" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/told-fc2.jsonl" "build ${ITEM_LONE}" "final-cut ${ITEM_LONE}"
+TRANSCRIPT="$tmp/told-fc2.jsonl" block "a typed old /final-cut does not end a typed /build" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/told-fc3.jsonl" "final-cut ${ITEM_READY}" "build ${ITEM_LONE}"
+TRANSCRIPT="$tmp/told-fc3.jsonl" block "a typed /build after an old /final-cut counts" "step ${STEP_HANDOFF}" "$landoffer"
+said "$tmp/told-sb.jsonl" "storyboard ${ITEM_DRAFT}"
+TRANSCRIPT="$tmp/told-sb.jsonl" block "a typed old /storyboard is not the stage running: a playback naming /build ${ITEM_DRAFT} is checked" "/planning ${ITEM_DRAFT}" $'- Q42: `/build '"$ITEM_DRAFT"$'` waits for DEMO-37.\nIs the playback right?'
+
+# Second try: the owner sees a line, the session is not blocked again.
+got="$(run "$(stop_block '/playtest '"$ITEM_UNBUILT")" true)"
+jq -e 'has("decision") | not' <<<"$got" >/dev/null 2>&1 || { echo "  second try: must not block, got $got"; fails=$((fails + 1)); }
+case "$(jq -r '.systemMessage // ""' <<<"$got" 2>/dev/null)" in *"/build ${ITEM_UNBUILT}"*) ;; *) echo "  second try: want a systemMessage, got $got"; fails=$((fails + 1)) ;; esac
+
+# The third showing of the same reason ends the turn silently and logs `muted`.
+readonly MUTE_AFTER=2
+muted_n() { jq -s --arg p "$1" '[.[] | select(.result == "muted" and (.problem | contains($p)))] | length' "$AGENT_KIT_NEXT_STEP_LOG" 2>/dev/null; }
+loud() {   # loud LABEL MESSAGE [ACTIVE]: the hook says something (a block, or a systemMessage on a second try)
+  local got; got="$(run "$2" "${3:-false}")"
+  [ -n "$got" ] || { echo "  $1: want output, got none"; fails=$((fails + 1)); }
+}
+silent() {   # silent LABEL MESSAGE [ACTIVE]: no output; run checks the exit code is 0, so the turn ends
+  local got; got="$(run "$2" "${3:-false}")"
+  [ -z "$got" ] || { echo "  $1: want no output, got $got"; fails=$((fails + 1)); }
+}
+msg_a="$(stop_block '/playtest '"$ITEM_UNBUILT")"
+msg_b="$(stop_block '/build '"$ITEM_DRAFT")"
+: >"$AGENT_KIT_NEXT_STEP_LOG"
+SESSION=sess-one
+loud "mute: first time" "$msg_a"
+loud "mute: second time (the second-try warning)" "$msg_a" true
+silent "mute: third time" "$msg_a"
+silent "mute: fourth time, as a second try" "$msg_a" true
+[ "$(muted_n "/build ${ITEM_UNBUILT}")" = "$MUTE_AFTER" ] || { echo "  mute: want $MUTE_AFTER muted log lines, got $(muted_n "/build ${ITEM_UNBUILT}")"; fails=$((fails + 1)); }
+loud "mute: a different text counts on its own (1)" "$msg_b"
+loud "mute: a different text counts on its own (2)" "$msg_b"
+silent "mute: a different text is muted on its third" "$msg_b"
+SESSION=sess-two
+loud "mute: another session starts fresh" "$msg_a"
+SESSION=
+readonly NO_SESSION_TRIES=4
+for ((k = 0; k < NO_SESSION_TRIES; k++)); do loud "mute: no session id never mutes" "$msg_a"; done
+SESSION='../odd id'
+loud "mute: an odd session id (1)" "$msg_a"
+loud "mute: an odd session id (2)" "$msg_a"
+silent "mute: an odd session id still counts" "$msg_a"
+[ ! -e "$tmp/state/odd id" ] && [ ! -e "$tmp/odd id" ] || { echo "  mute: odd session id escaped the sessions folder"; fails=$((fails + 1)); }
+SESSION=
+# State of old sessions is removed when the hook runs.
+readonly OLD_DAYS=40
+oldfile="$(dirname "$AGENT_KIT_NEXT_STEP_LOG")/next-step-sessions/old-session"
+mkdir -p "$(dirname "$oldfile")"
+touch -t "$(date -d "-$OLD_DAYS days" +%Y%m%d%H%M 2>/dev/null || date -v-${OLD_DAYS}d +%Y%m%d%H%M)" "$oldfile"
+run "$msg_a" >/dev/null
+[ ! -e "$oldfile" ] || { echo "  mute: a $OLD_DAYS day old session file stays"; fails=$((fails + 1)); }
+
+# Off switch, a log line per block, bad input fails open.
+got="$(AGENT_KIT_NEXT_STEP=off run "$(stop_block '/playtest '"$ITEM_UNBUILT")")"
+[ -z "$got" ] || { echo "  off switch: want no output, got $got"; fails=$((fails + 1)); }
+[ -s "$AGENT_KIT_NEXT_STEP_LOG" ] || { echo "  no block log at $AGENT_KIT_NEXT_STEP_LOG"; fails=$((fails + 1)); }
+out="$(printf 'not json' | bash "$here/run.sh")"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] || { echo "  bad input: exit $rc, out '$out'"; fails=$((fails + 1)); }
+
+[ "$fails" = 0 ] && echo "next-step: all tests pass"
+exit "$fails"

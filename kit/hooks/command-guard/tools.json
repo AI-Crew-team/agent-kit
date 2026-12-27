@@ -1,0 +1,29 @@
+{
+  "codex": {
+    "label": "Codex",
+    "home_env": "CODEX_HOME",
+    "home_dir": ".codex",
+    "denial": "nested",
+    "background": "Run the command plainly, without &, nohup or disown. A command that runs long keeps a session that you poll with write_stdin, so its end reaches you. To run jobs in parallel inside one call, end the command with wait.",
+    "path_keys": {"request_permissions": ["read", "write"]},
+    "settings": ["/hooks.json", "/config.toml", "/*.config.toml", "/rules/**", "/requirements.toml", ".codex/hooks.json", ".codex/config.toml", ".codex/rules/**"]
+  },
+  "grok": {
+    "label": "Grok",
+    "home_env": "GROK_HOME",
+    "home_dir": ".grok",
+    "denial": "flat",
+    "background": "Run the command plainly, without &, nohup or disown, and set is_background: true on the run_terminal_command call, so its end is reported to you. To run jobs in parallel inside one call, end the command with wait.",
+    "path_keys": {"use_tool": ["tool_input_file"], "workflow": ["script_path"], "image_edit": ["image"]},
+    "settings": ["/config.toml", "/hooks/**", "/hooks-paths", "/requirements.toml", ".grok/config.toml", ".grok/hooks/**", ".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json"]
+  },
+  "antigravity": {
+    "label": "Antigravity",
+    "home_env": "",
+    "home_dir": ".gemini",
+    "denial": "flat",
+    "background": "Run the command plainly, without &, nohup or disown, and start a long one as a background task of the tool (manage_task), so its end reaches you. To run jobs in parallel inside one call, end the command with wait.",
+    "path_keys": {"*": ["AbsolutePath", "SearchPath", "DirectoryPath", "SearchDirectory"]},
+    "settings": ["/config/hooks.json", "/antigravity-cli/settings.json", ".agents/hooks.json"]
+  }
+}

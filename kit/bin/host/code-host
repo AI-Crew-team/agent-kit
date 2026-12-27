@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# code-host: one front door to the repository's code host, for /auto-ship, /approve-ship and kit-bin/host/cr-watch.
+# Usage: kit-bin/host/code-host COMMAND [ARGS...]     kit-bin/host/code-host driver
+#   Runs COMMAND through the driver for this repository. The commands and their output are the driver contract in
+#   kit-docs/code-host-driver.md: info, item, find, list, open, snapshot, merge, hold, draft, reply, resolve, log, rerun, label, pipeline.
+#   `driver` prints the driver it would use and why, and runs nothing.
+# Merge needs a proof of done, or a request made outside the delivery flow
+#   `merge CR --method M [--message TEXT] --record PLAYTEST.md`: the record is the item's playtest.md (kit-docs/stages.md,
+#   "What done means"). The front door reads the change request's head from `snapshot CR`, runs
+#   `kit-bin/gates/playtest-verdict --rev <head> --base <the CR's base> PLAYTEST.md` (`item.md` beside it is the plan), and only on exit 0
+#   removes `--record` and runs the driver's `merge` with the other arguments. Exit 2 with no `--record`; exit 1 with the
+#   gate's line when it refuses. The record may come from another item's folder, so after a passing verdict the request's
+#   own item is asked too, as below: exit 1 with `code-host: merge: the merge waits: <line>`. A project with no `agent-kit.json` keeps both files in
+#   <git common dir>/agent-kit/proof/<branch>/. This guards every driver, the project's own included. The release merge
+#   is not an item: it runs the adapter's `code_host.merge`, which does not pass through here.
+#   `merge CR --method M [--message TEXT] --outside-workflow`: for a request made any other way (a plain session, by hand), which
+#   merges on the host's conditions alone. No `--record`; `--record` and `--outside-workflow` together exit 2, as does neither.
+#   The front door reads the request's `branch` from `snapshot CR` and refuses (exit 1, one line naming the sign) when the
+#   branch shows a sign of the flow (`request_flow_sign` in lib.sh), in the repository the command runs in; either sign is enough: (1) <git common dir>/
+#   agent-kit/requests/<branch>.json (the branch's slashes are folders) has `.origin` `workflow`, or is not valid JSON;
+#   (2) some <private_dir>/features/*/playtest-handoff.md of the main worktree has the line `Integration branch: <branch>`.
+#   It also refuses (exit 1) when the branch name gives an item id, the base is the dev branch (environments.dev.branch,
+#   default main) and `may-merge <id>` does not pass: `code-host: merge: the merge waits: <line>`, or `code-host: merge:
+#   <text>` for an `After:` line that cannot be used. With `--record` the gate asks the same of the record's folder and its exit 3 is passed on.
+#   Otherwise it removes the option and runs the driver's `merge`. The empty `--message` refusal holds for both forms.
+# Open records the request it makes
+#   When `find` showed no open request of the current branch before `open` and `open` then prints a link, the front door
+#   records it (`cr-record add --origin other`), so this clone's hourly merge may merge it (kit/bin/landing/auto-land). A
+#   request that was open before, or a `find` that fails, is not recorded. When `open` printed a link that the record here
+#   does not name because `find` failed, or because a `workflow` record of another request is kept, one line on stderr
+#   says so.
+# Which driver
+#   1. The project's adapter (agent-kit.json, found as kit-docs/project-adapter.md says): `code_host.driver`. A built-in
+#      name (`github`, `gitlab`, `git`) runs kit-bin/host/code-host-<name>; anything else is the project's own driver command,
+#      run with `sh -c` in the repository root with COMMAND and ARGS appended as separate words.
+#   2. No adapter or no key: the host of the `origin` remote. A host named github (github.com, github.example.com) is
+#      `github`, one named gitlab is `gitlab`; any other host, or no origin, is `git` (no change requests).
+# Exit codes: the driver's (0 done, 1 failed, 2 usage or not found, 3 the host has no such thing); 2 when no driver
+# can be chosen or the adapter's value is empty. `merge` also exits 1 on a refusal of its own, and passes on the gate's exit code
+# (3: ready, but the merge waits).
+set -euo pipefail
+
+readonly FULL_COMMIT_SHA='^([0-9a-f]{40}|[0-9a-f]{64})$'
+readonly EXIT_USAGE=2
+readonly KEY_DRIVER=.code_host.driver
+readonly BUILTINS=" github gitlab git "
+readonly HOST_RE='^([a-z]+://)?([^@/]+@)?([^/:]+)'
+readonly HOST_GROUP=3
+readonly OPT_RECORD=--record
+readonly OPT_MESSAGE=--message
+readonly OPT_OUTSIDE=--outside-workflow
+readonly KEY_BRANCH=.branch
+readonly CMD_MERGE=merge
+readonly CMD_SNAPSHOT=snapshot
+readonly CMD_OPEN=open
+readonly CMD_FIND=find
+readonly CR_RECORD=cr-record
+readonly ORIGIN_OTHER=other
+readonly LINK_RE='^https?://'
+readonly VERDICT_TOOL=playtest-verdict
+readonly MAY_MERGE=may-merge
+readonly MERGE_WAITS=1
+readonly KEY_DEV_BRANCH=.environments.dev.branch
+readonly DEFAULT_DEV_BRANCH=main
+readonly KEY_HEAD=.head
+readonly KEY_BASE=.base
+readonly EXIT_REFUSED=1
+readonly OPT_AND_VALUE=2
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=lib.sh
+source "$here/../lib.sh"
+
+die() { echo "code-host: $1" >&2; exit "$EXIT_USAGE"; }
+
+origin_host() {   # the host part of the origin URL, lower case, or nothing
+  local url
+  url="$(git remote get-url "$LIB_ORIGIN" 2>/dev/null)" || return 0
+  [[ "$url" =~ $HOST_RE ]] && printf '%s\n' "${BASH_REMATCH[$HOST_GROUP]}" | tr '[:upper:]' '[:lower:]'
+  return 0
+}
+
+choose() {   # sets NAME (a built-in) or CMD (the project's command), and WHY
+  local value host
+  NAME="" CMD="" WHY=""
+  value="$(project_key "$KEY_DRIVER")"
+  if [ -n "$value" ]; then
+    if [[ "$BUILTINS" == *" $value "* ]]; then NAME="$value"; else CMD="$value"; fi
+    WHY="code_host.driver in $(project_config)"; return 0
+  fi
+  [ -z "$(project_config)" ] || [ -z "$(project_key .code_host)" ] || WHY="the adapter has no code_host.driver; "
+  host="$(origin_host)"
+  case "$host" in
+    *github*) NAME=github ;;
+    *gitlab*) NAME=gitlab ;;
+    *) NAME=git ;;
+  esac
+  WHY="${WHY}origin host ${host:-(none)}"
+}
+
+[ $# -ge 1 ] || die "usage: code-host COMMAND [ARGS...] | code-host driver"
+[ "$1" != "$CMD_MERGE" ] || require_owner_landing code-host "$@"
+choose
+if [ "$1" = driver ]; then
+  if [ -n "$NAME" ]; then echo "driver: $NAME ($WHY)"; else echo "driver: $CMD ($WHY)"; fi
+  exit 0
+fi
+
+# after_gate BRANCH BASE: a request into the dev branch from a branch with an item id waits for the items that one comes after.
+after_gate() {
+  local id dev out rc=0
+  id="$(item_from_name "$1")" || return 0
+  dev="$(project_key "$KEY_DEV_BRANCH")"
+  [ "$2" = "${dev:-$DEFAULT_DEV_BRANCH}" ] || return 0
+  out="$("$(kit_tool "$MAY_MERGE")" "$id" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne "$MERGE_WAITS" ] || out="the merge waits: $out"
+  echo "code-host: merge: ${out#"$MAY_MERGE": }" >&2
+  exit "$EXIT_REFUSED"
+}
+
+# merge_gate ARGS...: the gate for `merge`; sets MERGE_ARGS to the arguments without --record or --outside-workflow, or exits.
+merge_gate() {
+  local record="" outside="" cr="" expected="" snap head base ref out rc branch
+  MERGE_ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      "$OPT_RECORD") [ $# -ge "$OPT_AND_VALUE" ] || die "merge: $OPT_RECORD needs the item's playtest.md"; record="$2"; shift "$OPT_AND_VALUE" ;;
+      --expected-head)
+        [ $# -ge "$OPT_AND_VALUE" ] && [ -z "$expected" ] || die "merge needs one --expected-head SHA"
+        expected="$2"
+        [[ "$expected" =~ $FULL_COMMIT_SHA ]] || die "merge needs --expected-head with a full commit SHA"
+        shift "$OPT_AND_VALUE" ;;
+      "$OPT_OUTSIDE") outside=1; shift ;;
+      "$OPT_MESSAGE")
+        if [ $# -ge "$OPT_AND_VALUE" ] && [ -z "${2//[[:space:]]/}" ]; then die "merge: $OPT_MESSAGE is empty; a driver reads an empty text as no message. Write the text to a file and pass \"\$(cat FILE)\""; fi
+        [ $# -ge "$OPT_AND_VALUE" ] || die "merge: $OPT_MESSAGE needs text"
+        MERGE_ARGS+=("$1" "$2"); shift "$OPT_AND_VALUE" ;;
+      *) MERGE_ARGS+=("$1"); shift ;;
+    esac
+  done
+  [ -z "$record" ] || [ -z "$outside" ] || die "merge: $OPT_RECORD and $OPT_OUTSIDE do not go together: an item of the delivery flow brings its record, a request made outside it brings neither"
+  [ -n "$record" ] || [ -n "$outside" ] || die "merge needs $OPT_RECORD <playtest.md>: the proof of done for this item (kit-docs/stages.md, \"What done means\"), or $OPT_OUTSIDE for a change request made outside the delivery flow. A project with no agent-kit.json keeps the record in <git common dir>/agent-kit/proof/<branch>/playtest.md"
+  if [ -n "$outside" ]; then
+    [ "${#MERGE_ARGS[@]}" -gt 0 ] || die "merge: the change request comes first"
+    cr="${MERGE_ARGS[0]}"
+    snap="$("$0" "$CMD_SNAPSHOT" "$cr")" || { echo "code-host: merge: cannot read the change request $cr" >&2; exit "$EXIT_REFUSED"; }
+    branch="$(jq -r "$KEY_BRANCH // empty" <<<"$snap")"
+    [ -n "$branch" ] || { echo "code-host: merge: the snapshot of $cr has no branch, so $OPT_OUTSIDE cannot be checked" >&2; exit "$EXIT_REFUSED"; }
+    if request_flow_sign "$branch"; then
+      echo "code-host: merge: $branch is a request of the delivery flow ($LIB_FLOW_SIGN); merge it with $OPT_RECORD <playtest.md>" >&2; exit "$EXIT_REFUSED"
+    fi
+    [ -n "$expected" ] || die "merge with $OPT_OUTSIDE needs --expected-head SHA"
+    head="$(jq -r "$KEY_HEAD // empty" <<<"$snap")"
+    [ "$head" = "$expected" ] || { echo "code-host: merge: the reviewed head changed" >&2; exit "$EXIT_REFUSED"; }
+    after_gate "$branch" "$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+    MERGE_ARGS+=(--expected-head "$expected")
+    return 0
+  fi
+  [ -f "$record" ] || die "merge: $record is not a file"
+  [ "${#MERGE_ARGS[@]}" -gt 0 ] || die "merge: the change request comes first"
+  cr="${MERGE_ARGS[0]}"
+  snap="$("$0" "$CMD_SNAPSHOT" "$cr")" || { echo "code-host: merge: cannot read the change request $cr" >&2; exit "$EXIT_REFUSED"; }
+  head="$(jq -r "$KEY_HEAD // empty" <<<"$snap")"; base="$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+  [[ "$head" =~ $FULL_COMMIT_SHA ]] || { echo "code-host: merge: the snapshot of $cr has no full head commit" >&2; exit "$EXIT_REFUSED"; }
+  [ -z "$expected" ] || [ "$expected" = "$head" ] || { echo "code-host: merge: the reviewed head changed" >&2; exit "$EXIT_REFUSED"; }
+  git cat-file -e "$head^{commit}" 2>/dev/null || git fetch -q "$LIB_ORIGIN" 2>/dev/null || true
+  git cat-file -e "$head^{commit}" 2>/dev/null || { echo "code-host: merge: the head of $cr (${head:0:$LIB_SHORT_SHA}) is not in this repository; fetch it, then run merge again" >&2; exit "$EXIT_REFUSED"; }
+  ref=""
+  if [ -n "$base" ]; then
+    for ref in "$LIB_ORIGIN/$base" "$base"; do git rev-parse --verify --quiet "$ref^{commit}" >/dev/null && break; ref=""; done
+  fi
+  set -- --rev "$head"
+  [ -z "$ref" ] || set -- "$@" --base "$ref"
+  rc=0; out="$("$(kit_tool "$VERDICT_TOOL")" "$@" "$record" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$out" >&2; exit "$rc"; }
+  after_gate "$(jq -r "$KEY_BRANCH // empty" <<<"$snap")" "$base"
+  MERGE_ARGS+=(--expected-head "$head")
+  [ -z "$out" ] || printf '%s\n' "$out" >&2
+  return 0
+}
+if [ "$1" = "$CMD_MERGE" ]; then
+  shift
+  merge_gate "$@"
+  set -- "$CMD_MERGE" "${MERGE_ARGS[@]}"
+fi
+if [ -z "$NAME" ]; then
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
+fi
+
+run_driver() {   # run_driver COMMAND [ARGS...]: the chosen driver, the project's own one from the repository root
+  if [ -n "$NAME" ]; then "$here/code-host-$NAME" "$@"; return; fi
+  # shellcheck disable=SC2016  # $0 and $@ belong to the inner shell
+  (cd "$top" && sh -c "$CMD"' "$@"' code-host "$@")
+}
+
+open_recorded() {   # open_recorded open [ARGS...]: the driver's open, and the record of a request it made
+  local branch before new=0 find_failed=0 out rc=0 link record why
+  branch="$(git symbolic-ref --short -q HEAD)" || branch=""
+  if [ -n "$branch" ]; then
+    if before="$(run_driver "$CMD_FIND" "$branch" </dev/null 2>/dev/null)"; then [ -n "$before" ] || new=1; else find_failed=1; fi
+  fi
+  out="$(run_driver "$@")" || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || return "$rc"
+  [ "$new" -eq 1 ] || [ "$find_failed" -eq 1 ] || return 0
+  link="$(/usr/bin/grep -m 1 -E "$LINK_RE" <<<"$out")" || return 0
+  record="$(kit_tool "$CR_RECORD")"
+  why="find failed"
+  if [ "$new" -eq 1 ]; then
+    "$record" add --branch "$branch" --origin "$ORIGIN_OTHER" --cr "$link" >/dev/null \
+      || { echo "code-host: open: the request could not be recorded here, so the hourly merge leaves it alone" >&2; return 0; }
+    why="the record of $branch names another request and is kept"
+  fi
+  "$record" owns "$branch" "$link" >/dev/null 2>&1 \
+    || echo "code-host: open: $why: $link is not recorded here, so the hourly merge leaves it alone" >&2
+}
+if [ "$1" = "$CMD_OPEN" ]; then open_recorded "$@"; exit; fi
+
+if [ -n "$NAME" ]; then exec "$here/code-host-$NAME" "$@"; fi
+cd "$top"
+# shellcheck disable=SC2016  # $0 and $@ belong to the inner shell
+exec sh -c "$CMD"' "$@"' code-host "$@"

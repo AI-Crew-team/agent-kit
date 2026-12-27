@@ -1,0 +1,30 @@
+{
+  "claude": {
+    "light": { "model": "haiku" },
+    "standard": { "model": "sonnet" },
+    "strong": { "model": "opus" },
+    "top": { "model": "fable" },
+    "inherit": { "model": "inherit" }
+  },
+  "codex": {
+    "light": { "family": "luna" },
+    "standard": { "family": "sol" },
+    "strong": { "family": "sol", "effort": "high" },
+    "top": { "family": "astra" },
+    "inherit": {}
+  },
+  "gemini": {
+    "light": { "family": "helium" },
+    "standard": { "family": "neon" },
+    "strong": { "family": "neon" },
+    "top": { "family": "neon" },
+    "inherit": {}
+  },
+  "grok": {
+    "light": { "model": "grok-build" },
+    "standard": { "model": "grok-build" },
+    "strong": { "model": "grok-build" },
+    "top": { "model": "grok-build" },
+    "inherit": {}
+  }
+}

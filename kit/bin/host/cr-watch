@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# cr-watch: watch one change request on any code host and exit as soon as the session has something to do.
+# Usage: kit-bin/host/cr-watch CR [--until green|ready|merged] [--since TIME] [--interval SECONDS] [--timeout SECONDS]
+#   CR is the change request's link or number. Each poll is one `kit-bin/host/code-host snapshot CR` (the driver contract,
+#   kit-docs/code-host-driver.md), so it works on every host with a driver.
+#   Each stdout line is one event. Once a poll has succeeded, every exit but 2 ends with `resume: --since TIME`: pass it
+#   to the next run so talk already reported is not reported again.
+#   --since TIME  report talk published after TIME (`YYYY-MM-DDTHH:MM:SSZ`, UTC). Default: the head commit's committer time.
+#   --until green   exit 0 once every gate check passed on the head.
+#   --until ready   (default) green; every other check finished; each review bot (CR_WATCH_REVIEW_BOTS, an extended
+#                   regex on the login, case-insensitive, default `greptile|macroscope`, bots that review every push)
+#                   that has spoken on this change request reviewed the head; CR_WATCH_QUIET seconds (default 120) passed
+#                   since this run first saw the head, for a bot that has not spoken yet; no unresolved thread; and the
+#                   merge state is clean or unstable.
+#   --until merged  exit 0 once the change request merged, for a merge queue or auto-merge. Exit 1 when two polls in a row
+#                   find it open and not queued: then nothing will merge it.
+#   --interval     seconds between polls, default 20. --timeout: seconds before exit 3, default 3600, 0 for none.
+#   The gate is the set of checks marked required. When none is, the gate is every check that is not advisory. Advisory
+#   checks match CR_WATCH_ADVISORY (an extended regex on the check name, case-insensitive, default `coderabbit`): they
+#   are never waited for. A check set counts as finished only when two polls in a row see it the same, because checks
+#   register a few seconds after a push. An empty gate is green after CR_WATCH_EMPTY_POLLS polls (default 3).
+#   A line about a check ends with `(check <id>)` and a line about a thread with `(thread <id>)`: the ids
+#   `code-host log`, `rerun`, `reply` and `resolve` take.
+# Exit codes
+#   0  the --until condition holds, or the change request merged.
+#   1  the session has to act: new talk from someone other than the signed-in account (one line each), a failed gate
+#      check, a conflict with the base (dirty), a closed change request, `ready` blocked (an unresolved thread, behind,
+#      changes requested, blocked by a rule, a draft), `merged` with nothing to merge it, or the driver failing
+#      CR_WATCH_RETRIES polls in a row (default 5).
+#   2  bad arguments, jq missing, a change request or repository the host cannot find, or a host without change requests.
+#   3  --timeout passed; the line names what is still pending.
+#   4  `ready` holds except for a human approval: the merge is blocked and the host still needs an approving review.
+# Reads only: it posts, pushes and changes nothing, and keeps no files.
+set -euo pipefail
+
+readonly EXIT_ACT=1
+readonly EXIT_USAGE=2
+readonly EXIT_TIMEOUT=3
+readonly EXIT_APPROVAL=4
+readonly DEFAULT_INTERVAL=20
+readonly DEFAULT_TIMEOUT=3600
+readonly DEFAULT_RETRIES=5
+readonly DEFAULT_EMPTY_POLLS=3
+readonly DEFAULT_QUIET=120
+readonly UNQUEUED_POLLS=2
+readonly SNIPPET_CHARS=100
+readonly SHORT_SHA=7
+readonly TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+readonly INT_RE='^[0-9]+$'
+readonly HELP_LINES='2,/^set -euo/p'   # the header comment, for --help
+readonly OPTION_WORDS=2                # an option and its value
+readonly POLL_GONE=2                   # the driver's code when the host cannot find the change request
+readonly POLL_NONE=3                   # the driver's code when the host has no change requests
+
+# An unexpected failure (a jq error on a snapshot of a shape not seen before) must not pass for another exit code.
+trap 'echo "cr-watch: unexpected failure at line $LINENO; watching stopped"; exit "$EXIT_ACT"' ERR
+
+usage() { echo "usage: cr-watch CR [--until green|ready|merged] [--since TIME] [--interval SECONDS] [--timeout SECONDS]" >&2; exit "$EXIT_USAGE"; }
+die() { echo "cr-watch: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+whole() {   # whole NAME VALUE: VALUE is a whole number, or exit 2
+  [[ "$2" =~ $INT_RE ]] || die "$1 needs a whole number, got '$2'"
+}
+
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+code_host="$(cd "$(dirname "$0")" && pwd -P)/code-host"
+
+target="" until=ready since="" interval="$DEFAULT_INTERVAL" timeout="$DEFAULT_TIMEOUT"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --until) [ $# -ge "$OPTION_WORDS" ] || usage; until="$2"; shift "$OPTION_WORDS" ;;
+    --since) [ $# -ge "$OPTION_WORDS" ] || usage; since="$2"; shift "$OPTION_WORDS" ;;
+    --interval) [ $# -ge "$OPTION_WORDS" ] || usage; interval="$2"; shift "$OPTION_WORDS" ;;
+    --timeout) [ $# -ge "$OPTION_WORDS" ] || usage; timeout="$2"; shift "$OPTION_WORDS" ;;
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    -*) usage ;;
+    *) [ -z "$target" ] || usage; target="$1"; shift ;;
+  esac
+done
+[ -n "$target" ] || die "no change request given. Did a variable expand to nothing?"
+case "$until" in green|ready|merged) ;; *) die "--until is green, ready or merged, got '$until'" ;; esac
+[ -z "$since" ] || [[ "$since" =~ $TIME_RE ]] || die "--since needs YYYY-MM-DDTHH:MM:SSZ, got '$since'"
+whole --interval "$interval"; whole --timeout "$timeout"
+retries="${CR_WATCH_RETRIES:-$DEFAULT_RETRIES}"; whole CR_WATCH_RETRIES "$retries"
+[ "$retries" -ge 1 ] || die "CR_WATCH_RETRIES needs 1 or more"
+empty_polls="${CR_WATCH_EMPTY_POLLS:-$DEFAULT_EMPTY_POLLS}"; whole CR_WATCH_EMPTY_POLLS "$empty_polls"
+quiet="${CR_WATCH_QUIET:-$DEFAULT_QUIET}"; whole CR_WATCH_QUIET "$quiet"
+advisory="${CR_WATCH_ADVISORY:-coderabbit}"
+review_bots="${CR_WATCH_REVIEW_BOTS:-greptile|macroscope}"
+
+# The driver's snapshot plus what this watch derives from it.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+readonly DERIVE='
+def snip: (. // "") | gsub("<!--[\\s\\S]*?-->"; " ") | gsub("<[^>]+>"; " ") | gsub("\\s+"; " ") | sub("^ "; "")
+  | if length > $chars then .[0:($chars - 3)] + "..." else . end;
+. + {
+  checks: [.checks[] | . + {advisory: (.name | test($advisory; "i"))}],
+  talk: [.talk[] | .body |= snip],
+  bots_pending: ([.head_marks[] | select(.who | test($bots; "i"))] | group_by(.who)
+    | map(select(any(.[]; .on_head) | not) | .[0].who))
+}'
+
+poll() {   # sets S. Returns 1 when the driver or its answer failed, 2 when the host cannot find the change request.
+  local raw rc=0
+  raw="$("$code_host" snapshot "$target" 2>"$errfile")" || rc=$?
+  if [ "$rc" -eq "$POLL_GONE" ] || [ "$rc" -eq "$POLL_NONE" ]; then return "$rc"; fi
+  if [ "$rc" -ne 0 ]; then echo "cr-watch: the driver failed: $(tail -1 "$errfile")" >&2; return 1; fi
+  S="$(jq -c --arg advisory "$advisory" --arg bots "$review_bots" --argjson chars "$SNIPPET_CHARS" "$DERIVE" <<<"$raw" 2>/dev/null)" || {
+    echo "cr-watch: the driver's snapshot is not the contract's JSON" >&2; return 1; }
+}
+
+j() { jq -r "$@" <<<"$S"; }   # j FILTER: read the current snapshot
+
+finish() {   # finish CODE: print the resume line, when there is one, and exit
+  [ -z "$since" ] || echo "resume: --since $since"
+  exit "$1"
+}
+
+errfile="$(mktemp)"; trap 'rm -f "$errfile"' EXIT
+started="$(date +%s)" failures=0 prev="" empty_seen=0 unqueued=0 seen_head="" head_seen_at=0 S=""
+while :; do
+  rc=0; poll || rc=$?
+  if [ "$rc" -eq "$POLL_GONE" ]; then die "$target: the host cannot find this change request ($(tail -1 "$errfile"))"; fi
+  if [ "$rc" -eq "$POLL_NONE" ]; then die "$target: this repository's host has no change requests to watch"; fi
+  if [ "$rc" -ne 0 ]; then
+    failures=$((failures + 1))
+    if [ "$failures" -ge "$retries" ]; then echo "the driver failed $failures polls in a row; watching stopped"; finish "$EXIT_ACT"; fi
+    sleep "$interval"; continue
+  fi
+  failures=0
+  [ -n "$since" ] || since="$(j '.head_date // "1970-01-01T00:00:00Z"')"
+  url="$(j .url)" head="$(j .head)"; short="${head:0:$SHORT_SHA}"
+  if [ "$head" != "$seen_head" ]; then seen_head="$head"; head_seen_at="$(date +%s)"; fi
+
+  case "$(j .state)" in
+    merged) echo "merged: $url"; finish 0 ;;
+    closed) echo "closed without merging: $url"; finish "$EXIT_ACT" ;;
+  esac
+
+  act=0
+  talk="$(j --arg since "$since" '
+    .viewer as $me | .talk[] | select(.at > $since and .who != $me)
+    | "\(.kind) from \(.who): \(.body) \(.url)" + (if .thread then " (thread \(.thread))" else "" end)')"
+  if [ -n "$talk" ]; then printf '%s\n' "$talk"; act=1; fi
+  newest="$(j --arg since "$since" '[.talk[].at, $since] | max')"
+
+  gate_filter='if any(.checks[]; .required) then [.checks[] | select(.required)] else [.checks[] | select(.advisory | not)] end'
+  failed="$(j "$gate_filter | .[] | select(.bucket == \"fail\") | \"check failed: \(.name) \(.url)\" + (if .id != \"\" then \" (check \(.id))\" else \"\" end)")"
+  if [ -n "$failed" ]; then printf '%s\n' "$failed"; act=1; fi
+  merge="$(j .merge)"
+  if [ "$merge" = dirty ]; then echo "conflicts with the base branch (dirty): rebase it"; act=1; fi
+  since="$newest"
+  [ "$act" -eq 0 ] || finish "$EXIT_ACT"
+
+  if [ "$until" = merged ]; then
+    if [ "$(j .queued)" = true ]; then unqueued=0; else unqueued=$((unqueued + 1)); fi
+    if [ "$unqueued" -ge "$UNQUEUED_POLLS" ]; then
+      echo "open on $short, not in a merge queue and auto-merge is off: nothing will merge it"; finish "$EXIT_ACT"
+    fi
+  fi
+
+  snapshot="$(j '.head + " " + ([.checks[] | .name + "=" + .bucket] | join(","))')"
+  stable=0; [ "$snapshot" = "$prev" ] && stable=1; prev="$snapshot"
+  gate_n="$(j "$gate_filter | length")"
+  gate_pending="$(j "$gate_filter | map(select(.bucket == \"pending\")) | length")"
+  green=0
+  if [ "$gate_n" -gt 0 ]; then
+    empty_seen=0
+    [ "$gate_pending" -eq 0 ] && [ "$stable" -eq 1 ] && green=1
+  else
+    empty_seen=$((empty_seen + 1)); [ "$empty_seen" -ge "$empty_polls" ] && green=1
+  fi
+  summary="$(j '[.checks[] | select(.advisory | not) | .bucket] | group_by(.) | map("\(length) \(.[0])") | join(", ") | if . == "" then "no gate checks" else . end')"
+
+  if [ "$green" -eq 1 ] && [ "$until" = green ]; then echo "green on $short: $summary"; finish 0; fi
+  others_pending="$(j '[.checks[] | select((.advisory | not) and .bucket == "pending")] | length')"
+  bots="$(j '.bots_pending | join(", ")')"
+  quiet_left=$((head_seen_at + quiet - $(date +%s)))
+  if [ "$green" -eq 1 ] && [ "$until" = ready ] && [ "$others_pending" -eq 0 ] && [ -z "$bots" ] && [ "$quiet_left" -le 0 ]; then
+    unresolved="$(j '[.unresolved[] | "\(.url) (thread \(.thread))"] | join(" ")')"
+    if [ -n "$unresolved" ]; then echo "unresolved threads on $short: $unresolved"; finish "$EXIT_ACT"; fi
+    decision="$(j .decision)"
+    if [ "$decision" = changes_requested ]; then echo "changes requested on $short: answer the review first"; finish "$EXIT_ACT"; fi
+    case "$merge" in
+      clean|unstable) echo "ready on $short: $summary; merge state $merge"; finish 0 ;;
+      behind) echo "behind the base branch: rebase it"; finish "$EXIT_ACT" ;;
+      draft) echo "draft on $short: mark it ready to merge it"; finish "$EXIT_ACT" ;;
+      blocked)
+        if [ "$decision" = review_required ]; then echo "waiting on an approving review on $short: $summary"; finish "$EXIT_APPROVAL"; fi
+        echo "blocked on $short: a branch rule holds the merge"; finish "$EXIT_ACT" ;;
+    esac
+  fi
+
+  if [ "$timeout" -gt 0 ] && [ $(($(date +%s) - started)) -ge "$timeout" ]; then
+    pending="$(j '.merge as $m | [.checks[] | select((.advisory | not) and .bucket == "pending") | .name] + (.bots_pending | map("review by " + .)) | join(", ") | if . == "" then "no check; merge state \($m)" else . end')"
+    echo "timed out after ${timeout}s on $short; still pending: $pending"
+    finish "$EXIT_TIMEOUT"
+  fi
+  sleep "$interval"
+done

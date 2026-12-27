@@ -1,0 +1,46 @@
+{
+  "check": "npm run lint && npm test",
+  "test_paths": ["test/**", "**/*.test.*", "e2e/**"],
+  "risk_paths": ["src/auth/**", "src/billing/**", "migrations/**"],
+  "environments": {
+    "dev": { "branch": "develop", "deploy": "echo 'set environments.dev.deploy in agent-kit.json' >&2; exit 2", "address": "http://localhost:3000", "writes": true, "deploy_on": "merge" },
+    "prod": { "branch": "main", "deploy": "echo 'set environments.prod.deploy in agent-kit.json' >&2; exit 2", "address": "https://example.invalid", "writes": false }
+  },
+  "tracker": {
+    "name": "the file tracker",
+    "writes": "auto",
+    "show": "scripts/tracker.sh show <N>",
+    "new": "scripts/tracker.sh new",
+    "create_slice": "scripts/tracker.sh create-slice <N>",
+    "file_bug": "scripts/tracker.sh file-bug",
+    "size": "scripts/tracker.sh size <N>",
+    "sizes": { "XS": 1, "S": 2, "M": 3, "L": 5, "XL": 8 },
+    "moments": {
+      "planning-started": "scripts/tracker.sh move <N> planning",
+      "spec-approved": null,
+      "build-started": "scripts/tracker.sh move <N> in-progress",
+      "build-finished": "scripts/tracker.sh move <N> review",
+      "landed": "scripts/tracker.sh move <N> dev-testing",
+      "release-checked": "scripts/tracker.sh move <N> ready-for-release",
+      "released": "scripts/tracker.sh move <N> done --close",
+      "sent-back": "scripts/tracker.sh move <N> in-progress",
+      "autoloop-stopped": null,
+      "autoloop-resumed": null
+    }
+  },
+  "code_host": {
+    "open_item": "scripts/code-host.sh open-item",
+    "open": "scripts/code-host.sh open",
+    "merge": "scripts/code-host.sh merge",
+    "revert": "scripts/code-host.sh revert <sha>"
+  },
+  "preview": "echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2",
+  "preview_stop": "echo 'set preview_stop in agent-kit.json' >&2; exit 2",
+  "land": "scripts/land.sh",
+  "smoke": "echo 'set smoke in agent-kit.json' >&2; exit 2",
+  "smoke_prod": "echo 'set smoke_prod in agent-kit.json' >&2; exit 2",
+  "e2e": "echo 'set e2e in agent-kit.json' >&2; exit 2",
+  "runtime_paths": ["src/**", "package.json", "package-lock.json"],
+  "critical_modules": [],
+  "mutation": false
+}

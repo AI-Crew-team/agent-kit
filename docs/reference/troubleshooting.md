@@ -1,0 +1,185 @@
+# Troubleshooting
+
+Find the message you see, or the thing that doesn't happen. `agent-kit check` tests every part and says what is wrong. If nothing here helps, [report it](#report-a-problem).
+
+## Installing
+
+### "please install these first, then run this again"
+
+The install script says this and names what is missing. On a Mac it can only be `git` or `jq`: `git` comes with Apple's command line tools, and `jq` is a small program you can get with [Homebrew](https://brew.sh):
+
+```sh
+xcode-select --install
+brew install jq
+```
+
+On Ubuntu or Debian, where `shasum` comes with `perl`:
+
+```sh
+sudo apt install git jq perl
+```
+
+On Fedora:
+
+```sh
+sudo dnf install git jq perl perl-Digest-SHA
+```
+
+On another Linux, install the missing programs with its own package manager.
+
+Then paste the install line again. Nothing was changed before.
+
+### "found none of Claude Code, Codex, Antigravity or Grok"
+
+Install one of the supported tools first and check that you can start it in the terminal. Then type `agent-kit` again if you used Homebrew, or paste the script line again.
+
+### "the download failed"
+
+The kit could not be downloaded from GitHub. Nothing was set up. Most often the GitHub sign-in is missing or your account has no access to the kit's repository. Sign in with `gh auth login`, then type `gh auth setup-git`. Otherwise check your connection. After Homebrew, type `agent-kit` again. With the script, paste the install line again.
+
+### "command not found: agent-kit"
+
+This is about the script, not Homebrew. Your terminal doesn't look in `~/.local/bin`. Add this line to the file your terminal reads at the start, and open a new terminal window:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+That file is `~/.zshrc` on a Mac and `~/.bashrc` on most Linux systems. If you are not sure, type `echo $SHELL`: `zsh` reads the first and `bash` on Linux the second.
+
+### I installed with both Homebrew and the script
+
+That works. You have the command twice, and both start the same kit. To keep one, run `brew uninstall agent-kit` or delete `~/.local/bin/agent-kit`.
+
+### "is another program; move it away and run this again"
+
+Only the script says this. A different program already has the name `agent-kit` in `~/.local/bin`. Rename or remove it, then paste the install line again.
+
+### "has its own rules file; run this in a terminal"
+
+The folder you add has its own `CLAUDE.md` or `AGENTS.md`, and the kit wants to ask before it moves your text. Run the same command yourself in a terminal window, not through an agent.
+
+### "is a file the kit didn't write (or was edited since)"
+
+Something was changed in a file that the kit writes, most often `AGENTS.md` in an account's folder. Copy your lines to `AGENTS.own.md` in the same folder, delete the file the message names, and run the command again.
+
+## Updating
+
+### "could not download"
+
+You are offline, GitHub is not reachable, or your GitHub sign-in is gone. Nothing was changed. If GitHub asked for a sign-in, type `gh auth login` and `gh auth setup-git`, then try again.
+
+### "kit/ has changed since it was built"
+
+Someone edited the downloaded kit in `~/.local/share/agent-kit/releases`. The kit refuses to install from a changed copy. Save what you want to keep, delete the copy that the message names, and update again. For version 1.2.3:
+
+```sh
+chmod -R u+w ~/.local/share/agent-kit/releases/v1.2.3
+rm -r ~/.local/share/agent-kit/releases/v1.2.3
+agent-kit update
+```
+
+Put your own rules in the brain or in `AGENTS.own.md`. Updates leave those files alone.
+
+### The agent doesn't know a rule I added
+
+Rules in `~/brain/rules.local.md` and `AGENTS.own.md` reach a session after `agent-kit update`, and only a session you start after that. Notes in the brain need no update.
+
+### `agent-kit check` says that a program is missing
+
+The check needs `gitleaks` and `node`. You can use the kit without them, with one exception: if your task list is in Lanify, the kit needs `gitleaks` to look for passwords in every text before it sends it. Without `gitleaks` nothing is sent.
+
+Homebrew installed them if you installed the kit with it. Otherwise, on a Mac:
+
+```sh
+brew install gitleaks node
+```
+
+On Ubuntu or Debian:
+
+```sh
+sudo apt install gitleaks nodejs
+```
+
+On Fedora:
+
+```sh
+sudo dnf install gitleaks nodejs
+```
+
+Debian 12 has no package for `gitleaks`, and one unknown name makes `apt` install nothing. Install `nodejs` alone there and take `gitleaks` from [its release page](https://github.com/gitleaks/gitleaks/releases).
+
+On Linux the check may also name `lsof`, `sqlite3` or `notify-send`:
+
+| Missing | What doesn't work |
+|---|---|
+| `lsof` | Finished working copies are not removed by themselves |
+| `sqlite3`, in Fedora the package `sqlite` | A "merge" typed in T3 Code does not count. Without T3 Code you don't need it |
+| `notify-send`, in the package `libnotify-bin` or in Fedora `libnotify` | You get no notification when a merge by itself is stuck |
+
+### "the guard hook is registered in hooks.json but not trusted"
+
+`agent-kit check` says this about a Codex account. Codex skips the kit's refusals until you trust them. Start a Codex session, type `/hooks` and trust the entry with `command-guard`. "changed since it was trusted" has the same answer.
+
+### "undoing a release needs 2.40 or newer"
+
+Your `git` is too old for that one job, as in Debian 12, which has 2.39. Everything else works. Install a newer `git` if you want the agent to be able to undo a release.
+
+## In a session
+
+### The agent won't merge, although I said so
+
+- In Antigravity, Codex and Grok the session must prove that you typed it, see [what counts](refusals.md#merging). If it can't, run the command the agent gives you in your own terminal.
+- If the message says that "the owner must land outside Codex", the project may have an older copy of the kit's merge scripts. Ask the agent to take `land.sh` and the scripts for GitHub or GitLab from the kit again.
+- Type "merge" as your last message, without a question. With several finished items, name one: `merge #12` or `merge PR 12`.
+- Type it yourself in the same session. Words in a pasted text or from another agent don't count.
+- If the agent says the change is not ready, it names the point of the goal that has no proof. Fix it with `/build 12`, or say that you accept the change without that proof.
+- If it says that the change waits for another item, merge that one first. When the order no longer matters, ask the agent to take out the `After:` line.
+
+### "Run the command again by itself"
+
+A check ran out of time, most often because the computer was busy, so it refused the command without judging it. The agent tries again without you. If the same refusal comes back, run the command yourself.
+
+### A command was refused that I need
+
+Run it yourself in the terminal, or see [how to turn one refusal off](refusals.md#turn-one-off) for one session.
+
+### A step stops and names a missing key
+
+The project is not set up completely, or was set up by an older version. Type `/scaffold` in it again. It keeps what is there and asks for what is missing. After an update, `/check-update` also lists what a project needs.
+
+### A finished change doesn't merge by itself
+
+Automatic merging is off unless `agent-kit.json` has the key `auto_merge`. With the key, a change waits until its tests passed and nobody touched it for the time you set, one hour unless you changed it. It also waits when the agent asked you something, when only you can check a point, or when the pull request has the label `wait-for-owner`. It merges only a pull request that the agents on this computer opened in this copy of the repository; one that a teammate opened, or that you opened by hand, waits for your "merge". Your computer must be on.
+
+To see whether the timer runs, use the folder of the account you set it up with:
+
+```sh
+~/.claude-main/kit-bin/landing/auto-land --job-status
+```
+
+On Linux the timer needs systemd or cron. A systemd timer stops when you log out. To keep it running, type this once:
+
+```sh
+loginctl enable-linger
+```
+
+### A skill doesn't start
+
+Type its name. Most skills wait for that, see the last column of the [skills list](skills.md). If the name is unknown, the session is older than the skill, so start a new one.
+
+### A file is gone after a cleanup
+
+The agent removes temporary files and finished working copies of its own. What it was not sure about, it keeps for 3 days, or 30 days for private files from a working copy. List those files, and put one back with the name from the list:
+
+```sh
+~/.local/share/agent-kit/source/kit/bin/stages/held list
+~/.local/share/agent-kit/source/kit/bin/stages/held restore NAME
+```
+
+## Report a problem
+
+Write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). Say what you typed, what happened and what you expected. The AI Crew team reads that address, so leave out passwords, keys and private files.
+
+For a security problem, read [SECURITY.md](../../SECURITY.md) first.
+

@@ -1,0 +1,1140 @@
+#!/usr/bin/env bash
+# Install the kit into one Claude Code profile or a Codex, Antigravity or Grok home, or take it out again.
+#
+# Usage: kit/bin/install --profile DIR [--target claude|codex|antigravity|grok] [--brain DIR | --no-brain]
+#          [--project NAME ... | --no-projects] [--keep-own-rules] [--dry-run] [--uninstall]
+#   DIR must exist: a Claude Code config folder (what CLAUDE_CONFIG_DIR points at), a Codex home, ~/.gemini, or a Grok home.
+#   --target defaults to claude. --brain is remembered in the manifest (and across --uninstall); --no-brain forgets it.
+#   --project (repeatable, needs a brain) is remembered too; giving any replaces the list. A project is looked up in
+#   the brain.
+#   --keep-own-rules moves a CLAUDE.md or AGENTS.md the kit did not write into AGENTS.own.md beside AGENTS.md. Without it
+#   such a file stops the install. Needed once: AGENTS.own.md is added to AGENTS.md at every install.
+#   --target codex (DIR is a Codex home, e.g. ~/.codex or CODEX_HOME) writes AGENTS.md (the claude render), links
+#   kit-bin, kit-docs, kit-agents and the skills whose metadata.tools has codex (kit, brain), and renders
+#   DIR/rules/kit.rules from kit/settings/claude/deny.json (one forbidden prefix rule per Bash deny entry). It merges
+#   kit/settings/codex/*.json into DIR/hooks.json, which registers the guard hook (hooks/command-guard); Codex skips it until
+#   the person trusts it with /hooks. No rendered agents, CLAUDE.md, settings or config.toml; --project is refused. With a
+#   brain it also keeps one BRAIN_DIR line in DIR/.env, which Codex loads; other lines there are left alone.
+#   --target antigravity (DIR is the Gemini folder, ~/.gemini) writes config/AGENTS.md (the claude render plus an
+#   Antigravity section), links config/kit-bin, config/kit-docs, config/kit-agents and config/skills/<name> for the skills
+#   whose metadata.tools has antigravity (kit, brain), and merges the deny list, as command() and read_file() rules, into
+#   antigravity-cli/settings.json. Entries with no such form are printed: the guard hook enforces them. It also merges
+#   kit/settings/antigravity/*.json into config/hooks.json, which registers that hook (hooks/command-guard). --project is refused.
+#   When DIR is ~/.gemini it also merges them into config/hooks.json of every T3 Code Antigravity folder that has a config/
+#   (<T3HOME>/<userdata|dev>/providers/antigravity/<64 hex>), because T3 Code runs agy with --gemini-dir there. Those
+#   files are recorded by absolute path; install never makes a T3 folder, and --uninstall takes the kit's entries out again.
+#   --target grok (DIR is a Grok home, ~/.grok or GROK_HOME) writes AGENTS.md (the claude render), links kit-bin, kit-docs,
+#   kit-agents and the skills whose metadata.tools has grok (kit, brain), and merges kit/settings/grok/*.json into
+#   DIR/hooks/agent-kit.json, the guard hook. In DIR/config.toml it adds the deny list to permission.deny and, with a brain,
+#   sets env.BRAIN_DIR (bin/toml-entries.pl; every other byte stays, and the file is never backed up: it may hold keys).
+#   Entries Grok has no rule for are printed: the guard hook enforces them. --project is refused.
+#
+# What goes where (each source is optional; @KIT@ in a fragment becomes the kit's path):
+#   both    kit/skills/<name>/                  -> DIR/skills/<name>       symlink each
+#   both    kit/bin/                            -> DIR/kit-bin             symlink (agent text says kit-bin/<tool>)
+#   both    kit/docs/                           -> DIR/kit-docs            symlink (agent text says kit-docs/<file>)
+#   claude  kit/agents/<name>.md                -> DIR/agents/<name>.md    rendered copy: "tier: X"
+#           becomes "model: <M>", then "effort: E" when the cell has one. M is the kit/models.json[claude] model for
+#           the agent's "model: NAME" line, else kit/tiers.json[claude][X].model, else "inherit"; a model on the machine-local
+#           unavailable list (AGENT_KIT_MODELS_OFF, else ~/.config/agent-kit/models-off) is skipped
+#   claude  kit/rules/AGENTS.global.md          -> DIR/AGENTS.md           rendered copy: the kit rules,
+#           then with --brain BRAIN its rules.local.md and the line "Read BRAIN/index.md ..."
+#   all     DIR/AGENTS.own.md                   -> the end of AGENTS.md    the person's own rules, when the file is there
+#           (beside AGENTS.md: config/AGENTS.own.md for antigravity). They edit it; the kit writes it only once.
+#   claude  (generated)                         -> DIR/CLAUDE.md           "@AGENTS.md"
+#   claude  kit/settings/claude/*.json          -> merged into DIR/settings.json
+#   claude  BRAIN/settings/claude/*.json         -> merged into DIR/settings.json with --brain, @BRAIN@ = BRAIN
+#           (the owner's layer: settings that name their own tools or paths)
+#   both    BRAIN/skills/<name>/                -> DIR/skills/<name>       symlink each, with --brain (the owner's skills, and the four brain-* skills)
+#   claude  BRAIN/agents/<name>.md              -> DIR/agents/<name>.md    rendered like kit agents, with --brain
+#           A brain skill or agent named like a kit one is a conflict.
+#   claude  BRAIN/skill-names.tsv               -> DIR/skills/<own>/SKILL.md  one typed-only alias per `kit-name<TAB>own`
+#           line; it reads the original SKILL.md when it runs. A bad line is a conflict.
+#   claude  BRAIN/projects/NAME/settings/claude/*.json -> merged into DIR/settings.json, with
+#           @PROJECT@ = BRAIN/projects/NAME and @BRAIN@ = BRAIN (per-project guards)
+#
+# Settings merge: objects are walked; each list item and each plain value is one entry.
+# A list item is appended if missing. A plain value is set only if the key is absent.
+# A value the kit only suggests (SUGGESTED_JQ in lib.sh: cleanupPeriodDays) never conflicts: the person's stays.
+#
+# Safety:
+#   - Plans everything first. Any conflict stops the run before anything is written:
+#     a real file or folder where a link goes, a link pointing elsewhere, a settings value
+#     someone else set differently, a settings file it cannot read, write or parse, a folder it cannot write in.
+#   - Owns only what DIR/.agent-kit/manifest.json lists. An entry that was there before the
+#     kit is never removed, even if the kit wants the same entry. The one exception: hooks listed
+#     in RETIRED_HOOK_PATHS are removed from settings.json whoever added them. In an Antigravity hooks.json only the kit's
+#     own command for such a hook goes; the other hooks and matchers of the same member stay.
+#   - Backs up settings.json to DIR/.agent-kit/backups/ before writing it, and refuses to
+#     write if the file changed during the run (Claude Code rewrites it).
+#   - Codex keeps its trust in a hook by the hook's place in hooks.json, so the kit never moves another hook there.
+#   - With --keep-own-rules it copies the person's CLAUDE.md or AGENTS.md to the same backups folder, then writes
+#     AGENTS.own.md, and only then replaces the file. It never overwrites an AGENTS.own.md or follows a link. The manifest
+#     records where each text came from (own.sources). --uninstall puts the text of AGENTS.own.md, edits included, back
+#     there and removes AGENTS.own.md. Two texts are cut at the split line; without that line AGENTS.md gets all of it and
+#     CLAUDE.md points there. When a file it would write was edited by hand, both that file and AGENTS.own.md stay.
+#   - Rerunning with an unchanged kit changes nothing. Items dropped from the kit are removed.
+#   - Before touching any file it writes DIR/.agent-kit/manifest.pending: everything the old
+#     and the new state own. A run that dies halfway leaves it, and the next run treats it as
+#     its own, so nothing the dead run wrote ends up unowned. Success replaces the manifest.
+#
+# Optional machine step (claude target with AGENT_KIT_MACHINE_HOOKS=on): git's commit-msg hook (Conventional Commits 1.0.0) and pre-push hook
+# (branch names) go into git's template folder (kit-bin/checks/commit-hooks machine), so every repo made or cloned on this
+# machine gets them. It sets the
+# global init.templateDir when that is unset, and leaves a template hook that is not the kit's alone (a `!` line).
+# A dry run only says what it would do. Uninstall leaves the machine hooks in place.
+#
+# Needs: bash, jq, shasum and the usual text tools (it checks them first and names each missing one), and perl for
+# --target grok. Works with macOS's bash 3.2. bin/doctor also needs git and gitleaks,
+# and node for the skill lint.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+readonly AUTO_LAND_JOB_LABEL=local.agent-kit.auto-land AUTO_LAND_IN_BIN=/landing/auto-land AUTO_LAND_AGENTS_SUBDIR=Library/LaunchAgents
+readonly -a NEEDED_TOOLS=(jq shasum awk sed find xargs sort tr cut mktemp head tail)
+readonly OPT_AND_VALUE=2
+readonly USAGE_LINES=2,11p   # the header lines --help prints
+readonly TARGET_CLAUDE=claude TARGET_CODEX=codex TARGET_ANTIGRAVITY=antigravity TARGET_GROK=grok
+readonly TOML_TOOL=toml-entries.pl TOML_PLAN=toml.plan TOML_REPORT=toml.report TOML_FILE_MARK=file
+readonly FOLDERS_TXT=folders.txt
+readonly EMPTY_JSON='{}' EMPTY_LIST='[]'
+readonly ANTIGRAVITY_SETTINGS=antigravity-cli/settings.json ANTIGRAVITY_FRAGMENTS=antigravity-settings
+readonly KIND_ANTIGRAVITY_RULES=antigravity-rules KIT_AGENTS=kit-agents
+readonly MACHINE_HOOKS_ON=on
+readonly FLAG_GIVEN=given FLAG_CLEARED=cleared
+# The notice for a manifest key an older install left (a second folder next to the brain, which install no longer links).
+readonly GONE_NOTICE="install: the private layer is gone; dropping %s from this profile"
+readonly STATE_FOLDER=.agent-kit BACKUPS_FOLDER=backups
+# shellcheck disable=SC2016  # jq variables
+# Claude Code, one command at a time. Needs LIB_DROP_HOOKS_JQ before it.
+readonly RETIRE_HOOKS_JQ='
+  if (.hooks | type) == "object" then
+    ($r | split(" ")) as $rs
+    | reduce (.hooks | keys_unsorted[]) as $event (.; drop_hooks_at(["hooks", $event]; . as $c | any($rs[]; . as $p | $c | contains($p)); false))
+  else . end'
+# The kit's own Antigravity hook command: bash running one of those scripts and nothing else, the tool name at most. A
+# command that only names one, or chains it with more, is the person's.
+# shellcheck disable=SC2016  # jq variables
+readonly KIT_COMMAND_JQ='
+def kit_command($paths):
+  ($paths | split(" ") | map(gsub("\\."; "\\.")) | join("|")) as $p
+  | test("^bash (\u0027[^\u0027]*/(" + $p + ")\u0027|[^ \u0027\";&|<>$`()]*/(" + $p + "))( " + $tool + ")?$");
+'
+# Antigravity: every member and event, one command at a time. Needs LIB_DROP_HOOKS_JQ and KIT_COMMAND_JQ before it.
+# shellcheck disable=SC2016  # jq variables
+readonly RETIRE_MEMBERS_JQ='
+  reduce (to_entries[] | .key as $m | .value | objects | to_entries[] | select(.value | type == "array") | [$m, .key]) as $p
+    (.; drop_hooks_at($p; kit_command($r); false))'
+# A group of the kit's guard that also holds a hook of the person's: the guard command leaves it, theirs stays.
+# shellcheck disable=SC2016  # jq variables
+readonly UNMIX_GUARD_JQ='
+  def ours: (.command // "") | kit_command($run);
+  if (try (.[$g].PreToolUse | type) catch null) != "array" then . else
+    .[$g].PreToolUse |= map(if (.hooks | type) == "array" and any(.hooks[]; ours | not) then .hooks |= map(select(ours | not)) else . end)
+  end'
+readonly MANIFEST_FILE=manifest.json PENDING_FILE=manifest.pending REMEMBERED_FILE=remembered.json RELEASE_FILE=RELEASE
+readonly SKILLS_FOLDER=skills AGENTS_FOLDER=agents PROJECTS_FOLDER=projects HOOKS_FOLDER=hooks
+readonly KIT_BIN=kit-bin KIT_DOCS=kit-docs
+readonly RULES_PATH=rules/AGENTS.global.md TIERS_FILE=tiers.json MODELS_FILE=models.json SKILL_NAMES_FILE=skill-names.tsv SKILL_FILE=SKILL.md
+readonly PROFILE_AGENTS_MD=AGENTS.md PROFILE_CLAUDE_MD=CLAUDE.md SETTINGS_FILE=settings.json
+readonly CLAUDE_SETTINGS_FOLDER=settings/claude
+readonly DENY_FRAGMENT=settings/claude/deny.json CODEX_RULES_FOLDER=rules CODEX_RULES_FILE=kit.rules CODEX_RULES_RENDER=kit.rules.codex
+readonly CLAUDE_SETTINGS_PAIRS="$CLAUDE_SETTINGS_FOLDER:$SETTINGS_FILE"
+readonly KIND_AGENT=agent KIND_SKILL_ALIAS=skill-alias KIND_RULES=rules KIND_CLAUDE_MD=claude-md KIND_CODEX_RULES=codex-rules
+readonly EMPTY_FIELD=-
+readonly KEEP_OWN_FLAG=--keep-own-rules
+# What a source of AGENTS.own.md gave: its own text, the same text as AGENTS.md, or only a line that imports AGENTS.md.
+readonly OWN_TEXT=text OWN_COPY=copy OWN_POINTER=pointer
+# What to do with a rules file the kit did not write: see own_state.
+readonly OWN_SETTLED=settled OWN_AGREED=agreed OWN_EDITED=edited OWN_TAKEN=taken OWN_LOCKED=locked OWN_MOVABLE=movable
+readonly OWN_MOVES_TSV=own-moves.tsv OWN_BACK_TSV=own-back.tsv OWN_DONE=own-done.txt OWN_COMPOSED=own.text OWN_AGENTS_PART=own.agents OWN_CLAUDE_PART=own.claude
+readonly ALIAS_NAME_RE='^[a-z0-9][a-z0-9-]*$'
+readonly RENDER_FOLDER=render ALIAS_PREFIX=alias- RULES_RENDER=AGENTS.md.rules CLAUDE_MD_RENDER=CLAUDE.md.gen
+readonly ENV_PLAN=env.plan ENV_NOW=env.now T3_FILES=t3.files PAIRS_TXT=pairs.txt
+readonly ENV_UMASK=077   # a new .env is the owner's alone: it may later hold keys
+readonly LINKS_TSV=links.tsv MAKE_TSV=make.tsv DROP_TSV=drop.tsv OWNED_TSV=owned.tsv RELINK_TSV=relink.tsv
+readonly WRITE_TSV=write.tsv UNWRITE_TSV=unwrite.tsv RENDERED_TSV=rendered.tsv WANT_TSV=want_r.tsv PLANS_TSV=plans.tsv
+readonly TMP_SUFFIX=.tmp WRITE_TMP_SUFFIX=.agent-kit.tmp
+readonly REV_UNKNOWN=unknown
+
+usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+profile="" target="$TARGET_CLAUDE" dry=0 uninstall=0 brain="" brain_flag="" projects="" projects_flag="" keep_own=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) [ $# -ge "$OPT_AND_VALUE" ] || usage; profile="$2"; shift "$OPT_AND_VALUE" ;;
+    --target) [ $# -ge "$OPT_AND_VALUE" ] || usage; target="$2"; shift "$OPT_AND_VALUE" ;;
+    --dry-run) dry=1; shift ;;
+    --uninstall) uninstall=1; shift ;;
+    "$KEEP_OWN_FLAG") keep_own=1; shift ;;
+    --brain) [ $# -ge "$OPT_AND_VALUE" ] || usage; brain="$2"; brain_flag="$FLAG_GIVEN"; shift "$OPT_AND_VALUE" ;;
+    --no-brain) brain=""; brain_flag="$FLAG_CLEARED"; shift ;;
+    --project) [ $# -ge "$OPT_AND_VALUE" ] || usage
+      case "$2" in *[!A-Za-z0-9._-]*|"") echo "install: bad project name: $2" >&2; exit "$EXIT_USAGE" ;; esac
+      projects="$projects $2"; projects_flag="$FLAG_GIVEN"; shift "$OPT_AND_VALUE" ;;
+    --no-projects) projects=""; projects_flag="$FLAG_CLEARED"; shift ;;
+    -h|--help) usage ;;
+    *) echo "install: unknown argument $1" >&2; usage ;;
+  esac
+done
+[ -n "$profile" ] || usage
+case "$target" in "$TARGET_CLAUDE"|"$TARGET_CODEX"|"$TARGET_ANTIGRAVITY"|"$TARGET_GROK") ;; *) echo "install: --target must be claude, codex, antigravity or grok" >&2; exit "$EXIT_USAGE" ;; esac
+missing_tools=""
+for tool in "${NEEDED_TOOLS[@]}"; do command -v "$tool" >/dev/null 2>&1 || missing_tools="$missing_tools $tool"; done
+[ "$target" != "$TARGET_GROK" ] || command -v perl >/dev/null 2>&1 || missing_tools="$missing_tools perl"
+[ -z "$missing_tools" ] || { echo "install: needs these tools and cannot find:$missing_tools; nothing written" >&2; exit "$EXIT_USAGE"; }
+[ -d "$profile" ] || { echo "install: profile folder not found: $profile" >&2; exit "$EXIT_USAGE"; }
+if [ "$brain_flag" = "$FLAG_GIVEN" ]; then
+  [ -d "$brain" ] || { echo "install: brain folder not found: $brain" >&2; exit "$EXIT_USAGE"; }
+  brain="$(cd "$brain" && pwd)"
+fi
+
+kit="$(cd "$(dirname "$0")/.." && pwd)"
+# Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
+[ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
+profile="$(cd "$profile" && pwd)"
+state="$profile/$STATE_FOLDER"
+manifest="$state/$MANIFEST_FILE"
+work="$(mktemp -d)"; trap 'rm -rf "$work"; [ -z "${LIB_REPLACE_TMP:-}" ] || rm -f "$LIB_REPLACE_TMP"' EXIT
+
+pending="$state/$PENDING_FILE"
+old='{"links":[],"settings":[]}'
+if [ -f "$manifest" ]; then old="$(cat "$manifest")"; fi
+finished="$old"   # the last finished install; a dead run's pending manifest below is not part of it
+jq -e . >/dev/null <<<"$old" || { echo "install: manifest is not valid JSON: $manifest" >&2; exit "$EXIT_USAGE"; }
+# Everything both may own: a dead run's pending manifest counts as ours.
+union_jq='.[0] as $a | .[1] as $b | $a + $b + {
+  links: (($a.links // []) + ($b.links // []) | unique_by([.dest, .src])),
+  rendered: (($a.rendered // []) + ($b.rendered // []) | unique),
+  settings: (($a.settings // []) + ($b.settings // []) | unique),
+  env: (($a.env // []) + ($b.env // []) | unique),
+  toml: (($a.toml // []) + ($b.toml // []) | unique)}'
+if [ -f "$pending" ]; then
+  jq -e . >/dev/null 2>&1 <"$pending" || { echo "install: pending manifest is not valid JSON: $pending" >&2; exit "$EXIT_USAGE"; }
+  echo "install: a previous run did not finish; taking over what it owned"
+  old="$(jq -s "$union_jq" <(cat <<<"$old") "$pending")"
+fi
+was="$(jq -r '.target // "claude"' <<<"$old")"
+# Run from a release copy (RELEASE next to kit/): the manifest records which release it is, and as
+# `source` the checkout that update passes in AGENT_KIT_SOURCE (kept from the last install when unset).
+# The update-check hook reads it to find newer tags.
+release="" release_sha=""
+if [ -f "$kit/../$RELEASE_FILE" ]; then
+  release="$(jq -r '.tag // empty' "$kit/../$RELEASE_FILE" 2>/dev/null)"; release_sha="$(jq -r '.sha // empty' "$kit/../$RELEASE_FILE" 2>/dev/null)"
+  [ -n "$release" ] && [ -n "$release_sha" ] || { echo "install: RELEASE next to this kit has no tag or sha" >&2; exit "$EXIT_USAGE"; }
+fi
+[ -n "$brain_flag" ] || brain="$(jq -r '.brain // empty' <<<"$old")"
+# An older install may have attached a second brain-shaped folder (no longer supported): drop it, with one notice. Its
+# links, agents, rules text and settings entries are no longer wanted, so the plan below removes them like any dropped item.
+dropped_private="$(jq -r '.private // empty' <<<"$old")"
+[ -n "$projects_flag" ] || projects="$(jq -r '(.projects // [])[]' <<<"$old" | tr '\n' ' ')"
+projects="$(echo $projects)"   # trim
+# Uninstall deletes the manifest; remembered.json carries the brain and projects to the next install.
+remembered="$state/$REMEMBERED_FILE"
+if [ "$uninstall" -eq 0 ] && [ ! -f "$manifest" ] && [ -f "$remembered" ]; then
+  jq -e . >/dev/null 2>&1 <"$remembered" || { echo "install: not valid JSON: $remembered" >&2; exit "$EXIT_USAGE"; }
+  used=""
+  if [ -z "$brain_flag" ]; then
+    brain="$(jq -r '.brain // empty' "$remembered")"
+    if [ -n "$brain" ]; then
+      [ -d "$brain" ] || { echo "install: remembered brain not found: $brain (pass --brain DIR or --no-brain)" >&2; exit "$EXIT_USAGE"; }
+      used="--brain $brain"
+    fi
+  fi
+  if [ -z "$dropped_private" ]; then dropped_private="$(jq -r '.private // empty' "$remembered")"; fi
+  if [ -z "$projects_flag" ]; then
+    projects="$(jq -r '(.projects // [])[]' "$remembered" | tr '\n' ' ')"; projects="$(echo $projects)"
+    for pr in $projects; do used="$used --project $pr"; done
+  fi
+  used="$(echo $used)"
+  [ -z "$used" ] || echo "install: using what uninstall remembered: $used"
+fi
+# Where a project's folder is.
+project_dir() { echo "$brain/$PROJECTS_FOLDER/$1"; }
+if [ -n "$projects" ] && [ "$uninstall" -eq 0 ]; then
+  [ "$target" = "$TARGET_CLAUDE" ] || { echo "install: --project works only with --target claude" >&2; exit "$EXIT_USAGE"; }
+  [ -n "$brain" ] || { echo "install: --project needs --brain (project fragments live in BRAIN/projects/NAME)" >&2; exit "$EXIT_USAGE"; }
+  for pr in $projects; do
+    [ -d "$(project_dir "$pr")" ] || { echo "install: project folder not found: $(project_dir "$pr")" >&2; exit "$EXIT_USAGE"; }
+  done
+fi
+if [ -f "$manifest" ] && [ "$was" != "$target" ]; then
+  echo "install: $profile was installed as --target $was; uninstall that first" >&2; exit "$EXIT_USAGE"
+fi
+
+. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/landing/timer-linux.sh"
+# A hook command that names one of these paths (space-separated) was registered by an older release and is dropped on install.
+readonly RETIRED_HOOK_PATHS="$LIB_RETIRED_HOOK_PATHS"
+# Where the tool looks for rules, skills and the kit folders.
+agent_dir="$profile"; [ "$target" != "$TARGET_ANTIGRAVITY" ] || agent_dir="$profile/$LIB_ANTIGRAVITY_CONFIG"
+shown() {   # a link source as the plan shows it: kit-relative, brain/..., or as is
+  case "$1" in "$kit"/*) echo "${1#"$kit"/}"; return ;; esac
+  if [ -n "$brain" ] && [ "${1#"$brain"/}" != "$1" ]; then echo "brain/${1#"$brain"/}"; else echo "$1"; fi
+}
+
+conflicts=0
+say() { echo "  $*"; }
+# The auto-land timer is one launchd job per user, and its plist names the kit-bin link of the profile that installed it. Uninstall
+# takes it out only when that link is in this profile's agent folder, compared with links resolved; another profile's timer stays,
+# with a line saying so. A step that fails is reported and never ends the uninstall.
+remove_auto_land_timer() {
+  local file="${AGENT_KIT_LAUNCH_AGENTS_DIR:-$HOME/$AUTO_LAND_AGENTS_SUBDIR}/$AUTO_LAND_JOB_LABEL.plist"
+  local program owner="" ours linux=0 left line
+  if command -v launchctl >/dev/null 2>&1; then
+    [ -f "$file" ] || return 0
+    program="$(plutil -extract ProgramArguments.0 raw -o - "$file" 2>/dev/null || true)"
+  else
+    # Linux: a systemd user timer or a crontab entry (kit/bin/landing/timer-linux.sh)
+    program="$(tl_program 2>/dev/null || true)"; linux=1; file="$(tl_timer_file)"
+    [ -n "$program" ] || return 0
+    [ -e "$file" ] || file="crontab entry"
+  fi
+  case "$program" in */"$KIT_BIN$AUTO_LAND_IN_BIN") owner="$(cd "${program%/"$KIT_BIN$AUTO_LAND_IN_BIN"}" 2>/dev/null && pwd -P || true)" ;; esac
+  ours="$(cd "$agent_dir" 2>/dev/null && pwd -P || true)"
+  if [ -n "$owner" ] && [ "$owner" = "$ours" ]; then
+    if [ "$linux" -eq 1 ]; then
+      # On a failure its own lines say what is left and what to run: this profile's kit-bin is already gone.
+      if left="$(tl_remove 2>&1 >/dev/null)"; then say "- auto-land timer ($file): it ran this profile's kit-bin"
+      else while IFS= read -r line; do say "! auto-land $line"; done <<<"$left"; fi
+      return 0
+    fi
+    if command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/$AUTO_LAND_JOB_LABEL" >/dev/null 2>&1; then
+      launchctl bootout "gui/$(id -u)/$AUTO_LAND_JOB_LABEL" >/dev/null 2>&1 || say "! could not stop the auto-land timer; run launchctl bootout gui/$(id -u)/$AUTO_LAND_JOB_LABEL"
+    fi
+    if rm -f "$file" 2>/dev/null; then say "- auto-land timer ($file): it ran this profile's kit-bin"
+    else say "! could not remove the auto-land timer; delete $file yourself"; fi
+  else
+    say "· auto-land timer left in place: $file runs ${program:-a program that could not be read}, not this profile's kit-bin"
+  fi
+}
+conflict() { say "! $*"; conflicts=$((conflicts + 1)); }
+# The command a stopped run names: the one the person typed, which is update when it passed AGENT_KIT_SOURCE.
+again="run install again"
+if [ -n "${AGENT_KIT_SOURCE:-}" ]; then again="run update again"
+elif [ "$uninstall" -eq 1 ]; then again="run install --uninstall again"; fi
+# A brain or project fragment into $frag: @BRAIN@ and (given PROJECT-DIR) @PROJECT@ replaced.
+read_fragment() {   # read_fragment FILE [PROJECT-DIR]
+  jq -e 'type == "object"' "$1" >/dev/null 2>&1 || { echo "install: not a JSON object: $1" >&2; exit "$EXIT_USAGE"; }
+  frag="$(jq --arg b "$brain" --arg p "${2:-}" \
+    'walk(if type == "string" then (if $p != "" then gsub("@PROJECT@"; $p) else . end) | gsub("@BRAIN@"; $b) else . end)' "$1")"
+}
+
+# --- plan: links ------------------------------------------------------------
+for_target() {   # for_target SKILL-DIR
+  local skill="$1/$SKILL_FILE"
+  [ "$target" != "$TARGET_ANTIGRAVITY" ] || { skill_for_antigravity "$skill"; return; }
+  [ "$target" != "$TARGET_GROK" ] || { skill_for_grok "$skill"; return; }
+  [ "$target" = "$TARGET_CODEX" ] || return 0
+  skill_for_codex "$skill" || return 1
+  if ! codex_skill_policy_ok "$skill"; then
+    conflict "${1%/}: typed-only Codex skill needs agents/openai.yaml with policy.allow_implicit_invocation: false"
+    return 1
+  fi
+}
+desired="$work/$LINKS_TSV"; : >"$desired"
+if [ "$uninstall" -eq 0 ]; then
+  for d in "$kit/$SKILLS_FOLDER"/*/; do
+    if [ -d "$d" ] && for_target "$d"; then printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/$(basename "$d")" >>"$desired"; fi
+  done
+  # The owner's skills: linked like the kit's, never exported. A kit name wins nothing; it is a conflict.
+  if [ -n "$brain" ]; then
+    for d in "$brain/$SKILLS_FOLDER"/*/; do
+      [ -d "$d" ] || continue
+      for_target "$d" || continue
+      if [ -e "$kit/$SKILLS_FOLDER/$(basename "$d")" ]; then conflict "brain skills/$(basename "$d") has a kit skill's name; rename it"; continue; fi
+      printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/$(basename "$d")" >>"$desired"
+    done
+  fi
+  if [ -d "$kit/bin" ]; then printf '%s\t%s\n' "$kit/bin" "$agent_dir/$KIT_BIN" >>"$desired"; fi
+  if [ "$target" != "$TARGET_CLAUDE" ] && [ -d "$kit/$AGENTS_FOLDER" ]; then
+    printf '%s\t%s\n' "$kit/$AGENTS_FOLDER" "$agent_dir/$KIT_AGENTS" >>"$desired"
+  fi
+  if [ -d "$kit/docs" ]; then printf '%s\t%s\n' "$kit/docs" "$agent_dir/$KIT_DOCS" >>"$desired"; fi
+fi
+
+if [ -n "$dropped_private" ] && [ "$uninstall" -eq 0 ]; then
+  # shellcheck disable=SC2059  # GONE_NOTICE is the format
+  printf "$GONE_NOTICE\n" "$dropped_private"
+fi
+echo "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstall" -eq 1 ] && echo ' (uninstall)')"
+
+if [ "$target" = "$TARGET_CODEX" ] && [ "$uninstall" -eq 0 ]; then
+  say "· by hand: run a Codex session once to confirm AGENTS.md and the skills load (README, Codex section)"
+  [ ! -d "$kit/$LIB_CODEX_SETTINGS_FOLDER" ] ||
+    say "· by hand: in a Codex session run /hooks and trust the kit's guard (command-guard); Codex skips it until then"
+fi
+if [ "$target" = "$TARGET_GROK" ] && [ "$uninstall" -eq 0 ]; then
+  say "· by hand: run a Grok session once to confirm AGENTS.md, the skills and the deny list load (README, Grok section)"
+  [ ! -d "$kit/$LIB_GROK_SETTINGS_FOLDER" ] ||
+    say "· by hand: an interactive Grok session runs the guard only in a folder you have trusted there"
+  [ ! -f "$kit/$DENY_FRAGMENT" ] || grok_unmapped "$kit/$DENY_FRAGMENT" |
+    while IFS= read -r l; do say "· no Grok rule for: $l (the guard hook covers it)"; done
+fi
+if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$uninstall" -eq 0 ]; then
+  say "· by hand: run an agy session once to confirm the rules, skills and deny list load (README, Antigravity section)"
+  [ ! -f "$kit/$DENY_FRAGMENT" ] || antigravity_unmapped "$kit/$DENY_FRAGMENT" |
+    while IFS= read -r l; do say "· no Antigravity rule for: $l (the guard hook covers it)"; done
+fi
+to_make="$work/$MAKE_TSV"; to_drop="$work/$DROP_TSV"; owned_links="$work/$OWNED_TSV"
+: >"$to_make"; : >"$to_drop"; : >"$owned_links"; to_relink="$work/$RELINK_TSV"; : >"$to_relink"
+
+recorded_source() { jq -e --arg d "$1" --arg s "$2" '[.links[] | select(.dest == $d and .src == $s)] | length > 0' <<<"$old" >/dev/null; }   # dest src
+# Links the last run made that the kit no longer wants. The manifest may list several sources for one
+# destination (a dead run's pending manifest adds its own); a link to any of them is ours.
+jq -r '[.links[].dest] | unique[]' <<<"$old" | while IFS= read -r dest; do
+  awk -F'\t' -v d="$dest" '$2 == d {f = 1} END {exit !f}' "$desired" && continue
+  if [ -L "$dest" ] && recorded_source "$dest" "$(readlink "$dest")"; then
+    say "- link ${dest#"$profile"/}"
+    printf '%s\t%s\n' "$(readlink "$dest")" "$dest" >>"$to_drop"
+  elif [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+    :   # never made, or already gone
+  else
+    say "? ${dest#"$profile"/} changed since install; left alone"
+  fi
+done
+
+while IFS="$(printf '\t')" read -r src dest; do
+  [ -n "$src" ] || continue
+  rel="${dest#"$profile"/}"
+  if [ -L "$dest" ]; then
+    if [ "$(readlink "$dest")" = "$src" ]; then
+      printf '%s\t%s\n' "$src" "$dest" >>"$owned_links"
+    elif recorded_source "$dest" "$(readlink "$dest")"; then
+      # The kit's own link, to another copy of the kit (or to what a dead run left): move it.
+      say "~ relink $rel -> $(shown "$src")"
+      printf '%s\t%s\n' "$src" "$dest" >>"$to_relink"
+      printf '%s\t%s\n' "$src" "$dest" >>"$owned_links"
+    else
+      conflict "$rel is a link to $(readlink "$dest"), not to the kit, and the kit needs that name; rename or remove it"
+    fi
+  elif [ -e "$dest" ]; then
+    conflict "$rel is a $([ -d "$dest" ] && echo folder || echo file) of your own, and the kit needs that name; rename it or move it away"
+  else
+    say "+ link $rel -> $(shown "$src")"
+    printf '%s\t%s\n' "$src" "$dest" >>"$to_make"
+    printf '%s\t%s\n' "$src" "$dest" >>"$owned_links"
+  fi
+done <"$desired"
+
+# --- plan: rendered agents ----------------------------------------------------
+tiers="$kit/$TIERS_FILE"
+to_write="$work/$WRITE_TSV"; to_unwrite="$work/$UNWRITE_TSV"; owned_rendered="$work/$RENDERED_TSV"
+: >"$to_write"; : >"$to_unwrite"; : >"$owned_rendered"
+render="$work/$RENDER_FOLDER"
+mkdir -p "$render"
+recorded_hash() { jq -r --arg d "$1" '(.rendered // [])[] | select(.dest == $d) | .hash' <<<"$old"; }
+is_recorded() { recorded_hash "$1" | grep -qxF -- "$2"; }   # dest hash
+
+# --- plan: the person's own rules -----------------------------------------------
+own_file="$agent_dir/$LIB_OWN_RULES_FILE"; own_rel="${own_file#"$profile"/}"
+own_moves="$work/$OWN_MOVES_TSV"   # dest, role, hash: the files that move into AGENTS.own.md now
+own_back="$work/$OWN_BACK_TSV"     # text, dest: what uninstall writes back
+own_done="$work/$OWN_DONE"         # dests uninstall puts back or finds back already
+own_text="$own_file" own_write=0 own_remove=0 own_before="$(file_hash "$own_file")"
+: >"$own_moves"; : >"$own_back"; : >"$own_done"
+own_sources() { jq -r '(.own.sources // [])[] | [.dest, .role, .hash, .backup] | @tsv' <<<"$old"; }
+own_exists() { [ -e "$own_file" ] || [ -L "$own_file" ]; }
+# An original that a run which died was moving: that run had the person's yes.
+own_was_moving() {   # own_was_moving DEST HASH
+  [ -f "$pending" ] && jq -e --arg d "$1" --arg h "$2" 'any((.own.sources // [])[]; .dest == $d and .hash == $h)' "$pending" >/dev/null
+}
+# AGENTS.own.md is still what the move wrote. Any other content, the person's own file included, may lack the text of an
+# original that is still in place, so nothing replaces that original.
+own_as_moved() { [ -f "$own_file" ] && own_recorded "$(file_hash "$own_file")"; }
+own_recorded() { jq -e --arg h "$1" '.own.hash == $h' <<<"$old" >/dev/null; }   # hash
+own_state() {   # own_state DEST: a plain file the kit did not write, or a render edited since
+  if own_was_moving "$1" "$(file_hash "$1")"; then
+    if ! own_exists; then echo "$OWN_AGREED"; return; fi        # its text is not in AGENTS.own.md yet
+    if own_as_moved; then echo "$OWN_SETTLED"; return; fi       # it is there already
+  fi
+  case "$(head -n 1 "$1" 2>/dev/null)" in "$LIB_RENDERED_MARK"*) echo "$OWN_EDITED"; return ;; esac
+  if [ "${1##*/}" = "$PROFILE_AGENTS_MD" ] && jq -e --arg d "$1" 'any((.rendered // [])[]; .dest == $d)' <<<"$finished" >/dev/null; then echo "$OWN_EDITED"
+  elif own_exists; then echo "$OWN_TAKEN"
+  elif [ ! -f "$1" ] || [ ! -r "$1" ] || [ ! -w "$1" ]; then echo "$OWN_LOCKED"
+  else echo "$OWN_MOVABLE"; fi
+}
+plan_own_move() {
+  local dest role from="" names="$PROFILE_AGENTS_MD"
+  [ "$target" != "$TARGET_CLAUDE" ] || names="$names $PROFILE_CLAUDE_MD"
+  if own_exists && { [ ! -f "$own_file" ] || [ ! -r "$own_file" ]; }; then conflict "$own_rel is not a file the kit can read; move it away"; return; fi
+  for role in $names; do
+    dest="$agent_dir/$role"
+    [ -f "$dest" ] && [ ! -L "$dest" ] && ! is_recorded "$dest" "$(file_hash "$dest")" || continue
+    case "$(own_state "$dest")" in
+      "$OWN_AGREED") ;;
+      "$OWN_MOVABLE") [ "$keep_own" -eq 1 ] || continue ;;
+      *) continue ;;
+    esac
+    role="$OWN_TEXT"
+    if [ -n "$from" ] && cmp -s "$from" "$dest"; then role="$OWN_COPY"
+    elif [ "${dest##*/}" = "$PROFILE_CLAUDE_MD" ]; then
+      case "$(tr -d '[:space:]' <"$dest")" in "$LIB_AGENTS_IMPORT"|"${LIB_AGENTS_IMPORT/@/@./}") role="$OWN_POINTER" ;; esac
+    fi
+    printf '%s\t%s\t%s\n' "$dest" "$role" "$(file_hash "$dest")" >>"$own_moves"
+    say "+ own rules ${dest#"$profile"/} -> $own_rel (original kept in $STATE_FOLDER/$BACKUPS_FOLDER)"
+    [ "$role" = "$OWN_TEXT" ] || continue
+    own_text="$work/$OWN_COMPOSED"
+    if [ -n "$from" ]; then { printf '\n%s\n' "$LIB_OWN_SPLIT"; cat "$dest"; } >>"$own_text"
+    else cat "$dest" >"$own_text"; from="$dest"; own_write=1; fi
+  done
+  if [ ! -s "$own_moves" ] && ! own_exists && own_sources | cut -f2 | grep -qxF -- "$OWN_TEXT"; then
+    say "? $own_rel is gone, so $PROFILE_AGENTS_MD has no own rules; the originals are in $STATE_FOLDER/$BACKUPS_FOLDER"
+  fi
+}
+plan_own_back() {
+  local dest role hash backup now part split=0 blocked=0 n=0
+  if [ -z "$(own_sources)" ]; then
+    ! own_exists || say "· $own_rel is yours; left in place"
+    return 0
+  fi
+  if [ -f "$own_file" ] && [ "$(own_sources | cut -f2 | grep -cxF -- "$OWN_TEXT")" -gt 1 ]; then
+    split=1
+    if ! split_own_rules "$own_file" "$render/$OWN_AGENTS_PART" "$render/$OWN_CLAUDE_PART"; then
+      say "? $own_rel lost its split line: all of it goes to $PROFILE_AGENTS_MD and $PROFILE_CLAUDE_MD points there"
+      cat "$own_file" >"$render/$OWN_AGENTS_PART"; render_claude_md >"$render/$OWN_CLAUDE_PART"
+    fi
+  fi
+  while IFS="$(printf '\t')" read -r dest role hash backup; do
+    n=$((n + 1)); now="$(file_hash "$dest")"; part="$render/$OWN_BACK_TSV.$n"
+    if [ ! -L "$dest" ] && [ ! -f "$own_file" ] && [ "$now" = "$hash" ]; then echo "$dest" >>"$own_done"; continue; fi   # the run died before it moved
+    if [ "$role" = "$OWN_POINTER" ]; then render_claude_md >"$part"
+    elif [ ! -f "$own_file" ]; then say "? $own_rel is gone; the text ${dest#"$profile"/} had is in $STATE_FOLDER/$BACKUPS_FOLDER/$backup"; continue
+    elif [ "$split" -eq 0 ]; then cat "$own_file" >"$part"
+    elif [ "${dest##*/}" = "$PROFILE_CLAUDE_MD" ]; then cat "$render/$OWN_CLAUDE_PART" >"$part"
+    else cat "$render/$OWN_AGENTS_PART" >"$part"; fi
+    if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then blocked=1
+    elif [ -f "$dest" ] && cmp -s "$part" "$dest"; then echo "$dest" >>"$own_done"
+    elif [ ! -e "$dest" ] || is_recorded "$dest" "$now" || { [ "$now" = "$hash" ] && own_as_moved; }; then
+      say "~ ${dest#"$profile"/}: your text back from $own_rel"
+      echo "$dest" >>"$own_done"; printf '%s\t%s\t%s\n' "$part" "$dest" "$now" >>"$own_back"
+    else blocked=1; fi
+  done < <(own_sources)
+  [ -f "$own_file" ] || return 0
+  if [ "$blocked" -eq 1 ]; then say "? $own_rel stays: a file its text came from was changed since install, so not all of it could go back"
+  else say "- $own_rel"; own_remove=1; fi
+}
+if [ "$uninstall" -eq 1 ]; then plan_own_back
+elif [ -f "$kit/$RULES_PATH" ]; then plan_own_move; fi
+want_r="$work/$WANT_TSV"; : >"$want_r"
+if [ "$uninstall" -eq 0 ] && [ "$target" = "$TARGET_CLAUDE" ]; then
+  brain_agents=""; [ -z "$brain" ] || brain_agents="$brain/$AGENTS_FOLDER/*.md"
+  # shellcheck disable=SC2086  # the brain glob must expand here
+  for f in "$kit/$AGENTS_FOLDER"/*.md $brain_agents; do
+    [ -f "$f" ] || continue
+    case "$f" in "$kit"/*) ;;
+    *)
+      if [ -e "$kit/$AGENTS_FOLDER/$(basename "$f")" ]; then conflict "brain agents/$(basename "$f") has a kit agent's name; rename it"; continue; fi ;;
+    esac
+    tier="$(fm_value "$f" tier)"
+    if [ -z "$(tier_model "$tiers" "$target" "$tier")" ]; then
+      conflict "agents/$(basename "$f"): tier '${tier:-none}' has no model for $target in tiers.json"; continue
+    fi
+    resolved="$(resolve_model_in "$tiers" "$kit/$MODELS_FILE" "$target" "$(fm_value "$f" model)" "$tier")"
+    model="$(sed -n 1p <<<"$resolved")"; effort="$(sed -n 2p <<<"$resolved")"
+    out="$render/$(basename "$f")"
+    render_agent "$f" "$model" "$effort" >"$out"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$f" "$profile/$AGENTS_FOLDER/$(basename "$f")" "$out" "$tier" "$model" "$KIND_AGENT" >>"$want_r"
+  done
+  # The owner's own names for skills: BRAIN/skill-names.tsv, `kit-name<TAB>own-name` per line, `#` for comments.
+  # Each line renders DIR/skills/<own-name>/SKILL.md, a typed-only skill that reads the original SKILL.md when it
+  # runs, so kit updates reach it. The original stays installed: kit text, other skills and hooks use its name.
+  names="$brain/$SKILL_NAMES_FILE"
+  if [ -n "$brain" ] && [ -f "$names" ]; then
+    tab="$(printf '\t')"
+    skills="$(awk -F'\t' -v p="$profile/$SKILLS_FOLDER/" 'index($2, p) == 1 { print substr($2, length(p) + 1) }' "$desired")"
+    seen=""; ln=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      ln=$((ln + 1)); where="skill-names.tsv line $ln"; line="${line%$'\r'}"
+      case "$line" in ''|'#'*) continue ;; *"$tab"*) ;; *) conflict "$where: want kit-name<TAB>own-name"; continue ;; esac
+      orig="${line%%"$tab"*}"; own="${line#*"$tab"}"
+      if ! grep -qxF -- "$orig" <<<"$skills"; then conflict "$where: no skill named $orig"; continue; fi
+      if ! [[ "$own" =~ $ALIAS_NAME_RE ]]; then conflict "$where: '$own' is not a skill name (lowercase letters, digits and hyphens)"; continue; fi
+      if grep -qxF -- "$own" <<<"$skills"; then conflict "$where: $own is already a skill"; continue; fi
+      if grep -qxF -- "$own" <<<"$seen"; then conflict "$where: $own is named twice"; continue; fi
+      seen="$seen$own"$'\n'
+      osrc="$(awk -F'\t' -v d="$profile/$SKILLS_FOLDER/$orig" '$2 == d { print $1; exit }' "$desired")/$SKILL_FILE"
+      odir="$profile/$SKILLS_FOLDER/$orig"
+      out="$render/$ALIAS_PREFIX$own.md"
+      render_skill_alias "$own" "$orig" "$osrc" "$odir" >"$out"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$osrc" "$profile/$SKILLS_FOLDER/$own/$SKILL_FILE" "$out" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_SKILL_ALIAS" >>"$want_r"
+    done <"$names"
+  fi
+  # Fields can't be empty (tab is IFS whitespace and runs collapse), hence "-".
+  if [ -f "$kit/$RULES_PATH" ]; then
+    render_rules "$kit/$RULES_PATH" "$brain" "$TARGET_CLAUDE" >"$render/$RULES_RENDER"
+    render_own_rules "$own_text" "$target" >>"$render/$RULES_RENDER"
+    render_claude_md >"$render/$CLAUDE_MD_RENDER"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$profile/$PROFILE_AGENTS_MD" "$render/$RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_RULES" >>"$want_r"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$profile/$PROFILE_CLAUDE_MD" "$render/$CLAUDE_MD_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_CLAUDE_MD" >>"$want_r"
+  fi
+fi
+if [ "$uninstall" -eq 0 ] && { [ "$target" = "$TARGET_CODEX" ] || [ "$target" = "$TARGET_GROK" ]; }; then
+  if [ -f "$kit/$RULES_PATH" ]; then
+    render_rules "$kit/$RULES_PATH" "$brain" "$TARGET_CLAUDE" >"$render/$RULES_RENDER"
+    render_own_rules "$own_text" "$target" >>"$render/$RULES_RENDER"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$profile/$PROFILE_AGENTS_MD" "$render/$RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_RULES" >>"$want_r"
+  fi
+  if [ "$target" = "$TARGET_CODEX" ] && [ -f "$kit/$DENY_FRAGMENT" ]; then
+    render_codex_rules "$kit/$DENY_FRAGMENT" >"$render/$CODEX_RULES_RENDER"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$DENY_FRAGMENT" "$profile/$CODEX_RULES_FOLDER/$CODEX_RULES_FILE" "$render/$CODEX_RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_CODEX_RULES" >>"$want_r"
+  fi
+fi
+if [ "$uninstall" -eq 0 ] && [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ -f "$kit/$RULES_PATH" ]; then
+  render_antigravity_rules "$kit/$RULES_PATH" "$brain" "$agent_dir" >"$render/$RULES_RENDER"
+  render_own_rules "$own_text" "$target" >>"$render/$RULES_RENDER"
+  bytes="$(wc -c <"$render/$RULES_RENDER" | tr -d ' ')"
+  if [ "$bytes" -gt "$LIB_ANTIGRAVITY_RULE_MAX_BYTES" ]; then
+    conflict "$PROFILE_AGENTS_MD would be $bytes bytes; Antigravity cuts a rule file past $LIB_ANTIGRAVITY_RULE_MAX_BYTES"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$agent_dir/$PROFILE_AGENTS_MD" "$render/$RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_ANTIGRAVITY_RULES" >>"$want_r"
+fi
+# Agent copies the last run wrote that the kit no longer has.
+jq -r '(.rendered // []) | group_by(.dest)[] | .[0].dest' <<<"$old" | while IFS= read -r dest; do
+  awk -F'\t' -v d="$dest" '$2 == d {f = 1} END {exit !f}' "$want_r" && continue
+  ! grep -qxF -- "$dest" "$own_done" || continue
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && is_recorded "$dest" "$(file_hash "$dest")"; then
+    say "- rendered ${dest#"$profile"/}"; echo "$dest" >>"$to_unwrite"
+  elif [ -e "$dest" ]; then
+    say "? ${dest#"$profile"/} edited since install; left alone"
+  fi
+done
+own_moved() {   # own_moved DEST: its text moves to AGENTS.own.md in this run, or did in one that died
+  cut -f1 "$own_moves" | grep -qxF -- "$1" || [ "$(own_state "$1")" = "$OWN_SETTLED" ]
+}
+own_conflict() {   # own_conflict DEST KIND: says why the person's rules file stops the install; fails when it does not
+  local rel="${1#"$profile"/}"
+  case "$2" in "$KIND_RULES"|"$KIND_CLAUDE_MD"|"$KIND_ANTIGRAVITY_RULES") ;; *) return 1 ;; esac
+  ! own_moved "$1" || return 1
+  case "$(own_state "$1")" in
+    "$OWN_EDITED") conflict "$rel is a file the kit didn't write (or was edited since): it holds the kit's rules with changes; put your lines in $LIB_OWN_RULES_FILE beside it and delete $rel" ;;
+    "$OWN_TAKEN") conflict "$rel is a file the kit didn't write (or was edited since), and $LIB_OWN_RULES_FILE already exists; add the text to $LIB_OWN_RULES_FILE yourself and move $rel away" ;;
+    "$OWN_MOVABLE") conflict "$rel is a file the kit didn't write (or was edited since); move it away, or $again with $KEEP_OWN_FLAG to keep its text in $LIB_OWN_RULES_FILE" ;;
+    "$OWN_LOCKED") conflict "$rel is not a file the kit can read and write; move it away or fix its permissions" ;;
+  esac
+}
+while IFS="$(printf '\t')" read -r src dest out tier model kind; do
+  [ -n "$src" ] || continue
+  rel="${dest#"$profile"/}"
+  label="$kind $rel"; if [ "$kind" = "$KIND_AGENT" ]; then label="$label ($tier → $model)"; fi
+  dropping=0; awk -F'\t' -v d="$dest" '$2 == d {f = 1} END {exit !f}' "$to_drop" && dropping=1
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ] || [ "$dropping" -eq 1 ]; then
+    say "+ $label"; printf '%s\t%s\n' "$out" "$dest" >>"$to_write"
+  elif [ -L "$dest" ]; then
+    case "$kind" in
+      "$KIND_RULES"|"$KIND_CLAUDE_MD"|"$KIND_ANTIGRAVITY_RULES") fix="remove the link, or put a real file with its text there and use $KEEP_OWN_FLAG to keep it" ;;
+      *) fix="rename or remove it" ;;
+    esac
+    conflict "$rel is a link to $(readlink "$dest"), and the kit writes a file there; $fix"
+  elif ! is_recorded "$dest" "$(file_hash "$dest")" && own_conflict "$dest" "$kind"; then
+    :   # said
+  elif ! is_recorded "$dest" "$(file_hash "$dest")" && ! own_moved "$dest"; then
+    conflict "$rel is a file the kit didn't write (or was edited since), and the kit needs that name; rename it or move it away"
+  elif ! cmp -s "$out" "$dest"; then
+    say "~ $label"; printf '%s\t%s\n' "$out" "$dest" >>"$to_write"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$src" "$dest" "$tier" "$model" "$(file_hash "$out")" "$kind" >>"$owned_rendered"
+done <"$want_r"
+
+# --- plan: settings -----------------------------------------------------------
+# Each target file gets the fragments from one folder: a kit one, or for Antigravity one rendered from the deny list.
+case "$target" in
+  "$TARGET_CLAUDE") pairs="$CLAUDE_SETTINGS_PAIRS" ;;
+  "$TARGET_ANTIGRAVITY")
+    mkdir -p "$work/$ANTIGRAVITY_FRAGMENTS"
+    [ ! -f "$kit/$DENY_FRAGMENT" ] || render_antigravity_deny "$kit/$DENY_FRAGMENT" >"$work/$ANTIGRAVITY_FRAGMENTS/${DENY_FRAGMENT##*/}"
+    pairs="$work/$ANTIGRAVITY_FRAGMENTS:$ANTIGRAVITY_SETTINGS $LIB_ANTIGRAVITY_SETTINGS_FOLDER:$LIB_ANTIGRAVITY_HOOKS_JSON" ;;
+  "$TARGET_CODEX") pairs="$LIB_CODEX_SETTINGS_FOLDER:$LIB_CODEX_HOOKS_JSON" ;;
+  "$TARGET_GROK") pairs="$LIB_GROK_SETTINGS_FOLDER:$LIB_GROK_HOOKS_JSON" ;;
+esac
+
+# T3 Code runs agy with its own folders and reads config/hooks.json there, not in ~/.gemini. Only the real home
+# reaches them; a throwaway home never reads or writes T3's files. T3 files are named by absolute path (names with spaces
+# stay whole because the loop below reads one pair per line).
+t3_files="$work/$T3_FILES"; : >"$t3_files"
+t3_has() { grep -qxF -- "$1" "$t3_files"; }
+plan_t3_files() {
+  local f c h recorded
+  while IFS= read -r f; do
+    c="$f/$LIB_ANTIGRAVITY_CONFIG"; h="$f/$LIB_ANTIGRAVITY_HOOKS_JSON"
+    [ ! "$c" -ef "$agent_dir" ] || continue   # the home's own config/: the home merge covers it
+    if [ ! -d "$c" ]; then
+      [ "$uninstall" -eq 1 ] || say "· $f: no config/ yet; start an Antigravity session in T3 Code there, then rerun install"
+      continue
+    fi
+    if [ -L "$h" ]; then
+      [ "$h" -ef "$agent_dir/${LIB_ANTIGRAVITY_HOOKS_JSON##*/}" ] || [ "$uninstall" -eq 1 ] || say "? $h is a link; left alone"
+      continue
+    fi
+    [ "$uninstall" -eq 0 ] || [ -f "$h" ] || continue
+    echo "$h" >>"$t3_files"
+  done < <(t3_antigravity_folders)
+  # Recorded files count too: this run may look in another T3CODE_HOME than the one that recorded them.
+  while IFS= read -r recorded; do
+    [ -f "$recorded" ] && [ ! -L "$recorded" ] && ! t3_has "$recorded" && [ ! "${recorded%/*}" -ef "$agent_dir" ] && echo "$recorded" >>"$t3_files"
+  done < <(jq -r '[(.settings // [])[].file | select(startswith("/"))] | unique[]' <<<"$old")
+  return 0
+}
+if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$profile" -ef "$HOME/$LIB_GEMINI_HOME" ]; then plan_t3_files; fi
+pairs_file="$work/$PAIRS_TXT"
+{ for pair in $pairs; do echo "$pair"; done
+  while IFS= read -r f; do echo "$LIB_ANTIGRAVITY_SETTINGS_FOLDER:$f"; done <"$t3_files"; } >"$pairs_file"
+
+plans="$work/$PLANS_TSV"; : >"$plans"; n=0
+if [ "$uninstall" -eq 0 ] && [ "$target" != "$TARGET_CLAUDE" ] && [ -d "$kit/settings/$target" ]; then
+  # The guard's command names its script inside single quotes: through the home in Codex, in the kit's folder elsewhere.
+  in_command="$kit"; [ "$target" != "$TARGET_CODEX" ] || in_command="$profile"
+  case "$in_command" in *"'"*) conflict "$in_command has a quote (') in it, which the guard's command cannot carry; use a folder without one" ;; esac
+fi
+while IFS= read -r pair; do
+  [ -n "$pair" ] || continue
+  n=$((n + 1)); fragdir="${pair%%:*}"; name="${pair#*:}"; file="$(settings_path "$profile" "$name")"
+  case "$fragdir" in /*) ;; *) fragdir="$kit/$fragdir" ;; esac
+  # Something at the place of the file that is no file: the merge below would take it for a missing one.
+  odd=""
+  if [ -L "$file" ] && [ ! -e "$file" ]; then odd="$name is a link to $(readlink "$file"), which is missing"
+  elif [ -e "$file" ] && [ ! -f "$file" ]; then odd="$name is not a file"; fi
+  if [ -n "$odd" ]; then
+    if [ "$uninstall" -eq 1 ]; then say "? $odd; left alone"
+    else conflict "$odd, and the kit needs a file there; move it away or put the file back"; fi
+    continue
+  fi
+  current='{}'
+  if [ -f "$file" ] && [ ! -r "$file" ]; then conflict "$name cannot be read; give yourself access to it (chmod u+rw)"
+  elif [ -f "$file" ]; then
+    current="$(cat "$file")"
+    case "$name" in /*) [ -n "${current//[[:space:]]/}" ] || current='{}' ;; esac   # an empty T3 file counts as {}
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$current" || {
+      echo "install: $name is not a JSON object (an empty file, a comment or a stray comma is enough); nothing changed. Fix it or move it away, then $again" >&2; exit "$EXIT_USAGE"; }
+  fi
+  fragments='[]' kit_fragments='[]'
+  if [ "$uninstall" -eq 0 ]; then
+    for f in "$fragdir"/*.json; do
+      [ -f "$f" ] || continue
+      jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { echo "install: not a JSON object: $f" >&2; exit "$EXIT_USAGE"; }
+      fragments="$(jq --slurpfile frag "$f" '. + $frag' <<<"$fragments")"
+    done
+    kit_fragments="$fragments"
+    if [ "$name" = "$SETTINGS_FILE" ] && [ -n "$brain" ]; then
+      # Brain skills find the brain through $BRAIN_DIR; the kit itself never names its path.
+      fragments="$(jq --arg b "$brain" '. + [{env: {BRAIN_DIR: $b}}]' <<<"$fragments")"
+      # The owner's own settings (e.g. denies naming their MCP servers), kept out of the shareable kit.
+      for f in "$brain/$CLAUDE_SETTINGS_FOLDER"/*.json ; do
+        [ -f "$f" ] || continue
+        read_fragment "$f" "" || continue
+        fragments="$(jq --argjson frag "$frag" '. + [$frag]' <<<"$fragments")"
+      done
+    fi
+    if [ "$name" = "$SETTINGS_FILE" ]; then
+      for pr in $projects; do
+        pdir="$(project_dir "$pr")"
+        for f in "$pdir/$CLAUDE_SETTINGS_FOLDER"/*.json; do
+          [ -f "$f" ] || continue
+          read_fragment "$f" "$pdir" || continue
+          fragments="$(jq --argjson frag "$frag" '. + [$frag]' <<<"$fragments")"
+        done
+      done
+    fi
+  fi
+  # A value the kit only suggests gives way to the same key in a brain or project fragment, which is the person's choice.
+  soft="$(jq -c --argjson all "$fragments" '. as $kits | ($all[($kits | length):] | map(keys[])) as $theirs
+    | [$kits[] | keys[]] | unique | map(select(IN($theirs[]) | not))' <<<"$kit_fragments")"
+  fragments="$(jq --argjson n "$(jq length <<<"$kit_fragments")" "$SUGGESTED_JQ"'
+    (.[$n:] | map(keys[])) as $theirs | [range(length) as $i | .[$i] | if $i < $n then
+      with_entries(select((.key | in(suggested)) and (.key | IN($theirs[])) | not)) else . end]' <<<"$fragments")"
+  # Codex trusts a hook by its command, so the command names the home's own link to the kit, which a new release keeps.
+  [ "$target" != "$TARGET_CODEX" ] ||
+    fragments="$(jq --arg p "$profile" 'walk(if type == "string" then gsub("@PROFILE@"; $p) else . end)' <<<"$fragments")"
+  had="$(jq --arg f "$name" '[.settings[] | select(.file == $f) | del(.file)]' <<<"$old")"
+  # What the file holds before the merge: in a T3 file, the kit's guard command comes out of a group it shares.
+  unmixed="$current"
+  case "$name" in /*)
+    # In a T3 file the guard of any release is the kit's own, recorded or not (a rollback forgets it).
+    had="$(jq --argjson mine "$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" '
+      ((try .[$g].PreToolUse catch null) // []) | if type == "array" then
+        map(select(((.hooks // []) | length) > 0 and all(.hooks[]?; (.command // "") | contains($run)))) | map({path: [$g, "PreToolUse"], item: .}) else [] end' <<<"$current")" \
+      '. + $mine | unique' <<<"$had")"
+    unmixed="$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ$UNMIX_GUARD_JQ" <<<"$current")" ;;
+  esac
+  if [ "$name" = "$SETTINGS_FILE" ] && [ "$target" = "$TARGET_CLAUDE" ]; then
+    # Hooks an older release registered and this one no longer ships go too, whoever owns the entry.
+    had="$(jq --arg r "$RETIRED_HOOK_PATHS" '($r | split(" ")) as $rs | [.[] | select(tojson as $t | any($rs[]; . as $p | $t | contains($p)) | not)]' <<<"$had")"
+    cleaned="$(jq --arg r "$RETIRED_HOOK_PATHS" "$LIB_DROP_HOOKS_JQ$RETIRE_HOOKS_JQ" <<<"$current")"
+    if [ "$(jq -S . <<<"$cleaned")" != "$(jq -S . <<<"$current")" ]; then
+      removed_hooks="$(jq -r --arg r "$RETIRED_HOOK_PATHS" '($r | split(" ")) as $rs | tojson as $t | [$rs[] | select(. as $p | $t | contains($p))] | join(" ")' <<<"$current")"
+      say "- $name hooks: $removed_hooks (retired hooks)"
+    fi
+  elif [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$name" != "$SETTINGS_FILE" ]; then
+    # The same for a hooks file of Antigravity (its home and each T3 Code folder): the command that runs a retired hook
+    # goes, whoever registered it; the person's other hooks and matchers stay.
+    had="$(jq --arg r "$RETIRED_HOOK_PATHS" '($r | split(" ")) as $rs | [.[] | select(tojson as $t | any($rs[]; . as $p | $t | contains($p)) | not)]' <<<"$had")"
+    cleaned="$(jq --arg r "$RETIRED_HOOK_PATHS" --arg tool "$TARGET_ANTIGRAVITY" "$LIB_DROP_HOOKS_JQ$KIT_COMMAND_JQ$RETIRE_MEMBERS_JQ" <<<"$unmixed")"
+    removed_hooks="$(jq -r --arg r "$RETIRED_HOOK_PATHS" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ"'
+      . as $file | [($r | split(" "))[] | . as $p | select(any($file | .. | objects | .command? | strings; kit_command($p)))] | join(" ")' <<<"$unmixed")"
+    [ -z "$removed_hooks" ] || say "- $name hooks: $removed_hooks (retired hooks)"
+  else cleaned="$current"; fi
+  # The guard's own command is the kit's also when a person put a hook beside it in its group or changed its limit: it comes
+  # out, and the merge below adds the kit's group again or, at uninstall, does not. A leftover would refuse every call in Codex.
+  if [ "$target" != "$TARGET_CLAUDE" ] && [ "$name" != "$ANTIGRAVITY_SETTINGS" ]; then
+    edited="$(jq -c --argjson had "$had" '. as $file | [$had[] | . as $e | [.item | objects | .hooks | arrays | .[] | .command? // empty] as $cmds
+      | select(any((try ($file | getpath($e.path)) catch null) | arrays | .[];
+          . != $e.item and ((.hooks? // null) | type) == "array" and any(.hooks[]; (.command? // "") | IN($cmds[]))))]' <<<"$cleaned")"
+    if [ "$edited" != "$EMPTY_LIST" ]; then
+      if jq -e --argjson edited "$edited" "$LIB_DROP_HOOKS_JQ"'. as $file | any($edited[]; . as $e | [.item.hooks[].command] as $cmds | $file | getpath($e.path) | shared_group(IN($cmds[])))' <<<"$cleaned" >/dev/null; then
+        say "~ $name: took the kit's guard out of a group that also holds a hook of yours; yours stays$([ "$target" != "$TARGET_CODEX" ] || echo ' (run /hooks in Codex and trust it again)')"
+      else say "~ $name: the kit's guard entry was changed by hand"; fi
+      hold=false; [ "$target" != "$TARGET_CODEX" ] || hold=true
+      cleaned="$(jq --argjson edited "$edited" --argjson hold "$hold" "$LIB_DROP_HOOKS_JQ"'
+        reduce $edited[] as $e (.; [$e.item.hooks[].command] as $cmds | drop_hooks_at($e.path; IN($cmds[]); $hold))' <<<"$cleaned")"
+      had="$(jq --argjson edited "$edited" '. - $edited' <<<"$had")"
+    fi
+  fi
+  merge_jq="$SUGGESTED_JQ$MERGE_JQ"; [ "$target" != "$TARGET_CODEX" ] || merge_jq="$CODEX_HOOKS_JQ"
+  jq --argjson frags "$fragments" --argjson had "$had" --arg kit "$kit" --argjson orig "$current" --argjson soft "$soft" \
+    "$merge_jq" <<<"$cleaned" >"$work/plan.$n.json" || {
+    echo "install: $name holds something the kit cannot read (jq's words are above); nothing changed. Correct it or move it away, then $again" >&2; exit "$EXIT_USAGE"; }
+  plan="$work/plan.$n.json"
+  while IFS= read -r l; do [ -n "$l" ] && say "+ $name $l"; done < <(jq -r '.added[]' "$plan")
+  while IFS= read -r l; do [ -n "$l" ] && say "- $name $l"; done < <(jq -r '.removed[]' "$plan")
+  while IFS= read -r l; do [ -n "$l" ] && say "? $name $l changed since install; left alone"; done < <(jq -r '.left[]' "$plan")
+  while IFS= read -r l; do [ -n "$l" ] && say "· $name $l"; done < <(jq -r '.kept[]?' "$plan")
+  while IFS= read -r l; do [ -n "$l" ] && conflict "$name $l"; done < <(jq -r '.conflicts[]' "$plan")
+  if [ -r "$file" ] && [ ! -w "$file" ] && [ "$(jq -r '.changed' "$plan")" = true ]; then
+    conflict "$name is read-only; make it writable (chmod u+w)"
+  fi
+  printf '%s\t%s\t%s\n' "$name" "$(file_hash "$file")" "$plan" >>"$plans"
+done <"$pairs_file"
+if [ -s "$t3_files" ] && [ "$uninstall" -eq 0 ]; then
+  say "· T3 Code does not offer Antigravity for its own text generation (thread titles, commit messages) while the guard is in its folders; \`{}\` in those hooks.json files, or uninstall, gives it back"
+fi
+
+# --- plan: Codex's .env -------------------------------------------------------
+# One line of CODEX_HOME/.env is the kit's (BRAIN_DIR). The file may hold the owner's keys: no line of it is printed,
+# none is backed up, and it is written in place so its mode and a link stay.
+env_file="$profile/$LIB_CODEX_ENV_FILE" env_plan="$work/$ENV_PLAN" env_owned="" env_change=false env_before=""
+if [ "$target" = "$TARGET_CODEX" ]; then
+  env_line=""
+  if [ "$uninstall" -eq 0 ] && [ -n "$brain" ]; then
+    case "$brain" in *"'"*) conflict "$LIB_CODEX_ENV_FILE cannot carry a brain path with a quote in it: $brain" ;;
+      *) env_line="$(codex_env_line "$brain")" ;;
+    esac
+  fi
+  env_before="$(file_hash "$env_file")"
+  : >"$work/$ENV_NOW"
+  [ ! -f "$env_file" ] || awk '1' "$env_file" >"$work/$ENV_NOW"
+  # The lines an earlier run added, except the one still wanted.
+  ours="$(jq -r --arg want "$env_line" '(.env // [])[] | select(. != $want)' <<<"$old")"
+  OURS="$ours" awk 'BEGIN {n = split(ENVIRON["OURS"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") drop[a[i]] = 1}
+    !($0 in drop)' "$work/$ENV_NOW" >"$env_plan"
+  if [ -n "$env_line" ]; then
+    if grep -qxF -- "$env_line" "$env_plan"; then
+      # Already there: ours only when an earlier run added it.
+      if jq -e --arg l "$env_line" 'any((.env // [])[]; . == $l)' <<<"$old" >/dev/null; then env_owned="$env_line"; fi
+    elif grep -Eq "^[[:space:]]*(export[[:space:]]+)?${LIB_ENV_BRAIN_DIR}[[:space:]]*=" "$env_plan"; then
+      conflict "$LIB_CODEX_ENV_FILE already sets $LIB_ENV_BRAIN_DIR to something else; remove that line"
+    else
+      printf '%s\n' "$env_line" >>"$env_plan"; env_owned="$env_line"
+    fi
+  fi
+  if ! cmp -s "$work/$ENV_NOW" "$env_plan"; then
+    # Refuse now: a write that fails later leaves a half-done install, and every update would fail the same way.
+    if [ -e "$env_file" ] && [ ! -w "$env_file" ]; then conflict "$LIB_CODEX_ENV_FILE is read-only; make it writable or set $LIB_ENV_BRAIN_DIR in it yourself"; fi
+    env_change=true
+    if [ -n "$env_line" ]; then say "+ $LIB_CODEX_ENV_FILE $LIB_ENV_BRAIN_DIR"; else say "- $LIB_CODEX_ENV_FILE $LIB_ENV_BRAIN_DIR"; fi
+  fi
+fi
+
+# --- plan: Grok's config.toml ------------------------------------------------------
+# The deny list and BRAIN_DIR. The file may hold the owner's keys: no line of it is printed and it is never backed up.
+# It is replaced in one step (replace_file), so its mode and a link stay and a failed write cannot cut it.
+toml_file="$profile/$LIB_GROK_CONFIG" toml_plan="$work/$TOML_PLAN" toml_report="$work/$TOML_REPORT"
+toml_change=false toml_before="" toml_json='[]'
+: >"$toml_report"
+if [ "$target" = "$TARGET_GROK" ]; then
+  toml_items="" toml_value=""
+  if [ "$uninstall" -eq 0 ]; then
+    [ ! -f "$kit/$DENY_FRAGMENT" ] || toml_items="$(render_grok_deny "$kit/$DENY_FRAGMENT")"
+    toml_value="$brain"
+  fi
+  toml_had() { jq -r --arg k "$1" '(.toml // [])[] | select(.k == $k) | .v' <<<"$old"; }   # toml_had item|value|created
+  toml_before="$(file_hash "$toml_file")"
+  if TOML_ARRAY="$LIB_GROK_DENY_ARRAY" TOML_KEY="$LIB_GROK_ENV_TABLE.$LIB_ENV_BRAIN_DIR" TOML_ITEMS="$toml_items" TOML_VALUE="$toml_value" \
+    TOML_HAD_ITEMS="$(toml_had item)" TOML_HAD_VALUE="$(toml_had value)" TOML_HAD_CREATED="$(toml_had created)" \
+    perl "$kit/bin/$TOML_TOOL" edit "$toml_file" "$toml_plan" >"$toml_report" 2>"$work/$TOML_REPORT.err"; then
+    while IFS="$(printf '\t')" read -r tag text; do
+      case "$tag" in
+        add-item) say "+ $LIB_GROK_CONFIG $LIB_GROK_DENY_ARRAY $text" ;;
+        drop-item) say "- $LIB_GROK_CONFIG $LIB_GROK_DENY_ARRAY $text" ;;
+        add-value) say "+ $LIB_GROK_CONFIG $text" ;;
+        drop-value) say "- $LIB_GROK_CONFIG $text" ;;
+        conflict) conflict "$LIB_GROK_CONFIG $text" ;;
+      esac
+    done <"$toml_report"
+    if [ -f "$toml_file" ]; then cmp -s "$toml_file" "$toml_plan" || toml_change=true
+    elif [ -s "$toml_plan" ]; then toml_change=true; printf 'created\t%s\n' "$TOML_FILE_MARK" >>"$toml_report"; fi
+    if [ "$toml_change" = true ]; then
+      if [ -e "$toml_file" ] && [ ! -w "$toml_file" ]; then conflict "$LIB_GROK_CONFIG is read-only; make it writable"; fi
+      toml_folder="$(dirname "$(link_target "$toml_file" || echo "$toml_file")")"
+      [ -w "$toml_folder" ] || conflict "$LIB_GROK_CONFIG cannot be replaced: the folder $toml_folder is not writable"
+    fi
+    toml_json="$(jq -Rn '[inputs | split("\t") | select(.[0] == "own-item" or .[0] == "own-value" or .[0] == "created")
+      | {k: (.[0] | ltrimstr("own-")), v: (.[1:] | join("\t"))}] | unique' <"$toml_report")"
+  else
+    conflict "$LIB_GROK_CONFIG: $(cat "$work/$TOML_REPORT.err") is not TOML the kit can read; fix it first"
+  fi
+fi
+
+# --- plan: the folders it writes in ---------------------------------------------------
+# Checked before anything is written: a run that fails halfway leaves a home that is part kit.
+{
+  if [ -e "$state/$BACKUPS_FOLDER" ]; then echo "$state/$BACKUPS_FOLDER"; fi
+  if [ -e "$state" ]; then echo "$state"; else echo "$profile"; fi
+  while IFS="$(printf '\t')" read -r _ dest; do dirname "$dest"; done < <(cat "$to_make" "$to_relink" "$to_drop" "$to_write")
+  while IFS= read -r dest; do dirname "$dest"; done <"$to_unwrite"
+  while IFS="$(printf '\t')" read -r name _ plan; do
+    [ "$(jq -r '.changed' "$plan")" = true ] || continue
+    file="$(settings_path "$profile" "$name")"; dirname "$(link_target "$file" || echo "$file")"
+  done <"$plans"
+} | sort -u | while IFS= read -r folder; do
+  while [ ! -e "$folder" ] && [ ! -L "$folder" ]; do folder="$(dirname "$folder")"; done
+  echo "$folder"
+done | sort -u >"$work/$FOLDERS_TXT"
+while IFS= read -r folder; do
+  if [ ! -d "$folder" ]; then conflict "${folder#"$profile"/} is a file, and the kit needs a folder there; move it away"
+  elif [ ! -w "$folder" ] || [ ! -x "$folder" ]; then conflict "the folder $folder is not writable; give yourself access to it (chmod u+wx)"; fi
+done <"$work/$FOLDERS_TXT"
+
+if [ "$conflicts" -gt 0 ]; then
+  echo "install: $conflicts conflict(s); nothing changed. Settle each line that starts with !, then $again" >&2
+  exit 1
+fi
+any_change=false
+while IFS="$(printf '\t')" read -r name _ plan; do
+  [ "$(jq -r '.changed' "$plan")" = true ] && any_change=true
+done <"$plans"
+if [ ! -s "$to_make" ] && [ ! -s "$to_relink" ] && [ ! -s "$to_drop" ] && [ ! -s "$to_write" ] && [ ! -s "$to_unwrite" ] && [ "$any_change" = false ] && [ "$env_change" = false ] && [ "$toml_change" = false ] &&
+  [ ! -s "$own_moves" ] && [ ! -s "$own_back" ] && [ "$own_remove" -eq 0 ]; then
+  say "nothing to change"
+fi
+machine_hooks=0
+if [ "$target" = "$TARGET_CLAUDE" ] && [ "$uninstall" -eq 0 ] && [ "${AGENT_KIT_MACHINE_HOOKS:-}" = "$MACHINE_HOOKS_ON" ]; then
+  if hooks_state="$("$kit/bin/checks/commit-hooks" machine --check 2>&1)"; then :; else
+    machine_hooks=1
+    say "git: ${hooks_state#commit-hooks: }"
+  fi
+fi
+if [ "$dry" -eq 1 ]; then echo "install: dry run; nothing written"; exit 0; fi
+
+# --- apply ------------------------------------------------------------------
+mkdir -p "$state"
+mkdir -p "$state/$BACKUPS_FOLDER"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+# Test-only hook: lets tests change a file between plan and write. Adds no new risk: anything
+# that can set this variable for the run can already set BASH_ENV.
+if [ "$any_change" = true ] && [ -n "${AGENT_KIT_TEST_BEFORE_WRITE:-}" ]; then bash -c "$AGENT_KIT_TEST_BEFORE_WRITE"; fi
+# Check every file before writing any, so a mid-run change leaves all of them untouched.
+while IFS="$(printf '\t')" read -r name before plan; do
+  [ "$(jq -r '.changed' "$plan")" = true ] || continue
+  if [ "$(file_hash "$(settings_path "$profile" "$name")")" != "$before" ]; then
+    echo "install: $name changed during the run; nothing written, run again" >&2
+    exit 1
+  fi
+  case "$name" in /*) [ -d "${name%/*}" ] || { echo "install: ${name%/*} is gone; nothing written, run again" >&2; exit 1; } ;; esac
+done <"$plans"
+if [ "$env_change" = true ] && [ "$(file_hash "$env_file")" != "$env_before" ]; then
+  echo "install: $LIB_CODEX_ENV_FILE changed during the run; nothing written, run again" >&2
+  exit 1
+fi
+if [ "$toml_change" = true ] && [ "$(file_hash "$toml_file")" != "$toml_before" ]; then
+  echo "install: $LIB_GROK_CONFIG changed during the run; nothing written, run again" >&2
+  exit 1
+fi
+while IFS="$(printf '\t')" read -r dest _ hash; do
+  [ "$(file_hash "$dest")" = "$hash" ] || { echo "install: ${dest#"$profile"/} changed during the run; nothing written, run again" >&2; exit 1; }
+done < <(cat "$own_moves"; awk -F'\t' '{ print $2 "\t-\t" $3 }' "$own_back")
+if [ "$(file_hash "$own_file")" != "$own_before" ]; then
+  echo "install: $own_rel changed during the run; nothing written, run again" >&2
+  exit 1
+fi
+backup_name() { local r="${1#"$profile"/}"; echo "${r//\//-}.$stamp"; }   # backup_name FILE
+
+# The new manifest, built before anything is written: settings files are hashed as planned.
+while IFS="$(printf '\t')" read -r name _ plan; do jq '.s' "$plan" >"$plan.out"; done <"$plans"
+if [ "$uninstall" -eq 1 ]; then
+  new='{"links":[],"rendered":[],"settings":[],"env":[],"toml":[]}'
+else
+  rendered_json="$(while IFS="$(printf '\t')" read -r src dest tier model hash kind; do
+    [ -n "$src" ] || continue
+    jq -n --arg s "$src" --arg d "$dest" --arg t "$tier" --arg m "$model" --arg h "$hash" --arg k "$kind" \
+      '{src: $s, dest: $d, kind: $k, hash: $h} + (if $t == "-" then {} else {tier: $t, model: $m} end)'
+  done <"$owned_rendered" | jq -s .)"
+  links_json="$(while IFS="$(printf '\t')" read -r src dest; do
+    [ -n "$src" ] || continue
+    jq -n --arg s "$src" --arg d "$dest" --arg h "$(tree_hash "$src")" '{src: $s, dest: $d, hash: $h}'
+  done <"$owned_links" | jq -s .)"
+  project_hooks=""; [ "$target" != "$TARGET_CLAUDE" ] || for pr in $projects; do project_hooks="$project_hooks $(project_dir "$pr")/$HOOKS_FOLDER/*/"; done
+  # shellcheck disable=SC2086  # the project globs must expand here
+  hooks_json="$(for d in "$kit/$HOOKS_FOLDER"/*/ $project_hooks; do
+    [ -d "$d" ] || continue   # no hooks: the glob stays literal
+    # A Claude profile runs every hook, the other targets the ones behind their guard.
+    case "$target" in
+      ("$TARGET_CLAUDE") ;;
+      (*) case " $LIB_GUARD_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
+          [ -d "$kit/settings/$target" ] || continue ;;
+    esac
+    jq -n --arg p "${d%/}" --arg h "$(tree_hash "${d%/}")" '{path: $p, hash: $h}'
+  done | jq -s .)"
+  owned_json="$(while IFS="$(printf '\t')" read -r name _ plan; do
+    jq --arg f "$name" '.owned | map(. + {file: $f})' "$plan"
+  done <"$plans" | jq -s 'add // []')"
+  hashes_json="$(while IFS="$(printf '\t')" read -r name _ plan; do
+    if [ "$(jq -r '.changed' "$plan")" = true ]; then h="$(file_hash "$plan.out")"; else h="$(file_hash "$(settings_path "$profile" "$name")")"; fi
+    jq -n --arg f "$name" --arg h "$h" '{($f): $h}'
+  done <"$plans" | jq -s 'add // {}')"
+  # previous_release: the last release the profile ran before this install, from the last finished install
+  # (a release that died halfway never counts). It never equals the new release.
+  old_release="$(jq -r '.release // empty' <<<"$finished")"; previous_release="$(jq -r '.previous_release // empty' <<<"$finished")"
+  if [ -n "$old_release" ] && [ "$old_release" != "$release" ]; then previous_release="$old_release"; fi
+  if [ "$previous_release" = "$release" ]; then previous_release=""; fi
+  # Where the text of AGENTS.own.md came from: this run's move, else what an earlier one recorded.
+  own_json="$(jq '.own // empty' <<<"$old")"
+  if [ -s "$own_moves" ]; then
+    own_json="$(while IFS="$(printf '\t')" read -r dest role hash; do
+      jq -n --arg d "$dest" --arg r "$role" --arg h "$hash" --arg b "$(backup_name "$dest")" '{dest: $d, role: $r, hash: $h, backup: $b}'
+    done <"$own_moves" | jq -s --arg f "$own_file" --arg h "$(file_hash "$own_text")" --arg p "$OWN_POINTER" --argjson was "${own_json:-null}" '
+      # A run that died may have recorded a pointer file that matches the render by now: keep it, so uninstall leaves it.
+      . as $now | {file: $f, hash: $h, sources: ($now + [($was.sources // [])[] | select(.role == $p and (.dest | IN($now[].dest) | not))])}')"
+  fi
+  new="$(jq -n \
+    --arg target "$target" \
+    --arg kit "$kit" \
+    --arg rev "$(if [ -n "$release_sha" ]; then echo "$release_sha" | cut -c1-7; else env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$kit" rev-parse --short HEAD 2>/dev/null || echo "$REV_UNKNOWN"; fi)" \
+    --arg release "$release" \
+    --arg previous "$previous_release" \
+    --arg source "$(if [ -n "$release" ]; then echo "${AGENT_KIT_SOURCE:-$(jq -r '.source // empty' <<<"$finished")}"; fi)" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg brain "$brain" \
+    --arg projects "$projects" \
+    --argjson links "$links_json" \
+    --argjson rendered "$rendered_json" \
+    --argjson hooks "$hooks_json" \
+    --argjson owned "$owned_json" \
+    --argjson hashes "$hashes_json" \
+    --arg env "$env_owned" \
+    --argjson toml "$toml_json" \
+    --argjson own "${own_json:-null}" \
+    '{target: $target, kit: $kit, kit_rev: $rev, installed_at: $at, links: $links, rendered: $rendered, hooks: $hooks,
+      settings: $owned, file_hashes: $hashes} + (if $brain == "" then {} else {brain: $brain} end)
+      + (if $projects == "" then {} else {projects: ($projects | split(" "))} end)
+      + (if $release == "" then {} else {release: $release} end)
+      + (if $previous == "" then {} else {previous_release: $previous} end)
+      + (if $source == "" then {} else {source: $source} end)
+      + (if $own == null then {} else {own: $own} end)
+      + (if $env == "" then {} else {env: [$env]} end)
+      + (if $toml == [] then {} else {toml: $toml} end)')"
+fi
+jq -s "$union_jq" <(cat <<<"$old") <(cat <<<"$new") >"$pending$TMP_SUFFIX"
+mv "$pending$TMP_SUFFIX" "$pending"
+
+# Replaces a file in one step and keeps its mode. A new file takes the mode of MODE-FROM when that is given.
+put_file() {   # put_file TEXT DEST [MODE-FROM]
+  local tmp_file="$2$WRITE_TMP_SUFFIX" like="$2"
+  rm -f "$tmp_file"
+  [ -f "$like" ] || like="${3:-}"
+  if [ -n "$like" ] && [ -f "$like" ]; then cp -p "$like" "$tmp_file"; chmod u+w "$tmp_file"; fi
+  cat "$1" >"$tmp_file"
+  if [ -f "$2" ] && [ ! -w "$2" ]; then chmod u-w "$tmp_file"; fi
+  mv "$tmp_file" "$2"
+}
+# The originals are backed up, then AGENTS.own.md is made, before any of them is replaced: a run that dies in between
+# leaves every text where it was or in AGENTS.own.md.
+own_first=""
+while IFS="$(printf '\t')" read -r dest role _; do
+  cp -p "$dest" "$state/$BACKUPS_FOLDER/$(backup_name "$dest")"
+  if [ -z "$own_first" ] && [ "$role" = "$OWN_TEXT" ]; then own_first="$dest"; fi
+done <"$own_moves"
+if [ "$own_write" -eq 1 ]; then put_file "$own_text" "$own_file" "$own_first"; fi
+
+while IFS="$(printf '\t')" read -r name before plan; do
+  [ "$(jq -r '.changed' "$plan")" = true ] || continue
+  file="$(settings_path "$profile" "$name")"
+  case "$name" in /*) ;; *) mkdir -p "$(dirname "$file")" ;; esac   # a T3 Code folder is never made here
+  if [ -f "$file" ]; then
+    cp -p "$file" "$state/$BACKUPS_FOLDER/${name//\//-}.$stamp"
+    # In one step, with its mode, and through a link: a settings.json kept in a dotfiles folder stays linked.
+    replace_file "$plan.out" "$file" || { echo "install: could not replace $name; it is as it was. Then $again" >&2; exit 1; }
+  else
+    cat "$plan.out" >"$file$WRITE_TMP_SUFFIX"
+    mv "$file$WRITE_TMP_SUFFIX" "$file"
+  fi
+  # A hooks file that holds nothing after uninstall was the kit's alone; a link was made by the person.
+  if [ "$uninstall" -eq 1 ] && [ ! -L "$file" ] && { [ "$name" = "$LIB_CODEX_HOOKS_JSON" ] || [ "$name" = "$LIB_GROK_HOOKS_JSON" ]; } &&
+    [ "$(jq -c . "$file")" = "$EMPTY_JSON" ]; then
+    rm -f "$file"
+  fi
+done <"$plans"
+
+if [ "$toml_change" = true ]; then
+  if [ "$uninstall" -eq 1 ] && ! grep -q '[^[:space:]]' "$toml_plan" && [ ! -L "$toml_file" ] &&
+    jq -e --arg m "$TOML_FILE_MARK" 'any((.toml // [])[]; .k == "created" and .v == $m)' <<<"$old" >/dev/null; then
+    rm -f "$toml_file"
+  else replace_file "$toml_plan" "$toml_file" || { echo "install: could not replace $LIB_GROK_CONFIG; it is as it was. Then $again" >&2; exit 1; }
+  fi
+fi
+
+if [ "$env_change" = true ]; then
+  if [ ! -s "$env_plan" ] && [ ! -L "$env_file" ]; then rm -f "$env_file"
+  else ( umask "$ENV_UMASK"; cat "$env_plan" >"$env_file" )
+  fi
+fi
+
+while IFS="$(printf '\t')" read -r src dest; do
+  [ -n "$src" ] && rm "$dest"
+done <"$to_drop"
+while IFS="$(printf '\t')" read -r out dest _; do put_file "$out" "$dest" "$own_file"; done <"$own_back"
+while IFS= read -r dest; do
+  [ -n "$dest" ] || continue
+  rm "$dest"
+  # An alias skill's folder goes with its SKILL.md once it is empty.
+  case "$dest" in "$profile/$SKILLS_FOLDER"/*/"$SKILL_FILE") rmdir "$(dirname "$dest")" 2>/dev/null || true ;; esac
+done <"$to_unwrite"
+while IFS="$(printf '\t')" read -r out dest; do
+  [ -n "$out" ] || continue
+  mkdir -p "$(dirname "$dest")"
+  if [ "$dest" = "$agent_dir/$PROFILE_AGENTS_MD" ]; then put_file "$out" "$dest" "$own_file"; else put_file "$out" "$dest"; fi
+done <"$to_write"
+while IFS="$(printf '\t')" read -r src dest; do
+  [ -n "$src" ] || continue
+  rm "$dest"
+  ln -s "$src" "$dest"
+done <"$to_relink"
+while IFS="$(printf '\t')" read -r src dest; do
+  [ -n "$src" ] || continue
+  mkdir -p "$(dirname "$dest")"
+  ln -s "$src" "$dest"
+done <"$to_make"
+
+if [ "$uninstall" -eq 1 ]; then
+  if [ "$own_remove" -eq 1 ]; then rm "$own_file"; fi   # last: its text is back by now
+  rm -f "$manifest" "$pending"
+  remove_auto_land_timer
+  if [ "$target" = "$TARGET_CODEX" ]; then rmdir "$profile/$CODEX_RULES_FOLDER" 2>/dev/null || true; fi
+  if [ -n "$brain$projects" ]; then
+    jq -n --arg b "$brain" --arg p "$projects" \
+      '(if $b == "" then {} else {brain: $b} end) + (if $p == "" then {} else {projects: ($p | split(" "))} end)' \
+      >"$remembered$TMP_SUFFIX"
+    mv "$remembered$TMP_SUFFIX" "$remembered"
+    flags="$([ -z "$brain" ] || echo "--brain $brain")"; for pr in $projects; do flags="$flags --project $pr"; done
+    echo "install: remembered for the next install: $(echo $flags)"
+  fi
+  echo "install: uninstalled (settings backups kept in $state/backups)"
+  exit 0
+fi
+printf '%s\n' "$new" >"$manifest$TMP_SUFFIX"
+mv "$manifest$TMP_SUFFIX" "$manifest"
+
+rm -f "$pending" "$remembered"
+if [ "$machine_hooks" -eq 1 ]; then
+  if hooks_out="$("$kit/bin/checks/commit-hooks" machine 2>&1)"; then say "git: ${hooks_out//commit-hooks: /}"
+  else say "! git: ${hooks_out//commit-hooks: /}"; fi
+fi
+echo "install: done; manifest $manifest"

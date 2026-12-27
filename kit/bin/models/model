@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# model: print the model for a kit model name on one tool, with a tier as the fallback, so an agent or skill asks for
+# "opus, else the strong tier" and gets one answer.
+# Usage: kit-bin/models/model NAME --tier TIER [--tool claude|codex|gemini|grok] [--effort]
+#   Order: the model NAME names in kit/models.json for the tool, else the tier's model from kit/tiers.json, else nothing.
+#   A model on the machine-local unavailable list (AGENT_KIT_MODELS_OFF, else ~/.config/agent-kit/models-off) is skipped.
+#   Prints the model, or with --effort the reasoning effort. Prints nothing and exits 0 when neither is available or the
+#   tool leaves it unset: the caller leaves the model out, which gives the session model (also for --tier inherit on claude).
+#   The tool is detected as in kit-bin/models/tier. Exit 2 on an unknown tier or tool, or a usage error.
+#   Example: model="$(kit-bin/models/model sonnet --tier standard --tool claude)"; [ -z "$model" ] || args+=(--model "$model")
+set -euo pipefail
+readonly EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly HELP_LINES='2,10p'
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+source "$here/../lib.sh"
+
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+die() { echo "model: $*" >&2; exit "$EXIT_USAGE"; }
+
+name="" tier="" tool="" field=model
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tool) [ $# -ge "$OPT_AND_VALUE" ] || usage; tool="$2"; shift "$OPT_AND_VALUE" ;;
+    --tier) [ $# -ge "$OPT_AND_VALUE" ] || usage; tier="$2"; shift "$OPT_AND_VALUE" ;;
+    --effort) field=effort; shift ;;
+    -h|--help) usage ;;
+    -*) die "unknown argument $1" ;;
+    *) [ -z "$name" ] || die "one model name only"; name="$1"; shift ;;
+  esac
+done
+[ -n "$name" ] && [ -n "$tier" ] || usage
+command -v jq >/dev/null || die "needs jq"
+
+tool="$(detect_tool "$tool")" || die "$tool"
+tiers="${AGENT_KIT_TIERS:-$here/../../tiers.json}"
+models="$here/../../models.json"
+[ -r "$tiers" ] || die "no tiers file at $tiers"
+jq -e --arg t "$tool" --arg k "$tier" '.[$t] | has($k)' "$tiers" >/dev/null 2>&1 || {
+  [ "$tier" = "$LIB_TIER_INHERIT" ] || die "unknown tier '$tier' for $tool in $tiers"
+}
+resolved="$(resolve_model_in "$tiers" "$models" "$tool" "$name" "$tier")"
+chosen="$(sed -n 1p <<<"$resolved")"
+[ "$chosen" != "$LIB_TIER_INHERIT" ] || exit 0
+if [ "$field" = effort ]; then out="$(sed -n 2p <<<"$resolved")"; else out="$chosen"; fi
+[ -z "$out" ] || echo "$out"

@@ -1,0 +1,3 @@
+{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "bash @KIT@/hooks/next-step/run.sh", "timeout": 15}]}]
+}}

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Skill use per skill: model calls and typed commands, then installed skills never used. See skill-usage.mjs and --help.
+readonly SCRIPT=skill-usage.mjs
+exec node "$(dirname "$0")/$SCRIPT" "$@"

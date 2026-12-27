@@ -1,0 +1,914 @@
+#!/usr/bin/env bash
+# auto-land: merges a ready change request into the dev branch once the owner has left it alone for a while.
+# Usage: kit/bin/landing/auto-land [--dry-run]                 every project in the list file
+#        kit/bin/landing/auto-land --project DIR [--dry-run]   that project only, listed or not
+#        kit/bin/landing/auto-land --now CR [--dry-run]        run inside a project: that request only (see "--now")
+#        kit/bin/landing/auto-land --add DIR | --remove DIR | --list
+#        kit/bin/landing/auto-land --applies [--project DIR]           does the hourly merge really happen for this project (see "--applies")
+#        <profile>/kit-bin/landing/auto-land --install-job [--interval SECONDS] | --remove-job | --job-status   the timer (see "The timer")
+#   The hourly merge: a change request into the dev branch that is ready, and that nobody has touched for an hour, merges by
+#   itself. It is off without an `auto_merge` key in the adapter. `{}` or `{"after_minutes": N}` (a positive whole number,
+#   default 60) turns it on, and `false` keeps it off. It acts only on the projects of the list file.
+#   Each machine merges only what its own agents opened (the key is committed, so every teammate has it on). Production is never touched, and red CI never merges. It runs from launchd with a short PATH, so it adds the Homebrew
+#   folders the way kit/hooks/merge-word does, and runs each project's commands from that project's main folder. It unsets
+#   AGENT_KIT_PROJECT, so every project reads its own adapter.
+# The list file
+#   $AGENT_KIT_AUTO_LAND_PROJECTS, else ~/.config/agent-kit/auto-land-projects.txt: one absolute path of a project's main
+#   folder per line; `#` starts a comment; a missing file is an empty list. `--add DIR` refuses (exit 2) a folder that is not
+#   the main worktree of a git repository and warns on stderr when the project takes no part (no adapter, `auto_merge` missing,
+#   false or unusable); adding a listed folder changes nothing. `--remove DIR` drops that line (comments stay). `--list` prints the entries.
+#   After a merge (never in a dry run) one more line follows the request's: `<project folder name> <request link>: cleaned: <list>`,
+#   what the cleanup removed or stopped, comma separated: the branch worktree's path when `retire-worktree` removed it, each
+#   `stopped PID LABEL` line of `started stop`, each `removed worktree PATH (BRANCH)` line of `sweep`; `nothing` when none. The
+#   same list is the array `cleaned` of the merged request's JSON line (empty on other lines).
+# Output of the tools it calls
+#   Stdout and stderr of every driver call and kit script whose answer is parsed (info, list, snapshot, merge, landed-refs) are
+#   kept apart; the stderr text is shown only when the call failed, so a warning on stderr changes nothing. A pending row whose
+#   snapshot fails, or gives no known `state`, stays, with one line.
+# One run at a time
+#   A kernel lock on a file of its own ($AGENT_KIT_AUTO_LAND_LOCK_DIR/lock, default ~/.local/state/agent-kit/auto-land.lock/lock,
+#   taken the way `check_lock_run` in lib.sh does). A run that finds it held waits up to $AGENT_KIT_AUTO_LAND_LOCK_WAIT seconds
+#   (a whole number, default 120; anything else exits 2) and then goes on; a dry run does not wait. When the lock is still held it
+#   prints `auto-land: another run holds the lock` and exits 0, calling no code host. The lock is the kernel's, so a killed run
+#   leaves nothing stale. The caller's AGENT_KIT_CHECK_LOCK=off
+#   does not switch it off; the run inside it gets the caller's check-lock settings back (each one set or unset as it was, handed
+#   over in a variable named AUTO_LAND_CALLER_<name>, never through a shell string).
+# A project
+#   1. No adapter, no `auto_merge` key, `"auto_merge": false`, or another shape than an object with a valid `after_minutes`: `skipped: <reason>`,
+#      and no command of the code host runs. 2. No `environments.dev.branch`: skipped; so is a dev branch that is the production
+#      branch (`environments.prod.branch`, default `main`), on every path: `skipped: the dev branch <name> is the production
+#      branch`. `--now` then merges nothing and exits 0, pending rows stay. 3. `kit-bin/host/code-host info`: no change
+#      requests, or `squash` not among `merge_methods`: skipped; a code host or `git fetch` that fails is skipped too, with the
+#      line (exit 0: the project was read). 4. `git fetch`, then `kit-bin/host/code-host list <dev branch>` and one `snapshot` each.
+# A request merges when all of these hold; the first that fails gives the reason after `waits:`
+#   0. its `base` is the dev branch, on every path (--now, the normal pass, a pending row): production is never touched. Another
+#      base, or none, waits: `the request goes into <base>, not the dev branch <dev>`; nothing merges.
+#   1. open and not a draft. Then not queued: a request in the host's merge queue, or with auto-merge on, is the host's.
+#      Then not landed already (the project's `land` command or a person landed it, and the request stayed open): its head is
+#      in the dev branch, merging it there changes nothing, or a commit the dev branch has beyond it holds the head's tree
+#      (so a landing reverted since does not come back). Both origin/<dev branch> and the local dev branch are read.
+#   2. no label `wait-for-owner` (skipped by --now). Then this clone's record says its agents opened it (`cr-record owns`;
+#      skipped by --now).  3. the decision is not `changes_requested`.
+#   4. `merge` is `clean` (`dirty` waits as a conflict; behind, blocked, unknown, unstable wait with that word).
+#   5. no check with bucket `fail` (`red check <name>`), none `pending`; with no check at all (a repository with no CI) the
+#      head needs a valid local pass of the declared check (lib.sh `check_pass_valid`: a marker or a ledger tree pass made for the adapter's current `check` and inputs, less than a week old), and the
+#      adapter a `check` key; the reason names `kit-bin/checks/check-commit`.
+#   6. Where it came from. From the workflow (`request_flow_sign` in lib.sh: the request record says origin `workflow` or is
+#      broken, or a handoff folder names the branch as its integration branch): the item id is the record's `item`, else the
+#      handoff folder's id; `playtest.md` in that folder must exist and pass `kit-bin/gates/playtest-verdict --rev <head> --base
+#      origin/<dev branch>`; it is never treated as made another way. Made another way: the item id is in the branch name
+#      (`<type>/<id>-<slug>`, read as `kit-bin/landing/sweep` reads it); none: `waits: no item id in the branch name`.
+#      A `playtest.md` with a line under `## Only you can check` is held back the same way (`playtest-verdict --owner-checks`); the owner's word merges it.
+#      Either way, once the item id is known and before any playtest verdict, `kit-bin/gates/may-merge <id>` must pass (the
+#      `After:` line of the item's item.md; --now and --dry-run ask too, and so does a part of an item): `waits: after <id>
+#      (<reason>): not on <dev> yet` is silent and merges by itself once the other item landed; a line it cannot use waits with
+#      its text and counts as stuck.
+#   7. `kit-bin/host/cr-record activity` says `open_question` false (--now without a record counts as false): only an AskUserQuestion call the
+#      owner has not answered holds a request, never a question in the text of a message. Any other hold is the label (2).
+#   8. Quiet time (skipped by --now): the latest of the snapshot's `head_date` and `created`, the `at` of every `talk`
+#      entry whose `bot` is not true, and the record's `opened` and `owner_last`, is `after_minutes` old. The reason gives the
+#      minutes left. $AGENT_KIT_AUTO_LAND_NOW (epoch seconds) replaces the clock.
+#   9. `kit-bin/landing/landing-message CR --item N --body-only` composes (a refusal waits with its line).
+#      The request's title must be the title `landing-message` composes (it ends with the task id), else it waits with that title in the line.
+# Not the project's land command
+#   A merge here is the host's squash merge. The project's `land` command never runs, so checks that only it makes do not run.
+# --now
+#   `auto-land --now CR`, run inside a project, is the owner's typed "merge" in a project with no `land` command: that request only. It skips two conditions, the
+#   quiet time (8) and the `wait-for-owner` label (2), because that label waits for exactly this word. Every other condition
+#   holds: a red check never merges. Exit 2 when the project takes no part (no adapter, `auto_merge` missing or false).
+# --applies
+#   One line about the project at --project, else the one it runs in, and whether the hourly merge really happens there. It
+#   changes nothing. Exit 0 `applies: into <dev> after <minutes> quiet minutes`: the project takes part, is on the list and
+#   the timer is loaded. Exit 1 `not set up: <what is missing> (into <dev> after <minutes> quiet minutes)`: it takes part,
+#   so `--now` lands it, but nothing merges by itself. Exit 3 `does not apply: <reason>`: it takes no part (no adapter, turned
+#   off, no dev branch or a dev branch that is production, a code host without change requests or squash, or one that answers
+#   `info` with exit 2 or 3: a driver that refuses the command, a tool that is missing or a repository it cannot find). Exit 4
+#   `unknown: <reason>`: the code host failed to answer (any other exit code: network, sign-in).
+# Output
+#   One line per request on stdout, `<project folder name> <request link>: <result>`; a project that is skipped gives
+#   `<project folder name>: skipped: <reason>`. The result is `merged <short sha> (item <N>)`, `queued`, `would merge`
+#   (--dry-run), `waits: <reason>`, `skipped: <reason>` or `failed: <the driver's line>`. Each line is also one JSON line {ts,
+#   project, cr, branch, item, result, reason, commit, left} in $AGENT_KIT_AUTO_LAND_LOG, else
+#   ~/.local/state/agent-kit/auto-land.jsonl (`result` is the word before the colon; `reason` the rest, and after a merge the
+#   steps that failed; `left` the lines that need a person); a write failure changes nothing else.
+#   Exit 0 when every project was read, whatever waits; exit 1 when a merge, or a step after it, failed (the other projects
+#   and requests are still tried); exit 2 on a usage error or a missing jq.
+# The merge
+#   The row `request, branch, item, workflow` goes to <git common dir>/agent-kit/auto-land-pending.tsv before the merge (never
+#   in a dry run). The message is composed into a file first, then `kit-bin/host/code-host merge CR --method squash --message
+#   "$(cat FILE)"` runs with `--record <playtest.md>` for a workflow request and `--outside-workflow` for any other. Its
+#   answer `merged <commit>` runs the steps below and drops the row; `queued` keeps the row; a failure drops the row, prints the
+#   driver's line as `failed:` and makes the exit code 1. At the start of each project (not in a dry run) every pending row is
+#   read: merged runs the steps below once and drops the row, closed drops it, open and queued keeps it, open and not queued
+#   drops it and the request is decided again like any other.
+# After a merge, each step tried even when one before it failed (a failure is a line on stderr, in the log, and exit code 1)
+#   1. `git fetch`; the local dev branch goes to origin/<dev> fast-forward only: `git merge --ff-only` in the worktree that has
+#      it, else the branch moves when it is an ancestor. A branch that diverged, or a worktree whose files block the merge, stays
+#      as it is: one line on stderr and in `left`, and it does not change the exit code.
+#   2. `landed-refs N origin/<dev>`, then `landing-message --check` on what it found.
+#   3. `outcome landed N --commit <that sha, else the merge commit> --via auto-land`.
+#   4. `tracker-moment landed N` (not for a part of an item), which adds the item's filed slices itself. Lines that start `ran:` or
+#      `nothing` are done; any other goes to `left` and to stderr.
+#   5. The request's branch worktree is removed with `retire-worktree` (never forced; its ignored files that exist only there go
+#      to the holding folder, `stages/held`) unless it has uncommitted files or another reason in that tool's `kept` line; then it
+#      stays, said in `left`; one that a process uses is tried again after `started stop`
+#      and then stays without a word (a later `sweep` takes it); the branch stays. Then `started stop --item N`, `sweep`,
+#      `cr-record forget BRANCH`. The handoff folder
+#      stays: /release archives it.
+# A part of an item
+#   A request of origin `other` whose record says `part` (`cr-record add --part`, `open-request --part`) is a plan or a first step
+#   of an item that is not built yet: it merges by itself like any other, but the item must not look landed. The title is read
+#   with `landing-message --part` (no task id suffix, no `Refs:` trailer, a `Part-of:` trailer instead; a title that has the suffix
+#   waits with that line). After the merge the steps `landed-refs` with `landing-message --check`, `outcome`, `tracker-moment`
+#   and `started stop` are left out, because a session may still build the item; the others run. The pending row's fourth field
+#   is `part`, so a queued request finishes the same way. The result line reads `merged <short sha> (part of item N)`. A merge
+#   that fails and says nothing is `failed: the code host's merge failed and said nothing`.
+# A request that is stuck
+#   After a request is decided in a normal run (not --dry-run, not --now), a reason that needs someone to act counts it as stuck:
+#   a conflict, a red check, no recorded pass, no item id, the title or message, a playtest verdict, an owner check, changes
+#   requested, an unanswered AskUserQuestion, an unreadable record, a merge state of unknown, blocked, behind or unstable, and a merge the host
+#   refused. Never stuck, whatever the length: quiet time, a draft, the label wait-for-owner, a pending check, the host's queue, a
+#   request already in the dev branch, one that is not open, another base, a merge state of draft, and any merge state other than
+#   a conflict while the snapshot has a pending check. A request stuck on the same head in at least 3 runs in a row, and for at
+#   least max(after_minutes, 30) minutes since the first of them, shows one notification, whatever the reason changes to later;
+#   a new head starts again. A silent decision in between starts the count again, never a second notice for that head. The state
+#   is one row per request (link, head, first epoch, runs, notified) in <git common dir>/agent-kit/auto-land-stuck.tsv; rows of
+#   requests that are no longer listed are dropped after a successful `list`. An unreadable or unwritable file changes nothing
+#   else. The notice is made by `kit/bin/notify` (osascript on the Mac, notify-send on Linux) with the texts as arguments (title
+#   `<project>: request <last part of the link> does not merge`, text the reason cut to 200 characters), stdin from /dev/null, ended
+#   after $AGENT_KIT_NOTIFY_SECONDS (default 10). Without either tool nothing is shown, the row stays not notified and
+#   `<project folder name> <request link>: no notification: <reason with the package>` follows the request's line, on each run a
+#   notice is due. When it fails or hangs the row stays not notified and the next run tries again; results and exit
+#   code never change. When sent, one more line follows the request's: `<project folder name> <request link>: notified: <reason>`.
+# The timer
+#   A LaunchAgent, label local.agent-kit.auto-land, runs this script every SECONDS (default 600) while the Mac is awake; a
+#   sleeping Mac runs nothing (no RunAtLoad, no KeepAlive). `--install-job` fills kit/templates/launchd/auto-land.plist, writes it to
+#   $AGENT_KIT_LAUNCH_AGENTS_DIR (default ~/Library/LaunchAgents) and loads it for the signed-in user with `launchctl bootstrap
+#   gui/<uid>`; a loaded job with that label is booted out first, so a second call replaces it. The job runs the path the command
+#   was called by, made absolute and not resolved through links, so it must be `<profile>/kit-bin/landing/auto-land` (a link to the
+#   release copy of the current tag, which keeps working after `kit-bin/update`); any other path exits 2 and writes nothing. The
+#   job's stdout and stderr go to auto-land-job.log beside the log of the script. An interval that is not a positive whole
+#   number exits 2. `--remove-job` boots the job out when loaded and removes the file; with nothing to remove it exits 0.
+#   `--job-status` prints whether the file exists, whether launchd has the label loaded and whether the program in the file
+#   exists; exit 0 when loaded and the program exists, else 1. `launchctl` is found on PATH, so a test puts a fake one first.
+#   Without `launchctl` on PATH (Linux) the same three commands work on kit/bin/landing/timer-linux.sh instead: a systemd user timer
+#   (label local.agent-kit.auto-land, files in ~/.config/systemd/user, or $AGENT_KIT_SYSTEMD_USER_DIR) when `systemctl --user` answers,
+#   else a crontab entry; its header says how intervals are rounded for cron and how to keep the timer running after logout. With
+#   neither systemd nor cron, `--install-job` exits 2 and says what to install.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+source "$here/../lib.sh"
+source "$here/timer-linux.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,157p'
+readonly OPTION_WORDS=2
+readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
+readonly DEFAULT_AFTER_MINUTES=60
+readonly EXIT_NOT_SET_UP=1
+readonly EXIT_NO_PART=3
+readonly EXIT_UNKNOWN=4
+# A driver's exit codes (kit-docs/code-host-driver.md) that no retry changes; `failed` (1) and anything else may pass.
+readonly DRIVER_EXIT_USAGE=2
+readonly DRIVER_EXIT_NONE=3
+readonly JOB_LABEL=local.agent-kit.auto-land
+readonly DEFAULT_INTERVAL=600
+readonly AGENTS_DEFAULT_SUBDIR=Library/LaunchAgents
+readonly KIT_BIN_LINK=kit-bin
+readonly TEMPLATE_SUBDIR=templates/launchd
+readonly TEMPLATE_NAME=auto-land.plist
+readonly JOB_LOG_NAME=auto-land-job.log
+readonly JOB_PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+readonly KEY_PROD_BRANCH=.environments.prod.branch
+readonly DEFAULT_PROD_BRANCH=main
+readonly SECONDS_PER_MINUTE=60
+readonly LIST_DEFAULT_SUBDIR=.config/agent-kit/auto-land-projects.txt
+readonly LOG_DEFAULT_SUBDIR=.local/state/agent-kit/auto-land.jsonl
+readonly LOCK_DEFAULT_SUBDIR=.local/state/agent-kit/auto-land.lock
+readonly LOCKED_VAR=AUTO_LAND_LOCKED
+readonly LOCK_POLL=1
+readonly LOCK_NO_WAIT=0
+readonly DEFAULT_LOCK_WAIT=120
+readonly LABEL_WAIT=wait-for-owner
+readonly METHOD_SQUASH=squash
+readonly STATE_OPEN=open
+readonly DECISION_CHANGES=changes_requested
+readonly MERGE_CLEAN=clean
+readonly MERGE_DIRTY=dirty
+readonly BUCKET_FAIL=fail
+readonly BUCKET_PENDING=pending
+readonly KEY_CHECK=.check
+readonly STATE_SUBDIR=agent-kit
+readonly PLAYTEST_FILE=playtest.md
+readonly CODE_HOST=code-host
+readonly CR_RECORD=cr-record
+readonly RECORD_NONE=1   # cr-record's exit for no record, or one of another request
+readonly REASON_NOT_OURS="not opened by this machine's agents"
+readonly REASON_BAD_RECORD="the request record is unreadable"
+readonly LANDING_MESSAGE=landing-message
+readonly VERDICT_TOOL=playtest-verdict
+readonly MAY_MERGE=may-merge
+readonly MERGE_WAITS=1
+readonly R_DRY="would merge"
+readonly R_WAITS=waits
+readonly R_SKIPPED=skipped
+readonly R_MERGED=merged
+readonly R_QUEUED=queued
+readonly R_FAILED=failed
+readonly STATE_MERGED=merged
+readonly STATE_CLOSED=closed
+readonly PENDING_FILE=auto-land-pending.tsv
+readonly VIA=auto-land
+readonly MODE_OUTSIDE=--outside-workflow
+readonly MODE_RECORD=--record
+readonly HEADS_PREFIX=refs/heads/
+readonly PREFIX_RAN='ran:'
+readonly WORD_NOTHING=nothing
+readonly TOOL_LIVE_NOTE=live-note NOTE_END=SUCCEEDED NOTE_ROLE=Playtest
+readonly WORD_CLEANED='cleaned:'
+readonly PREFIX_STOPPED='stopped '
+readonly PREFIX_REMOVED_WT='removed worktree '
+readonly TOOL_RETIRE=retire-worktree
+readonly FLAG_UNUSED=--unused
+readonly WHY_IN_USE_START='in use by process '
+readonly WORKTREE_PREFIX_LEN=10   # the length of `worktree ` plus one, where the path starts
+readonly TAB=$'\t'
+readonly NEWLINE=$'\n'
+readonly CUT_REASON=200
+readonly LOCK_SWITCH=AGENT_KIT_CHECK_LOCK
+readonly STUCK_FILE=auto-land-stuck.tsv
+readonly STUCK_MIN_RUNS=3
+readonly STUCK_MIN_MINUTES=30
+readonly STUCK_FIELDS=5
+readonly NOTIFY_TOOL=notify
+readonly NOTIFY_EXIT_NO_TOOL=3   # kit-bin/notify: neither osascript nor notify-send is installed
+readonly R_NO_NOTIFY='no notification'
+readonly REASON_NO_NOTIFY='notify-send is not installed (package libnotify-bin on Debian, libnotify on Fedora)'
+readonly WORD_NOTIFIED='notified:'
+readonly MERGE_DRAFT=draft
+readonly DECIMAL=10
+readonly WORD_PART=part
+readonly FLAG_PART=--part
+readonly TEXT_PART_OF='part of '
+readonly REASON_SILENT_FAIL="the code host's merge failed and said nothing"
+# The caller's check-lock variables travel to the run inside the lock in variables of another name (CALLER_PREFIX + name),
+# so no shell string is built out of their values.
+readonly CALLER_PREFIX=AUTO_LAND_CALLER_
+readonly CALLER_VARS=("$LOCK_SWITCH" AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL)
+case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "auto-land: $*" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null 2>&1 || die "jq is required"
+export PATH="$PATH:$EXTRA_PATH"
+unset AGENT_KIT_PROJECT
+
+list_file() { echo "${AGENT_KIT_AUTO_LAND_PROJECTS:-$HOME/$LIST_DEFAULT_SUBDIR}"; }
+log_file() { echo "${AGENT_KIT_AUTO_LAND_LOG:-$HOME/$LOG_DEFAULT_SUBDIR}"; }
+lock_folder() { echo "${AGENT_KIT_AUTO_LAND_LOCK_DIR:-$HOME/$LOCK_DEFAULT_SUBDIR}"; }
+now_epoch() { echo "${AGENT_KIT_AUTO_LAND_NOW:-$(date +%s)}"; }
+first_line() { awk 'NF { print; exit }' | cut -c1-"$CUT_REASON"; }
+# run_split COMMAND...: runs it with stdout and stderr apart: OUT is its stdout, ERR its stderr; returns its exit code. Needs SCRATCH.
+run_split() {
+  local rc
+  OUT="$("$@" 2>"$SCRATCH/stderr.$$")"; rc=$?
+  ERR="$(cat "$SCRATCH/stderr.$$" 2>/dev/null)"
+  return "$rc"
+}
+# failure_text: the first line of what a failed run_split said, its stderr before its stdout.
+failure_text() { first_line <<<"$ERR$NEWLINE$OUT"; }
+
+# The entries of the list file: comments and blank lines left out.
+entries() {
+  local f; f="$(list_file)"
+  [ -f "$f" ] || return 0
+  sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' "$f" | awk 'NF'
+}
+
+# abs_dir DIR: the physical absolute path of DIR, or DIR as given when it is not a folder.
+abs_dir() { if [ -d "$1" ]; then (cd "$1" && pwd -P); else printf '%s\n' "$1"; fi; }
+
+list_add() {
+  local dir main f
+  dir="$(abs_dir "$1")"
+  [ -d "$dir" ] || die "$1 is not a folder"
+  main="$(main_worktree "$dir")" || die "$dir is not a git repository"
+  [ "$(abs_dir "$main")" = "$dir" ] || die "$dir is not the main worktree of its repository ($main is)"
+  f="$(list_file)"
+  if ! entries | /usr/bin/grep -qxF -- "$dir"; then
+    mkdir -p "$(dirname "$f")" || die "cannot make the folder of $f"
+    printf '%s\n' "$dir" >>"$f" || die "cannot write $f"
+    echo "added $dir"
+  else
+    echo "$dir is listed already"
+  fi
+  read_auto_merge "$dir"
+  [ -z "$AM_SKIP" ] || echo "auto-land: warning: $dir is skipped: $AM_SKIP" >&2
+  return 0
+}
+
+list_remove() {
+  local dir f
+  dir="$(abs_dir "$1")"; f="$(list_file)"
+  if [ -f "$f" ] && entries | /usr/bin/grep -qxF -- "$dir"; then
+    D="$dir" awk '{ l = $0; sub(/#.*/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l); if (l != ENVIRON["D"]) print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f" || die "cannot write $f"
+    echo "removed $dir"
+  else
+    echo "$dir is not listed"
+  fi
+}
+
+# read_auto_merge DIR: reads the adapter of the project at DIR. Sets AM_SKIP (why the project takes no part, else empty) and
+# AM_AFTER (the minutes; the default when auto_merge has no after_minutes).
+read_auto_merge() {
+  local adapter shape
+  AM_SKIP=""; AM_AFTER="$DEFAULT_AFTER_MINUTES"
+  adapter="$(cd "$1" 2>/dev/null && project_config)"
+  if [ -z "$adapter" ]; then AM_SKIP="no adapter"; return 0; fi
+  jq -e . "$adapter" >/dev/null 2>&1 || { AM_SKIP="$adapter is not valid JSON"; return 0; }
+  shape="$(jq -r 'if type != "object" then "none" elif .auto_merge == false then "off" else (.auto_merge | type) end' "$adapter")"
+  case "$shape" in
+    null) AM_SKIP="no auto_merge key: the hourly merge is off"; return 0 ;;
+    off) AM_SKIP="auto_merge is false"; return 0 ;;
+    object) ;;
+    none) AM_SKIP="$adapter is not a JSON object"; return 0 ;;
+    *) AM_SKIP="auto_merge is not an object or false"; return 0 ;;
+  esac
+  if jq -e '.auto_merge | has("after_minutes") and .after_minutes != null' "$adapter" >/dev/null; then
+    jq -e '.auto_merge.after_minutes | type == "number" and . > 0 and . == floor' "$adapter" >/dev/null \
+      || { AM_SKIP="auto_merge.after_minutes is not a positive whole number"; return 0; }
+    AM_AFTER="$(jq -r '.auto_merge.after_minutes | floor' "$adapter")"
+  fi
+}
+
+# takes_part: whether the project in the current folder can be merged at all. Exit 0: DEV_BRANCH and AM_AFTER are set. Else
+# NO_PART says why: exit EXIT_NO_PART for a project that takes no part, EXIT_UNKNOWN when the code host did not answer.
+takes_part() {
+  local prod info
+  NO_PART=""
+  read_auto_merge "$PWD"
+  [ -z "$AM_SKIP" ] || { NO_PART="$AM_SKIP"; return "$EXIT_NO_PART"; }
+  DEV_BRANCH="$(project_key "$LIB_KEY_DEV_BRANCH")"
+  [ -n "$DEV_BRANCH" ] || { NO_PART="no environments.dev.branch in the adapter"; return "$EXIT_NO_PART"; }
+  prod="$(project_key "$KEY_PROD_BRANCH")"; prod="${prod:-$DEFAULT_PROD_BRANCH}"
+  [ "$DEV_BRANCH" != "$prod" ] || { NO_PART="the dev branch $DEV_BRANCH is the production branch"; return "$EXIT_NO_PART"; }
+  run_split "$(kit_tool "$CODE_HOST")" info
+  case $? in
+    0) ;;
+    "$DRIVER_EXIT_USAGE" | "$DRIVER_EXIT_NONE") NO_PART="the code host refuses info: $(failure_text)"; return "$EXIT_NO_PART" ;;
+    *) NO_PART="the code host does not answer info: $(failure_text)"; return "$EXIT_UNKNOWN" ;;
+  esac
+  info="$OUT"
+  [ "$(jq -r '.change_requests // false' <<<"$info" 2>/dev/null)" = true ] || { NO_PART="the code host has no change requests"; return "$EXIT_NO_PART"; }
+  jq -e --arg m "$METHOD_SQUASH" '(.merge_methods // []) | index($m)' <<<"$info" >/dev/null 2>&1 \
+    || { NO_PART="the code host does not allow $METHOD_SQUASH merges"; return "$EXIT_NO_PART"; }
+  return 0
+}
+
+# applies: the answer of --applies for the project in the current folder (its main worktree).
+applies() {
+  local rc missing="" when
+  takes_part; rc=$?
+  if [ "$rc" -eq "$EXIT_UNKNOWN" ]; then echo "unknown: $NO_PART"; return "$rc"; fi
+  if [ "$rc" -ne 0 ]; then echo "does not apply: $NO_PART"; return "$rc"; fi
+  entries | /usr/bin/grep -qxF -- "$(pwd -P)" || missing="the project is not on the auto-land list"
+  if ! job_status >/dev/null 2>&1; then missing="$missing${missing:+; }the timer is not running"; fi
+  when="into $DEV_BRANCH after $AM_AFTER quiet minutes"
+  if [ -n "$missing" ]; then echo "not set up: $missing ($when)"; return "$EXIT_NOT_SET_UP"; fi
+  echo "applies: $when"
+}
+
+# emit CR BRANCH ITEM RESULT REASON [COMMIT [LEFT]]: prints the request's line and appends its JSON line to the log.
+# An empty CR makes it a project's line. RESULT is merged, queued, would merge, waits, skipped or failed.
+emit() {
+  local cr="$1" branch="$2" item="$3" result="$4" reason="$5" commit="${6:-}" left="${7:-}" cleaned="${8:-}" text log
+  case "$result" in
+    "$R_WAITS" | "$R_SKIPPED" | "$R_FAILED" | "$R_NO_NOTIFY") text="$result: $reason" ;;
+    "$R_MERGED") text="$result ${commit:0:$LIB_SHORT_SHA} (${MERGED_PART_WORD}item $item)" ;;
+    *) text="$result" ;;
+  esac
+  if [ -n "$cr" ]; then printf '%s %s: %s\n' "$P_NAME" "$cr" "$text"; else printf '%s: %s\n' "$P_NAME" "$text"; fi
+  log="$(log_file)"
+  { mkdir -p "$(dirname "$log")" && jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg project "$P_NAME" --arg cr "$cr" \
+      --arg branch "$branch" --arg item "$item" --arg result "$result" --arg reason "$reason" --arg commit "$commit" \
+      --arg left "$left" --arg cleaned "$cleaned" '{ts: $ts, project: $project, cr: $cr, branch: $branch, item: $item, result: $result,
+        reason: $reason, commit: $commit, left: ($left | split("\n") | map(select(. != ""))),
+        cleaned: ($cleaned | split("\n") | map(select(. != "")))}' >>"$log"; } 2>/dev/null || true
+}
+
+# base_wait SNAPSHOT: exit 0 when the request goes into the dev branch, else exit 1 with WAIT set to the reason.
+base_wait() {
+  local base
+  base="$(jq -r '.base // empty' <<<"$1")"
+  [ "$base" = "$DEV_BRANCH" ] && return 0
+  WAIT="the request goes into ${base:-no branch}, not the dev branch $DEV_BRANCH"; return 1
+}
+
+# landed_already HEAD: exit 0 when the dev branch, on origin or here, already has the change of commit HEAD.
+landed_already() {
+  local head="$1" ref base tree merged
+  tree="$(git rev-parse --verify --quiet "$head^{tree}")" || return 1
+  for ref in "$LIB_ORIGIN/$DEV_BRANCH" "$HEADS_PREFIX$DEV_BRANCH"; do
+    base="$(git merge-base "$ref" "$head" 2>/dev/null)" || continue
+    [ "$base" != "$head" ] || return 0
+    [ "$tree" != "$(git rev-parse "$base^{tree}")" ] || continue
+    merged="$(git merge-tree --write-tree "$ref" "$head" 2>/dev/null)" && [ "$merged" = "$(git rev-parse "$ref^{tree}")" ] && return 0
+    git log --format=%T "$head..$ref" 2>/dev/null | /usr/bin/grep -qxF -- "$tree" && return 0
+  done
+  return 1
+}
+
+# after_wait: asks may-merge about R_ITEM's `After:` line; returns 1 with WAIT set. A wait for another item clears by itself,
+# so it is silent; a line it cannot use needs a person, so it counts as stuck.
+after_wait() {
+  local out rc=0
+  out="$("$(kit_tool "$MAY_MERGE")" "$R_ITEM" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne "$MERGE_WAITS" ] || R_SILENT=1
+  WAIT="${out#"$MAY_MERGE": }"
+  return 1
+}
+
+# evaluate SNAPSHOT: exit 0 when the request may merge, else exit 1 with WAIT set to the reason. Sets R_BRANCH, R_ITEM,
+# R_WORKFLOW (1 or 0), R_RECORD (the playtest.md of a workflow request), R_HEAD.
+evaluate() {
+  local snap="$1" v w name rec act folder pm out last now elapsed need left cr msgfile part
+  WAIT=""; R_SILENT=0; R_BRANCH="$(jq -r '.branch // empty' <<<"$snap")"; R_HEAD="$(jq -r '.head // empty' <<<"$snap")"
+  R_ITEM=""; R_WORKFLOW=0; R_RECORD=""; R_PART=0
+  cr="$(jq -r '.url // empty' <<<"$snap")"
+  base_wait "$snap" || { R_SILENT=1; return 1; }
+  [ "$(jq -r '.state // empty' <<<"$snap")" = "$STATE_OPEN" ] || { WAIT="not open"; R_SILENT=1; return 1; }
+  [ "$(jq -r '.draft // false' <<<"$snap")" = false ] || { WAIT="draft"; R_SILENT=1; return 1; }
+  [ "$(jq -r '.queued // false' <<<"$snap")" = false ] || { WAIT="queued for merge by the host"; R_SILENT=1; return 1; }
+  ! landed_already "$R_HEAD" || { WAIT="already in $DEV_BRANCH (landed another way)"; R_SILENT=1; return 1; }
+  if [ -z "$NOW_CR" ] && jq -e --arg l "$LABEL_WAIT" '(.labels // []) | index($l)' <<<"$snap" >/dev/null; then WAIT="label $LABEL_WAIT"; R_SILENT=1; return 1; fi
+  # whose it is: the timer merges only what this clone's agents opened; --now is the owner's word
+  if [ -z "$NOW_CR" ]; then
+    "$(kit_tool "$CR_RECORD")" owns "$R_BRANCH" "$cr" >/dev/null 2>&1
+    case $? in
+      0) ;;
+      "$RECORD_NONE") WAIT="$REASON_NOT_OURS"; R_SILENT=1; return 1 ;;
+      *) WAIT="$REASON_BAD_RECORD"; return 1 ;;
+    esac
+  fi
+  [ "$(jq -r '.decision // empty' <<<"$snap")" != "$DECISION_CHANGES" ] || { WAIT="changes requested"; return 1; }
+  v="$(jq -r '.merge // empty' <<<"$snap")"
+  if [ "$v" = "$MERGE_DIRTY" ]; then WAIT="conflict with $DEV_BRANCH"; return 1; fi
+  if [ "$v" != "$MERGE_CLEAN" ]; then
+    WAIT="merge state ${v:-unknown}"
+    # a state that clears by itself: a draft, or anything while a check still runs
+    if [ "$v" = "$MERGE_DRAFT" ] || jq -e --arg b "$BUCKET_PENDING" '[.checks[]? | select(.bucket == $b)] | length > 0' <<<"$snap" >/dev/null 2>&1; then R_SILENT=1; fi
+    return 1
+  fi
+  name="$(jq -r --arg b "$BUCKET_FAIL" '[.checks[]? | select(.bucket == $b) | .name][0] // empty' <<<"$snap")"
+  [ -z "$name" ] || { WAIT="red check $name"; return 1; }
+  name="$(jq -r --arg b "$BUCKET_PENDING" '[.checks[]? | select(.bucket == $b) | .name][0] // empty' <<<"$snap")"
+  [ -z "$name" ] || { WAIT="pending check $name"; R_SILENT=1; return 1; }
+  if [ "$(jq -r '(.checks // []) | length' <<<"$snap")" -eq 0 ]; then
+    if [ -z "$(project_key "$KEY_CHECK")" ] || ! check_pass_valid "$R_HEAD"; then
+      WAIT="the host shows no check and ${R_HEAD:0:$LIB_SHORT_SHA} has no recorded local pass (the adapter needs a check key; run kit-bin/checks/check-commit on it)"; return 1
+    fi
+  fi
+  # where it came from
+  rec="$("$(kit_tool "$CR_RECORD")" show "$R_BRANCH" 2>/dev/null)" || rec=""
+  if request_flow_sign "$R_BRANCH"; then
+    R_WORKFLOW=1
+    [ -z "$rec" ] || R_ITEM="$(jq -r '.item // empty' <<<"$rec" 2>/dev/null)"
+    folder=""
+    if [ -n "$R_ITEM" ]; then
+      folder="$(handoff_dir auto-land "$R_ITEM" 2>/dev/null)" || folder=""
+    elif [ -n "$LIB_FLOW_HANDOFF" ]; then
+      folder="$(dirname "$LIB_FLOW_HANDOFF")"; R_ITEM="$(item_from_name "$(basename "$folder")")" || R_ITEM=""
+    fi
+    [ -n "$R_ITEM" ] || { WAIT="no item id: the request is from the workflow, but its record and handoff folder give none"; return 1; }
+    after_wait || return 1
+    [ -n "$folder" ] || { WAIT="no handoff folder for item $R_ITEM"; return 1; }
+    pm="$folder/$PLAYTEST_FILE"
+    [ -f "$pm" ] || { WAIT="no $PLAYTEST_FILE in the handoff folder of item $R_ITEM (a workflow request is never merged without it)"; return 1; }
+    out="$("$(kit_tool "$VERDICT_TOOL")" --rev "$R_HEAD" --base "$LIB_ORIGIN/$DEV_BRANCH" "$pm" 2>&1)" \
+      || { WAIT="playtest verdict: $(first_line <<<"$out")"; return 1; }
+    if [ -z "$NOW_CR" ] && ! out="$("$(kit_tool "$VERDICT_TOOL")" --owner-checks "$pm" 2>&1)"; then
+      WAIT="the owner has a check to do first ($(first_line <<<"$out")); it merges when the owner says merge"; return 1
+    fi
+    R_RECORD="$pm"
+  else
+    R_ITEM="$(item_from_name "$R_BRANCH")" || { WAIT="no item id in the branch name"; return 1; }
+    after_wait || return 1
+    [ -z "$rec" ] || [ "$(jq -r '.part // false' <<<"$rec" 2>/dev/null)" != true ] || R_PART=1
+  fi
+  # the session
+  act="$("$(kit_tool "$CR_RECORD")" activity "$R_BRANCH" 2>/dev/null)"
+  case $? in
+    0) ;;
+    1) act="" ;;
+    *) WAIT="$REASON_BAD_RECORD"; return 1 ;;
+  esac
+  if [ -n "$act" ] && [ "$(jq -r '.open_question' <<<"$act")" = true ]; then WAIT="the session asks the owner a question"; return 1; fi
+  # quiet time
+  if [ -z "$NOW_CR" ]; then
+    last="$(jq -nr --argjson s "$snap" --argjson a "${act:-null}" '
+      def ep: if type == "string" and . != "" then (sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch empty) else empty end;
+      [$s.head_date, $s.created, ($s.talk[]? | select(.bot != true) | .at), $a.opened, $a.owner_last] | map(ep) | max // empty')"
+    [ -n "$last" ] || { WAIT="no time of the last activity is known"; return 1; }
+    now="$(now_epoch)"; elapsed=$((now - last)); need=$((AM_AFTER * SECONDS_PER_MINUTE))
+    if [ "$elapsed" -lt "$need" ]; then
+      left=$(((need - elapsed + SECONDS_PER_MINUTE - 1) / SECONDS_PER_MINUTE))
+      WAIT="quiet time not over, minutes left: $left"; R_SILENT=1; return 1
+    fi
+  fi
+  # the message
+  msgfile="$SCRATCH/message.$$"; part=(); [ "$R_PART" -eq 0 ] || part=("$FLAG_PART")
+  out="$("$here/$LANDING_MESSAGE" "$cr" --item "$R_ITEM" --body-only ${part[@]+"${part[@]}"} 2>&1 >"$msgfile")" || { WAIT="landing message: $(first_line <<<"$out")"; return 1; }
+  # The host takes the squash subject from the request's own title, so that title must already end with the task id.
+  out="$("$here/$LANDING_MESSAGE" "$cr" --item "$R_ITEM" ${part[@]+"${part[@]}"} 2>/dev/null)" || out=""
+  want_title="$(first_line <<<"$out")"
+  if [ -n "$want_title" ] && [ "$want_title" != "$(jq -r '.title' <<<"$snap")" ]; then WAIT="the request's title does not end with the task id: $want_title"; return 1; fi
+  R_MESSAGE="$msgfile"
+  return 0
+}
+
+# --- the merge --------------------------------------------------------------------------------------------------------------------
+pending_path() { printf '%s/%s/%s\n' "$(git rev-parse --path-format=absolute --git-common-dir)" "$STATE_SUBDIR" "$PENDING_FILE"; }
+pending_add() {   # pending_add CR BRANCH ITEM WORKFLOW
+  local f; f="$(pending_path)"
+  mkdir -p "$(dirname "$f")" && printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$f"
+}
+pending_drop() {   # pending_drop CR: removes the rows of that request
+  local f; f="$(pending_path)"
+  [ -f "$f" ] || return 0
+  awk -F "$TAB" -v cr="$1" '$1 != cr' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# worktree_for REF: the path of the worktree that has REF (refs/heads/...) checked out, or nothing.
+worktree_for() {
+  git worktree list --porcelain 2>/dev/null | awk -v ref="$1" -v skip="$WORKTREE_PREFIX_LEN" '/^worktree / { p = substr($0, skip) } $0 == "branch " ref { print p; exit }'
+}
+
+# note_left TEXT: a line that needs a person: stderr now, the log entry later.
+note_left() { echo "auto-land: item $A_ITEM: $1" >&2; LEFT="$LEFT${LEFT:+$NEWLINE}$1"; }
+# note_failed TEXT: a step after the merge failed.
+note_failed() { echo "auto-land: item $A_ITEM: $1" >&2; NOTES="$NOTES${NOTES:+; }$1"; FAILED=1; }
+
+# note_cleaned TEXT: something the cleanup removed or stopped, for the `cleaned:` line and the log.
+note_cleaned() { CLEANED="$CLEANED${CLEANED:+$NEWLINE}$1"; }
+# collect_cleaned PREFIX TEXT: every line of TEXT that starts with PREFIX is something the cleanup removed or stopped.
+collect_cleaned() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in "$1"*) note_cleaned "$line" ;; esac
+  done <<<"$2"
+}
+
+# retire_branch_worktree PATH: removes the merged branch's worktree. Exit 1, without a word, when a process uses it (a session that waits
+# there, say); any other reason to keep it goes to LEFT.
+retire_branch_worktree() {
+  local out
+  if out="$("$(kit_tool "$TOOL_RETIRE")" "$FLAG_UNUSED" "$1" 2>&1)"; then note_cleaned "$1"; return 0; fi
+  case "$out" in *": $WHY_IN_USE_START"*) return 1 ;; esac
+  note_left "the worktree $1 stays: ${out#kept "$1": }"
+}
+
+# after_merge ITEM BRANCH WORKFLOW COMMIT: the steps after a merge; sets LEFT and NOTES, and FAILED when one failed.
+after_merge() {
+  local item="$1" branch="$2" workflow="$3" commit="$4" out sha wt line main busy_wt=""
+  A_ITEM="$item"; LEFT=""; NOTES=""; CLEANED=""; sha=""
+  # 1. the local dev branch
+  out="$(git fetch -q "$LIB_ORIGIN" 2>&1)" || note_failed "git fetch failed: $(first_line <<<"$out")"
+  wt="$(worktree_for "$HEADS_PREFIX$DEV_BRANCH")"
+  if [ -n "$wt" ]; then
+    out="$(git -C "$wt" merge --ff-only -q "$LIB_ORIGIN/$DEV_BRANCH" 2>&1)" || note_left "the local $DEV_BRANCH stays as it is ($(first_line <<<"$out"))"
+  elif git show-ref --verify --quiet "$HEADS_PREFIX$DEV_BRANCH"; then
+    if git merge-base --is-ancestor "$HEADS_PREFIX$DEV_BRANCH" "$LIB_ORIGIN/$DEV_BRANCH" 2>/dev/null; then
+      git update-ref "$HEADS_PREFIX$DEV_BRANCH" "$LIB_ORIGIN/$DEV_BRANCH" "$(git rev-parse "$HEADS_PREFIX$DEV_BRANCH")" 2>/dev/null \
+        || note_left "the local $DEV_BRANCH stays as it is (it could not be moved)"
+    else
+      note_left "the local $DEV_BRANCH stays as it is (it is not behind $LIB_ORIGIN/$DEV_BRANCH)"
+    fi
+  fi
+  # 2-4 (left out for a part of an item: it does not finish the item)
+  if [ "$workflow" != "$WORD_PART" ]; then
+    if run_split "$here/landed-refs" "$item" "$LIB_ORIGIN/$DEV_BRANCH"; then
+      out="$OUT"; sha="${out%% *}"
+      out="$("$here/$LANDING_MESSAGE" --check "$sha" --item "$item" 2>&1)" || note_failed "landing-message --check: $(first_line <<<"$out")"
+    else
+      note_failed "landed-refs: $(failure_text)"
+    fi
+    # 3. the outcome
+    out="$("$(kit_tool outcome)" landed "$item" --commit "${sha:-$commit}" --via "$VIA" 2>&1)" || note_failed "outcome: $(first_line <<<"$out")"
+    # 4. the tracker: tracker-moment adds the item's filed slices
+    out="$("$(kit_tool tracker-moment)" landed "$item" 2>"$SCRATCH/moment.err")" || note_failed "tracker-moment: $(tr '\n' ' ' <"$SCRATCH/moment.err")"   # every line: one names the file a failed write is saved in
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in "$PREFIX_RAN"* | "$WORD_NOTHING") ;; *) note_left "tracker: $line" ;; esac
+    done <<<"$out"
+    # The owner's typed merge ends the Playtest of the session it was typed in, for the Lanify connector (nothing is printed).
+    [ -z "$NOW_CR" ] || "$(kit_tool "$TOOL_LIVE_NOTE")" end "$NOTE_END" --role "$NOTE_ROLE" --task "$item" >/dev/null 2>&1 </dev/null || true
+  fi
+  # 5. cleanup
+  main="$(main_worktree .)"
+  wt="$(worktree_for "$HEADS_PREFIX$branch")"
+  if [ -n "$wt" ] && [ "$wt" != "$main" ]; then
+    retire_branch_worktree "$wt" || busy_wt="$wt"
+  fi
+  if [ "$workflow" = "$WORD_PART" ]; then :   # a session may still build the item
+  elif run_split "$(kit_tool started)" stop --item "$item"; then collect_cleaned "$PREFIX_STOPPED" "$OUT"; else note_failed "started stop: $(failure_text)"; fi
+  # What used it may be a recorded server that is stopped now.
+  [ -z "$busy_wt" ] || retire_branch_worktree "$busy_wt"
+  if run_split "$here/sweep"; then collect_cleaned "$PREFIX_REMOVED_WT" "$OUT"; else note_failed "sweep: $(failure_text)"; fi
+  out="$("$(kit_tool "$CR_RECORD")" forget "$branch" 2>&1)" || note_failed "cr-record forget: $(first_line <<<"$out")"
+  return 0
+}
+
+# finish_merged CR BRANCH ITEM WORKFLOW COMMIT: after_merge, the row dropped, the line.
+finish_merged() {
+  MERGED_PART_WORD=""; [ "$4" != "$WORD_PART" ] || MERGED_PART_WORD="$TEXT_PART_OF"
+  after_merge "$3" "$2" "$4" "$5"
+  pending_drop "$1"
+  emit "$1" "$2" "$3" "$R_MERGED" "$NOTES" "$5" "$LEFT" "$CLEANED"
+  printf '%s %s: %s %s\n' "$P_NAME" "$1" "$WORD_CLEANED" "$(if [ -n "$CLEANED" ]; then paste -sd, - <<<"$CLEANED" | sed 's/,/, /g'; else echo "$WORD_NOTHING"; fi)"
+}
+
+# finish_pending: the requests an earlier run merged or queued.
+finish_pending() {
+  local f cr branch item workflow snap state queued commit
+  f="$(pending_path)"
+  [ -f "$f" ] || return 0
+  while IFS="$TAB" read -r cr branch item workflow <&4; do
+    [ -n "$cr" ] || continue
+    run_split "$(kit_tool "$CODE_HOST")" snapshot "$cr" || { echo "auto-land: cannot read the pending request $cr: $(failure_text)" >&2; continue; }
+    snap="$OUT"
+    state="$(jq -r '.state // empty' <<<"$snap" 2>/dev/null)"; queued="$(jq -r '.queued // false' <<<"$snap" 2>/dev/null)"
+    if [ -n "$state" ] && ! base_wait "$snap"; then pending_drop "$cr"; emit "$cr" "$branch" "$item" "$R_WAITS" "$WAIT"; continue; fi
+    case "$state" in
+      "$STATE_MERGED")
+        commit="$(jq -r '.merge_commit // empty' <<<"$snap")"
+        finish_merged "$cr" "$branch" "$item" "$workflow" "$commit" ;;
+      "$STATE_CLOSED") pending_drop "$cr"; emit "$cr" "$branch" "$item" "$R_WAITS" "closed without a merge" ;;
+      "$STATE_OPEN")
+        if [ "$queued" = true ]; then emit "$cr" "$branch" "$item" "$R_QUEUED" ""; else pending_drop "$cr"; fi ;;
+      *) echo "auto-land: the pending request $cr has no known state; its row stays" >&2 ;;
+    esac
+  done 4<"$f"
+}
+
+# land_request: the request may merge (R_* say what it is): merge it, or say so in a dry run.
+land_request() {
+  local out rc last mode commit kind
+  if [ "$DRY" -eq 1 ]; then emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_DRY" ""; return 0; fi
+  kind="$R_WORKFLOW"; [ "$R_PART" -eq 0 ] || kind="$WORD_PART"
+  pending_add "$R_URL" "$R_BRANCH" "$R_ITEM" "$kind"
+  if [ "$R_WORKFLOW" -eq 1 ]; then mode=("$MODE_RECORD" "$R_RECORD"); else mode=("$MODE_OUTSIDE"); fi
+  run_split "$(kit_tool "$CODE_HOST")" merge "$R_URL" --expected-head "$R_HEAD" --method "$METHOD_SQUASH" --message "$(cat "$R_MESSAGE")" "${mode[@]}"; rc=$?
+  out="$OUT"; [ "$rc" -eq 0 ] || out="$OUT$NEWLINE$ERR"
+  last="$(awk 'NF { l = $0 } END { print l }' <<<"$out")"
+  if [ "$rc" -ne 0 ]; then
+    pending_drop "$R_URL"; FAILED=1; WAIT="$(first_line <<<"$last")"; [ -n "$WAIT" ] || WAIT="$REASON_SILENT_FAIL"
+    emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$WAIT"; return 0
+  fi
+  case "$last" in
+    "$R_MERGED "*) commit="${last#"$R_MERGED "}"; finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$kind" "$commit" ;;
+    "$R_QUEUED"*) emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_QUEUED" "" ;;
+    *) pending_drop "$R_URL"; FAILED=1; WAIT="the code host answered '${last:0:$CUT_REASON}', not merged or queued"
+       emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$WAIT" ;;
+  esac
+  return 0
+}
+
+# --- a request that is stuck ------------------------------------------------------------------------------------------------------
+stuck_path() { printf '%s/%s/%s\n' "$(git rev-parse --path-format=absolute --git-common-dir)" "$STATE_SUBDIR" "$STUCK_FILE"; }
+# stuck_rows_but LINK: the valid rows of the state file except the one of LINK (every row when LINK is empty); a file that
+# cannot be read gives none.
+stuck_rows_but() {
+  local f; f="$(stuck_path)"
+  [ -f "$f" ] || return 0
+  L="$1" awk -F "$TAB" -v n="$STUCK_FIELDS" 'NF == n && $1 != ENVIRON["L"] && $2 ~ /^[0-9a-fA-F]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[01]$/' "$f" 2>/dev/null
+  return 0
+}
+# stuck_put LINK [HEAD FIRST RUNS NOTIFIED]: the row of LINK is replaced by that row, or dropped when only LINK is given. Exit 1
+# when the file could not be written.
+stuck_put() {
+  local f; f="$(stuck_path)"
+  [ ! -d "$f" ] && mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
+  { stuck_rows_but "$1"; [ -z "${2:-}" ] || printf '%s\t%s\t%s\t%s\t%s\n' "$@"; } 2>/dev/null >"$f.tmp" && mv "$f.tmp" "$f" 2>/dev/null && return 0
+  rm -f "$f.tmp" 2>/dev/null
+  return 1
+}
+# stuck_prune LINKS: drops the rows of requests that are not in LINKS (the lines of a successful `list`).
+stuck_prune() {
+  local f; f="$(stuck_path)"
+  [ -f "$f" ] && [ ! -d "$f" ] || return 0
+  printf '%s\n' "$1" >"$SCRATCH/listed"
+  { stuck_rows_but "" | awk -F "$TAB" 'NR == FNR { l[$0] = 1; next } $1 in l' "$SCRATCH/listed" -; } >"$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null || rm -f "$f.tmp" 2>/dev/null
+  return 0
+}
+# notify TITLE TEXT: the notification; a non-zero exit (kit-bin/notify) when it could not be shown. The texts are arguments,
+# never part of the script.
+notify() { "$here/../$NOTIFY_TOOL" "$1" "$2" </dev/null >/dev/null 2>&1 3>&-; }
+# stuck_note LINK HEAD: counts the request just decided (WAIT, R_SILENT, empty WAIT after a merge) and notifies when it is due.
+stuck_note() {
+  local link="$1" head="$2" row rhead="" rfirst=0 rruns=0 rnot=0 now first runs notified title text
+  case "$link$head" in *"$TAB"* | *"$NEWLINE"*) return 0 ;; esac
+  [[ "$head" =~ ^[0-9a-fA-F]+$ ]] || return 0
+  row="$(L="$link" awk -F "$TAB" -v n="$STUCK_FIELDS" 'NF == n && $1 == ENVIRON["L"] && $2 ~ /^[0-9a-fA-F]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[01]$/ { print $2, $3, $4, $5; exit }' "$(stuck_path)" 2>/dev/null)"
+  [ -z "$row" ] || read -r rhead rfirst rruns rnot <<<"$row"
+  [ "$rhead" = "$head" ] || { rruns=0; rnot=0; }
+  rfirst=$((${DECIMAL}#$rfirst)); rruns=$((${DECIMAL}#$rruns))
+  if [ "$R_SILENT" -eq 1 ] || [ -z "$WAIT" ]; then
+    if [ "$rnot" -eq 1 ] && [ -n "$rhead" ]; then stuck_put "$link" "$head" 0 0 1; else stuck_put "$link"; fi || true
+    return 0
+  fi
+  now="$(now_epoch)"
+  if [ "$rruns" -gt 0 ]; then first="$rfirst"; runs=$((rruns + 1)); else first="$now"; runs=1; fi
+  notified="$rnot"
+  # A row that cannot be written cannot say "notified" either: no notice, or it would come back on every run.
+  stuck_put "$link" "$head" "$first" "$runs" "$notified" || return 0
+  [ "$notified" -eq 0 ] && [ "$runs" -ge "$STUCK_MIN_RUNS" ] || return 0
+  [ $((now - first)) -ge $(( (AM_AFTER > STUCK_MIN_MINUTES ? AM_AFTER : STUCK_MIN_MINUTES) * SECONDS_PER_MINUTE )) ] || return 0
+  title="$P_NAME: request ${link##*/} does not merge"; text="$(first_line <<<"$WAIT")"
+  notify "$title" "$text" || { [ $? -ne "$NOTIFY_EXIT_NO_TOOL" ] || emit "$link" "$R_BRANCH" "$R_ITEM" "$R_NO_NOTIFY" "$REASON_NO_NOTIFY"; return 0; }
+  stuck_put "$link" "$head" "$first" "$runs" 1
+  printf '%s %s: %s %s\n' "$P_NAME" "$link" "$WORD_NOTIFIED" "$text"
+}
+
+# one_request CR: reads the request, decides, and lands or reports.
+one_request() {
+  local snap
+  run_split "$(kit_tool "$CODE_HOST")" snapshot "$1" || { emit "$1" "" "" "$R_WAITS" "cannot read the request: $(failure_text)"; return 0; }
+  snap="$OUT"
+  R_URL="$(jq -r '.url // empty' <<<"$snap")"; [ -n "$R_URL" ] || R_URL="$1"
+  if evaluate "$snap"; then land_request
+  else emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_WAITS" "$WAIT"; fi
+  [ "$DRY" -eq 1 ] || [ -n "$NOW_CR" ] || stuck_note "$R_URL" "$R_HEAD"
+  return 0
+}
+
+# run_project: runs in the project's main folder.
+run_project() {
+  FAILED=0
+  local out link
+  skip() { emit "" "" "" "$R_SKIPPED" "$1"; }
+  takes_part || { skip "$NO_PART"; return 0; }
+  out="$(git fetch -q "$LIB_ORIGIN" 2>&1)" || { skip "git fetch failed: $(first_line <<<"$out")"; return 0; }
+  [ "$DRY" -eq 1 ] || finish_pending
+  if [ -n "$NOW_CR" ]; then one_request "$NOW_CR"; return "$FAILED"; fi
+  run_split "$(kit_tool "$CODE_HOST")" list "$DEV_BRANCH" || { skip "cannot list the requests: $(failure_text)"; return 0; }
+  out="$OUT"
+  [ "$DRY" -eq 1 ] || stuck_prune "$out"
+  while IFS= read -r link; do
+    [ -n "$link" ] || continue
+    one_request "$link"
+  done <<<"$out"
+  return "$FAILED"
+}
+
+# --- the timer ------------------------------------------------------------------------------------------------------------------
+have_launchd() { command -v launchctl >/dev/null 2>&1; }
+job_file() { echo "${AGENT_KIT_LAUNCH_AGENTS_DIR:-$HOME/$AGENTS_DEFAULT_SUBDIR}/$JOB_LABEL.plist"; }
+job_loaded() { launchctl print "gui/$(id -u)/$JOB_LABEL" >/dev/null 2>&1; }
+xml_escape() { local v="$1"; v="${v//&/&amp;}"; v="${v//</&lt;}"; printf '%s' "${v//>/&gt;}"; }
+job_program() { plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null; }
+install_job() {
+  local interval="$1" prog dir file text log
+  case "$0" in /*) prog="$0" ;; *) prog="$PWD/${0#./}" ;; esac
+  dir="$(dirname "$(dirname "$prog")")"
+  if [ "$(basename "$dir")" != "$KIT_BIN_LINK" ] || [ ! -L "$dir" ]; then
+    die "the job must run a profile's $KIT_BIN_LINK link, which follows each release; run <profile>/$KIT_BIN_LINK/landing/auto-land --install-job"
+  fi
+  if ! have_launchd; then tl_install "$prog" "$interval" "$(dirname "$(log_file)")/$JOB_LOG_NAME" "$(tl_default_path)" || exit "$?"; return 0; fi
+  text="$(/bin/cat "$here/../../$TEMPLATE_SUBDIR/$TEMPLATE_NAME")" || die "cannot read the plist template"
+  log="$(dirname "$(log_file)")/$JOB_LOG_NAME"
+  text="${text//@LABEL@/$(xml_escape "$JOB_LABEL")}"
+  text="${text//@PROGRAM@/$(xml_escape "$prog")}"
+  text="${text//@INTERVAL@/$interval}"
+  text="${text//@LOG@/$(xml_escape "$log")}"
+  text="${text//@PATH@/$(xml_escape "$JOB_PATH")}"
+  file="$(job_file)"
+  mkdir -p "$(dirname "$file")" "$(dirname "$log")" || die "cannot make the folders for the job"
+  printf '%s\n' "$text" >"$file" || die "cannot write $file"
+  plutil -lint "$file" >/dev/null 2>&1 || die "the plist written to $file does not pass plutil -lint"
+  if job_loaded; then launchctl bootout "gui/$(id -u)/$JOB_LABEL" >/dev/null 2>&1 || die "launchctl bootout failed"; fi
+  launchctl bootstrap "gui/$(id -u)" "$file" || die "launchctl bootstrap failed"
+  echo "wrote $file"; echo "loaded"
+}
+remove_job() {
+  local file did=0; file="$(job_file)"
+  if ! have_launchd; then tl_remove; return $?; fi
+  if job_loaded; then launchctl bootout "gui/$(id -u)/$JOB_LABEL" >/dev/null 2>&1 || die "launchctl bootout failed"; echo "booted out $JOB_LABEL"; did=1; fi
+  if [ -e "$file" ]; then rm -f "$file" || die "cannot remove $file"; echo "removed $file"; did=1; fi
+  [ "$did" -eq 1 ] || echo "nothing to remove: $JOB_LABEL is not loaded and $file does not exist"
+  return 0
+}
+job_status() {
+  local file prog ok=1; file="$(job_file)"
+  if ! have_launchd; then tl_status; return $?; fi
+  if [ -f "$file" ]; then
+    echo "job file: $file (exists)"
+    prog="$(job_program "$file")"
+    if [ -n "$prog" ] && [ -e "$prog" ]; then echo "program: $prog (exists)"; else echo "program: ${prog:-none} (missing)"; ok=0; fi
+  else
+    echo "job file: $file (missing)"; echo "program: none (missing)"; ok=0
+  fi
+  if job_loaded; then echo "launchd: $JOB_LABEL loaded"; else echo "launchd: $JOB_LABEL not loaded"; ok=0; fi
+  [ "$ok" -eq 1 ]
+}
+
+# --- arguments ------------------------------------------------------------------------------------------------------------------
+ORIG_ARGS=("$@")
+DRY=0; MODE=run; ARG_DIR=""; NOW_CR=""; ONLY_PROJECT=""; INTERVAL="$DEFAULT_INTERVAL"; INTERVAL_SET=0
+GIVEN=("$@")   # as called, for the owner's approval
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift ;;
+    --project | --now | --add | --remove)
+      [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "$1 needs a value"
+      case "$1" in
+        --project) ONLY_PROJECT="$2" ;;
+        --now) NOW_CR="$2" ;;
+        --add) MODE=add; ARG_DIR="$2" ;;
+        --remove) MODE=remove; ARG_DIR="$2" ;;
+      esac
+      shift "$OPTION_WORDS" ;;
+    --list) MODE=list; shift ;;
+    --applies) MODE=applies; shift ;;
+    --install-job) MODE=install-job; shift ;;
+    --remove-job) MODE=remove-job; shift ;;
+    --job-status) MODE=job-status; shift ;;
+    --interval)
+      [ $# -ge "$OPTION_WORDS" ] || die "--interval needs a value"
+      INTERVAL="$2"; INTERVAL_SET=1; shift "$OPTION_WORDS" ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+case "$MODE" in
+  run)
+    # Without a request or a project it is the timer's pass over every listed project, which one "merge" does not mean.
+    if [ "$DRY" -eq 1 ]; then :
+    elif [ -n "$NOW_CR$ONLY_PROJECT" ]; then require_owner_landing auto-land ${GIVEN[@]+"${GIVEN[@]}"}
+    else require_owner_terminal; fi ;;
+  list | job-status | applies) ;;
+  *) require_owner_terminal ;;
+esac
+case "$MODE" in
+  add) list_add "$ARG_DIR"; exit 0 ;;
+  remove) list_remove "$ARG_DIR"; exit 0 ;;
+  list) entries; exit 0 ;;
+  applies)
+    main="$(main_worktree "${ONLY_PROJECT:-.}")" || die "--applies needs a project (run it inside one, or give --project DIR)"
+    SCRATCH="$(mktemp -d)" || die "cannot make a temp folder"
+    trap 'rm -rf "$SCRATCH"' EXIT
+    cd "$main" || die "cannot enter $main"
+    applies; exit $? ;;
+  install-job | remove-job | job-status)
+    [ "$INTERVAL_SET" -eq 0 ] || [ "$MODE" = install-job ] || die "--interval goes with --install-job only"
+    case "$INTERVAL" in '' | *[!0-9]* | 0 | 0[0-9]*) die "--interval needs a positive whole number of seconds, not '$INTERVAL'" ;; esac
+    case "$MODE" in
+      install-job) install_job "$INTERVAL"; exit 0 ;;
+      remove-job) remove_job; exit $? ;;
+      job-status) job_status; exit $? ;;
+    esac ;;
+esac
+[ -z "$NOW_CR" ] || [ -z "$ONLY_PROJECT" ] || die "--now and --project do not go together: --now runs in the project it is started in"
+
+# One run at a time: run this script again under a kernel lock of its own. The inner run keeps the caller's check-lock settings.
+if [ -z "${!LOCKED_VAR:-}" ]; then
+  for v in "${CALLER_VARS[@]}"; do
+    if [ -n "${!v+x}" ]; then export "$CALLER_PREFIX$v=${!v}"; else unset "$CALLER_PREFIX$v"; fi
+  done
+  inner="$LOCKED_VAR=1 $(printf '%q ' /bin/bash "$here/$(basename "$0")" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}) 2>&3"
+  exec 3>&2
+  lock_wait="${AGENT_KIT_AUTO_LAND_LOCK_WAIT:-$DEFAULT_LOCK_WAIT}"
+  case "$lock_wait" in *[!0-9]*) die "AGENT_KIT_AUTO_LAND_LOCK_WAIT needs a whole number of seconds, not '$lock_wait'" ;; esac
+  [ "$DRY" -eq 0 ] || lock_wait="$LOCK_NO_WAIT"
+  AGENT_KIT_CHECK_LOCK="" AGENT_KIT_CHECK_LOCK_DIR="$(lock_folder)" AGENT_KIT_CHECK_LOCK_TIMEOUT="$lock_wait" AGENT_KIT_CHECK_LOCK_POLL="$LOCK_POLL" \
+    check_lock_run "$inner" 2>/dev/null
+  rc=$?
+  if [ "$LIB_LOCK_FAILED" -eq 1 ]; then
+    if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_TIMEOUT" ]; then echo "auto-land: another run holds the lock"; exit 0; fi
+    echo "auto-land: could not take the lock ($LIB_LOCK_REASON)" >&2; exit 1
+  fi
+  exit "$rc"
+fi
+# The inner run: put the caller's check-lock settings back (a variable the caller had not set is unset again).
+for v in "${CALLER_VARS[@]}"; do
+  k="$CALLER_PREFIX$v"
+  if [ -n "${!k+x}" ]; then export "$v=${!k}"; else unset "$v"; fi
+  unset "$k"
+done
+
+SCRATCH="$(mktemp -d)" || die "cannot make a temp folder"
+trap 'rm -rf "$SCRATCH"' EXIT
+projects=()
+if [ -n "$NOW_CR" ]; then
+  main="$(main_worktree .)" || die "--now runs inside a project"
+  read_auto_merge "$main"
+  [ -z "$AM_SKIP" ] || die "$main takes no part: $AM_SKIP"
+  projects+=("$main")
+elif [ -n "$ONLY_PROJECT" ]; then
+  projects+=("$(abs_dir "$ONLY_PROJECT")")
+else
+  while IFS= read -r p; do projects+=("$p"); done < <(entries)
+fi
+status=0
+for p in ${projects[@]+"${projects[@]}"}; do
+  P_NAME="$(basename "$p")"
+  if [ ! -d "$p" ]; then emit "" "" "" "$R_SKIPPED" "$p is not a folder"; continue; fi
+  ( cd "$p" && run_project ) || status=1
+done
+exit "$status"

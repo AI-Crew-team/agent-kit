@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# lanify-setup: connects this computer's kit to Lanify, in one step that a person runs in a terminal. Works with bash 3.2.
+# Usage: kit-bin/host/lanify-setup        (or: agent-kit lanify)
+#   With the Lanify connector set up, or its token there, it asks nothing: the kit uses the connector's token and server (kit-bin/host/lanify says where they are).
+#   Else it asks for the server's address and for an agent token, which it does not show. It saves the token in the password store that
+#   kit-bin/with-secret reads (macOS: the Keychain; Linux: secret-tool or pass), as the item agent-kit-lanify.
+#   Then it adds the item's name to ~/.config/agent-kit/secrets.txt and writes ~/.config/agent-kit/lanify (kit-bin/host/lanify has its
+#   lines), and says which workspace it is connected to.
+# Lanify is asked before anything is saved: a wrong address, a wrong token or one that may only read changes nothing. When a later step
+# fails or is stopped, the earlier token and both files are put back. A second run changes only what differs; other
+# lines of both files stay. The connector's own token is only read: never written, changed, removed or printed.
+# An agent never gets the token: it is typed in the terminal, and goes to the store and to curl through standard input or one child's
+# environment, never into an argument, a file in plain text, the output or a log.
+# Exit: 0 connected; 1 not connected, nothing changed, with what to do; 2 a wrong call, no terminal to ask in, or a program is missing.
+set +x
+set -uo pipefail
+unset BASH_ENV ENV CDPATH   # a script they name would run next to the token
+# The connection is checked as it is saved, not as this shell's variables would change it.
+unset LANIFY_TOKEN AGENT_KIT_LANIFY_URL AGENT_KIT_LANIFY_CONFIG AGENT_KIT_LANIFY_WORKSPACE AGENT_KIT_LANIFY_PROJECT
+
+readonly EXIT_FAILED=1 EXIT_USAGE=2
+readonly HELP_LINES=2,17p
+readonly OWN_ITEM=agent-kit-lanify
+readonly ITEM_NOTE="the Lanify agent token"
+readonly KEY_CONNECTION=connection KEY_URL=url KEY_ITEM=token_item KEY_WORKSPACE=workspace
+readonly TERMINAL=/dev/tty
+readonly PRIVATE_FILE=600 UMASK_PRIVATE=077
+readonly TOKEN_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
+readonly ADDRESS_RE='^(https://[^[:space:]@?#]+|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[^[:space:]@?#]*)?)$'
+readonly REFUSED_RE='UNAUTHENTICATED|HTTP 401'
+readonly ACCESS_READ=READ
+readonly KEYCHAIN_SECONDS=90   # time to answer the Keychain's question, and for the call after it
+readonly STORE_SECONDS=20   # a locked store may wait for a window nobody sees
+readonly WHERE_TOKEN="Lanify, Agents, your agent"
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+# shellcheck source=lanify-connection.sh
+source "$here/lanify-connection.sh"
+readonly ADAPTER="$here/../../templates/project/trackers/lanify.sh" RUNNER="$here/../with-secret"
+readonly MACHINE_FILE="$HOME/.config/agent-kit/lanify"
+secrets="$(secrets_list)"
+
+usage() { echo "usage: lanify-setup   (no arguments; run it in a terminal)" >&2; exit "$EXIT_USAGE"; }
+missing() { echo "lanify-setup: $1" >&2; exit "$EXIT_USAGE"; }
+stop() { echo "Not connected, and nothing was changed: $1" >&2; exit "$EXIT_FAILED"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+case "${1:-}" in "") ;; -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; *) usage ;; esac
+for tool in curl jq; do have "$tool" || missing "$tool is not installed, and Lanify is reached through it"; done
+[ -x "$RUNNER" ] && [ -f "$ADAPTER" ] || missing "this copy of the kit has no with-secret or no Lanify adapter"
+
+umask "$UMASK_PRIVATE"
+work="$(mktemp -d)" || missing "no temporary folder"
+echo_off=0 saving=0
+tidy() { [ "$saving" -eq 0 ] || undo; [ "$echo_off" -eq 0 ] || stty echo <"$TERMINAL" 2>/dev/null; rm -rf "$work"; [ -z "${LIB_REPLACE_TMP:-}" ] || rm -f "$LIB_REPLACE_TMP"; }
+trap tidy EXIT
+trap 'echo >&2; exit "$EXIT_FAILED"' INT TERM HUP
+
+line_of() {   # line_of KEY: the first non-empty value of KEY= in the machine file
+  [ ! -f "$MACHINE_FILE" ] || awk -v k="$1=" 'index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/\r$/, "", v); if (v != "") { print v; exit } }' "$MACHINE_FILE"
+}
+listed() {   # listed ITEM: the secrets list names it, as with-secret reads the list
+  [ -f "$secrets" ] && awk -v want="$1" '{ sub(/#.*/, "") } $1 == want { found = 1 } END { exit !found }' "$secrets"
+}
+
+# --- before any question: can the two files be written? --------------------------------------------------------------
+for file in "$MACHINE_FILE" "$secrets"; do
+  mkdir -p "$(dirname "$file")" 2>/dev/null
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    [ -f "$file" ] && [ -r "$file" ] && [ -w "$file" ] || stop "$file cannot be read and written"
+    file="$(link_target "$file")" || stop "$file is a link that leads nowhere"
+  fi
+  [ -w "$(dirname "$file")" ] || stop "the folder $(dirname "$file") cannot be written"
+done
+
+# --- Lanify's answer: ask_lanify URL COMMAND...: COMMAND runs its arguments with the token in the environment ----------
+slug="" name="" access="" problem=""
+ask_lanify() {
+  local url="$1" answer; shift
+  answer="$("$@" env AGENT_KIT_LANIFY_URL="$url" AGENT_KIT_LANIFY_CONFIG=/dev/null bash "$ADAPTER" workspace 2>"$work/err" </dev/null)" || {
+    if grep -qE "$REFUSED_RE" "$work/err"; then problem="Lanify refused the token. Get a new one in $WHERE_TOKEN, and run this again."
+    else problem="$url did not answer as Lanify does ($(sed -n '$s/^[^:]*: //p' "$work/err")). Check the address and your connection, and run this again."; fi
+    return 1
+  }
+  { IFS= read -r slug; IFS= read -r name; IFS= read -r access; } <<<"$answer"
+}
+in_time() { if lanify_has_keychain; then lanify_limited "$KEYCHAIN_SECONDS" "$@"; else "$@"; fi; }   # with-secret limits the other stores itself
+with_item() { local item="$1"; shift; AGENT_KIT_SECRETS="$work/list" in_time "$RUNNER" "LANIFY_TOKEN=$item" -- "$@"; }
+with_typed() { LANIFY_TOKEN="$token" "$@"; }
+
+# --- the connector's connection --------------------------------------------------------------------------------------
+# setup.json says that the connector serves a tool, not that a token is there, and the token can be there without it.
+connector_there() {
+  ! lanify_connector_serves || return 0
+  if lanify_has_keychain; then echo "$LANIFY_CONNECTOR_ITEM" >"$work/list"; with_item "$LANIFY_CONNECTOR_ITEM" true 2>/dev/null
+  else lanify_connector_token >/dev/null; fi
+}
+connection="" url="" item="" token=""
+if connector_there; then
+  connection="$LANIFY_CONNECTOR"
+  url="$(lanify_connector_server)" || stop "$LANIFY_CONNECTOR_CONFIG cannot be read. Run the connect command from $WHERE_TOKEN again."
+  echo "Using the connection of the Lanify connector on this computer."
+  if lanify_has_keychain; then
+    item="$LANIFY_CONNECTOR_ITEM"; echo "$item" >"$work/list"
+    with_item "$item" true 2>/dev/null || stop "the Keychain does not give the connector's token. Run the connect command from $WHERE_TOKEN again."
+    ask_lanify "$url" with_item "$item" || stop "$problem"
+  else
+    token="$(lanify_connector_token)" ||
+      stop "there is no token in $LANIFY_CONNECTOR_TOKEN that only you can read. Run the connect command from $WHERE_TOKEN again."
+    ask_lanify "$url" with_typed || stop "$problem"
+    token=""   # it stays the connector's: nothing is saved below
+  fi
+else
+  # --- a token of the kit's own --------------------------------------------------------------------------------------
+  have security || have secret-tool || have pass ||
+    missing "there is no password store to keep the token in. Install secret-tool (package libsecret-tools) or pass, then run this again"
+  { : <"$TERMINAL"; } 2>/dev/null || missing "this step asks for a token, so a person has to run it in a terminal"
+  if [ -z "$(line_of "$KEY_CONNECTION")" ]; then url="$(line_of "$KEY_URL")"; item="$(line_of "$KEY_ITEM")"; fi
+  url="${url:-$LANIFY_DEFAULT_SERVER}"
+  while :; do
+    printf 'Address of the Lanify server [%s]: ' "$url" >"$TERMINAL"
+    IFS= read -r typed <"$TERMINAL" || stop "stopped."
+    typed="${typed:-$url}"; typed="${typed%/}"
+    case "$typed" in *://*) ;; *) typed="https://$typed" ;; esac
+    if [[ "$typed" =~ $ADDRESS_RE ]]; then break; fi
+    echo "That is not an address the token may go to. It starts with https://" >"$TERMINAL"
+  done
+  # A saved token belongs to the server it was given for: it is offered only when the address stays.
+  keep=0
+  if [ -n "$item" ] && [ "$typed" = "${url%/}" ]; then
+    echo "$item" >"$work/list"
+    if with_item "$item" true 2>/dev/null; then keep=1; fi
+  fi
+  url="$typed"
+  hint=""; [ "$keep" -eq 0 ] || hint=", or press Enter to keep the one you have"
+  echo "An agent token comes from $WHERE_TOKEN. It is not shown while you paste it." >"$TERMINAL"
+  echo_off=1; stty -echo <"$TERMINAL"   # before the prompt: a fast paste would show
+  printf 'Token%s: ' "$hint" >"$TERMINAL"
+  IFS= read -rs token <"$TERMINAL" || token=""; stty echo <"$TERMINAL"; echo_off=0; echo >"$TERMINAL"
+  token="${token#"${token%%[![:space:]]*}"}"; token="${token%"${token##*[![:space:]]}"}"
+  if [ -n "$token" ]; then
+    [[ "$token" =~ $TOKEN_RE ]] || stop "that is not a Lanify token."
+    ask_lanify "$url" with_typed || stop "$problem"
+  else
+    [ "$keep" -eq 1 ] || stop "no token was typed."
+    ask_lanify "$url" with_item "$item" || stop "$problem"
+  fi
+fi
+
+[ "$access" != "$ACCESS_READ" ] ||
+  stop "this token may only read ($access), so no task could be filed or moved. In $WHERE_TOKEN, give it read and write access, and run this again."
+
+# --- save: the token, then the list, then the machine file that points to both ----------------------------------------
+limited() { if have timeout; then timeout "$STORE_SECONDS" "$@"; else "$@"; fi; }
+put_token() {   # put_token STORE: the token goes in through standard input
+  case "$1" in
+    security) printf 'add-generic-password -U -s "%s" -a "%s" -l "%s" -w "%s"\n' "$OWN_ITEM" "$OWN_ITEM" "$ITEM_NOTE" "$token" | in_time security -i ;;
+    secret-tool) printf '%s' "$token" | limited secret-tool store --label="$ITEM_NOTE" service "$OWN_ITEM" ;;
+    pass) printf '%s\n' "$token" | limited pass insert --multiline --force "$OWN_ITEM" ;;
+  esac >/dev/null 2>&1
+}
+saved_right() {   # the store gives back what was typed
+  # shellcheck disable=SC2016  # the child reads both from its environment
+  TYPED="$token" with_item "$OWN_ITEM" bash -c '[ "$LANIFY_TOKEN" = "$TYPED" ]' 2>/dev/null
+}
+drop_token() {   # drop_token STORE: takes the item of this run out again
+  case "$1" in
+    security) in_time security delete-generic-password -s "$OWN_ITEM" -a "$OWN_ITEM" ;;
+    secret-tool) limited secret-tool clear service "$OWN_ITEM" ;;
+    pass) limited pass rm --force "$OWN_ITEM" ;;
+  esac >/dev/null 2>&1
+}
+put_back() {   # put_back FILE COPY: FILE as it was, or gone when there was none
+  if [ ! -f "$2" ]; then rm -f "$1"; elif ! cmp -s "$2" "$1"; then replace_file "$2" "$1"; fi
+}
+used="" old_token=""
+undo() {
+  local ok=0
+  saving=0
+  if [ -n "$used" ] && [ -n "$old_token" ]; then token="$old_token"; put_token "$used" || ok=1
+  elif [ -n "$used" ]; then drop_token "$used"; fi
+  put_back "$MACHINE_FILE" "$work/machine.was" || ok=1
+  put_back "$secrets" "$work/secrets.was" || ok=1
+  if [ "$ok" -eq 0 ]; then echo "The earlier settings are back as they were." >&2
+  else echo "The earlier settings could not all be put back. Run this again." >&2; fi
+}
+[ ! -f "$MACHINE_FILE" ] || cp -p "$MACHINE_FILE" "$work/machine.was"
+[ ! -f "$secrets" ] || cp -p "$secrets" "$work/secrets.was"
+saving=1
+if [ -n "$token" ]; then
+  item="$OWN_ITEM"; echo "$item" >"$work/list"
+  if ! saved_right; then
+    # shellcheck disable=SC2016  # the child reads it from its environment
+    old_token="$(with_item "$OWN_ITEM" bash -c 'printf "%s" "$LANIFY_TOKEN"' 2>/dev/null)" || old_token=""
+    stores=(security); have security || stores=(secret-tool pass)
+    done_in=""
+    for store in "${stores[@]}"; do
+      have "$store" || continue
+      used="$store"
+      if put_token "$store" && saved_right; then done_in="$store"; break; fi
+    done
+    [ -n "$done_in" ] || { echo "Not connected: the password store did not take the token. Unlock it, then run this again." >&2; exit "$EXIT_FAILED"; }
+  fi
+fi
+write_file() {   # write_file NEW FILE: only when it differs; mode 600
+  if [ -f "$2" ] && cmp -s "$1" "$2"; then return 0; fi
+  replace_file "$1" "$2" && chmod "$PRIVATE_FILE" "$2" || { echo "Not connected: could not write $2. Run this again." >&2; exit "$EXIT_FAILED"; }
+}
+if [ -n "$item" ] && ! listed "$item"; then
+  { [ ! -f "$secrets" ] || awk 1 "$secrets"; echo "$item  $ITEM_NOTE"; } >"$work/secrets"
+  write_file "$work/secrets" "$secrets"
+fi
+{
+  [ ! -f "$MACHINE_FILE" ] || awk -v keys="$KEY_CONNECTION $KEY_URL $KEY_ITEM $KEY_WORKSPACE" '
+    BEGIN { n = split(keys, k, " ") } { for (i = 1; i <= n; i++) if (index($0, k[i] "=") == 1) next; print }' "$MACHINE_FILE"
+  if [ -n "$connection" ]; then echo "$KEY_CONNECTION=$connection"
+  else printf '%s=%s\n' "$KEY_URL" "$url" "$KEY_ITEM" "$item" "$KEY_WORKSPACE" "$slug"; fi
+} >"$work/machine"
+write_file "$work/machine" "$MACHINE_FILE"
+
+# --- the proof: the way every later call goes ------------------------------------------------------------------------
+in_time "$here/lanify" workspace >/dev/null 2>"$work/err" </dev/null ||
+  { echo "Not connected: the kit's own call to Lanify failed: $(tail -n 1 "$work/err")" >&2; exit "$EXIT_FAILED"; }
+saving=0
+echo "Connected to ${name:-$slug}."
+have gitleaks || echo "Install gitleaks too: every text is scanned for secrets before it goes to Lanify, and nothing is written without it."
+exit 0
