@@ -36,7 +36,7 @@ Mac and Linux are supported. Windows is coming.
 
 ## Install
 
-The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs the script needs](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
+The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
 
 ```sh
 gh auth login
@@ -54,23 +54,27 @@ brew install AI-Crew-team/agent-kit/agent-kit
 
 Then type `agent-kit`, which downloads the kit on the first start.
 
-Without Homebrew, use the [install script](#linux) from the Linux part. On a Mac it needs only `git` and `jq`.
+Without Homebrew, use the [install script](#linux) from step 2 of the Linux part. On a Mac it needs only `git` and `jq`.
 
 ### Linux
 
-Install the programs the script needs. On Ubuntu or Debian:
+**Step 1.** Install the programs that agent-kit needs.
+
+Ubuntu or Debian:
 
 ```sh
 sudo apt install git jq perl
 ```
 
-On Fedora:
+Fedora:
 
 ```sh
 sudo dnf install git jq perl perl-Digest-SHA
 ```
 
-On another Linux, install `git`, `jq`, `perl` and `shasum` with its own package manager. Then run the install script:
+Any other Linux: use its package manager to install `git`, `jq`, `perl` and `shasum`.
+
+**Step 2.** Install agent-kit. This command is the same on every Linux:
 
 ```sh
 gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
