@@ -8,7 +8,7 @@ class AgentKit < Formula
   homepage "https://github.com/AI-Crew-team/agent-kit"
   url "https://github.com/AI-Crew-team/agent-kit.git",
       tag:      "v0.0.1",
-      revision: "FILL_IN_AT_RELEASE"
+      revision: "93b00184f274a2d3346b2e7c3eda6280f8c070ed"
   license "MIT"
 
   depends_on "gitleaks"
