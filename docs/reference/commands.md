@@ -63,7 +63,7 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 |---|---|
 | `"remove_finished_worktrees": "none"` | Agents list finished working copies of your project (Git worktrees) and remove none. Without the setting they remove one when its changes are merged, it has no uncommitted files and nothing uses it |
 | `"push_guard_off_in": ["~/projects/notes"]` | Agents may push to every branch from these repositories, `main` and forced pushes included. See [below](#let-agents-push-in-one-repository) |
-| `"update_notice_after_days": 3` | The message about a newer version waits until that version has been known on this computer for 3 days. If another version comes out in between, the days start again, but you never wait longer than 14 days after the first one you missed. `0` shows the message at once, as without the setting. Claude Code only, like the message itself |
+| `"update_notice_after_days": 3` | The message about a newer version waits until that version has been known on this computer for 3 days. If another version comes out in between, the days start again, but you never wait longer than 14 days after the first one you missed. `0` shows the message at once, as without the setting. Claude Code only: the line the `agent-kit` command shows is not delayed |
 
 `agent-kit check` says what the last two settings do on your computer, and warns about an entry that has no effect.
 

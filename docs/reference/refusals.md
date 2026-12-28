@@ -82,7 +82,7 @@ The lists are made from the kit's own files.
 | Name | What it does | Turn it off |
 | --- | --- | --- |
 | `empty-search` | That a search with no results may have skipped hidden, ignored or linked files. | `AGENT_KIT_EMPTY_SEARCH=off` |
-| `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. | `AGENT_KIT_UPDATE_CHECK=off` |
+| `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. | `AGENT_KIT_UPDATE_CHECK=off`, which also hides the line `agent-kit` shows |
 
 ### Works in the background
 

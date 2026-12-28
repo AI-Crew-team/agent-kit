@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.0.3
+
+- `agent-kit` says when a newer version is out, above the list of accounts, for every tool.
+- The message at the start of a Claude Code session suggests `agent-kit update`.
+
 ## v0.0.2
 
 - Choose accounts and tools from a list with the arrow keys or `j` and `k`, and type to filter it. You no longer type numbers.

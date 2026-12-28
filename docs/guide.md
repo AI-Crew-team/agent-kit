@@ -310,7 +310,13 @@ When the agent says a command was refused, [refusals](reference/refusals.md) exp
 agent-kit update
 ```
 
-This moves every account to the newest version and brings in the rules you added to your brain. Sessions that are already open keep the old version until you start a new one. In Claude Code the kit tells you at the start of a session when a newer version is out. You can [delay that message](reference/commands.md#settings-for-this-computer) by some days. With the other tools, run `agent-kit update` now and then.
+This moves every account to the newest version and brings in the rules you added to your brain. Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
+
+```
+v0.0.4 is out (you have v0.0.3). Run: agent-kit update
+```
+
+It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.
 
 To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew installed with the kit. After the script, install them yourself.
 
