@@ -68,7 +68,7 @@ The script does not install `gitleaks` and `node`, which `agent-kit check` needs
 ### First start
 
 1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
-2. The kit lists the coding tools it finds. Type the numbers of the ones that should use it, or press Enter for all. It connects each of them to the brain in `~/brain`, and makes an empty one if you have none. For another choice, see [Choose a brain](#choose-a-brain) before you start.
+2. The kit lists the coding tools it finds. All of them are ticked: press Enter to keep them all, or untick one with Space first. It connects each of them to the brain in `~/brain`, and makes an empty one if you have none. For another choice, see [Choose a brain](#choose-a-brain) before you start.
 3. With Homebrew, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
 4. Pick an account, and log in to your tool when it asks.
 5. In Codex and Grok, turn the kit's check on. The install names this step too:
@@ -274,13 +274,17 @@ An account is one coding tool plus one settings folder, under one name: the tool
 
 | Type | What happens |
 |---|---|
-| `agent-kit` | Lists your accounts. Enter starts the one you last used in this project |
+| `agent-kit` | Lists your accounts, with the cursor on the one you last used in this project. Enter starts it. See [the list](#the-list) |
 | `agent-kit claude-work` | Starts that account. Words after the name go to the tool |
 | `agent-kit claude` | Starts your only Claude Code account, or lists them if there are several |
 | `agent-kit add claude-work` | Adds an account in a new folder, `~/.claude-work` |
 | `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
 | `agent-kit add claude-client --brain ~/client-brain` | Adds an account connected to the brain in that folder, new or existing. `--no-brain` gives it none. See [Choose a brain](#choose-a-brain) |
 | `agent-kit accounts` | Lists your accounts and starts nothing |
+
+### The list
+
+Move with the arrow keys or `j` and `k`, and press Enter to choose. To narrow the list, type part of a name: the letters only have to appear in that order, so `cseo` finds `claude-seo`. Once you type, `j` and `k` are letters too. To search for a name starting with one of them, press `/` first. Esc clears what you typed, and a second Esc leaves without starting anything.
 
 If a folder you add already has its own `CLAUDE.md` or `AGENTS.md`, the kit asks before it touches it. With your yes it moves your text to `AGENTS.own.md` and adds it below its own rules, so every session still reads it. From then on edit `AGENTS.own.md`, then run `agent-kit update`.
 
