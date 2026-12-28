@@ -76,6 +76,13 @@ silent "release: only an rc is newer"
 git -C "$tmp/src" tag v1.1.0
 says "release behind" "v1.1.0 is out"
 says "release behind: names update" "$tmp/src/kit/bin/update --profile $prof --tag v1.1.0"
+# An account of the agent-kit command is told to run that command.
+mkdir -p "$HOME/.config/agent-kit"
+printf 'claude-main\tclaude\t%s\n' "$prof" >"$HOME/.config/agent-kit/accounts.tsv"
+says "release behind, an account" "v1.1.0 is out. Run: agent-kit update"
+printf 'claude-main\tclaude\t%s-other\n' "$prof" >"$HOME/.config/agent-kit/accounts.tsv"
+says "release behind, not an account" "$tmp/src/kit/bin/update --profile $prof --tag v1.1.0"
+rm -f "$HOME/.config/agent-kit/accounts.tsv"
 manifest "$tmp/rel/v1.1.0-rc1/kit" abc1234 v1.1.0-rc1 "$tmp/src"
 says "rc behind the final" "v1.1.0 is out"
 git -C "$tmp/src" tag v1.2.0-rc3

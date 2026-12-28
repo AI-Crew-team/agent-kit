@@ -20,6 +20,8 @@ readonly LAST_USED="$HOME/.local/state/agent-kit/last-used.tsv"   # project fold
 readonly MANIFEST=.agent-kit/manifest.json TERMINAL=/dev/tty TAB=$'\t'
 readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+$' NAME_RE='^[a-z]+-[a-z0-9][a-z0-9-]*$'
 readonly KEEP_FLAG=--keep-own-rules
+# When GitHub was last asked for a newer version, and after how many days it is asked again.
+readonly ASKED="$HOME/.local/state/agent-kit/version-asked" ASK_EVERY_DAYS=1 CHECK_OFF=off
 readonly FIRST_ACCOUNT=main NO_BRAIN=none OPT_AND_VALUE=2
 readonly READY=ready MANY=many ONE=one
 # The picker: its keys, the terminal codes it draws with, and how long it waits for the rest of an arrow key.
@@ -184,10 +186,39 @@ quiet() {
   stop "that did not work; the lines above say why"
 }
 
+# The newest released version the download knows of.
+latest_tag() { git -C "$SOURCE" tag --sort=-v:refname | grep -E "$VERSION_RE" | sed -n 1p; }
+
+# Downloads new version numbers in the background, at most once a day, so nothing waits for the network.
+ask_for_versions() {
+  [ -z "$(find "$ASKED" -mtime "-$ASK_EVERY_DAYS" 2>/dev/null)" ] || return 0
+  mkdir -p "$(dirname "$ASKED")" && touch "$ASKED" || return 0
+  (GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin </dev/null >/dev/null 2>&1 &)
+}
+
+# Says when an account runs an older version than the newest one. It never stops the command.
+notice() {
+  local name release oldest="" latest
+  [ "${AGENT_KIT_UPDATE_CHECK:-}" != "$CHECK_OFF" ] || return 0
+  [ -d "$SOURCE/.git" ] || return 0
+  ask_for_versions
+  latest="$(latest_tag)" || return 0
+  for name in $(names); do
+    account_row "$name"
+    release="$(jq -r '.release // empty' "$a_folder/$MANIFEST" 2>/dev/null)" || continue
+    [[ "$release" =~ $VERSION_RE ]] || continue
+    [ -n "$oldest" ] || oldest="$release"
+    oldest="$(printf '%s\n' "$oldest" "$release" | sort -V | sed -n 1p)"
+  done
+  [ -n "$oldest" ] && [ -n "$latest" ] && [ "$oldest" != "$latest" ] || return 0
+  [ "$(printf '%s\n' "$oldest" "$latest" | sort -V | sed -n 1p)" = "$oldest" ] || return 0
+  echo "$latest is out (you have $oldest). Run: agent-kit update" >&2
+}
+
 newest() {
   GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin ||
     stop "could not download. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
-  version="$(git -C "$SOURCE" tag --sort=-v:refname | grep -E "$VERSION_RE" | sed -n 1p)" || true
+  version="$(latest_tag)" || true
   [ -n "$version" ] || stop "no released version found"
   git -C "$SOURCE" checkout --quiet "$version"
 }
@@ -389,6 +420,10 @@ main() {
     setup) setup; return ;;
   esac
   [ -s "$ACCOUNTS" ] || [ "$word" = add ] || [ "$word" = remove ] || setup   # the first start after a Homebrew install
+  case "$word" in
+    add|update|check|lanify|remove) ;;
+    *) notice ;;
+  esac
   case "$word" in
     "") name="$(choose)"; start "$name" ;;
     add) shift; add "$@"; tell_lanify ;;

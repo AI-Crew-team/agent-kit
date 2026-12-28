@@ -27,6 +27,7 @@
 readonly MODE_OFF=off
 readonly MODE_ON=on
 readonly MODE_PROBE=probe
+readonly ACCOUNTS_REL=.config/agent-kit/accounts.tsv
 readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly STATE_DEFAULT_REL=.local/state/agent-kit/update-check.json
 readonly CLAUDE_DIR_DEFAULT_REL=.claude
@@ -192,7 +193,11 @@ main() {
       newest="$( { git -C "$source" tag --list 'v*' 2>/dev/null; daily "tags:$source" remote_tags "$source"; } | newest_tag "$rc")"
       if [ -n "$newest" ] && [ "$(version_cmp "$release" "$newest")" = "$VERSION_OLDER" ] &&
          ! notice_held "$KIND_RELEASE" "$release" "$newest"; then
-        add "The profile runs kit $release; $newest is out. Run: $source/kit/bin/update --profile $profile --tag $newest"
+        # An account of the agent-kit command is updated by that command; another profile by the kit's own tool.
+        local update_cmd="$source/kit/bin/update --profile $profile --tag $newest"
+        ! P="$profile" awk -F '\t' '$3 == ENVIRON["P"] { found = 1 } END { exit !found }' "$HOME/$ACCOUNTS_REL" 2>/dev/null ||
+          update_cmd="agent-kit update"
+        add "The profile runs kit $release; $newest is out. Run: $update_cmd"
       fi
     fi
   fi
