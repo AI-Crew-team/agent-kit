@@ -1,6 +1,6 @@
 # agent-kit
 
-> **v0.0.1 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
+> **v0.0.2 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
 
 agent-kit is a free set of plain files for working with coding agents. It adds three things:
 
