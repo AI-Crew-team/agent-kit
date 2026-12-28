@@ -6,7 +6,7 @@ What you type in the terminal, and the files where you change how the kit behave
 
 | Type | What happens |
 |---|---|
-| `agent-kit` | Lists your accounts. Enter starts the one you last used in this project |
+| `agent-kit` | Lists your accounts to [choose from](../guide.md#the-list). Enter starts the one you last used in this project |
 | `agent-kit NAME` | Starts that account, such as `agent-kit claude-work`. Anything after the name goes to the tool |
 | `agent-kit TOOL` | Starts your only account of that tool, or lists them. `TOOL` is `antigravity`, `claude`, `codex` or `grok` |
 | `agent-kit add NAME` | Adds an account in a new settings folder. `NAME` is the tool, a hyphen and a word: small letters, digits and hyphens |

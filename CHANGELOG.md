@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choose accounts and tools from a list with the arrow keys or `j` and `k`, and type to filter it. You no longer type numbers.
+
 ## v0.0.1
 
 The first version, for internal testing on Mac and Linux.

@@ -22,6 +22,13 @@ readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+$' NAME_RE='^[a-z]+-[a-z0-9][a-z0-9
 readonly KEEP_FLAG=--keep-own-rules
 readonly FIRST_ACCOUNT=main NO_BRAIN=none OPT_AND_VALUE=2
 readonly READY=ready MANY=many ONE=one
+# The picker: its keys, the terminal codes it draws with, and how long it waits for the rest of an arrow key.
+readonly KEY_ESC=$'\e' KEY_DEL=$'\x7f' KEY_BACKSPACE=$'\b' KEY_NEXT=$'\x0e' KEY_PREV=$'\x10' KEY_CLEAR=$'\x15'
+readonly HIDE_CURSOR=$'\e[?25l\e[?7l' SHOW_CURSOR=$'\e[?7h\e[?25h' CLEAR_DOWN=$'\e[J' BOLD=$'\e[1m' DIM=$'\e[2m' PLAIN=$'\e[0m'
+# Bash 3.2, which macOS ships, waits only whole seconds.
+readonly OLD_BASH=3 KEY_WAIT_OLD=1 KEY_WAIT=0.05
+# OTHER_ROWS: the lines the title and the key hints take.
+readonly FALLBACK_ROWS=24 OTHER_ROWS=3
 
 # To add a tool: one row here, and a --target of the same name in kit/bin/install.
 # name | command | variable that names the settings folder | its usual folder | shown as | can the kit install into it | accounts
@@ -71,6 +78,98 @@ put() {
 # Questions go to the terminal itself: under `curl ... | bash` standard input is the script.
 can_ask() { { : <"$TERMINAL"; } 2>/dev/null; }
 ask() { local answer; printf '%s ' "$1" >"$TERMINAL"; IFS= read -r answer <"$TERMINAL" || stop "stopped"; echo "$answer"; }
+
+# matches TEXT QUERY: the letters of QUERY appear in TEXT in that order. Both are lower case.
+matches() {
+  local rest="$1" query="$2" letter i
+  for ((i = 0; i < ${#query}; i++)); do
+    letter="${query:i:1}"
+    case "$rest" in *"$letter"*) rest="${rest#*"$letter"}" ;; *) return 1 ;; esac
+  done
+}
+
+lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+
+# pick MODE START TITLE ROW...: a list to choose from, drawn on the terminal. MODE is ONE or MANY, START the index the
+# cursor begins on. Prints the chosen indexes, one per line. Call it in $(...), which keeps its traps to itself.
+pick() {
+  local mode="$1" cursor="$2" title="$3"; shift; shift; shift
+  local rows=("$@") low=() marked=() shown=() query="" typing="" drawn=0 top=0 i key rest wait height size mark box hint saved
+  for ((i = 0; i < ${#rows[@]}; i++)); do low[i]="$(lower "${rows[i]%%  *}")"; marked[i]=1; done
+  wait="$KEY_WAIT"; [ "${BASH_VERSINFO[0]}" -gt "$OLD_BASH" ] || wait="$KEY_WAIT_OLD"
+  size="$(stty size <"$TERMINAL" 2>/dev/null)" || size=""
+  height="${size%% *}"; [ "${height:-0}" -gt "$OTHER_ROWS" ] || height="$FALLBACK_ROWS"
+  height=$((height - OTHER_ROWS))
+  hint="↑↓ or j/k move · type to filter · enter choose · esc quit"
+  [ "$mode" != "$MANY" ] || hint="↑↓ or j/k move · space tick · type to filter · enter confirm · esc quit"
+  exec <"$TERMINAL"   # this shell only: pick runs in $(...)
+  saved="$(stty -g)"
+  # shellcheck disable=SC2064  # the settings are the ones from before the list
+  trap "stty $saved <'$TERMINAL'; printf '%s' '$SHOW_CURSOR' >'$TERMINAL'" EXIT
+  # On Ctrl-C each shell up to the caller has to wait for this one to restore the terminal, so they trap it too.
+  trap 'exit 1' INT TERM
+  stty -echo -icanon min 1 time 0
+  printf '%s' "$HIDE_CURSOR" >"$TERMINAL"
+  while :; do
+    shown=()
+    for ((i = 0; i < ${#rows[@]}; i++)); do
+      ! matches "${low[i]}" "$(lower "$query")" || shown+=("$i")
+    done
+    [ "$cursor" -lt "${#shown[@]}" ] || cursor=$((${#shown[@]} - 1))
+    [ "$cursor" -ge 0 ] || cursor=0
+    [ "$cursor" -ge "$top" ] || top="$cursor"
+    [ "$cursor" -lt $((top + height)) ] || top=$((cursor - height + 1))
+    {
+      [ "$drawn" -eq 0 ] || printf '\e[%dA\r' "$drawn"
+      printf '%s%s%s %s\n' "$CLEAR_DOWN" "$BOLD" "$title" "$PLAIN${typing:+/$query}"
+      drawn=1
+      for ((i = top; i < ${#shown[@]} && i < top + height; i++)); do
+        mark=" "; [ "$i" -ne "$cursor" ] || mark="❯"
+        box=""
+        if [ "$mode" = "$MANY" ]; then box="[ ] "; [ -z "${marked[${shown[i]}]}" ] || box="[x] "; fi
+        if [ "$i" -eq "$cursor" ]; then printf '%s%s %s%s%s\n' "$BOLD" "$mark" "$box" "${rows[${shown[i]}]}" "$PLAIN"
+        else printf '%s %s%s\n' "$mark" "$box" "${rows[${shown[i]}]}"; fi
+        drawn=$((drawn + 1))
+      done
+      if [ "${#shown[@]}" -eq 0 ]; then echo "  nothing matches"; drawn=$((drawn + 1)); fi
+      printf '%s%s%s\n' "$DIM" "$hint" "$PLAIN"
+      drawn=$((drawn + 1))
+    } >"$TERMINAL"
+
+    IFS= read -rsn1 key || stop "stopped"
+    if [ "$key" = "$KEY_ESC" ]; then
+      rest=""; IFS= read -rsn1 -t "$wait" rest || true
+      case "$rest" in
+        "[" | O) IFS= read -rsn1 -t "$wait" rest || true
+          case "$rest" in A) key="$KEY_PREV" ;; B) key="$KEY_NEXT" ;; *) continue ;; esac ;;
+        # Esc alone leaves the filter first, then the list.
+        *) [ -n "$typing" ] || stop "stopped"
+          typing="" query="" cursor=0; continue ;;
+      esac
+    fi
+    # Until something is typed, j and k move; after that they are letters.
+    if [ -z "$typing" ]; then
+      case "$key" in j) key="$KEY_NEXT" ;; k) key="$KEY_PREV" ;; /) typing=1; continue ;; esac
+    fi
+    case "$key" in
+      "") [ "${#shown[@]}" -gt 0 ] || continue
+        [ "$mode" = "$MANY" ] || { printf '\e[%dA\r%s' "$drawn" "$CLEAR_DOWN" >"$TERMINAL"; echo "${shown[cursor]}"; return; }
+        rest=""
+        for ((i = 0; i < ${#rows[@]}; i++)); do [ -z "${marked[i]}" ] || rest="$rest$i"$'\n'; done
+        [ -n "$rest" ] || continue
+        printf '\e[%dA\r%s' "$drawn" "$CLEAR_DOWN" >"$TERMINAL"; printf '%s' "$rest"; return ;;
+      "$KEY_NEXT") [ "${#shown[@]}" -eq 0 ] || cursor=$(((cursor + 1) % ${#shown[@]})) ;;
+      "$KEY_PREV") [ "${#shown[@]}" -eq 0 ] || cursor=$(((cursor - 1 + ${#shown[@]}) % ${#shown[@]})) ;;
+      "$KEY_DEL" | "$KEY_BACKSPACE") if [ -n "$query" ]; then query="${query%?}"; cursor=0; else typing=""; fi ;;
+      "$KEY_CLEAR") query="" cursor=0 ;;
+      " ") if [ "$mode" = "$MANY" ] && [ "${#shown[@]}" -gt 0 ]; then
+          i="${shown[cursor]}"
+          if [ -n "${marked[i]}" ]; then marked[i]=""; else marked[i]=1; fi
+        fi ;;
+      [[:alnum:]-]) typing=1 query="$query$key" cursor=0 ;;
+    esac
+  done
+}
 
 # Runs a kit tool, silent when it works; what it says about switching the kit's guard on is kept in trust_notes for add.
 # When it fails, shows the lines that name a conflict (`  ! ...`), else everything.
@@ -175,7 +274,8 @@ add() {
 
 # Asks which of the tools on this computer to set up. AGENT_KIT_TOOLS="claude codex" answers it without a terminal.
 choose_tools() {
-  local tool n=0 found=() answer number
+  local tool found=() labels=() picked number
+  trap 'exit 1' INT   # see pick
   while IFS='|' read -r tool _; do
     tool_row "$tool"
     command -v "$t_command" >/dev/null || continue
@@ -184,20 +284,11 @@ choose_tools() {
   [ ${#found[@]} -gt 0 ] || stop "found none of Claude Code, Codex, Antigravity or Grok; install one, then run this again"
   if [ -n "${AGENT_KIT_TOOLS:-}" ]; then echo "$AGENT_KIT_TOOLS"; return; fi
   can_ask || stop "no terminal to ask in; name the tools in AGENT_KIT_TOOLS, such as AGENT_KIT_TOOLS='${found[*]}'"
-  echo "Found on this computer:" >"$TERMINAL"
-  for tool in "${found[@]}"; do n=$((n+1)); tool_row "$tool"; echo "  $n  $t_label" >"$TERMINAL"; done
-  while :; do
-    answer="$(ask "Which ones should use the kit? Type the numbers, or press Enter for all:")"
-    [ -n "$answer" ] || { echo "${found[*]}"; return; }
-    tool=""
-    for number in ${answer//,/ }; do
-      case "$number" in *[!0-9]*|0*|??*) tool=""; break ;; esac
-      [ "$number" -le "$n" ] || { tool=""; break; }
-      tool="$tool ${found[$((number-1))]}"
-    done
-    [ -z "$tool" ] || { echo "$tool"; return; }
-    echo "Please type numbers from 1 to $n." >"$TERMINAL"
-  done
+  for tool in "${found[@]}"; do tool_row "$tool"; labels+=("$t_label"); done
+  picked="$(pick "$MANY" 0 "Which tools should use the kit?" "${labels[@]}")" || exit
+  tool=""
+  for number in $picked; do tool="$tool ${found[number]}"; done
+  echo "$tool"
 }
 
 setup() {
@@ -254,34 +345,26 @@ remove() {
 
 project() { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }
 
-# show_accounts SELECTED NAME...: the numbered list.
+# show_accounts NAME...: one line per account, its name and its tool.
 show_accounts() {
-  local selected="$1" name n=0 mark; shift
+  local name
   for name in "$@"; do
-    n=$((n+1)); account_row "$name"; tool_row "$a_tool"
-    mark=" "; [ "$name" != "$selected" ] || mark="*"
-    printf '%s %d  %-22s %s\n' "$mark" "$n" "$name" "$t_label"
+    account_row "$name"; tool_row "$a_tool"
+    printf '%-22s %s\n' "$name" "$t_label"
   done
 }
 
-# choose [TOOL]: shows the accounts and prints the chosen name. Enter takes the one last used in this project.
+# choose [TOOL]: lets the person pick an account and prints its name. The cursor starts on the one last used here.
 choose() {
-  local list=() name last="" selected="" answer
+  local list=() lines=() name last="" start=0 i picked
+  trap 'exit 1' INT   # see pick
   while IFS= read -r name; do [ -z "$name" ] || list+=("$name"); done < <(names "${1:-}")
   [ ! -f "$LAST_USED" ] || last="$(P="$(project)" awk -F "$TAB" '$1 == ENVIRON["P"] { print $2 }' "$LAST_USED")"
-  selected="${list[0]}"
-  for name in "${list[@]}"; do [ "$name" != "$last" ] || selected="$name"; done
-  can_ask || stop "no terminal to choose in; name the account, such as: agent-kit $selected"
-  show_accounts "$selected" "${list[@]}" >"$TERMINAL"
-  while :; do
-    answer="$(ask "Number, or Enter for $selected:")"
-    [ -n "$answer" ] || { echo "$selected"; return; }
-    case "$answer" in
-      *[!0-9]*|0*|???*) ;;
-      *) if [ "$answer" -le "${#list[@]}" ]; then echo "${list[$((answer-1))]}"; return; fi ;;
-    esac
-    echo "Please type a number from 1 to ${#list[@]}." >"$TERMINAL"
-  done
+  for ((i = 0; i < ${#list[@]}; i++)); do [ "${list[i]}" != "$last" ] || start="$i"; done
+  can_ask || stop "no terminal to choose in; name the account, such as: agent-kit ${list[start]}"
+  while IFS= read -r name; do lines+=("$name"); done < <(show_accounts "${list[@]}")
+  picked="$(pick "$ONE" "$start" "Choose an account" "${lines[@]}")" || exit
+  echo "${list[picked]}"
 }
 
 # start NAME ARGS...
@@ -300,6 +383,7 @@ start() {
 
 main() {
   local word="${1:-}" name
+  trap 'exit 1' INT   # see pick
   case "$word" in
     help|-h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; return ;;
     setup) setup; return ;;
@@ -309,7 +393,7 @@ main() {
     "") name="$(choose)"; start "$name" ;;
     add) shift; add "$@"; tell_lanify ;;
     accounts) # shellcheck disable=SC2046  # names have no spaces
-      show_accounts "" $(names) ;;
+      show_accounts $(names) ;;
     update) update ;;
     check) check "${2:-}" ;;
     lanify) exec "$SOURCE/kit/bin/host/lanify-setup" ;;
