@@ -12,7 +12,7 @@ select(type == "object" and (.tool_name | type) == "string")
    cwd: ($in | if type == "object" then own_dir else "" end | under($here)),
    session_cwd: ($here | session_dir),
    session_id: (.session_id // ""),
-   transcript: ((.transcript_path // "") | strings // ""),
+   transcript: ((.transcript_path // "") | strings // "" | posix_path),
    subagent: ([.agent_id, .agent_type, .subagentId, .subagentType] | any(. != null and . != "")),
    edit: ($name == "apply_patch"),
    truncated: false,

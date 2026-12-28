@@ -1,0 +1,150 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2154  # MW_CMD and MW_CWD are run.sh's
+# merge-word's second question, after the owner's word or nothing else refused: is what would land the commit the owner was
+# shown? run.sh sources it. kit/bin/gates/reviewed keeps that commit and says what it covers; this file only reads the
+# command: what pins a merge (lands.pl, the sixth field of a merge), which folder and branch a land command lands, and that a
+# merge of a request is one of this repository.
+#   - A merge on the host must pin the commit (`--match-head-commit`, `--sha`, a `sha` field, `--expected-head`), and the
+#     pinned commit must be covered. What cannot be pinned is refused with the pinned form. The project's own merge command
+#     with a pin and no request (/release in plain git) may name the commit of any recorded branch.
+#   - `code-host merge --record`: the record's `Head:` was committed no later than the word.
+#   - `auto-land --now`: there is an entry for the request; the tool compares the head.
+#   - A land command: the branch checked out in its folder. The kit's `catch-up` holds its own commit, so where the hook
+#     cannot tell the branch it passes; a project's own command is refused there.
+
+readonly REVIEWED_REL=gates/reviewed
+readonly PIN_SHA=sha:
+readonly PIN_RECORD=record:
+readonly PIN_TOOL=tool
+readonly PIN_NONE=none:
+readonly NO_PROJECT_FOLDER='!'
+readonly LAND_TOOL=tool
+readonly KIND_OWN=own
+readonly RECORD_HEAD_RE='^Head: ([0-9a-f]{40})$'
+readonly SHA_PLACE='<sha>'
+readonly REQUEST_PLACE='<number>'
+readonly REPO_HOW="run it from the repository's folder"
+readonly OWN_HOW="Run it on its own from the branch's folder, as a separate call."
+readonly REPO_VALUE_RE='(^|[[:space:];&|(])(GH_REPO|GITLAB_REPO)=["'\'']?([^"'\''[:space:];&|)]+)'
+readonly REPO_VALUE_GROUP=3
+
+reviewed_in() { local dir="$1"; shift; (cd "$dir" && "$HERE/$KIT_BIN_REL/$REVIEWED_REL" "$@"); }   # reviewed_in DIR ARGS...
+in_repository() { [ -d "$1" ] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
+branch_of() { git -C "$1" symbolic-ref --short -q HEAD; }
+
+# Exit 0 when the repository NAMED by the command (or by a link in REF) is not one request NUMBER of folder DIR is known
+# in (other_repo, in request.sh).
+foreign_request() {   # foreign_request DIR REF NUMBER NAMED
+  local named="$4" name
+  if [ "$named" = "$UNKNOWN" ]; then
+    [[ "$MW_CMD" =~ $REPO_VALUE_RE ]] || return 1
+    named="${BASH_REMATCH[$REPO_VALUE_GROUP]}"
+    case "$named" in *'$'*|*'`'*) return 0 ;; esac
+  fi
+  name="$(link_repo "$2")"
+  [ -n "$name" ] || name="$(repo_name "$named")"
+  [ -n "$name" ] || return 1
+  other_repo "$1" "$3" "$name"
+}
+
+# How to name the merged commit, per what pins nothing.
+pinned_form() {   # pinned_form WHAT REF SHA
+  local what="$1" ref="${2:-}" sha="$3"
+  [ "$ref" != "$UNKNOWN" ] || ref="$REQUEST_PLACE"
+  case "$what" in
+    gh) printf 'name the commit: gh pr merge %s--match-head-commit %s' "${ref:+$ref }" "$sha" ;;
+    gh-auto) printf -- '--auto merges whatever arrives later: wait for the checks and run gh pr merge %s--match-head-commit %s' "${ref:+$ref }" "$sha" ;;
+    glab) printf 'name the commit: glab mr merge %s--sha %s' "${ref:+$ref }" "$sha" ;;
+    glab-auto) printf 'auto-merge set this way takes whatever arrives later: run glab mr merge %s--sha %s' "${ref:+$ref }" "$sha" ;;
+    push) printf 'a push option that merges cannot name a commit: push without it, then run glab mr merge %s --sha %s' "$REQUEST_PLACE" "$sha" ;;
+    api) printf 'send the commit with the call, not in an --input file: add -f sha=%s' "$sha" ;;
+    graphql) printf 'write the commit into the query itself, for each mutation: expectedHeadOid: "%s" (GitLab: sha)' "$sha" ;;
+    http) printf 'send the commit in the body of the call: "sha": "%s"' "$sha" ;;
+    record) printf 'the --record file is written or named again in this line: write it in one call, then run the merge in the next' ;;
+    xargs) printf 'xargs adds arguments the hook cannot read: run the merge on its own, with --match-head-commit %s (gh) or --sha %s (glab)' "$sha" "$sha" ;;
+    front) printf 'name what was reviewed: --record <playtest.md>, or --outside-workflow --expected-head %s' "$sha" ;;
+    *) printf 'name the commit: --expected-head %s' "$sha" ;;
+  esac
+}
+
+# Prints why the merge of one request is refused, nothing when it may run.
+merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
+  local kind="$1" ref="$2" repo="$3" dir="$4" pin="$5" word="$6" number="" branch="" sha out head file
+  local -a select
+  [ -n "$dir" ] || dir="$MW_CWD"
+  [ "$pin" != "$PIN_TOOL" ] || [ "$dir" != "$UNKNOWN" ] || return 0
+  [ "$dir" != "$NO_PROJECT_FOLDER" ] || { printf -- 'auto-land --project names no project folder here: %s' "$REPO_HOW"; return 0; }
+  in_repository "$dir" || { printf 'the hook cannot tell which repository the request is in: %s' "$REPO_HOW"; return 0; }
+  [ -z "$ref" ] || number="$(request_number "$ref")"
+  ! foreign_request "$dir" "$ref" "$number" "$repo" || { printf 'the request is in another repository than this folder: %s' "$REPO_HOW"; return 0; }
+  # The project's own merge command with a pin and no request (/release in plain git): whichever branch was recorded.
+  if [ -z "$ref" ] && [ "$kind" = "$KIND_OWN" ] && [ "${pin#"$PIN_SHA"}" != "$pin" ]; then select=(--any)
+  elif [ -z "$ref" ]; then
+    if branch="$(branch_of "$dir")"; then select=(--branch "$branch"); else select=(--any); fi
+  elif [ "$ref" = "$UNKNOWN" ]; then select=(--any)
+  elif [ -n "$number" ]; then select=(--cr "$number")
+  else
+    select=(--branch "$ref")
+    # A branch with no record of its own, such as a remote one: the record of its item.
+    if ! reviewed_in "$dir" show "${select[@]}" >/dev/null 2>&1 && branch="$(item_from_name "$ref")"; then select=(--item "$branch"); fi
+  fi
+  case "$pin" in
+    "$PIN_TOOL")
+      [ "$ref" != "$UNKNOWN" ] || return 0
+      reviewed_in "$dir" show "${select[@]}" --word "$word" >/dev/null 2>&1 ||
+        printf 'no reviewed commit is recorded for request %s: show the owner the commit and record it with: kit-bin/gates/reviewed set --branch <branch> --cr %s' "$ref" "$ref" ;;
+    "$PIN_RECORD"*)
+      file="${pin#"$PIN_RECORD"}"
+      head=""
+      if [ -r "$file" ]; then while IFS= read -r out; do [[ "$out" =~ $RECORD_HEAD_RE ]] && head="${BASH_REMATCH[1]}"; done <"$file"; fi
+      [ -n "$head" ] || { printf 'the --record file cannot be read, or has no Head: line: write it first, in its own call'; return 0; }
+      out="$(reviewed_in "$dir" made-before --rev "$head" --word "$word" 2>&1)" || printf '%s' "$out" ;;
+    "$PIN_SHA"*)
+      for sha in $(tr ',' ' ' <<<"${pin#"$PIN_SHA"}"); do
+        out="$(reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" 2>&1)" && continue
+        printf '%s' "${out:-kit-bin/gates/reviewed could not check the pinned commit}"; return 0
+      done ;;
+    *)
+      sha=""
+      [ "$ref" = "$UNKNOWN" ] || sha="$(reviewed_in "$dir" show "${select[@]}" --word "$word" --head 2>/dev/null)"
+      pinned_form "${pin#"$PIN_NONE"}" "$ref" "${sha:-$SHA_PLACE}"
+      [ -n "$sha" ] || printf ' (the commit you showed the owner, recorded with kit-bin/gates/reviewed set)'
+      printf '. The owner need not type again' ;;
+  esac
+}
+
+# Prints why one land command is refused, nothing when it may run.
+land_review() {   # land_review KIND FOLDER TARGET REWRITTEN WORD
+  local kind="$1" dir="$2" target="$3" rewritten="$4" word="$5" branch="" head out
+  local -a base=()
+  if [ "$dir" != "$UNKNOWN" ] && [ "$rewritten" != 1 ] && in_repository "$dir"; then branch="$(branch_of "$dir")" || branch=""; fi
+  head=""
+  [ -z "$branch" ] || head="$(git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}')" || head=""
+  if [ -z "$head" ]; then
+    [ "$kind" = "$LAND_TOOL" ] || printf 'the hook cannot tell which branch this lands (the folder, or what an earlier command of this line leaves checked out), so it cannot compare the commit the owner was shown. %s' "$OWN_HOW"
+    return 0
+  fi
+  if [ -n "$target" ] && git -C "$dir" show-ref --verify --quiet "$LIB_HEADS_PREFIX$target"; then
+    ! git -C "$dir" merge-base --is-ancestor "$head" "$LIB_HEADS_PREFIX$target" || return 0   # nothing to land
+    base=(--base "$target")
+  fi
+  out="$(reviewed_in "$dir" check --rev "$head" --branch "$branch" ${base[@]+"${base[@]}"} --word "$word" 2>&1)" ||
+    printf '%s' "${out:-kit-bin/gates/reviewed could not check the commit of $branch}"
+}
+
+# review_reason CMD MERGES LANDINGS TRANSCRIPT: the deny for the first merge or land command that is not the reviewed
+# commit, or nothing.
+review_reason() {
+  local cmd="$1" merges="$2" landings="$3" word why="" kind ref repo runs_in pin dir target rewritten
+  word="$(owner_last_time "$4")"
+  while IFS=$'\x1f' read -r kind ref _ repo runs_in pin; do
+    [ -n "$kind" ] || continue
+    why="$(merge_review "$kind" "$ref" "$repo" "$runs_in" "$pin" "$word")" || return 1
+    [ -z "$why" ] || { printf 'merge-word: this merges a pull or merge request (%s) and waits: %s.' "${cmd:0:LOG_COMMAND_CHARS}" "${why%.}"; return 0; }
+  done <<<"$merges"
+  while IFS=$'\x1f' read -r kind dir target rewritten; do
+    [ -n "$kind" ] || continue
+    why="$(land_review "$kind" "$dir" "$target" "$rewritten" "$word")" || return 1
+    [ -z "$why" ] || { printf 'merge-word: the land command (%s) waits: %s.' "${cmd:0:LOG_COMMAND_CHARS}" "${why%.}"; return 0; }
+  done <<<"$landings"
+}

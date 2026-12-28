@@ -28,7 +28,28 @@
 # text to show.
 # A block happens once. When the session is already continuing because of a Stop hook (stop_hook_active), the turn
 # ends and the owner sees the line as a systemMessage instead, so it never loops.
-# Misses: a command without its slash ("playtest 8"), one only further up the message, and other projects than cwd's.
+# The thread handoff (docs/t3-handoff.md), a last check that runs only when nothing above found a problem and
+# kit/bin/stages/thread-handoff exits 0 (setting "thread_handoff": true, a T3CODE_THREAD_ID, no AGENT_KIT_LOOP=1; with the
+# setting off that one call is its whole cost). A stage ended when the Run next section names exactly one /planning, /build or
+# /playtest with an id that next-step passes and does not say "in this session", or, with no Run next section, a heading line
+# `## planning done: #N` (also build, playtest; any heading level, `#` optional) anywhere in the message names a stage that
+# next-step passes: planning -> build, build -> playtest, playtest -> build only when the message says "not ready" (none after a
+# planning whose autoloop is on). The turn is then sent back, once per turn (this hook's own fixed phrase in an isMeta line of
+# the turn means it was), also when stop_hook_active, unless the transcript shows the next thread opened: a main-chain
+# t3_thread_launch or create_threads call whose prompt names a stage command with an id, in this turn whatever its result, or
+# earlier with a result that is no error and after the last stage command the owner typed. The block starts `next-step: `
+# like the others; it counts toward the showings limit below. Without a session_id and with stop_hook_active it stays silent.
+# For this check, text inside a ``` fence is a quotation and is ignored, and a user line with isSidechain or isCompactSummary
+# starts no turn and is no typing by the owner. A `planning done` heading whose item has the autoloop on (stages/autoloop-on)
+# ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
+# for which no loop starts). With no Run next section, `not ready` counts only on a
+# `Verdict:` line (bold or not).
+# Misses: a command without its slash ("playtest 8"), one only further up the message, and other projects than cwd's. For the
+# handoff: prose with neither a Run next stage command nor a done heading, a heading without an id that has a digit, and a
+# transcript the hook cannot read.
+# The transcript is parsed once: one jq pass writes a slim copy (mode 600 temp file, removed on every exit) with the lines
+# and fields the passes below read, tool results without their bodies, and the launch tool calls. The passes read that copy.
+# When it cannot be made they read the transcript itself, as before.
 # Each block (result `shown`) or muting (result `muted`) is appended to $AGENT_KIT_NEXT_STEP_LOG (default ~/.local/state/agent-kit/next-step.jsonl).
 # Fails open: any error, or next-step exit 2, means no output, exit 0. Off: AGENT_KIT_NEXT_STEP=off. Start budget in seconds: AGENT_KIT_NEXT_STEP_START_BUDGET_S (default 4; anything but a positive whole number means 4). Works with bash 3.2.
 
@@ -54,7 +75,140 @@ readonly RANK_PLANNING=1
 readonly RANK_BUILD=2
 readonly RANK_PLAYTEST=3
 readonly EXIT_REFUSED=1
+readonly THREAD_HANDOFF=stages/thread-handoff
+readonly AUTOLOOP_ON=stages/autoloop-on
+readonly HANDOFF_PHRASE="the stage ended and no thread was opened"
+readonly LAUNCH_TOOLS='(t3_thread_launch|create_threads)$'
+readonly SLIM_PREFIX=next-step-slim
+readonly FENCE_LINE='^\s*```'
+readonly NOT_READY_LINE='^[\s>*_-]*verdict\s*:[\s*_]*not ready'
+readonly STAGE_ID='[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*'   # an item id has a digit
+readonly NAMED_STAGE_PATTERN="(?<![\\w/.-])[/$]([\\w-]+)[ \\t]+#?$STAGE_ID"
+# The slim copy of the transcript: per line only what the passes below read. Malformed lines are dropped.
+readonly SLIM_JQ='
+  def blk: if type != "object" then {} elif .type == "text" then {type, text}
+    elif .type == "tool_result" then {type, tool_use_id, is_error: (.is_error == true)} else {type} end;
+  def launch: select(.type? == "tool_use" and ((.name // "") | test($tools)))
+    | {type, id, name, input: (.input | objects | {message, threads: [.threads | arrays | .[] | objects | {prompt}]})};
+  fromjson? | select(type == "object")
+  | if .type == "user" then
+      {type, isMeta, isSidechain, isCompactSummary,
+       toolUseResult: (.toolUseResult | if type == "object" then {backgroundTaskId, isAsync, agentId} else null end),
+       message: {content: ((.message | objects | .content | if type == "string" then . elif type == "array" then map(blk) else null end) // null)}}
+    elif .type == "assistant" then
+      ([.message | objects | .content | arrays | .[] | objects | launch]) as $l
+      | if ($l | length) > 0 then {type, isSidechain, message: {content: $l}} else empty end
+    else empty end'
+SLIM=""
+# One jq pass over the transcript: prints skip when the next thread was opened (or tried) or this hook already spoke this turn.
+readonly HANDOFF_SEEN_JQ='
+  def utext: .message.content | if type == "string" then . elif type == "array" then (.[0] | select(.type? == "text") | .text) else empty end;
+  def person: select(.type == "user" and .isMeta != true and .isSidechain != true and .isCompactSummary != true) | utext | select((test("<task-notification>") or test("<agent-message")) | not);
+  def isstage: . == "planning" or . == "build" or . == "playtest" or . == "release";
+  ($al | split(" ") | map(select(contains("=")) | split("=") | {(.[0]): .[1]}) | add // {}) as $alias
+  | [inputs | fromjson? | select(type == "object")] | to_entries as $e
+  | ([$e[] | select(.value | person | true) | .key] | max // -1) as $turn
+  | ([$e[] | select(.value | person | [scan("<command-name>/([\\w-]+)</command-name>") | .[0] | ($alias[.] // .) | select(isstage)] | length > 0) | .key] | max // -1) as $typed
+  | ([$e[] | select(.value.type == "user") | .value.message.content | arrays | .[] | select(.type? == "tool_result")
+      | {id: .tool_use_id, err: (.is_error == true)}]) as $results
+  | ([$e[] | select(.value.type == "assistant" and .value.isSidechain != true) | .key as $k | .value.message.content | arrays | .[]
+      | select(.type? == "tool_use" and ((.name // "") | test($tools)))
+      | {k: $k, id: .id, named: ([.input | objects | .message?, (.threads | arrays | .[] | objects | .prompt?)] | map(strings)
+          | map([scan($named) | (.[0] | ($alias[.] // .)) | select(. != "release" and isstage)] | length > 0) | any)}
+      | select(.named)]) as $launches
+  | if ([$launches[] | . as $l | select($l.k >= $turn or (([$results[] | select(.id == $l.id and (.err | not))] | length > 0) and $l.k > $typed))] | length > 0)
+       or ([$e[] | select(.key > $turn and .value.type == "user" and .value.isMeta == true)
+            | .value.message.content | (if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end)
+            | select(contains($phrase))] | length > 0)
+    then "skip" else empty end'
 readonly ALIAS_LINE_TO_PAIR='s|^.*/skills/\([^/]*\)/SKILL\.md:<!-- agent-kit alias-of: \([a-z-]*\) -->$|\1=\2|p'
+
+# make_slim: write the slim copy of the transcript to SLIM; fails (SLIM empty) when it cannot be made.
+make_slim() {
+  SLIM="$(mktemp "${TMPDIR:-/tmp}/$SLIM_PREFIX.XXXXXX" 2>/dev/null)" || { SLIM=""; return 1; }
+  jq -cR --arg tools "$LAUNCH_TOOLS" "$SLIM_JQ" "$transcript" >"$SLIM" 2>/dev/null || { rm -f "$SLIM"; SLIM=""; return 1; }
+}
+cleanup() { [ -z "$SLIM" ] || rm -f -- "$SLIM"; }
+
+# closing_split MESSAGE: sets the caller's tail (the last TAIL_LINES non-empty lines, blank lines dropped; with a Run next
+# line only that line and what follows it) and runnext (true or false).
+closing_split() {
+  local from
+  tail="$(printf '%s\n' "$1" | tr -d '\r' | awk 'NF' | tail -n "$TAIL_LINES")"
+  runnext=false
+  from="$(printf '%s\n' "$tail" | perl -ne '$n = $. if /^[\s#*>|\d.-]*run next\b/i; END { print $n // "" }')"
+  if [ -n "$from" ]; then runnext=true; tail="$(printf '%s\n' "$tail" | tail -n "+$from")"; fi
+}
+
+# stage_commands: from the tail on stdin, the distinct `stage id` pairs (id empty for /release) in order.
+stage_commands() {
+  perl -ne '
+    BEGIN { }
+    while (m{(?<![\w/.-])/(planning|build|playtest|release)(?![\w-])`?(?:\s+#?([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*))?}g) {
+      my ($s, $id) = ($1, $2 // "");
+      $id =~ s/[._-]+$//;
+      next if $s ne "release" && $id eq "";
+      print "$s $id\n" unless $seen{"$s $id"}++;
+    }'
+}
+
+# The handoff's helpers read main's locals (msg, transcript, view, cwd, bin, passed, started, budget).
+# strip_fences: the message on stdin without fenced code blocks (an unclosed fence runs to the end).
+strip_fences() {
+  FENCE_RE="$FENCE_LINE" perl -ne 'BEGIN { $re = qr/$ENV{FENCE_RE}/ } if (/$re/) { $in ^= 1; next } print unless $in'
+}
+# done_heading: from the message on stdin, "STAGE ID NOT_READY" of its last done heading (NOT_READY is 1 with a not ready verdict line).
+done_heading() {
+  NOT_READY_RE="$NOT_READY_LINE" perl -ne '
+    BEGIN { $re = qr/$ENV{NOT_READY_RE}/i }
+    if (m{^\s*#+\s*(planning|build|playtest)\s+done:\s*#?('"$STAGE_ID"')}i) { ($s, $id) = (lc $1, $2); $id =~ s/[._-]+$//; }
+    $nr = 1 if /$re/;
+    END { print "$s $id " . ($nr ? 1 : 0) . "\n" if $s }'
+}
+# handoff_target: prints "STAGE ID" for the stage a done stage hands over to, or nothing. Reads the caller's tail, runnext,
+# cmds, hstage, hid and hnr.
+handoff_target() {
+  if [ "$runnext" = true ]; then
+    [ "$(printf '%s\n' "$cmds" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] || return 0
+    printf '%s\n' "$tail" | grep -qi 'in this session' && return 0
+    printf '%s\n' "$cmds" | awk '$2 != "" && $1 != "release" { print $1, $2 }'
+    return 0
+  fi
+  case "$hstage" in
+    planning) echo "build $hid" ;;
+    build) echo "playtest $hid" ;;
+    playtest) [ "$hnr" != 1 ] || echo "build $hid" ;;
+  esac
+}
+
+# handoff_problem: the problem text (without the `next-step: ` prefix) when the thread handoff applies, a stage ended and no
+# next thread was opened or tried; nothing otherwise, also on any error.
+handoff_problem() {
+  [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && "$bin/$THREAD_HANDOFF" 2>/dev/null || return 0
+  local stage n skip text tail runnext cmds hstage hid hnr
+  text="$(printf '%s\n' "$msg" | tr -d '\r' | strip_fences)"
+  closing_split "$text"
+  cmds="$(printf '%s\n' "$tail" | stage_commands)"
+  read -r hstage hid hnr <<<"$(printf '%s\n' "$text" | done_heading)"
+  read -r stage n <<<"$(handoff_target)"
+  [ -n "$n" ] || return 0
+  skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
+  [ -z "$skip" ] || return 0
+  if [ "$hstage" = planning ] && [ "$stage" != planning ]; then   # an XL names its first child's /planning and starts no loop
+    [ $((SECONDS - started)) -lt "$budget" ] || return 0
+    (cd "$cwd" && "$bin/$AUTOLOOP_ON" "$hid" >/dev/null 2>&1) && return 0
+  fi
+  case "$passed" in
+    *"$stage $n"$'\n'*) ;;
+    *)
+      [ $((SECONDS - started)) -lt "$budget" ] || return 0
+      (cd "$cwd" && CLAUDE_CODE_SESSION_ID="" "$bin/$NEXT_STEP" "$stage" "$n" >/dev/null 2>&1) || return 0 ;;
+  esac
+  local xl=""
+  [ "$hstage" != planning ] || [ "$runnext" = true ] || xl=" For an XL, open its first child's thread instead, with /planning and the child's id."
+  printf '%s. The thread handoff is on: open the next thread now with t3_thread_launch, with /%s %s on the first line of its message.%s An open question is no reason to wait: put it in that message. Rules: kit-docs/t3-handoff.md. If the launch fails or the code the next stage needs is missing from its base, keep the Run next block and name that under Review before continuing.' \
+    "$HANDOFF_PHRASE" "$stage" "$n" "$xl"
+}
 
 main() {
   [ "${AGENT_KIT_NEXT_STEP:-$SWITCH_ON}" = "$SWITCH_OFF" ] && return 0
@@ -80,7 +234,7 @@ main() {
   local adapter; adapter="$(cd "$cwd" && source "$bin/lib.sh" && project_config)" || return 0
   [ -n "$adapter" ] || return 0
 
-  local problem="" ended="" item out rc running=""
+  local problem="" ended="" item out rc running="" passed="" handoff="" view="$transcript"
   # Typed aliases of the stages: "own=stage" words for the perl below.
   # One grep over every skill: the hook has a 4 s start budget, and a process per skill folder ate into it.
   local aliases
@@ -88,6 +242,7 @@ main() {
     | sed -n "$ALIAS_LINE_TO_PAIR" | tr '\n' ' ')"
   export AGENT_KIT_STAGE_ALIASES="$aliases"
   if [ -f "$transcript" ]; then
+    ! make_slim || view="$SLIM"
     # Background work started in this turn (since the last message that woke the session; a hook's own feedback line
     # does not count) that has not reported, or an agent whose interim notice says it is still waiting: the turn is a
     # pause, not an ending, so its closing lines are plans and the handoff is expected to be stale. Stay quiet. A Bash
@@ -101,7 +256,7 @@ main() {
              | ((select($meta | not) | "T"),
                 (select(test("<task-notification>")) | (if test("has not reported yet") then "L" else "D" end) as $k
                  | scan("<task-id>([^<]+)</task-id>") | "\($k) \(.[0])"),
-                (scan("<agent-message from=\"([^\"]+)\"") | "D \(.[0])"))))' "$transcript" 2>/dev/null \
+                (scan("<agent-message from=\"([^\"]+)\"") | "D \(.[0])"))))' "$view" 2>/dev/null \
       | awk '$1 == "T" { split("", l) } $1 == "L" { l[$2] = 1 } $1 == "D" { delete l[$2] } END { for (i in l) { print i; exit } }')"
     [ -z "$pending" ] || return 0
 
@@ -110,7 +265,7 @@ main() {
     # that quotes a command (the agent reading this file, a grep of transcripts) must not end the /build.
     item="$(jq -rR 'fromjson? | select(.type == "user") | .message.content
         | if type == "string" then . elif type == "array" then (.[0] | select(.type? == "text") | .text) else empty end' \
-        "$transcript" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(build|playtest|release)$/; if ($c ne "build") { $last = "" } elsif (defined $id) { $last = $id } } END { print $last // "" }' 2>/dev/null)"
+        "$view" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(build|playtest|release)$/; if ($c ne "build") { $last = "" } elsif (defined $id) { $last = $id } } END { print $last // "" }' 2>/dev/null)"
     if [ -n "$item" ]; then
       out="$(cd "$cwd" && "$bin/$BUILD_ENDED" "$item" 2>/dev/null)"; rc=$?
       [ "$rc" -eq "$EXIT_REFUSED" ] && problem="${out#build-ended: }" && ended=1
@@ -118,25 +273,16 @@ main() {
     # The stage command the owner typed last names the stage this session is running.
     running="$(jq -rR 'fromjson? | select(.type == "user") | .message.content
         | if type == "string" then . elif type == "array" then (.[0] | select(.type? == "text") | .text) else empty end' \
-        "$transcript" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(planning|build|playtest|release)$/; $last = "$c " . ($id // "") } END { print $last // "" }' 2>/dev/null)"
+        "$view" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(planning|build|playtest|release)$/; $last = "$c " . ($id // "") } END { print $last // "" }' 2>/dev/null)"
   fi
 
   # The tail, blank lines dropped. With a Run next line, only that line and what follows it count.
-  local tail runnext=false
-  tail="$(printf '%s\n' "$msg" | tr -d '\r' | awk 'NF' | tail -n "$TAIL_LINES")"
-  local from; from="$(printf '%s\n' "$tail" | perl -ne '$n = $. if /^[\s#*>|\d.-]*run next\b/i; END { print $n // "" }')"
-  if [ -n "$from" ]; then runnext=true; tail="$(printf '%s\n' "$tail" | tail -n "+$from")"; fi
+  local tail runnext
+  closing_split "$msg"
 
   # Distinct `stage id` pairs (id empty for /release) in that text, in order.
   local cmds
-  cmds="$(printf '%s\n' "$tail" | perl -ne '
-    BEGIN { }
-    while (m{(?<![\w/.-])/(planning|build|playtest|release)(?![\w-])`?(?:\s+#?([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*))?}g) {
-      my ($s, $id) = ($1, $2 // "");
-      $id =~ s/[._-]+$//;
-      next if $s ne "release" && $id eq "";
-      print "$s $id\n" unless $seen{"$s $id"}++;
-    }')" || return 0
+  cmds="$(printf '%s\n' "$tail" | stage_commands)" || return 0
   local count stage n next="" checks="" refusal
   count="$(printf '%s\n' "$cmds" | sed '/^$/d' | wc -l | tr -d ' ')"
   if [ "$runnext" = true ]; then
@@ -158,6 +304,7 @@ main() {
     [ $((SECONDS - started)) -lt "$budget" ] || break
     # Without the session id: the gate notes its result for the session that ran it, and this check is not the session's own.
     out="$(cd "$cwd" && CLAUDE_CODE_SESSION_ID="" "$bin/$NEXT_STEP" "$stage" "$n" 2>/dev/null)"; rc=$?
+    [ "$rc" -eq 0 ] && passed="$passed$stage $n"$'\n'
     if [ "$rc" -eq "$EXIT_REFUSED" ]; then
       refusal="${out#next-step: }"
       # Prose mid-stage: a refusal that asks for the stage this session is running is a plan, not wrong advice.
@@ -168,7 +315,9 @@ main() {
     fi
   done <<<"$checks"
   problem="$problem${problem:+${next:+ }}$next"
+  if [ -z "$problem" ]; then problem="$(handoff_problem)"; handoff="${problem:+1}"; fi
   [ -n "$problem" ] || return 0
+  [ -z "$handoff" ] || [ "$active" != true ] || [ -n "$session" ] || return 0
 
   local log="${AGENT_KIT_NEXT_STEP_LOG:-$HOME/$LOG_DEFAULT_REL}" result="$RESULT_SHOWN"
   # Remember the text for this session; the third showing is muted.
@@ -188,7 +337,9 @@ main() {
       --argjson again "$active" --arg r "$result" '{ts: $ts, cwd: $cwd, problem: $p, second_try: $again, result: $r}' >>"$log") 2>/dev/null || true
   fi
   [ "$result" = "$RESULT_MUTED" ] && return 0
-  if [ "$active" = true ]; then
+  if [ -n "$handoff" ]; then
+    jq -nc --arg r "next-step: $problem" '{decision: "block", reason: $r}'
+  elif [ "$active" = true ]; then
     jq -nc --arg m "next-step: the next command in this reply may be wrong. $problem" '{systemMessage: $m}'
   else
     local ask="Fix it, then end the turn with a stop block that names the one stage that can start now."
@@ -197,5 +348,7 @@ main() {
   fi
 }
 
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 main 2>/dev/null || true
 exit 0

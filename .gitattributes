@@ -1,0 +1,10 @@
+# Bash runs these scripts on Windows too, so a checkout keeps LF endings. Only cmd.exe files need CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.exe binary
+*.bundle binary

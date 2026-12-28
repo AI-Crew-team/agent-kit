@@ -17,7 +17,7 @@ Commands are written `/planning` here. That is what you type in Antigravity, Cla
 
 ## Install and start
 
-You need a Mac or a Linux computer and at least one of the supported tools. Windows is coming.
+You need a Mac or a Linux computer and at least one of the supported tools. [Windows](#windows) is experimental.
 
 The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
 
@@ -26,7 +26,7 @@ gh auth login
 gh auth setup-git
 ```
 
-Then install the kit on your [Mac](#mac) or [Linux](#linux) computer.
+Then install the kit on your [Mac](#mac) or [Linux](#linux) computer. On Windows you need no `gh` when you have the package.
 
 ### Mac
 
@@ -64,6 +64,41 @@ gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/cont
 ```
 
 The script does not install `gitleaks` and `node`, which `agent-kit check` needs. [Troubleshooting](reference/troubleshooting.md#agent-kit-check-says-that-a-program-is-missing) has the commands for each system.
+
+### Windows
+
+Windows support is experimental. It uses PowerShell and Git for Windows. You need neither WSL nor administrator rights. Codex, Claude Code and Grok can be set up. Antigravity can't yet.
+
+**Step 1.** Install [Git for Windows](https://gitforwindows.org) and at least one tool, and start the tool once in PowerShell.
+
+```powershell
+winget install --id Git.Git -e --source winget
+```
+
+**Step 2.** Extract the Windows package into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer compares every file with the package's list of checksums before it writes. It asks which tools to set up.
+
+**Step 3.** Open a new PowerShell window and type `agent-kit`. In Codex, type `/hooks` once and trust the entry with `command-guard`. Until then the refusals are off.
+
+To update, extract the newer package into a new folder and run its `install.ps1`. To remove the kit, first type `agent-kit remove`, then run `install.ps1 -Remove`. Your brain and the tools' folders stay.
+
+**In T3 Code.** T3 Code starts a tool itself, so it has to know the folder of your account. Type this for the account's name:
+
+```powershell
+agent-kit inspect codex-main
+```
+
+In T3 Code's settings, add another provider for that tool and put the printed folder into its `Config folder` field. Open a thread on a project that is on your Windows disk.
+
+- **Local Windows project:** use the folder that `inspect` prints on Windows.
+- **WSL project:** install the Linux version inside WSL and use the folder that `inspect` prints there. The two installs know nothing of each other.
+- **Remote computer:** install the kit on that computer and set the folder in its T3 Code environment.
 
 ### First start
 
@@ -171,7 +206,14 @@ Not every change needs four steps.
 
 If a change turns out to be hard to undo, `/auto-ship` stops and asks before it merges.
 
-`/approve-ship` and `/auto-ship` are in Claude Code only. In the other tools use `/build` and `/playtest`.
+Both commands also start from a plan file. Plan the change in one session and ask for a ship plan. The agent saves it and prints its path. Then open a new session and type one of these with that path:
+
+```text
+/approve-ship private/ship/login-page.md
+/auto-ship private/ship/login-page.md
+```
+
+One agent writes the tests and another writes the code. After that two new agents review the result, one on Opus and one on Sol. If Opus isn't available, the work stops and asks you. If only Sol is missing, Opus reviews alone and the report says so. [Tools](reference/tools.md#models-for-the-two-ship-commands) says which tool can reach which model.
 
 ## The brain
 

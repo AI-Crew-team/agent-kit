@@ -4,9 +4,11 @@
 # "no" to a command lands.pl would find, so whatever lands.pl learns to read has to be named here too:
 #   - the kit's own commands (land.sh, catch-up, auto-land, code-host) and the host tools that merge (gh, glab)
 #   - the merges made another way: a `git push` option, a call of the host's API with curl, wget, http or xh
+#   - a release or a tag published through gh, glab or the host's API
 #   - a variable of the command that forms part of a word, or names the folder it moves to, which lands.pl fills in; a
 #     variable added to with `+=`; and a program named by a variable next to a word that lands or merges
 #   - in a folder that is gone, any command that says land
+#   - a word written with $'...' or $"...", whose text only the full check reads
 #   - the land, code_host.merge and code_host.driver strings of each project the command can be in: the agent-kit.json
 #     that project_config (../../bin/lib.sh) gives from the cwd and from every folder the command names.
 # When it cannot tell (a payload or a file it cannot read this way, GIT_DIR, very many folders), it says "maybe". So it does
@@ -297,17 +299,19 @@ cheap_project() {   # cheap_project COMMAND
 cheap_could_land() {
   guard_command
   case $? in "$GUARD_RC_NONE") return 1 ;; "$GUARD_RC_UNSURE") return 0 ;; esac
+  ! guard_dollar_quoted || return 0
   local LC_ALL=C command="$GUARD_PLAIN"
   case "$command" in *land.sh*|*catch-up*|*auto-land*) return 0 ;; esac
   [[ "$command" != *code-host* || "$command" != *merge* ]] || return 0
   if [[ "$command" == *gh* || "$command" == *glab* ]]; then
     case "$command" in *merge*|*accept*|*graphql*|*when-pipeline-succeeds*) return 0 ;; esac
+    case "$command" in *release*create*|*release*new*|*release*edit*|*api*releases*|*api*git/refs*|*api*git/tags*|*repository/tags*) return 0 ;; esac
   fi
   case "$command" in *auto_merge*|*merge_when_pipeline*) return 0 ;; esac
   # `+=` builds a word out of parts.
   [[ "$command" != *'+='* ]] || return 0
   if [[ "$command" =~ $CHEAP_HTTP_RE ]]; then
-    case "$command" in *merge*|*Merge*|*graphql*|*enqueue*) return 0 ;; esac
+    case "$command" in *merge*|*Merge*|*graphql*|*enqueue*|*releases*|*git/refs*|*git/tags*|*repository/tags*) return 0 ;; esac
   fi
   if [[ "$command" == *'$'* || "$command" == *'`'* ]]; then
     case "$command" in *merge*|*accept*|*graphql*|*when-pipeline-succeeds*|*--item*|*--land*|*--keep-worktree*|*--now*) return 0 ;; esac

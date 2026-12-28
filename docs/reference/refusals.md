@@ -15,7 +15,7 @@ When a command is refused, the agent sees the reason and what to do instead. You
 
 An agent can't merge a pull or merge request, or push to the development branch, before you say so. The one exception for pushes is a repository you [opened yourself](commands.md#let-agents-push-in-one-repository). This covers the kit's own merge command, `gh pr merge`, `glab mr merge` and the same request sent to GitHub or GitLab another way.
 
-Type "merge" as your latest message. "merge #6" or "merge PR 12" allows only that one. A question does not count, and a later message takes your word back. In Claude Code a typed `/auto-ship` is the one exception: it merges its own change while it runs.
+Type "merge" as your latest message. "merge #6" or "merge PR 12" allows only that one. A question does not count, and a later message takes your word back. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
 
 In Antigravity, Codex and Grok the session must also prove that you typed the word:
 
@@ -63,8 +63,8 @@ The lists are made from the kit's own files.
 
 | Name | What it does | Turn it off |
 | --- | --- | --- |
-| `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
-| `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. | `AGENT_KIT_PUSH_GUARD=off` |
+| `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
+| `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. A new tag needs your word too. | `AGENT_KIT_PUSH_GUARD=off` |
 | `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
 | `round-limit` | A third review of the same change without your yes, or a second one for a small change. | `AGENT_KIT_ROUND_LIMIT=off` |
 | `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard` and `bg-job` and blocks the files and commands listed below. | - |
@@ -74,7 +74,7 @@ The lists are made from the kit's own files.
 
 | Name | What it does | Turn it off |
 | --- | --- | --- |
-| `next-step` | A reply that tells you to type a step that would refuse to start. | `AGENT_KIT_NEXT_STEP=off` |
+| `next-step` | A reply that tells you to type a step that would refuse to start. With the thread handoff turned on in T3 Code, also a finished stage that opened no thread for the next one. | `AGENT_KIT_NEXT_STEP=off` |
 | `cleanup-handback` | A reply that hands you a command to delete temporary files the agent should remove itself. | `AGENT_KIT_CLEANUP_HANDBACK=off` |
 
 ### Tells the agent
@@ -82,7 +82,7 @@ The lists are made from the kit's own files.
 | Name | What it does | Turn it off |
 | --- | --- | --- |
 | `empty-search` | That a search with no results may have skipped hidden, ignored or linked files. | `AGENT_KIT_EMPTY_SEARCH=off` |
-| `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. | `AGENT_KIT_UPDATE_CHECK=off`, which also hides the line `agent-kit` shows |
+| `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. Turning it off also hides the line `agent-kit` shows. | `AGENT_KIT_UPDATE_CHECK=off` |
 
 ### Works in the background
 

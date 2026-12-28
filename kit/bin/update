@@ -160,14 +160,14 @@ take_out() {   # take_out COPY-DIR
 # The hand-over failed: every entry that can run again goes back. A release that died halfway may have moved the home's
 # link to the kit, so a command whose script is now missing stays out, and the person is told.
 put_back() {
-  local n name hash file f cmd orig runs
+  local n name hash file f cmd orig runs script
   [ -n "$handover" ] || return 0
   while IFS="$(printf '\t')" read -r n name hash; do
     file="$(settings_path "$profile" "$name")"; orig="$handover/$n.orig"
     cmp -s "$orig" "$file" && continue   # not written after all
     runs=1
     while IFS= read -r cmd; do
-      [[ "$cmd" =~ $LIB_HOOK_SCRIPT_RE ]] && [ -f "${BASH_REMATCH[1]}" ] || runs=0
+      script="$(hook_script "$cmd")" && [ -f "$script" ] || runs=0
     done < <(commands_of "$(jq --arg f "$name" '[.[] | select(.file == $f)]' "$handover/removed" 2>/dev/null || echo "$EMPTY_LIST")")
     if [ "$runs" -eq 1 ] && [ "$(file_hash "$file")" = "$hash" ] &&
       { if [ -f "$file" ]; then replace_file "$orig" "$file"; else cp -p "$orig" "$file"; fi; }; then
@@ -193,11 +193,11 @@ trap cleanup EXIT
 
 # Does this hooks file still run a guard of the kit whose script is there?
 has_guard() {   # has_guard FILE
-  local cmd
+  local cmd script
   [ -f "$1" ] || return 1
   while IFS= read -r cmd; do
-    if [[ "$cmd" =~ $LIB_HOOK_SCRIPT_RE ]] && [ -f "${BASH_REMATCH[1]}" ]; then
-      case "${BASH_REMATCH[1]}" in */"$LIB_GUARD_RUN"|*/"$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN") return 0 ;; esac
+    if script="$(hook_script "$cmd")" && [ -f "$script" ]; then
+      case "$script" in */"$LIB_GUARD_RUN"|*/"$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN") return 0 ;; esac
     fi
   done < <(jq -r '.. | objects | .command? | strings' "$1" 2>/dev/null)
   return 1
@@ -259,8 +259,13 @@ else
   # Build next to the final place (a dry run builds in a temp folder instead) and move it in one step.
   if [ "$dry" -eq 1 ]; then stage="$(mktemp -d)"; else mkdir -p "$releases"; stage="$(mktemp -d "$releases/$BUILD_TEMPLATE")"; fi
   # Through a file: bsdtar stops at the end marker, so a pipe can end git with SIGPIPE and fail the run.
-  git -C "$top" archive --format=tar --output="$stage/$ARCHIVE_FILE" "$sha" "$KIT_FOLDER"
-  tar -x -C "$stage" -f "$stage/$ARCHIVE_FILE"
+  if is_windows; then
+    clash="$(git -C "$top" ls-tree -r --name-only "$sha" "$KIT_FOLDER" | tr '[:upper:]' '[:lower:]' | sort | uniq -d | head -n 1)"
+    [ -z "$clash" ] || die "tag $tag holds two files whose names differ only in case ($clash); Windows cannot hold both"
+  fi
+  # A Windows git would turn the scripts into CRLF (core.autocrlf), which bash cannot run.
+  git -C "$top" -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$stage/$ARCHIVE_FILE" "$sha" "$KIT_FOLDER"
+  tar -x -C "$stage" -f "$stage/$ARCHIVE_FILE" || die "cannot unpack $tag (a locked or unreadable file?); nothing changed in the profile"
   rm -f "$stage/$ARCHIVE_FILE"
   [ -d "$stage/$KIT_FOLDER" ] || die "tag $tag has no kit/ folder"
   jq -n --arg t "$tag" --arg s "$sha" --arg h "$(tree_hash "$stage/$KIT_FOLDER")" '{tag: $t, sha: $s, hash: $h}' >"$stage/$RELEASE_FILE"

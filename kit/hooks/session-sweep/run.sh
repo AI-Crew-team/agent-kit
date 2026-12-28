@@ -9,6 +9,7 @@
 # <git common dir>/agent-kit/, taken before the start so that two sessions starting together run one sweep. A claim a killed run left
 # behind (older than a minute) is taken over, so it never stops later sweeps. A stamp or claim from the future (the clock was set
 # back) counts as old for the same reason.
+# On Windows it does nothing: whether a process uses a worktree cannot be established, so none is removed.
 # Prints nothing and returns at once; fails open (any error means exit 0). Off: AGENT_KIT_SESSION_SWEEP=off.
 # The kit's scripts are found by the path of this file ($here/../../bin), as in the other hooks. Works with bash 3.2.
 
@@ -21,6 +22,7 @@ readonly CLAIM_DIR=session-sweep.claim
 readonly MIN_INTERVAL_S=3600
 readonly CLAIM_STALE_S=60
 readonly MTIME_FIELD=9
+readonly LIB_REL=bin/lib.sh
 readonly SETTING_REL=bin/landing/removal-setting.sh
 readonly HOOK_NAME=session-sweep
 readonly SWEEP_REL=bin/landing/sweep
@@ -75,6 +77,8 @@ main() {
 
   local here sweep held main common
   here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || return 0
+  # shellcheck source=../../bin/lib.sh
+  if [ -f "$here/../../$LIB_REL" ] && source "$here/../../$LIB_REL" && is_windows; then return 0; fi
   sweep="$here/../../$SWEEP_REL"; held="$here/../../$HELD_REL"
   [ -x "$sweep" ] && [ -f "$here/../../$SETTING_REL" ] || return 0
   # shellcheck source=../../bin/landing/removal-setting.sh

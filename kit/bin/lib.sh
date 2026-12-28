@@ -8,6 +8,67 @@ kit_tool() {
   printf "%s/%s\n" "$root" "$1"
 }
 
+# --- native Windows (Git for Windows' bash) ------------------------------------------------------------------------
+# AGENT_KIT_OS=windows says so, any other non-empty value says not, else uname does. All Windows path work goes through
+# cygpath here, so a test on Linux drives it with a stub.
+is_windows() {
+  case "${AGENT_KIT_OS:-}" in
+    windows) return 0 ;;
+    "") case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+# The mixed form C:/.. of a path; and a path as this shell reads it.
+win_path() { cygpath -m "$1"; }
+posix_path() { if is_windows; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
+# A path as the agent's tools read it: C:/.. on Windows, which PowerShell and Bash both open; unchanged elsewhere.
+agent_path() { if is_windows; then win_path "$1"; else printf '%s\n' "$1"; fi; }
+# A link to the folder SRC at DEST. Windows: `ln -s` copies there, so a junction, which needs no privilege.
+make_link() {   # make_link SRC DEST
+  if is_windows; then
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null 2>&1 && return 0
+  else
+    ln -s "$1" "$2" && return 0
+  fi
+  echo "cannot make the link $2 -> $1" >&2
+  return 1
+}
+# The bash.exe every Windows hook command names by its full path.
+win_bash_exe() {
+  local candidate
+  if [ -n "${AGENT_KIT_BASH_EXE:-}" ]; then printf '%s\n' "$AGENT_KIT_BASH_EXE"; return 0; fi
+  candidate="$(git --exec-path 2>/dev/null)/../../../bin/bash.exe"
+  if [ -f "$candidate" ]; then cygpath -w "$candidate"; else cygpath -w /bin/bash.exe; fi
+}
+# A PowerShell single-quoted word.
+ps_quoted() { local quote="'"; printf "'%s'" "${1//$quote/$quote$quote}"; }
+# PATH with `/kit-bin/..` in it, as a path through the link's target: Windows resolves `..` by text, not through a junction.
+through_kit_bin() {   # through_kit_bin PATH
+  local path="$1" base
+  case "$path" in
+    */kit-bin/../*)
+      if base="$(cd -P "${path%%/kit-bin/../*}/kit-bin" 2>/dev/null && pwd -P)"; then path="${base%/*}/${path#*/kit-bin/../}"; fi ;;
+  esac
+  printf '%s\n' "$path"
+}
+# The script file a hook command of the kit runs: `bash '<script>'`, or on Windows `& '<bash>' '<run>' '<script>'`.
+hook_script() {   # hook_script COMMAND
+  local path
+  if [[ "$1" =~ $LIB_WIN_HOOK_SCRIPT_RE ]]; then
+    path="${BASH_REMATCH[$LIB_WIN_HOOK_SCRIPT_GROUP]}"
+    local twice="''" once="'"
+    path="${path//$twice/$once}"
+    through_kit_bin "$(posix_path "$path")"
+  elif [[ "$1" =~ $LIB_HOOK_SCRIPT_RE ]]; then printf '%s\n' "${BASH_REMATCH[1]}"
+  else return 1; fi
+}
+# The section a Windows profile's AGENTS.md gets; nothing elsewhere.
+render_windows_rules() {   # render_windows_rules AGENT-DIR
+  is_windows || return 0
+  printf '\n## Windows\n\nThe kit runs in Git for Windows. From PowerShell, run a kit-bin tool like this (the same for any other tool):\n\n'
+  printf '    & %s %s host/code-host info\n' "$(ps_quoted "$(win_bash_exe)")" "$(ps_quoted "$(win_path "$1")/kit-bin/windows/run")"
+}
+
 # require_owner_landing COMMAND [ARGS...]: a landing tool calls it before it changes anything, with the landing as a person would
 # type it. landing/owner-word decides: in a headless loop it always ends the script, in a Codex, Grok or Antigravity session it
 # goes on only when the owner's latest message there approves this landing. A landing tool that the script starts asks again for itself.
@@ -82,6 +143,11 @@ if [ -z "${LIB_LOADED:-}" ]; then
   # The script a hook command runs: its path inside the kit (the last such part), and the quoted path as a whole.
   # shellcheck disable=SC2034  # read by update
   readonly LIB_HOOK_PATH_RE='.*(hooks/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+)' LIB_HOOK_SCRIPT_RE="bash '([^']+)'"
+  # The same for the Windows form; its third quoted word is the script.
+  readonly LIB_WIN_HOOK_SCRIPT_RE="^& '([^']|'')*' '([^']|'')*' '(([^']|'')*)'"
+  readonly LIB_WIN_HOOK_SCRIPT_GROUP=3
+  # shellcheck disable=SC2034  # read by install and doctor
+  readonly LIB_WINDOWS_CLAUDE_SETTINGS=settings/windows/claude LIB_WINDOWS_RUN=windows/run
   # The temp file replace_file writes beside its target, and how many links it follows to find that.
   readonly LIB_REPLACE_SUFFIX=.agent-kit.XXXXXX LIB_LINK_HOPS_MAX=40
   # A hook command that names one of these paths (space-separated) was registered by an older release; install drops it, doctor warns about it.
@@ -124,6 +190,8 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_ITEM_NUMBER_RE='^([0-9]+)-'
   readonly LIB_ITEM_KEY_RE='^([A-Z][A-Z0-9]*-[0-9]+)-'
   readonly LIB_REQUESTS_SUBDIR=agent-kit/requests
+  # shellcheck disable=SC2034  # read by kit-bin/gates/reviewed
+  readonly LIB_REVIEWED_SUBDIR=agent-kit/reviewed   # kit-bin/gates/reviewed: the commit the owner was shown, per branch
   readonly LIB_HANDOFF_FILE=playtest-handoff.md
   readonly LIB_HANDOFF_KEY="Integration branch: "
   readonly LIB_ORIGIN_WORKFLOW=workflow
@@ -282,14 +350,14 @@ render_rules() {   # render_rules KIT-RULES [BRAIN-DIR] [TARGET]; the claude ren
   cat "$1"
   if [ -n "${2:-}" ]; then
     if [ -f "$2/$LIB_RULES_LOCAL" ]; then printf '\n'; cat "$2/$LIB_RULES_LOCAL"; fi
-    printf '\n## Brain\n\nRead `%s/index.md` at the start of every session.\n' "$2"
+    printf '\n## Brain\n\nRead `%s/index.md` at the start of every session.\n' "$(agent_path "$2")"
   fi
 }
 
 # Codex reads CODEX_HOME/.env at startup and passes it to the commands it runs. That is how a Codex home gets
 # BRAIN_DIR: config.toml is the owner's and Codex rewrites it. The kit owns only this one line of the file.
 codex_env_line() {   # codex_env_line BRAIN-DIR
-  printf "%s='%s'\n" "$LIB_ENV_BRAIN_DIR" "$1"
+  printf "%s='%s'\n" "$LIB_ENV_BRAIN_DIR" "$(agent_path "$1")"
 }
 
 # A shell argument in single quotes, whatever it holds.
@@ -550,7 +618,8 @@ t3_authors() {   # t3_authors FILE
     printf '{"ok":false,"sessions":{}}\n'
   fi
 }
-# jq: `owner_marks($t3)` on the records of a transcript gives [{i, text}], the owner's messages with their record index.
+# jq: `owner_marks($t3)` on the records of a transcript gives [{i, text, at}], the owner's messages with their record index and
+# the time they were typed (null where the record has none).
 # A T3 record takes one database row of the same text, written before it: the latest one not yet taken, and a row the user
 # wrote only if it is newer than the floor. The floor starts LIB_T3_EARLY_S before the transcript and moves to each row
 # taken, or to the time of a record that matched none. So no record can borrow an earlier message of the owner's. A record left without a row gives "": it approves nothing and still ends an earlier approval. A session T3
@@ -579,7 +648,7 @@ readonly LIB_OWNER_JQ='
     | (first($all[] | .timestamp // empty | sub("\\.[0-9]+Z$"; "Z") | fromdate - $early | todate) // "") as $start
     | reduce range(0; $all | length) as $i ({marks: [], taken: {}, seen: {}, floor: $start};
         $all[$i] as $r
-        | if $r.entrypoint != "t3-code" then reduce ($r | plain_text) as $t (.; .marks += [{i: $i, text: $t}])
+        | if $r.entrypoint != "t3-code" then reduce ($r | plain_text) as $t (.; .marks += [{i: $i, text: $t, at: $r.timestamp}])
           else reduce ($r | t3_text) as $t (.;
             if $r.uuid != null and .seen[$r.uuid] then .
             else .seen[$r.uuid // "-"] = true
@@ -595,7 +664,7 @@ readonly LIB_OWNER_JQ='
                         | {n: $n, by, at}] | max_by(.at)) as $row
                     | if $row == null then .floor = ([.floor, $r.timestamp // ""] | max) | .marks += [{i: $i, text: ""}]
                       else .taken["\($s) \($row.n)"] = true | .floor = ([.floor, $row.at] | max)
-                        | if $row.by == "user" then .marks += [{i: $i, text: $t}]
+                        | if $row.by == "user" then .marks += [{i: $i, text: $t, at: $row.at}]
                           elif $row.by == "agent" then .
                           else .marks += [{i: $i, text: ""}] end
                       end
@@ -623,6 +692,63 @@ owner_messages() {   # owner_messages FILE
 # The text of the owner's latest message in transcript FILE, newlines kept; nothing when there is none.
 owner_last_message() {   # owner_last_message FILE
   owner_texts "$1" | tail -n 1 | jq -r . 2>/dev/null
+}
+
+# The time the owner typed their latest message in transcript FILE, as the record has it (T3 Code: the database row's); nothing
+# when there is no message or no time. kit-bin/gates/reviewed decides with it which reviewed commit their word was about.
+owner_last_time() {   # owner_last_time FILE
+  [ -n "${1:-}" ] && [ -r "$1" ] || return 0
+  jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ"'
+    [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0]) | last | .at // empty' -r "$1" 2>/dev/null
+}
+
+# agent_word_time: exit 1 in the owner's own terminal, where no agent's session is around this process. In a Claude Code, Codex,
+# Grok or Antigravity session exit 0 and print the time of the owner's latest message there, or nothing when no record gives it.
+agent_word_time() (
+  here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=landing/owner-record.sh
+  source "$here/landing/owner-record.sh"
+  unreadable=0
+  above="$(or_processes above "" "" "$OR_NEVER")" || unreadable=1
+  read -r name pid _ <<<"${above:-}"
+  [ "${name:-}" != agy ] || name="$OR_ANTIGRAVITY"
+  case "${name:-}" in
+    "$OR_CODEX") id="${CODEX_THREAD_ID:-}" ;;
+    "$OR_GROK") id="${GROK_SESSION_ID:-}" ;;
+    "$OR_ANTIGRAVITY") id="${ANTIGRAVITY_CONVERSATION_ID:-}" ;;
+    "$LIB_TOOL_CLAUDE") id="${CLAUDE_CODE_SESSION_ID:-}" ;;
+    *)
+      if [ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]; then name="$OR_CODEX" id="${CODEX_THREAD_ID:-}"
+      elif [ -n "${GROK_SESSION_ID:-}" ] || [ "${GROK_AGENT:-}" = "$LIB_GROK_MARKER_ON" ]; then name="$OR_GROK" id="${GROK_SESSION_ID:-}"
+      elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then name="$OR_ANTIGRAVITY" id="$ANTIGRAVITY_CONVERSATION_ID"
+      elif [ "${CLAUDECODE:-}" = "$LIB_CLAUDE_MARKER_ON" ]; then name="$LIB_TOOL_CLAUDE" id="${CLAUDE_CODE_SESSION_ID:-}"
+      elif [ -n "${name:-}" ] || [ "$unreadable" = 1 ]; then return 0
+      else return 1; fi ;;
+  esac
+  [[ "$id" =~ $LIB_T3_SESSION_ID ]] || return 0
+  if [ "$name" = "$LIB_TOOL_CLAUDE" ]; then
+    for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$id.jsonl"; do
+      [ -f "$file" ] || continue
+      owner_last_time "$file"
+      return 0
+    done
+    return 0
+  fi
+  record="$(mktemp "${TMPDIR:-/tmp}/word-time.XXXXXX")" || return 0
+  if or_homes_hold "${pid:-}" && owner_record "$name" "$id" "" "$record"; then owner_last_time "$record"; fi
+  rm -f "$record"
+  return 0
+)
+
+# require_reviewed REV SELECTOR...: a landing tool calls it with the commit it is about to put on the target, and with the
+# selector of kit-bin/gates/reviewed (--branch B, --cr N) plus --base REF. In an agent's session REV must be covered by the
+# record of what the owner was shown; in their own terminal nothing is asked. Exit 1, the reason on stderr.
+require_reviewed() {
+  local word why
+  word="$(agent_word_time)" || return 0
+  why="$("$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gates/reviewed" check --rev "$1" "${@:2}" --word "$word" 2>&1)" && return 0
+  printf '%s: %s\n' "${0##*/}" "${why:-kit-bin/gates/reviewed could not check the commit the owner was shown}" >&2
+  return 1
 }
 
 # session_activity FILE: prints one JSON object read from session transcript FILE: `owner_last` (the time of the last
@@ -661,7 +787,12 @@ session_activity() {   # session_activity FILE
 # a negation (don't, do not, never, without, not yet) or a report of what was said or typed; when the word is inside
 # quotation marks, a code span, a fenced block, a block quote or pasted content; or when anywhere in the message the owner
 # holds off, stops, cancels or withdraws, or a sentence reverses ("Actually no", "wait", a bare "no"). An odd number of
-# double quotes is no approval. A sentence that forbids a merge or a delivery (a negation beside such a verb) blocks the
+# mark of a quotation (straight, curly, low or angle, mixed pairs too) that nothing closes is no approval; an apostrophe
+# inside a word is none. A line that ends unfinished in a negation, a hedge or a condition ("please do not", "tell me if",
+# "should I") is one sentence with the next, but for a line that is a whole answer ("12. no"; "#12 no" forbids item 12). A
+# clause about how the merge went ("After the merge, run /release", "If the merge fails, tell me") holds nothing back. A
+# later sentence that holds the merge back ("Wait until I approve", "Not
+# now", "Only after I approve", "Please don't") takes it away. A sentence that forbids a merge or a delivery (a negation beside such a verb) blocks the
 # approval of another one when it names no id, or an id the message approves: "merge #5. Do not merge #5." approves
 # nothing, "merge #5. Don't merge #6" approves 5. A missing or unreadable transcript is no proof: exit 1. The merge-word
 # and push-guard hooks both call it.
@@ -690,14 +821,38 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     $t =~ s{```.*?```}{ }gs;
     $t =~ s{^[ \t]*>.*$}{ }gm;
     my $id = qr/(?:[A-Z][A-Z0-9]*-)?\d+(?:\.\d+)*/i;
-    # A quoted id is still the owner naming it: "merge `#5`".
-    $t =~ s{(?:["\x27`]|\xe2\x80\x9c)[ \t]*(#?$id)[ \t]*(?:["\x27`]|\xe2\x80\x9d)}{ $1 }g;
-    exit 1 if (() = $t =~ /"/g) % $PAIR;
-    $t =~ s{"[^"]*"}{ }g;
-    $t =~ s{\xe2\x80\x9c.*?\xe2\x80\x9d}{ }gs;
-    $t =~ s{`[^`]*\b(?:merge|deliver|ship|land|push|release|bring|take)\w*\b[^`]*`}{ }gi;
-    $t =~ s{(?<![A-Za-z0-9])\x27[^\x27]*\bmerge\b[^\x27]*\x27(?![A-Za-z])}{ }gi;
+    # Every quotation mark: the straight two, \x{2018} to \x{201F}, and the angle ones.
+    my $mark = qr/\x27|"|\xe2\x80[\x98-\x9f\xb9\xba]|\xc2[\xab\xbb]/;
+    # A quoted id is still the owner naming it: "merge `#5`". So is a quoted branch after "to".
+    $t =~ s{(?<![A-Za-z0-9])(?:$mark|`)[ \t]*(#?$id)[ \t]*(?:$mark|`)(?![A-Za-z0-9])}{ $1 }g;
+    $t =~ s{\b(to|into|onto|on)(\s+(?:the\s+)?)(?:$mark|`)($names)(?:$mark|`)(?![A-Za-z0-9])}{$1$2$3}gi;
+    # Quoted text is not the owner asking: it becomes a word of its own, so that "merge \x{2018}the other one\x{2019}" is
+    # no bare "merge". An apostrophe inside a word, or after a plural, is no quotation mark.
+    my @q = split /($mark)/, $t;
+    my ($kept, $open) = ("", 0);
+    for (my $i = 0; $i < @q; $i++) {
+      my $part = $q[$i];
+      if ($i % $PAIR) {
+        my ($before, $after) = ($q[$i - 1], $q[$i + 1] // "");
+        if (!(($part eq "\x27" || $part eq "\xe2\x80\x99") && $before =~ /[A-Za-z0-9]\z/
+            && ($after =~ /^[A-Za-z0-9]/ || (!$open && $before =~ /[sS]\z/)))) {
+          $kept .= " QUOTED_TEXT " unless $open;
+          $open = !$open;
+          next;
+        }
+      }
+      $kept .= $part unless $open;
+    }
+    exit 1 if $open;
+    $t = $kept;
+    $t =~ s{`[^`]*\b(?:merge|deliver|ship|land|push|release|bring|take)\w*\b[^`]*`}{ QUOTED_TEXT }gi;
     $t =~ s{\b(?:don$apos?t|do not|no need to|without)\s+(?:wait|hesitat|worr|ask|forget)\w*}{ }gi;
+    # A line that stops in the middle of a refusal, a hedge or a condition is one sentence with the next one.
+    my $unfinished = qr/(?:\b\w+n${apos}t|\b(?:dont|not|never|no|nor|cannot|if|unless|until|before|after|once|when|while|whether|without|maybe|perhaps|only|to|yet|should\s+(?:i|we)|(?:can|could|would|will)\s+you))/i;
+    # A line that is a whole answer ("no", "12. no", "#12 nope") is finished, so the next line is not part of it.
+    my $answer = qr/^\W*(?:#?$id\W+)?(?:no|nope|nah|nor)\W*$/i;
+    $t =~ s{^([^\n]*?$unfinished)[ \t\r]*\n\s*}{my ($whole, $line) = ($&, $1); $line =~ $answer ? $whole : "$line "}gme;
+    $t =~ s{^([^\n]*(?:\b\w+n${apos}t\b|\b(?:not|never|if|unless|until|before|after|once|when)\b)[^\n]*[,:])[ \t\r]*\n\s*}{$1 }gim;
     exit 1 if $t =~ /\b(?:hold\s+(?:off|on)|stop|cancel\w*|abort\w*|withdr[ae]w\w*|revok\w+|retract\w*|rescind\w*|never\s*mind|scratch\s+that|second\s+thoughts?|not\s+yet|call\s+it\s+off|take\s+(?:it|that)\s+back)\b/i;
     # An approving sentence is anchored: a short lead-in (yes, ok, please, go ahead and, you can ...), the verb, a short tail
     # (it, now, please, then push). Anything else around the verb ("avoid merge", "I refuse to merge", "worried about merge",
@@ -718,6 +873,23 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my $reverse = qr/(?:^\W*(?:(?:actually|oh|well|wait|hmm)\W+)*(?:no|nope|nah|wait|hmm)\W*$)|\bactually\W+(?:no|nope|nah|wait|hold|stop|cancel|never|not|don|do\s+not|scratch)/i;
     my $doing = qr/\b(?:merg|deliver|ship|land|push|releas)\w*|\b(?:bring|take)\b.*\b(?:to|into|onto)\s+(?:the\s+)?(?:$names)\b/i;
     my $denial = qr/(?:\b\w+n${apos}t\b|\b(?:not|never|cannot|dont|nor)\b)/i;
+    # A later sentence that holds the merge back. After one of the conditions it starts with a main clause may follow ("If CI
+    # fails, tell me"): then it counts only when it is about the approval or the merge itself. "After that" and "once it is
+    # merged" speak of what comes after the merge.
+    my $first = qr/^\W*(?:(?:please|pls|but|and|also|just|no|oh|actually|ok|okay)\W+)*/i;
+    my $held = qr/$first(?:wait\b|hold\b|only\s+(?:after|when|once|if)\b|not\s+(?:before|until|now|yet|today|so\s+fast|right\s+now|just\s+yet)\b|(?:(?:don${apos}?t|do\s+not|not)\W*(?:please\W*)?$))/i;
+    my $after_merge = qr/(?:that|this|which|merg\w*|done|finished|it(?:\W+is|${apos}s)?\W+(?:merged|done|in|landed)|you(?:\W+are|${apos}re)?\W+(?:done|finished))\b/i;
+    my $condition = qr/$first(?:(?:before|until|unless|if)\b|(?:after|once|when)\b(?!\s+$after_merge))/i;
+    # A clause about how the merge went ("After the merge, run /release", "If the merge fails, tell me") says what to do
+    # next, and holds nothing back.
+    my $done = qr/(?:done|finished|completed?|through|landed|merged|in)/i;
+    my $went = qr/(?:after|once|when)\s+(?:the\s+merge(?:\s+(?:is|has\s+been|has)\s+$done)?|(?:it|that)(?:\s+(?:is|has\s+been|has)|${apos}s)\s+$done|you(?:\s+(?:have|are)|${apos}(?:ve|re))?\s+$done(?:\s+(?:it|that))?)/i;
+    my $failed = qr/if\s+(?:the\s+merge|merging|it|that)\s+(?:fails|failed|breaks|errors(?:\s+out)?|goes\s+wrong)/i;
+    my $follow_up = qr/$first(?:$went|$failed)\s*,\s*\S/i;
+    # "#12 no": the answer no, for that item.
+    my $item_no = qr/^\W*#?$id\W+(?:no|nope|nah|nor)\W*$/i;
+    my $main_clause = qr/,\s*\S/;
+    my $about_approval = qr/\bI\s+(?:approve|say|ok|okay|confirm|review|check|look|have)\b|\b(?:merg|ship|land)\w*|\bdo\s+(?:it|so|that)\b/i;
     my $none_of = qr/\b(?:no|without)\W+(?:\w+\W+){0,$DENIED_WORDS}?(?:merg(?!\w*\W+conflict)|deliver|ship|land|push|releas)/i;
     my ($ok, $blocked) = (0, 0);
     my %forbidden;   # ids of the sentences that forbid a merge or a delivery
@@ -733,7 +905,9 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
       if ($s =~ $reverse) { $blocked = 1; next }
       my $hit = ($s =~ $merge || $s =~ $deliver) ? 1 : 0;
       if (!$hit) {
-        if ($s =~ $only) { $loose{$_} = 1 for $ids->($s) }
+        $blocked = 1 if $s =~ $held || ($s =~ $condition && $s !~ $follow_up && ($s !~ $main_clause || $s =~ $about_approval));
+        if ($s =~ $item_no) { $forbidden{$_} = 1 for $ids->($s) }
+        elsif ($s =~ $only) { $loose{$_} = 1 for $ids->($s) }
         elsif (($s =~ $denial && $s =~ $doing) || $s =~ $none_of) {
           my @no = $ids->($s);
           $blocked = 1 unless @no;
@@ -750,8 +924,11 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
       $ok = 1;
     }
     my $out = %named ? \%named : \%loose;
-    # A bare "merge" approves every id, the forbidden one too.
-    exit 1 unless $ok && !$blocked && !(%forbidden && (!%$out || grep { $out->{$_} } keys %forbidden));
+    # A bare "merge" approves every id, the forbidden one too. A request and an item of one number are held against each
+    # other: merge-word marks a number that names a request (REQUESTNO-12, LINK0-12).
+    my $plain = sub { my ($i) = @_; $i =~ s/^(?:REQUESTNO|LINK\d+)-//; return $i };
+    my %out_plain = map { $plain->($_) => 1 } keys %$out;
+    exit 1 unless $ok && !$blocked && !(%forbidden && (!%$out || grep { $out_plain{$plain->($_)} } keys %forbidden));
     print "$_\n" for sort keys %$out;
     exit 0'
 }
@@ -1094,7 +1271,9 @@ settings_path() {   # settings_path PROFILE NAME
 
 # Is command-guard registered for Grok in this hooks file, with this run.sh, the whole limit and a deny when it fails?
 grok_guard_registered_in() {   # grok_guard_registered_in HOOKS-JSON RUN-SH
-  jq -e --arg run "$2' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
+  local script="$2"
+  if is_windows; then script="$(ps_quoted "$(win_path "$2")")"; script="${script#?}"; script="${script%?}"; fi
+  jq -e --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
     any(.hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
       (.command // "" | contains($run)) and (.timeout // 0) >= $limit and .failClosed == true))
   ' "$1" >/dev/null 2>&1
@@ -1119,8 +1298,12 @@ codex_guard_state() {   # codex_guard_state DIR
         + ($hook | {onFailure, statusMessage} | with_entries(select(.value != null)))]}
       + ($group | {matcher} | with_entries(select(.value != null)))' "$dir/$LIB_CODEX_HOOKS_JSON" | shasum -a "$LIB_SHA_BITS" | cut -d' ' -f1)"
   # Codex names the file by the path of its home: as given, or with its links resolved when CODEX_HOME is set.
-  for base in "$dir" "$(cd "$dir" && pwd -P)"; do
-    key="$base/$LIB_CODEX_HOOKS_JSON:$LIB_CODEX_GUARD_EVENT_KEY:$group:$handler"
+  local bases=("$dir" "$(cd "$dir" && pwd -P)") name="/$LIB_CODEX_HOOKS_JSON"
+  # On Windows that is the Windows form of the path, with backslashes.
+  if is_windows; then bases+=("$(cygpath -w "$dir")" "$(win_path "$dir")"); fi
+  for base in "${bases[@]}"; do
+    case "$base" in *\\*) name="\\$LIB_CODEX_HOOKS_JSON" ;; *) name="/$LIB_CODEX_HOOKS_JSON" ;; esac
+    key="$base$name:$LIB_CODEX_GUARD_EVENT_KEY:$group:$handler"
     [ "$(perl "$toml" get "$dir/$LIB_CODEX_CONFIG" hooks state "$key" enabled 2>/dev/null)" != false ] || { echo off; return 0; }
     trusted="$(perl "$toml" get "$dir/$LIB_CODEX_CONFIG" hooks state "$key" trusted_hash 2>/dev/null)" || continue
     if [ "$trusted" = "$hash" ]; then echo trusted; else echo changed; fi
@@ -1183,7 +1366,8 @@ def show: (.path | join(".")) + " += " + (.item | tojson | if length > 90 then .
 # (Codex keeps trust by place). A list left with nothing goes, and so does the object that held only it.
 # shellcheck disable=SC2016,SC2034  # jq variables, not shell ones; read by install and update
 LIB_DROP_HOOKS_JQ='
-def command_text: (.command? // "") | if type == "string" then . else "" end;
+# An exec-form hook (Claude Code on Windows) names its script in args.
+def command_text: ([.command?] + (.args? | if type == "array" then . else [] end) | map(strings) | join(" "));
 # In an event list: does a group hold a hook that must go beside one that stays?
 def shared_group(gone): any(.[]?; type == "object" and (.hooks | type) == "array"
   and any(.hooks[]; command_text | gone) and any(.hooks[]; command_text | gone | not));
@@ -1204,6 +1388,26 @@ def drop_hooks_at($path; gone; $hold):
             else delpaths([$path]) | if getpath($path[:-1]) == {} then delpaths([$path[:-1]]) else . end end
         end
     end;
+'
+
+# --- hook commands on Windows ---------------------------------------------------------------------------------------
+# No shell runs a hook there by itself, so each `bash <script> [args]` command of a fragment names bash.exe and
+# windows/run by full path. Claude Code gets the exec form; Codex and Grok run the text in PowerShell. A command of any
+# other shape stays. @KIT@ and @PROFILE@ at the start of a script become the given Windows paths.
+# shellcheck disable=SC2016,SC2034  # jq variables; read by install
+LIB_WIN_HOOKS_JQ='
+def ps_quote: "\u0027" + gsub("\u0027"; "\u0027\u0027") + "\u0027";
+def bash_parts: capture("^bash (?:\u0027(?<q>[^\u0027]*)\u0027|(?<u>[^ \u0027\";&|<>$`()]+))(?<args>(?: [A-Za-z0-9._-]+)*)$");
+def win_hooks($exec_form; $bash; $run; $kit; $profile):
+  walk(if type == "object" and .type == "command" and (.command | type) == "string" then
+    ((.command | [bash_parts] | first) // null) as $p
+    | if $p == null then .
+      else (($p.q // $p.u) | sub("^@KIT@"; $kit) | sub("^@PROFILE@"; $profile)) as $script
+        | ($p.args | split(" ") | map(select(. != ""))) as $args
+        | if $exec_form then .command = $bash | .args = [$run, $script] + $args
+          else .command = "& " + ([$bash, $run, $script] | map(ps_quote) | join(" ")) + ($args | map(" " + .) | join("")) end
+      end
+    else . end);
 '
 
 # --- replacing a file in one step ---------------------------------------------------------------------------------

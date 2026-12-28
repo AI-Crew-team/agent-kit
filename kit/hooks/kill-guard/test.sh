@@ -359,5 +359,13 @@ for v in "${ODD_DEADLINES[@]}"; do
   [ "$(verdict "$out")" = deny ] || { echo "  AGENT_KIT_GUARD_DEADLINE='$v' lost the deny: '$out'"; fails=$((fails + 1)); }
 done
 
+# --- a word written with $'...' or $"..." is judged as the text bash makes of it. ---
+for c in "\$'pkill' node" "\$'p\\x6bill' node" "\$'\\160kill' node" "\$\"pkill\" node" "\$'kill\\x61ll' node" "echo hi; \$'pkill' node"; do
+  denies "$c"
+done
+for c in "printf \$'a\\nb'" "echo \$'pkill node\\n'" "git commit -m \$'fix\\n\\nnever pkill'"; do
+  silent "$c"
+done
+
 if [ "$fails" = 0 ]; then echo "kill-guard: all tests pass"; else echo "kill-guard: $fails failed"; fi
 exit "$fails"

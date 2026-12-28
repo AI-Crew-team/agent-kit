@@ -1,6 +1,6 @@
 # agent-kit
 
-> **v0.0.3 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
+> **v0.0.4 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
 
 agent-kit is a free set of plain files for working with coding agents. It adds three things:
 
@@ -30,7 +30,7 @@ The brain and most skills also work without the four steps.
 
 <!-- generated: systems -->
 
-Mac and Linux are supported. Windows is coming.
+Mac and Linux are supported. Windows is experimental.
 
 <!-- end generated -->
 
@@ -82,14 +82,31 @@ gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/cont
 
 If a program is missing, the script says so and changes nothing.
 
+### Windows
+
+Windows support is experimental. It runs in PowerShell, without WSL, and needs [Git for Windows](https://gitforwindows.org):
+
+```powershell
+winget install --id Git.Git -e --source winget
+```
+
+Take the Windows package (`agent-kit-VERSION-windows.zip`) you were given, extract it into a new folder, open PowerShell there and look at the plan first. Then install:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It installs for your user only and needs no administrator rights. The [guide](docs/guide.md#windows) has the T3 Code setup, and [Tools](docs/reference/tools.md#windows) lists what does not work there yet.
+
 ### After the install
 
-On both systems the kit lists the coding tools it finds and asks which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
+The kit lists the coding tools it finds and asks which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
 
 ## What you still decide
 
 - **What gets built.** A medium or larger change can't be built before you approve its goal.
-- **What merges.** The agent merges after you type "merge", unless you turn on automatic merging for a project or type `/auto-ship` in Claude Code, which merges the one change you give it.
+- **What merges.** The agent merges after you type "merge", unless you turn on automatic merging for a project or type `/auto-ship`, which merges the one change you give it.
 - **What gets released.** You see the list first, and the release waits for your word. If your project goes live straight from its development branch, the merge is what makes a change live.
 - **What it remembers.** A note becomes a rule in the brain only with your yes.
 
@@ -119,7 +136,7 @@ On both systems the kit lists the coding tools it finds and asks which ones to s
 
 - [Guide](docs/guide.md): one change from idea to release, then the brain, accounts, updating and removing.
 - Look something up: [skills](docs/reference/skills.md), [refusals](docs/reference/refusals.md), [tools](docs/reference/tools.md), [commands and settings](docs/reference/commands.md), [troubleshooting](docs/reference/troubleshooting.md).
-- Report a bug: write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). For a security problem, read [SECURITY.md](SECURITY.md) first.
+- Report a bug: type `/report-bug` in a session, or write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). For a security problem, read [SECURITY.md](SECURITY.md) first.
 - Change the kit: read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Commands are written `/planning` in these docs. Codex uses `$planning`; Antigravity, Claude Code and Grok use `/planning`.

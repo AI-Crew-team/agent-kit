@@ -1,0 +1,7 @@
+{
+  "address": "reports@ai-crew.dev",
+  "endpoint": "",
+  "security_address": "reports@ai-crew.dev",
+  "max_files": 5,
+  "max_total_bytes": 8388608
+}

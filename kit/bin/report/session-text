@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Turns one session transcript into the text a bug report may carry: what the user and the assistant wrote, and the names
+# of the tools called. Tool inputs, tool results, reasoning and what the harness injected (instruction files, reminders,
+# environment blocks) are left out. The result is NOT redacted: bug-report does that.
+# Usage: session-text claude|codex FILE
+set -euo pipefail
+
+readonly EXIT_USAGE=2 ARGS=2
+if [ $# -ne "$ARGS" ] || [ ! -f "$2" ]; then echo "usage: session-text claude|codex FILE" >&2; exit "$EXIT_USAGE"; fi
+
+# shellcheck disable=SC2016
+readonly COMMON='
+  def omitted: "[tool output left out]";
+  def injected: test("^\\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|environment_context|user_instructions|permissions|collaboration_mode|app-context|skill|skills_instructions|subagent_notification|turn_aborted|recommended_plugins)[ >]|# AGENTS\\.md instructions)");
+  def clean: gsub("<system-reminder>.*?(</system-reminder>|$)"; ""; "m") | gsub("^\\s+|\\s+$"; "");
+  def said($who): select(injected | not) | clean | select(. != "") | "## " + $who + "\n\n" + . + "\n";
+  def who: if . == "user" then "User" else "Assistant" end;
+  def called: "tool: " + (. // "unknown");
+'
+# A line the client is still writing is not JSON yet: fromjson? drops it.
+readonly CLAUDE_FILTER='
+  fromjson? | objects
+  | select((.type == "user" or .type == "assistant") and .isMeta != true and .isSidechain != true and .isCompactSummary != true)
+  | .type as $role
+  | (.message.content // empty)
+  | if type == "string" then [{type: "text", text: .}] else . end
+  | .[]
+  | if .type == "text" then (.text | said($role | who))
+    elif .type == "tool_use" then (.name | called)
+    elif .type == "tool_result" then omitted
+    else empty end
+'
+readonly CODEX_FILTER='
+  fromjson? | objects | select(.type == "response_item") | .payload
+  | if .type == "message" and (.role == "user" or .role == "assistant") then
+      .role as $role | .content[]? | select(.type == "input_text" or .type == "output_text" or .type == "text")
+      | .text | said($role | who)
+    elif (.type // "" | endswith("_call_output")) or .type == "tool_search_output" then omitted
+    elif (.type // "" | endswith("_call")) then ((.name // (.type | rtrimstr("_call"))) | called)
+    else empty end
+'
+
+case "$1" in
+  claude) jq -R -r "$COMMON $CLAUDE_FILTER" <"$2" ;;
+  codex) jq -R -r "$COMMON $CODEX_FILTER" <"$2" ;;
+  *) echo "session-text: unknown kind: $1" >&2; exit "$EXIT_USAGE" ;;
+esac

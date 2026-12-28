@@ -9,17 +9,19 @@
 # finish, or a program in it cannot start or fails, the hook answers with a deny that says to run the command again by
 # itself. That deny is made with builtins and is not logged.
 # A land command is checked against the project of the folder it runs in (a literal `cd`, `pushd`, `env -C`, a subshell,
-# `auto-land --project`) and the cwd's project too. A folder outside every kit project is silent. When the folder cannot be
+# `auto-land --project`) and the cwd's project too. A folder outside every kit project is silent, but for the kit's own landing commands. When the folder cannot be
 # told (a variable the command does not set, `cd -`, a substitution it cannot read, a folder that is not there yet, a
 # session folder that is gone), only a bare "merge" lets a land command through.
 # A project's own `land` string is known there only when the command writes that project's folder out, or is the cwd's.
+# The kit's own landing commands (`catch-up` without --no-land, `auto-land --now`) are held in any folder, a kit project or not
+# (outside one, `auto-land --now` as a merge of a request).
 # A land command: the project's own `land` string from agent-kit.json, a script named land.sh, `catch-up` without
 # --no-land, or `auto-land` with --now in any place (--now skips its quiet hour, so it is the owner's typed "merge";
 # `auto-land` without --now keeps the hour and is not one). lands.pl, next to this file, finds it in command position,
 # inside `bash -c`, `sh -c`, `eval`, `env -S`, `$( )` and a heredoc or land script fed to a shell too, behind a wrapper
 # (`mise exec`, `with-secret`, `npx`) and after the command's own variables are filled in. `grep land.sh x`,
-# `git commit -m "fix land.sh"`, `bash -n land.sh` and `land.sh --help` are not land commands. With no agent-kit.json the hook is silent (outside the flow), and
-# with AGENT_KIT_MERGE_WORD=off.
+# `git commit -m "fix land.sh"`, `bash -n land.sh` and `land.sh --help` are not land commands. With no agent-kit.json a
+# land.sh or a project's own string is silent (outside the flow), and so is everything with AGENT_KIT_MERGE_WORD=off.
 # For a land command it allows only when the owner's latest message in the transcript approves explicitly: `owner_said_merge`
 # in kit/bin/lib.sh, which the push-guard hook shares, says which messages are the owner's and what counts. A question, a
 # negation, a quotation, pasted text and an earlier "merge" the owner has since followed with another message never count.
@@ -31,12 +33,19 @@
 # the branch of the folder the command runs in, ids after the project's `land` string, the catch-up target when it is no
 # long-lived branch, and for `auto-land --now CR` the request record of CR (`<git common dir>/agent-kit/requests/`).
 # A bare "merge" approves whatever lands, whatever else the line holds.
+# A host command that publishes a tag (`gh release create|edit`, `glab release create`, an API write of a release or tag) is
+# held by the rules of ../push-guard/tags.sh; `--verify-tag` and reads are silent. gh makes a missing tag on the host's
+# default branch, so `gh release create` (and `gh release edit --tag`) without --verify-tag is refused. glab has no such
+# flag: `glab release create` of a tag that is here passes on the tag rules, also when the host has no such tag yet and
+# makes it on its default branch.
+# After the word, what lands is compared with the commit the owner was shown (review.sh, kit/bin/gates/reviewed).
 # A merge of a pull or merge request is held too, in any folder, with or without agent-kit.json (lands.pl, mode merges: `gh pr
 # merge` (also --auto), `glab mr merge`, `glab mr create|update --auto-merge`, GitLab's merge option of `git push`, their API
 # calls (gh, glab, curl, wget, http, xh), `code-host merge`, the project's code_host.merge, `auto-land --now`;
 # `auto-land` without --now is the timer's and is not held; reads and `--disable-auto` are silent). It is allowed by the owner's
-# latest message (a bare "merge", or one naming the request: "merge PR 12", "merge !12", "merge #12", or its item) or by a
-# /auto-ship the owner typed that still runs, for `code-host merge` only (request.sh). A request it cannot read is refused.
+# latest message (a bare "merge", or one naming the request) or by a /auto-ship the owner typed that still runs, for
+# `code-host merge` of its own request only (request.sh says which names count and which request is the run's). A request it
+# cannot read is refused, unless that run is open and nothing narrowed it.
 # Each deny is appended to $AGENT_KIT_MERGE_WORD_LOG (default ~/.local/state/agent-kit/merge-word.jsonl).
 # No jq or perl installed, or bad JSON, means no output and exit 0. Works with bash 3.2 and perl.
 
@@ -60,6 +69,10 @@ readonly LONG_LIVED="main master develop dev"
 readonly MODE_DETECT=detect
 readonly MODE_ALONE=alone
 readonly MODE_MERGES=merges
+readonly MODE_LANDINGS=landings
+readonly MODE_TAGS=tags
+readonly TAGS_LIB=../push-guard/tags.sh
+readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
 readonly OWNER_READER_REL=landing/owner-record.sh
 readonly UNIT_SEP=$'\x1f'
@@ -68,6 +81,11 @@ readonly LOG_UMASK=077
 readonly LOG_COMMAND_CHARS=200
 readonly UNKNOWN="?"
 readonly KIND_AUTO=auto
+# The first and last fields of a lands.pl tags row.
+readonly TAG_API=api
+readonly TAG_ELSEWHERE=elsewhere
+readonly TAG_VERIFIED=verified
+readonly TAG_UNVERIFIED=unverified
 # shellcheck disable=SC2016  # jq variables
 readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $p | ($p.tool_input | objects | .command | strings) as $cmd
   | [(($p.cwd | strings) // ""), (($p.transcript_path | strings) // ""), (($p.agent_id | strings) // ""), $cmd] | join("\u001f")'
@@ -95,18 +113,30 @@ recorded_item() {   # recorded_item DIR
   [ ! -f "$record" ] || jq -r '.item // empty' "$record"
 }
 
-# The item ids of the request records in DIR's repository whose change request is CR (its id or the end of its link):
-# the record's item and the item of its branch name.
+# The item ids of the request records in DIR's repository whose change request is CR: the record's item and the item of its
+# branch name.
 request_items() {   # request_items DIR CR
-  local common cr="${2#[#!]}" record branch
-  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
-  [ -d "$common/$LIB_REQUESTS_SUBDIR" ] || return 0
+  local record branch
   while IFS= read -r record; do
-    jq -e --arg cr "$cr" '(.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr))' "$record" >/dev/null || continue
     jq -r '.item // empty' "$record"
     branch="$(jq -r '.branch // empty' "$record")"
     item_from_name "$branch" || true
-  done < <(find "$common/$LIB_REQUESTS_SUBDIR" -type f -name '*.json')
+  done < <(request_records "$1" "$2")
+}
+
+# The request record of BRANCH in DIR's repository, when there is one.
+branch_record() {   # branch_record DIR BRANCH
+  local common
+  [ -n "$2" ] || return 0
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
+  [ ! -f "$common/$LIB_REQUESTS_SUBDIR/$2.json" ] || printf '%s\n' "$common/$LIB_REQUESTS_SUBDIR/$2.json"
+}
+
+# The request number the record of BRANCH holds, nothing when it holds none.
+branch_request() {   # branch_request DIR BRANCH
+  local record; record="$(branch_record "$1" "$2")"
+  [ -n "$record" ] || return 0
+  request_number "$(jq -r '.cr // empty' "$record")"
 }
 
 # Exit 0 when every land command of CALLS lands items of NAMED only; else prints the ids of the first that does not.
@@ -171,37 +201,110 @@ request_number() {   # request_number REF
   if [[ "$ref" =~ ^[#!]?([0-9]+)$ ]] || [[ "$ref" =~ ^[A-Za-z]+://.*/([0-9]+)([/?#].*)?$ ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
 }
 
-# Exit 0 when the items NAMED approve the merge of request REF, run from folder DIR: its number, or its item (the item of a
-# branch name, of a request record, or of the branch of DIR when REF is empty).
-merge_named() {   # merge_named NAMED REF DIR
-  local named="$1" ref="$2" dir="$3" number i ids=()
+# Exit 0 when the lines NAMED (named_requests) approve the merge of request REF, run from folder DIR, in the repository REPO
+# the command names (empty: the folder's own): by a link to it, by its number as a request, or by its number or item as an
+# id (the item of a branch name, of a request record, or of the branch of DIR when REF is empty).
+merge_named() {   # merge_named NAMED REF DIR REPO
+  local named="$1" ref="$2" dir="$3" repo="$4" number="" shown="" here line i ids=() branch="" raw
   [ "$ref" != "$UNKNOWN" ] || return 1
+  [ -n "$ref" ] || [ "$dir" != "$UNKNOWN" ] || return 1
+  [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
+  # number: the request the command writes; shown: that, or the number the record of its branch holds.
   if [ -z "$ref" ]; then
-    [ "$dir" != "$UNKNOWN" ] || return 1
+    branch="$(git -C "$dir" symbolic-ref --short -q HEAD)" || branch=""
+    shown="$(branch_request "$dir" "$branch")"
+  else
+    number="$(request_number "$ref")"
+    shown="${number:-$(branch_request "$dir" "$ref")}"
+    [ -z "$(link_repo "$ref")" ] || repo="$(link_repo "$ref")"
+  fi
+  raw="$repo"
+  if [ -n "$raw" ] && [ "$raw" != "$UNKNOWN" ]; then repo="$(repo_name "$raw")"; repo="${repo:-$UNKNOWN}"; fi
+  here="${repo:-$(repo_name "$(git -C "$dir" remote get-url origin 2>/dev/null)")}"
+  while IFS= read -r line; do
+    case "$line" in
+      "$LINK_PREFIX"*"#$shown") line="${line#"$LINK_PREFIX"}"; ! same_repo "${line%#*}" "$here" || return 0 ;;
+    esac
+  done <<<"$named"
+  [ -z "$repo" ] || [ -z "$shown" ] || ! other_repo "$dir" "$shown" "$repo" || return 1
+  [ -z "$shown" ] || ! items_cover "$named" "$REQUEST_NAMED$shown" || return 0
+  if [ -z "$ref" ]; then
+    [ -z "$shown" ] || ! items_cover "$named" "$shown" || return 0
     while IFS= read -r i; do [ -z "$i" ] || ids+=("$i"); done < <(branch_item "$dir"; recorded_item "$dir")
     items_cover "$named" ${ids[@]+"${ids[@]}"}
     return
   fi
-  number="$(request_number "$ref")"
   if [ -z "$number" ]; then
     i="$(item_from_name "$ref")" || return 1
     items_cover "$named" "$i"
     return
   fi
   items_cover "$named" "$number" && return 0
-  [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
   while IFS= read -r i; do [ -z "$i" ] || ! items_cover "$named" "$i" || return 0; done < <(request_items "$dir" "$number")
   return 1
 }
 
 # Prints the first request of MERGES that NAMED does not approve and exits 1; exit 0 when every one is approved.
 merges_named() {   # merges_named NAMED MERGES
-  local kind ref dir
-  while IFS=$'\x1f' read -r kind ref dir; do
-    merge_named "$1" "$ref" "$dir" && continue
+  local kind ref dir repo
+  while IFS=$'\x1f' read -r kind ref dir repo _; do
+    merge_named "$1" "$ref" "$dir" "$repo" && continue
     printf '%s\n' "${ref:-the branch of the folder}"
     return 1
   done <<<"$2"
+}
+
+# ship_rule ID MERGES: the run opens its own request. With
+# an id, a request that a record or a branch name ties to another item is refused; with none, the run's request is that of the
+# branch the session works on, and a request tied to an item on another branch is refused once that branch has a record. A
+# request whose item cannot be told passes.
+ship_rule() {   # ship_rule ID MERGES
+  local id="$1" kind ref runs_in dir number item branch record other
+  while IFS=$'\x1f' read -r kind ref _ _ runs_in _; do
+    { [ -n "$ref" ] && [ "$ref" != "$UNKNOWN" ]; } || continue
+    dir="$runs_in"
+    [ -n "$dir" ] && [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
+    number="$(request_number "$ref")"
+    if [ -n "$id" ]; then
+      while IFS= read -r item; do
+        [ -z "$item" ] || items_cover "$id" "$item" || return 1
+      done < <(
+        if [ -n "$number" ]; then request_items "$dir" "$number"
+        else item_from_name "$ref"; record="$(branch_record "$dir" "$ref")"; [ -z "$record" ] || jq -r '.item // empty' "$record"; fi)
+    else
+      branch="$(git -C "$MW_CWD" symbolic-ref --short -q HEAD)" || continue
+      [ -n "$(branch_record "$MW_CWD" "$branch")" ] || continue
+      while IFS= read -r record; do
+        [ -n "$record" ] || continue
+        other="$(jq -r '.branch // empty' "$record")"
+        [ "$other" != "$branch" ] || continue
+        [ -z "$(jq -r '.item // empty' "$record")" ] && ! item_from_name "$other" >/dev/null || return 1
+      done < <(if [ -n "$number" ]; then request_records "$dir" "$number"; else branch_record "$dir" "$ref"; fi)
+    fi
+  done <<<"$2"
+}
+
+# Exit 0 when the /auto-ship typed with arguments ARGS at time AT may merge every request of MERGES. ARGS that start with an
+# item id name the run's item. ARGS that are the path of a plan name the item of its `Item:` line; the request is held to the
+# rule without an id as well when nothing shows the plan is as it was when the owner typed the command, so a plan an agent
+# changed opens nothing that the command without it would refuse. A plan under ship/ that is gone, or one that is a link or
+# no plain file, opens nothing.
+ship_allows() {   # ship_allows ARGS AT MERGES
+  local args="$1" at="$2" merges="$3" plan file item
+  if [[ "${args%%[[:space:]]*}" =~ $SHIP_ID_RE ]]; then ship_rule "${BASH_REMATCH[1]}" "$merges"; return; fi
+  plan="$(plan_argument "$args")"
+  if [ -n "$plan" ]; then
+    file="$(plan_file "$plan")"
+    if [ -n "$file" ] && [ -f "$file" ] && [ ! -L "$file" ]; then
+      item="$("$HERE/$SHIP_PLAN_TOOL" --item "$file")" || return 1
+      if [ -n "$item" ]; then
+        ship_rule "$item" "$merges" || return 1
+        ! plan_unchanged "$file" "$at" || return 0
+      fi
+    elif [[ "/$plan" == */"$PLAN_FOLDER_PART"* ]]; then return 1
+    fi
+  fi
+  ship_rule "" "$merges"
 }
 
 # Exit 0 when every merge of MERGES goes through the kit's own `code-host merge`, the one /auto-ship runs.
@@ -209,9 +312,20 @@ only_front() {   # only_front MERGES
   ! cut -d "$UNIT_SEP" -f1 <<<"$1" | grep -qvxF "$KIND_FRONT"
 }
 
+# The lines of named_requests as a person reads them.
+shown_names() {   # shown_names NAMED
+  sed -e "s/^$REQUEST_NAMED/request /" -e "s/^$LINK_PREFIX/request /" -e 's/^\([^r]\)/item \1/' <<<"$1" | paste -sd ' ' -
+}
+
+# Exit 0 when the line only merges through the front door for the /auto-ship run that is open (part of request_reason).
+run_covers() {   # run_covers MERGES LANDINGS TRANSCRIPT SUBAGENT
+  [ -n "$1" ] && [ -z "$2" ] && [ -z "$4" ] && only_front "$1" && [ -r "$3" ] && ship_run_open "$3" || return 1
+  if [ -n "$SHIP_NAMED" ]; then merges_named "$SHIP_NAMED" "$1" >/dev/null; else ship_allows "$SHIP_ARGS" "$SHIP_AT" "$1"; fi
+}
+
 # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES: prints why the merge of a pull or merge request is refused, nothing when
 # the owner's word, or the /auto-ship they typed, allows it.
-request_reason() {   # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES
+request_reason() {
   local cmd="$1" merges="$2" transcript="$3" subagent="$4" names="$5"
   local named left="" why="" told="Ask the owner to type \"merge\" (or \"merge PR <number>\" for this request) as their latest message. A headless session's prompt, a subagent's report and your own text do not count."
   if [ -n "$transcript" ] && [ -r "$transcript" ]; then
@@ -219,7 +333,7 @@ request_reason() {   # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES
     if named="$(owner_request_items "$transcript" $names)"; then
       [ -n "$named" ] || return 0
       left="$(merges_named "$named" "$merges")" && return 0
-      why="The owner's latest message names item $(paste -sd ' ' - <<<"$named"), and this merges ${left:-a request}"
+      why="The owner's latest message names $(shown_names "$named"), and this merges ${left:-a request}"
       if [ "${left%%$'\n'*}" = "the branch of the folder" ]; then
         why="$why, whose item the hook cannot read as one the owner named (the item id of the branch name or request record). Write the request's number out"
       elif [ "${left%%$'\n'*}" = "$UNKNOWN" ]; then
@@ -229,12 +343,49 @@ request_reason() {   # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES
       fi
       told="Merge only what the owner named, or ask the owner to type \"merge\" with the request's number or item, or a bare \"merge\", as their latest message."
     fi
-    if [ -z "$subagent" ] && only_front "$merges" && ship_run_open "$transcript"; then return 0; fi
+    # A latest message that names something else is narrower than the run: the /auto-ship exception does not override it.
+    if [ -z "$why" ] && [ -z "$subagent" ] && only_front "$merges" && ship_run_open "$transcript"; then
+      if [ -n "$SHIP_NAMED" ]; then
+        left="$(merges_named "$SHIP_NAMED" "$merges")" && return 0
+        why="A later message of the owner narrowed the /auto-ship run to $(shown_names "$SHIP_NAMED"), and this merges ${left:-a request}"
+      else
+        ship_allows "$SHIP_ARGS" "$SHIP_AT" "$merges" && return 0
+        why="The /auto-ship run was typed as \"/$SHIP_COMMAND $SHIP_ARGS\", and this merges a request that run does not open (another item, or a plan the hook cannot read)"
+      fi
+    fi
   fi
   [ -z "$why" ] || why=" $why."
   local shipped=""
   ! only_front "$merges" || shipped=" A /auto-ship the owner types themselves lets \`code-host merge\` through while it runs; this call is not one (an agent's, a subagent's, or the owner has since stopped or typed another command)."
   printf '%s' "merge-word: this merges a pull or merge request (${cmd:0:LOG_COMMAND_CHARS}) and waits for the owner.${why} Do not merge, by this or another route.${shipped} $told"
+}
+
+# host_tag_reason CMD ROWS TRANSCRIPT: prints why the first host command of ROWS (lands.pl, mode tags) that publishes a tag
+# is refused, nothing when every one may run. --verify-tag publishes no tag: the push that made it was judged.
+host_tag_reason() {
+  local cmd="$1" what tag repo dir how sha why
+  # shellcheck source=../push-guard/tags.sh
+  source "$HERE/$TAGS_LIB" || return 1
+  while IFS="$UNIT_SEP" read -r what tag repo dir how; do
+    [ -n "$what" ] && [ "$how" != "$TAG_VERIFIED" ] || continue
+    why=""
+    if [ "$what" = "$TAG_API" ]; then
+      why="a release or a tag written through the host's API cannot be checked. After the owner's word, push the tag with git push <remote> <tag>, then run gh release create <tag> --verify-tag (GitLab: glab release create <tag>)"
+    elif [ "$tag" = "$UNKNOWN" ]; then
+      why="the hook cannot read which tag this releases: write its name out"
+    elif [ "$how" = "$TAG_ELSEWHERE" ]; then
+      why="--target and --ref can create the tag on another commit than the one the owner was shown: push the tag with git push <remote> <tag>, then run gh release create $tag --verify-tag"
+    elif [ "$how" = "$TAG_UNVERIFIED" ]; then
+      why="when the host has no tag $tag, gh makes one on its default branch, which may not be the commit the owner was shown: push the tag with git push <remote> $tag, then run gh release create $tag --verify-tag"
+    elif [ "$dir" = "$UNKNOWN" ] || ! in_repository "$dir" || foreign_request "$dir" "" "" "$repo"; then
+      why="the hook cannot check tag $tag of another repository, or of a folder it cannot tell: $REPO_HOW"
+    elif ! sha="$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$tag^{commit}")"; then
+      why="there is no tag $tag here, so this would create one on whatever the host has. Make the tag in its own call, push it with git push <remote> $tag, then run gh release create $tag --verify-tag"
+    else
+      why="$(tag_refusal "$dir" "$tag" "$sha" "$3")" || return 1
+    fi
+    [ -z "$why" ] || { printf 'merge-word: this publishes a release (%s) and waits: %s.' "${cmd:0:LOG_COMMAND_CHARS}" "${why%.}"; return 0; }
+  done <<<"$2"
 }
 
 # The full check of a command the cheap test could not clear: prints the deny, or nothing. It ends with status 0 only with
@@ -256,6 +407,8 @@ check() {
   source "$bin/lib.sh" || exit 1
   # shellcheck source=request.sh
   source "$HERE/$REQUEST_LIB" || exit 1
+  # shellcheck source=review.sh
+  source "$HERE/$REVIEW_LIB" || exit 1
   # project_config reads a git that fails as "no project".
   ! command -v git >/dev/null 2>&1 || git --version >/dev/null 2>&1 || exit 1
   local adapter; adapter="$(cd "$here" && project_config)" || exit 1
@@ -263,12 +416,16 @@ check() {
   local names="$AD_NAMES"
 
   export MW_CMD="$cmd" MW_CWD="$cwd" MW_LAND="$AD_LAND" MW_MERGE="$AD_MERGE" MW_DRIVER="$AD_DRIVER" MW_ADAPTER="$adapter" MW_LIB="$bin/lib.sh"
-  # The land command is the flow's own: outside every kit project the hook is silent. A merge of a request is held in any folder.
+  # A project's land command is its flow's own: outside every kit project it is silent. The kit's own landing commands and a
+  # merge of a request are held in any folder.
   [ -n "$cwd" ] || cd "$here" || exit 1
-  local lands_here merges
+  local lands_here merges landings tagging
+  tagging="$(lands "$MODE_TAGS")" || exit 1
   lands_here="$(lands "$MODE_DETECT")" || exit 1
   merges="$(lands "$MODE_MERGES")" || exit 1
-  [ -n "$lands_here" ] || [ -n "$merges" ] || return 0
+  # Every land command of the line, also one in a folder no kit project owns: the owner's word there still means what they saw.
+  landings="$(lands "$MODE_LANDINGS")" || exit 1
+  [ -n "$lands_here$merges$landings$tagging" ] || return 0
 
   # A session another agent opened in a terminal of its own holds no owner's word.
   local reason="" above=""
@@ -289,6 +446,14 @@ check() {
     reason="$(land_reason "$cmd" "$transcript" "$names")" || exit 1
   fi
   if [ -z "$reason" ] && [ -n "$merges" ]; then reason="$(request_reason "$cmd" "$merges" "$transcript" "$subagent" "$names")" || exit 1; fi
+  # Where the hook holds no command and the owner approved nothing, it stays silent; a running /auto-ship merges its own
+  # request as before, since the run commits after the word by design.
+  # shellcheck disable=SC2086  # the branch names are separate arguments
+  if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_merge_items "$transcript" $names >/dev/null; } &&
+    ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
+    reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
+  fi
+  if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
   [ -n "$reason" ] || return 0
   local log="${AGENT_KIT_MERGE_WORD_LOG:-$HOME/$LOG_DEFAULT_REL}"
   if mkdir -p "$(dirname "$log")" 2>/dev/null; then

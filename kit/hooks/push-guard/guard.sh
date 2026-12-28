@@ -162,10 +162,18 @@ guard_command() {
   guard_plain "$GUARD_CMD"
 }
 
+# Exit 0 when the command of guard_command holds $'...' or $"...": bash makes another text of it (`$'m\x65rge'` is merge),
+# which only the full check reads. A line continued right after a `$` counts too.
+guard_dollar_quoted() {
+  local LC_ALL=C
+  case "$GUARD_CMD" in *"\$'"*|*'$"'*|*"\$\\$GUARD_NEWLINE"*) return 0 ;; *) return 1 ;; esac
+}
+
 # guard_says WORD: the cheap test of a hook that needs one word in the command. Exit 1 only when it cannot be there.
 guard_says() {
   guard_command
   case $? in "$GUARD_RC_NONE") return 1 ;; "$GUARD_RC_UNSURE") return 0 ;; esac
+  ! guard_dollar_quoted || return 0
   local LC_ALL=C
   [[ "$GUARD_PLAIN" == *"$1"* ]]
 }

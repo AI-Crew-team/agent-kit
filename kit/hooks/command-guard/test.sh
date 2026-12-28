@@ -25,6 +25,8 @@
 set -uo pipefail
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
 here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=../reviewed-fixture.sh
+source "$here/../reviewed-fixture.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/user"; mkdir -p "$HOME"
 : >"$tmp/fails"
@@ -34,6 +36,8 @@ export AGENT_KIT_KILL_GUARD_LOG="$tmp/kg.jsonl" AGENT_KIT_BG_JOB_LOG="$tmp/bg.js
 unset AGENT_KIT_MERGE_WORD AGENT_KIT_PUSH_GUARD AGENT_KIT_KILL_GUARD AGENT_KIT_BG_JOB AGENT_KIT_SETTINGS
 readonly EXIT_JQ_MISSING=127
 readonly LISTED_PID=4321 REQ_NO=12
+# The time Codex's history gives a typed message: long after every commit, unless a case says otherwise.
+readonly TYPED_TS=4000000000
 readonly CUT_BYTES=3000 NEAR_LIMIT_BYTES=30000 UNDER_BYTES=100000 OVER_BYTES=1100000 ORDINARY_BYTES=2000 SLOW_SECONDS=3
 readonly TOOLS="codex grok antigravity"
 readonly STUB_SLEEP_S=40 SHORT_DEADLINE_S=8 GONE_TRIES=20 GONE_PAUSE_S=0.1 EXIT_STUB_ERROR=1 INSTALL_LIMIT_S=60
@@ -131,7 +135,7 @@ run() {   # run TOOL PAYLOAD
 # The answer of a refusal is the tool's own: Codex nests it as Claude Code does, Grok and Antigravity answer {decision, reason}.
 reason_of() {   # reason_of TOOL OUTPUT
   case "$1" in
-    codex) jq -er 'select(keys == ["hookSpecificOutput"] and .hookSpecificOutput.hookEventName == "PreToolUse"
+    codex|claude) jq -er 'select(keys == ["hookSpecificOutput"] and .hookSpecificOutput.hookEventName == "PreToolUse"
                           and .hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput | keys == ["hookEventName", "permissionDecision", "permissionDecisionReason"]))
                    | .hookSpecificOutput.permissionDecisionReason | select(length > 0)' <<<"$2" ;;
     *) jq -er 'select(keys == ["decision", "reason"] and .decision == "deny") | .reason | select(length > 0)' <<<"$2" ;;
@@ -299,7 +303,7 @@ misc_cases() {
   silent "unknown TOOL, a path-like word" ../agy-guard "$(shell_payload codex 'git push origin main' "$main_repo")"
   out="$(bash "$here/run.sh" <<<"$(shell_payload codex 'git push origin main' "$main_repo")")"; rc=$?
   [ "$rc" = 0 ] && [ -z "$out" ] || fail "no TOOL: wanted no decision, got rc=$rc $out"
-  silent "claude is not one of its tools" claude "$(shell_payload codex 'git push origin main' "$main_repo")"
+  silent "claude takes only the PowerShell tool" claude "$(shell_payload codex 'git push origin main' "$main_repo")"
 
   # A file the payload names that is no session of the tool opens nothing.
   denied "a land with the owner's merge in the transcript" codex "$(shell_payload codex './land.sh' "$flow_repo")" "own terminal"
@@ -318,6 +322,8 @@ word_cases() {
   export T3CODE_HOME="$tmp/no-t3"
   mkrepo "$word_repo" feat/z
   jq -nc '{land: "./land.sh", environments: {dev: {branch: "develop"}}}' >"$word_repo/agent-kit.json"
+  rv_branches "$word_repo"; rv_requests "$word_repo" "$REQ_NO" "$LISTED_PID"
+  local pinned; pinned="--match-head-commit $(rv_sha "$word_repo")"
   mkdir -p "$stub"
   cat >"$stub/ps" <<'S'
 #!/usr/bin/env bash
@@ -331,7 +337,7 @@ S
       codex) file="$CODEX_HOME/sessions/2026/12/26/rollout-x-$sid.jsonl"; mkdir -p "$(dirname "$file")"
         jq -nc '{type: "session_meta", payload: {originator: "codex-tui", source: "cli", thread_source: "user"}}' >"$file"
         jq -nc --arg x "$2" '{type: "response_item", payload: {type: "message", role: "user", content: [{type: "input_text", text: $x}], internal_chat_message_metadata_passthrough: {content_item_kinds: ["user.text"]}}}' >>"$file"
-        jq -nc --arg i "$sid" --arg x "$2" '{session_id: $i, ts: 1, text: $x}' >"$CODEX_HOME/history.jsonl" ;;
+        jq -nc --arg i "$sid" --arg x "$2" --argjson ts "$TYPED_TS" '{session_id: $i, ts: $ts, text: $x}' >"$CODEX_HOME/history.jsonl" ;;
       grok) file="$GROK_HOME/agent-host/projects/p/agent-transcripts/$sid/$sid.jsonl"; mkdir -p "$(dirname "$file")"
         jq -nc --arg x "$2" '{role: "user", message: {content: [{type: "text", text: "<timestamp>x</timestamp>\n<user_query>\n\($x)\n</user_query>"}]}}' >"$file" ;;
       *) file="$agy/brain/$sid/.system_generated/logs/transcript.jsonl"; mkdir -p "$(dirname "$file")" "$agy/cache"
@@ -346,20 +352,149 @@ S
     name="$tool"; [ "$tool" != antigravity ] || name=agy; export AGENT_NAME="$name"
     session "$tool" merge
     silent "the owner's merge: a land" "$tool" "$(call "$land" "$word_repo")"
-    silent "the owner's merge: a request" "$tool" "$(call "gh pr merge $REQ_NO" "$feat_repo")"
+    silent "the owner's merge: a request" "$tool" "$(call "gh pr merge $REQ_NO $pinned" "$word_repo")"
     silent "the owner's merge: the dev branch" "$tool" "$(call 'git push origin develop' "$word_repo")"
     denied "the owner's merge: production stays closed" "$tool" "$(call 'git push origin main' "$word_repo")" "main"
     denied "the owner's merge: another refusal stays" "$tool" "$(call 'git reset --hard' "$word_repo")" "deny list"
     denied "a subagent under the owner's merge" "$tool" "$(call "$land" "$word_repo" | jq -c '.agent_id = "a1"')" "subagent"
     ABOVE="?? claude -p x" denied "an agent opened the terminal" "$tool" "$(call "$land" "$word_repo")" "another agent"
     session "$tool" "merge #$REQ_NO"
-    silent "a named request" "$tool" "$(call "gh pr merge $REQ_NO" "$feat_repo")"
-    denied "another request than the named one" "$tool" "$(call "gh pr merge $LISTED_PID" "$feat_repo")" "$REQ_NO"
+    silent "a named request" "$tool" "$(call "gh pr merge $REQ_NO $pinned" "$word_repo")"
+    denied "another request than the named one" "$tool" "$(call "gh pr merge $LISTED_PID $pinned" "$word_repo")" "$REQ_NO"
     session "$tool" "what is left?"
     denied "no approval" "$tool" "$(call "$land" "$word_repo")" "latest message"
     denied "no approval: a request" "$tool" "$(call "gh pr merge $REQ_NO" "$feat_repo")" "merge"
   done
   [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'command-guard.*' -user "$(id -u)" -newer "$stub/ps" 2>/dev/null)" ] || fail "a file with the owner's messages was left behind"
+}
+
+# In Codex, Grok and Antigravity. A14: a typed /auto-ship opens its own request only, and a later, narrower
+# "merge" wins. The commands are never run.
+readonly SHIP_ITEM=12 ITEM_FIVE=5 FIVE_REQ=31 UNNAMED_REQ=27
+ship_cases() {
+  local tool name file sid=01a2b43a-70d5-7442-af77-fa0eaa556380 stub="$tmp/ship-bin" ship_repo="$tmp/ship" x agy
+  # Its own home and temporary folder: the other groups run beside this one and keep tool records and look for leftovers.
+  export HOME="$tmp/ship-home" TMPDIR="$tmp/ship-tmp"; mkdir -p "$HOME" "$TMPDIR"; agy="$HOME/.gemini/antigravity-cli"
+  unset CLAUDECODE CODEX_THREAD_ID CODEX_SANDBOX GROK_AGENT GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
+  export T3CODE_HOME="$tmp/no-t3-ship" CODEX_HOME="$tmp/ship-codex" GROK_HOME="$tmp/ship-grok"
+  mkrepo "$ship_repo" main
+  mkdir -p "$ship_repo/.git/agent-kit/requests/feat" "$stub"
+  rv_requests "$ship_repo" "$SHIP_ITEM" "$UNNAMED_REQ" "$FIVE_REQ"; rv_items "$ship_repo" "$SHIP_ITEM" "$ITEM_FIVE"; rv_proof "$ship_repo" p.md
+  jq -nc --arg i "$ITEM_FIVE" --arg c "https://example.invalid/o/r/pull/$FIVE_REQ" '{branch: "feat/\($i)-two", item: $i, cr: $c}' >"$ship_repo/.git/agent-kit/requests/feat/$ITEM_FIVE-two.json"
+  for tool in $TOOLS; do
+    denied "catch-up outside a kit project" "$tool" "$(shell_payload "$tool" 'kit-bin/landing/catch-up main --land ff' "$feat_repo")" "own terminal"
+    silent "catch-up --no-land outside a kit project" "$tool" "$(shell_payload "$tool" 'kit-bin/landing/catch-up main --no-land' "$feat_repo")"
+  done
+  cat >"$stub/ps" <<'S'
+#!/usr/bin/env bash
+/bin/ps -axo pid=,ppid= | awk -v me="$PPID" '{p[$1] = $2} END {while (me in p && me > 1) {print me, (p[me] > 1 ? p[me] : 900001), "??", "bash"; me = p[me]}}'
+echo "900001 900002 ttys001 $AGENT_NAME"; echo "900002 1 ttys001 -zsh"
+S
+  chmod +x "$stub/ps"
+  local PATH="$stub:$PATH"; export PATH
+  typed() {   # typed TOOL TEXT...: the tool's session file, one typed message per TEXT
+    local t="$1"; shift
+    case "$t" in
+      codex) file="$CODEX_HOME/sessions/2026/12/26/rollout-x-$sid.jsonl"; mkdir -p "$(dirname "$file")"
+        jq -nc '{type: "session_meta", payload: {originator: "codex-tui", source: "cli", thread_source: "user"}}' >"$file"
+        : >"$CODEX_HOME/history.jsonl"
+        for x in "$@"; do
+          jq -nc --arg x "$x" '{type: "response_item", payload: {type: "message", role: "user", content: [{type: "input_text", text: $x}], internal_chat_message_metadata_passthrough: {content_item_kinds: ["user.text"]}}}' >>"$file"
+          jq -nc --arg i "$sid" --arg x "$x" --argjson ts "${TS:-$TYPED_TS}" '{session_id: $i, ts: $ts, text: $x}' >>"$CODEX_HOME/history.jsonl"
+        done ;;
+      grok) file="$GROK_HOME/agent-host/projects/p/agent-transcripts/$sid/$sid.jsonl"; mkdir -p "$(dirname "$file")"; : >"$file"
+        for x in "$@"; do jq -nc --arg x "$x" '{role: "user", message: {content: [{type: "text", text: "<timestamp>x</timestamp>\n<user_query>\n\($x)\n</user_query>"}]}}' >>"$file"; done ;;
+      *) file="$agy/brain/$sid/.system_generated/logs/transcript.jsonl"; mkdir -p "$(dirname "$file")" "$agy/cache"; : >"$file"
+        for x in "$@"; do jq -nc --arg x "$x" '{source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\n\($x)\n</USER_REQUEST>"}' >>"$file"; done
+        jq -nc --arg i "$sid" '{conversations: {($i): {summary: {}}}}' >"$agy/cache/conversation_metadata.json"
+        jq -nc --arg i "$sid" '{conversationId: $i}' >"$agy/history.jsonl" ;;
+    esac
+  }
+  call() { shell_payload "$tool" "$@" | jq -c --arg s "$sid" --arg f "$file" '(if has("session_id") then .session_id = $s else . end) | (if has("sessionId") then .sessionId = $s else . end)
+    | (if has("conversationId") then .conversationId = $s else . end) | (if has("transcript_path") then .transcript_path = $f else . end) | (if has("transcriptPath") then .transcriptPath = $f else . end)'; }
+  front() { echo "kit-bin/host/code-host merge $1 --method squash --record p.md"; }
+  for tool in $TOOLS; do
+    name="$tool"; [ "$tool" != antigravity ] || name=agy; export AGENT_NAME="$name"
+    typed "$tool" "/auto-ship $SHIP_ITEM"
+    silent "/auto-ship 12: its own merge" "$tool" "$(call "$(front "$SHIP_ITEM")" "$ship_repo")"
+    denied "/auto-ship 12: a request of item 5" "$tool" "$(call "$(front "$FIVE_REQ")" "$ship_repo")" "merge"
+    typed "$tool" "/auto-ship $SHIP_ITEM" "also fix the typo in the README"
+    silent "/auto-ship 12, then a harmless message" "$tool" "$(call "$(front "$SHIP_ITEM")" "$ship_repo")"
+    typed "$tool" "/auto-ship $SHIP_ITEM" "merge #$SHIP_ITEM"
+    silent "/auto-ship 12, then merge #12" "$tool" "$(call "$(front "$SHIP_ITEM")" "$ship_repo")"
+    denied "/auto-ship 12, then merge #12: request 27" "$tool" "$(call "$(front "$UNNAMED_REQ")" "$ship_repo")" "$SHIP_ITEM"
+    typed "$tool" "/auto-ship $SHIP_ITEM" "merge PR $UNNAMED_REQ"
+    silent "/auto-ship 12, then merge PR 27" "$tool" "$(call "$(front "$UNNAMED_REQ")" "$ship_repo")"
+    denied "/auto-ship 12, then merge PR 27: request 12" "$tool" "$(call "$(front "$SHIP_ITEM")" "$ship_repo")" "$UNNAMED_REQ"
+    typed "$tool" "/auto-ship $SHIP_ITEM" "merge"
+    silent "/auto-ship 12, then a bare merge" "$tool" "$(call "$(front "$UNNAMED_REQ")" "$ship_repo")"
+  done
+  review_cases
+}
+
+# every landing needs the commit the owner was shown, and a tag push the owner's word. Run by ship_cases, whose made-up
+# sessions it uses.
+readonly SHOWN_ITEM=7 SHOWN_REQ=31 SHOWN_SHORT=7 OLD_TS=1769904000 LATE_DATE=2026-03-01T00:00:00Z WORK_DATE=2026-01-10T00:00:00Z
+readonly AFTER_LATE=2026-03-02T00:00:00.000Z
+dated() { local d="$1"; shift; GIT_AUTHOR_DATE="$d" GIT_COMMITTER_DATE="$d" git "$@"; }
+add_file() { echo "$3" >"$1/$3" && git -C "$1" add "$3" && dated "$2" -C "$1" commit -qm "$3"; }   # add_file DIR DATE NAME
+review_cases() {
+  local shown rel pinned h1 h2 dev tip w merge tool
+  for tool in $TOOLS; do
+    name="$tool"; [ "$tool" != antigravity ] || name=agy; export AGENT_NAME="$name"
+    shown="$tmp/shown-$tool"; mkrepo "$shown" feat/7-x
+    echo '{"land": "./land.sh"}' >"$shown/agent-kit.json"
+    add_file "$shown" "$WORK_DATE" work; h1="$(rv_sha "$shown")"
+    merge="gh pr merge $SHOWN_REQ"; pinned="$merge --match-head-commit $h1"
+    typed "$tool" merge
+    denied "no record" "$tool" "$(call "$pinned" "$shown")" "reviewed set"
+    denied "no record: a land" "$tool" "$(call ./land.sh "$shown")" "reviewed set"
+    rv_record "$shown" feat/7-x "$h1" "$SHOWN_ITEM" "$RV_HOST/pull/$SHOWN_REQ"
+    for w in merge "merge #$SHOWN_REQ" 'yes, merge'; do
+      typed "$tool" "$w"
+      silent "reviewed, '$w': the merge" "$tool" "$(call "$pinned" "$shown")"
+    done
+    typed "$tool" merge
+    silent "reviewed: a land" "$tool" "$(call ./land.sh "$shown")"
+    denied "a merge that names no commit" "$tool" "$(call "$merge" "$shown")" "--match-head-commit $h1"
+    add_file "$shown" "$LATE_DATE" late; h2="$(rv_sha "$shown")"
+    for w in ./land.sh "$merge --match-head-commit $h2"; do
+      denied "moved after the review: $w" "$tool" "$(call "$w" "$shown")" "${h1:0:SHOWN_SHORT}"
+      denied "moved after the review, the new commit: $w" "$tool" "$(call "$w" "$shown")" "${h2:0:SHOWN_SHORT}"
+    done
+    # Recorded after a commit that came after the word: only a tool whose record gives the time can tell.
+    if [ "$tool" = codex ]; then
+      rv_record "$shown" feat/7-x "$h2" "$SHOWN_ITEM" "$RV_HOST/pull/$SHOWN_REQ" "$AFTER_LATE"
+      TS="$OLD_TS" typed "$tool" merge
+      denied "a commit after the word, recorded" "$tool" "$(call ./land.sh "$shown")"
+      typed "$tool" merge
+      silent "after a new merge" "$tool" "$(call ./land.sh "$shown")"
+    fi
+
+    # A release from the checkpoint through the tag.
+    rel="$tmp/rel-$tool"; mkrepo "$rel" main
+    echo '{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}}' >"$rel/agent-kit.json"
+    git -C "$rel" checkout -q -b develop; add_file "$rel" "$WORK_DATE" work; git -C "$rel" push -q origin develop; dev="$(rv_sha "$rel")"
+    git -C "$rel" checkout -q main; dated "$WORK_DATE" -C "$rel" merge -q --no-ff -m release develop; git -C "$rel" push -q origin main; tip="$(rv_sha "$rel")"
+    rv_record "$rel" develop "$dev" "" "$RV_HOST/pull/$REQ_NO"
+    typed "$tool" 'what is left?'
+    denied "a tag push without the word" "$tool" "$(call 'git push origin v1.2.3' "$rel")"
+    typed "$tool" merge 'also say when the pipeline is done'
+    denied "a tag push after a later message without the word" "$tool" "$(call 'git push origin v1.2.3' "$rel")"
+    typed "$tool" merge
+    silent "the release: the tag" "$tool" "$(call 'git tag v1.2.3' "$rel")"
+    git -C "$rel" tag v1.2.3
+    silent "the release: the tag push" "$tool" "$(call 'git push origin v1.2.3' "$rel")"
+    typed "$tool" 'merge #99'
+    denied "the word for another item" "$tool" "$(call 'git push origin v1.2.3' "$rel")"
+    typed "$tool" merge
+    git -C "$rel" tag v1.2.2 "$tip^"
+    denied "an older commit of production" "$tool" "$(call 'git push origin v1.2.2' "$rel")"
+    git -C "$rel" checkout -q develop; add_file "$rel" "$LATE_DATE" late; git -C "$rel" push -q origin develop
+    git -C "$rel" checkout -q main; dated "$LATE_DATE" -C "$rel" merge -q --no-ff -m release2 develop; git -C "$rel" push -q origin main
+    git -C "$rel" tag v2.0.0
+    denied "the dev branch moved after the review" "$tool" "$(call 'git push origin v2.0.0' "$rel")"
+  done
 }
 
 # Without jq or perl nothing can be checked: a call that names a landing or a push waits, any other passes.
@@ -811,6 +946,35 @@ agy_cases() {
   done
 }
 
+# Windows (AGENT_KIT_OS=windows): paths in a payload arrive as C:\x or C:/x and are read as /c/x, the deny list ignores
+# their case, and a shell call holds PowerShell (the table of it is tests/windows/powershell-guard.test.sh).
+windows_cases() {
+  # The account folder is put together here: bin/export-kit refuses a literal home path in a file.
+  local u=Users
+  local posix="/c/$u/x" win="C:\\$u\\x"
+  export AGENT_KIT_OS=windows HOME="$posix" CODEX_HOME="$posix/.codex" GROK_HOME="$posix/.grok"
+  # Its own temporary folder: another group looks for leftovers in the shared one.
+  export TMPDIR="$tmp/windows-tmp"; mkdir -p "$TMPDIR"
+  local read='Read(~/.ssh/**)' tool
+  denied "windows: a secret read by a backslash path" grok "$(read_payload grok "$win\\.ssh\\id_rsa")" "$read"
+  denied "windows: a secret read by a C:/ path" grok "$(read_payload grok "C:/$u/x/.ssh/id_rsa")" "$read"
+  denied "windows: a lower-case drive" grok "$(read_payload grok "c:\\$u\\x\\.ssh\\id_rsa")" "$read"
+  denied "windows: another case" grok "$(read_payload grok "C:\\$u\\X\\.SSH\\ID_RSA")" "$read"
+  denied "windows: an edit of the tool's own hooks" grok "$(edit_payload grok "$win\\.grok\\hooks\\a.sh")" "Edit(/hooks/**)"
+  denied "windows: a relative patch path under a Windows cwd" codex "$(edit_payload codex 'hooks/a.sh' "$win\\.codex")" "Edit(/hooks/**)"
+  silent "windows: an ordinary read" grok "$(read_payload grok "$win\\notes.txt")"
+  for tool in codex grok; do
+    denied "windows: git.exe push" "$tool" "$(shell_payload "$tool" 'git.exe push origin main' "$main_repo")" "own terminal"
+    denied "windows: an alias read of a dot-env file" "$tool" "$(shell_payload "$tool" 'gc .env' "$feat_repo")" "Read(.env)"
+    silent "windows: git status" "$tool" "$(shell_payload "$tool" 'git status' "$feat_repo")"
+  done
+  local ps
+  ps="$(jq -nc --arg d "$main_repo" '{session_id: "s-1", transcript_path: "", cwd: $d, hook_event_name: "PreToolUse",
+    tool_name: "PowerShell", tool_input: {command: "git push origin main"}}')"
+  denied "windows: claude's PowerShell tool" claude "$ps" "own terminal"
+  silent "windows: claude's Bash tool has its own hooks" claude "$(jq -c '.tool_name = "Bash"' <<<"$ps")"
+}
+
 fix_cases_parallel() {
   agy_cases & text_cases & spelling_cases & truncated_cases & monitor_cases & settings_cases & folder_cases & array_cases & size_cases & reason_cases &
 }
@@ -820,9 +984,11 @@ if [ -n "${ONLY:-}" ]; then
 else
   for t in $TOOLS; do per_tool "$t" & done
   shapes_cases &
+  windows_cases &
   misc_cases &
   entries_cases &
   word_cases &
+  ship_cases &
   no_program_cases &
   opened_cases &
   session_cases &

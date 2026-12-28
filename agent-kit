@@ -5,25 +5,47 @@
 # agent-kit add claude-seo     add an account: a new settings folder, or one you already have
 #                              (--folder DIR, --brain DIR, --no-brain)
 # agent-kit accounts           list your accounts
+# agent-kit inspect ACCOUNT    show one account and what to type into T3 Code (--json)
 # agent-kit update             move every account to the newest version
 # agent-kit check [ACCOUNT]    test that every part works (a few minutes)
 # agent-kit lanify             connect the kit to Lanify, in one step
 # agent-kit remove [ACCOUNT]   take the kit out of one account, or of all; your brain stays
 set -euo pipefail
 
-readonly HELP_LINES=2,11p
+readonly OS_WINDOWS=windows ON=1
+# The same rule as kit/bin/lib.sh. It is here too because this command answers before the kit is downloaded.
+is_windows() {
+  if [ -n "${AGENT_KIT_OS:-}" ]; then [ "$AGENT_KIT_OS" = "$OS_WINDOWS" ]; return; fi
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) return 1 ;; esac
+}
+WINDOWS=""; ! is_windows || WINDOWS="$ON"
+readonly WINDOWS
+# Git Bash may carry a HOME of its own; the accounts belong to the Windows user folder.
+if [ -n "$WINDOWS" ] && [ "${AGENT_KIT_KEEP_HOME:-}" != "$ON" ] && [ -n "${USERPROFILE:-}" ]; then
+  HOME="$(cygpath -u "$USERPROFILE")"; export HOME
+fi
+
+readonly HELP_LINES=2,12p
 readonly SOURCE="$HOME/.local/share/agent-kit/source" COMMAND_FOLDER="$HOME/.local/bin"
 readonly COMMAND="$COMMAND_FOLDER/agent-kit" SHARED_BRAIN="$HOME/brain"
 # One line per account: name, tool, settings folder. Which brain an account uses is in the kit's own manifest there.
 readonly ACCOUNTS="$HOME/.config/agent-kit/accounts.tsv"
 readonly LAST_USED="$HOME/.local/state/agent-kit/last-used.tsv"   # project folder, account
 readonly MANIFEST=.agent-kit/manifest.json TERMINAL=/dev/tty TAB=$'\t'
+# A package made for a test run carries an -rcN tag, which only counts when the download came from a package.
+readonly TEST_VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' TEST_VERSION_SUFFIX=-rc
 readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+$' NAME_RE='^[a-z]+-[a-z0-9][a-z0-9-]*$'
 readonly KEEP_FLAG=--keep-own-rules
 # When GitHub was last asked for a newer version, and after how many days it is asked again.
 readonly ASKED="$HOME/.local/state/agent-kit/version-asked" ASK_EVERY_DAYS=1 CHECK_OFF=off
 readonly FIRST_ACCOUNT=main NO_BRAIN=none OPT_AND_VALUE=2
-readonly READY=ready MANY=many ONE=one
+readonly READY=ready NOT_READY=later MANY=many ONE=one
+# Not offered on Windows: its hooks fail open there.
+readonly NOT_ON_WINDOWS=antigravity
+readonly NUMBER_RE='^[1-9][0-9]*$' NO_ACCOUNTS="no accounts yet" UNKNOWN=unknown T3_FIELD="Config folder"
+# Claude Code's guard is push-guard and its neighbours; the other tools run command-guard.
+readonly GUARD_PATH_RE='hooks/(command-guard|push-guard)/run[.]sh'
+readonly SHIMS="$SOURCE/kit/bin/windows/shims"
 # The picker: its keys, the terminal codes it draws with, and how long it waits for the rest of an arrow key.
 readonly KEY_ESC=$'\e' KEY_DEL=$'\x7f' KEY_BACKSPACE=$'\b' KEY_NEXT=$'\x0e' KEY_PREV=$'\x10' KEY_CLEAR=$'\x15'
 readonly HIDE_CURSOR=$'\e[?25l\e[?7l' SHOW_CURSOR=$'\e[?7h\e[?25h' CLEAR_DOWN=$'\e[J' BOLD=$'\e[1m' DIM=$'\e[2m' PLAIN=$'\e[0m'
@@ -34,17 +56,53 @@ readonly FALLBACK_ROWS=24 OTHER_ROWS=3
 
 # To add a tool: one row here, and a --target of the same name in kit/bin/install.
 # name | command | variable that names the settings folder | its usual folder | shown as | can the kit install into it | accounts
-readonly TOOLS="claude|claude|CLAUDE_CONFIG_DIR|.claude|Claude Code|$READY|$MANY
-codex|codex|CODEX_HOME|.codex|Codex|$READY|$MANY
-antigravity|agy||.gemini|Antigravity|$READY|$ONE
-grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY"
+# | the file in the settings folder that registers the kit's guard
+readonly TOOLS="claude|claude|CLAUDE_CONFIG_DIR|.claude|Claude Code|$READY|$MANY|settings.json
+codex|codex|CODEX_HOME|.codex|Codex|$READY|$MANY|hooks.json
+antigravity|agy||.gemini|Antigravity|$READY|$ONE|config/hooks.json
+grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY|hooks/agent-kit.json"
 
 stop() { echo "agent-kit: $*" >&2; exit 1; }
 
-# tool_row NAME: sets t_command, t_variable, t_folder, t_label, t_state and t_accounts; fails for an unknown tool.
+# tool_row NAME: sets t_command, t_variable, t_folder, t_label, t_state, t_accounts and t_hooks; fails for an unknown tool.
 tool_row() {
   local row; row="$(grep "^$1|" <<<"$TOOLS")" || return 1
-  IFS='|' read -r _ t_command t_variable t_folder t_label t_state t_accounts <<<"$row"
+  IFS='|' read -r _ t_command t_variable t_folder t_label t_state t_accounts t_hooks <<<"$row"
+  [ -z "$WINDOWS" ] || [ "$1" != "$NOT_ON_WINDOWS" ] || t_state="$NOT_READY"
+}
+
+# A path as Windows programs and people write it; elsewhere it stays as it is.
+native_path() { if [ -n "$WINDOWS" ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+
+# A path typed on Windows, such as C:\Users\x, as the shell writes it.
+shell_path() {
+  if [ -n "$WINDOWS" ]; then
+    case "$1" in [A-Za-z]:*|*\\*) cygpath -u "$1"; return ;; esac
+  fi
+  printf '%s\n' "$1"
+}
+
+# The jq that the Windows installer put in place, or the one on PATH; never the kit's own wrapper.
+windows_jq() {
+  local own=""
+  [ -z "${AGENT_KIT_JQ:-}" ] || { echo "$AGENT_KIT_JQ"; return; }
+  [ -z "${LOCALAPPDATA:-}" ] || own="$(cygpath -u "$LOCALAPPDATA")/agent-kit/tools/jq.exe"
+  if [ -n "$own" ] && [ -x "$own" ]; then echo "$own"; return; fi
+  PATH="${PATH//"$SHIMS:"/}" command -v jq
+}
+
+# Runs a kit tool. On Windows it gets the kit's wrappers for jq and shasum in front of PATH.
+kit_tool() {
+  [ -n "$WINDOWS" ] || { "$@"; return; }
+  local jq; jq="$(windows_jq)" || stop "jq is missing; run install.ps1 again"
+  AGENT_KIT_OS="$OS_WINDOWS" AGENT_KIT_JQ="$jq" PATH="$SHIMS:$PATH" "$@"
+}
+
+# jq for this command's own reading. jq.exe writes CRLF, and Git Bash would rewrite arguments that look like paths.
+read_json() {
+  [ -n "$WINDOWS" ] || { jq "$@"; return; }
+  local jq; jq="$(windows_jq)" || stop "jq is missing; run install.ps1 again"
+  MSYS2_ARG_CONV_EXCL='*' "$jq" "$@" | tr -d '\r'
 }
 
 # account_row NAME: sets a_name, a_tool and a_folder; fails when there is no such account.
@@ -78,8 +136,48 @@ put() {
 }
 
 # Questions go to the terminal itself: under `curl ... | bash` standard input is the script.
-can_ask() { { : <"$TERMINAL"; } 2>/dev/null; }
-ask() { local answer; printf '%s ' "$1" >"$TERMINAL"; IFS= read -r answer <"$TERMINAL" || stop "stopped"; echo "$answer"; }
+# Some Windows consoles have no /dev/tty; there, standard input is used when it is a terminal.
+has_tty() { { : <"$TERMINAL"; } 2>/dev/null; }
+can_ask() { has_tty || { [ -n "$WINDOWS" ] && [ -t 0 ]; }; }
+tell() { if has_tty; then cat >"$TERMINAL"; else cat >&2; fi; }
+hear() {
+  local line
+  if has_tty; then IFS= read -r line <"$TERMINAL" || return 1; else IFS= read -r line || return 1; fi
+  printf '%s\n' "${line%$'\r'}"
+}
+ask() { printf '%s ' "$1" | tell; hear || stop "stopped"; }
+# Can the list read single keys? Always on Mac and Linux; a Windows console may not.
+raw_keys() { [ -z "$WINDOWS" ] || { stty -g <"$TERMINAL"; } >/dev/null 2>&1; }
+
+# pick_numbers MODE START TITLE ROW...: pick, for a console that cannot read single keys: a numbered list.
+pick_numbers() {
+  local mode="$1" start="$2" title="$3"; shift; shift; shift
+  local rows=("$@") words=() answer word i chosen prompt
+  {
+    echo "$title"
+    for ((i = 0; i < ${#rows[@]}; i++)); do printf '  %d) %s\n' "$((i + 1))" "${rows[i]}"; done
+  } | tell
+  prompt="Type a number, or press Enter for $((start + 1)):"
+  [ "$mode" != "$MANY" ] || prompt="Type numbers with a space between, or press Enter for all:"
+  while :; do
+    answer="$(ask "$prompt")" || exit 1
+    words=(); [ -z "$answer" ] || read -r -a words <<<"$answer"
+    if [ "${#words[@]}" -eq 0 ]; then
+      if [ "$mode" != "$MANY" ]; then echo "$start"; return; fi
+      for ((i = 0; i < ${#rows[@]}; i++)); do echo "$i"; done
+      return
+    fi
+    chosen=""
+    for word in "${words[@]}"; do
+      if [[ ! "$word" =~ $NUMBER_RE ]] || [ "$word" -gt "${#rows[@]}" ]; then
+        chosen=""; break
+      fi
+      chosen="$chosen$((word - 1))"$'\n'
+    done
+    if [ -n "$chosen" ] && { [ "$mode" = "$MANY" ] || [ "${#words[@]}" -eq 1 ]; }; then printf '%s' "$chosen"; return; fi
+    echo "Use the numbers in the list." | tell
+  done
+}
 
 # matches TEXT QUERY: the letters of QUERY appear in TEXT in that order. Both are lower case.
 matches() {
@@ -97,6 +195,7 @@ lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 pick() {
   local mode="$1" cursor="$2" title="$3"; shift; shift; shift
   local rows=("$@") low=() marked=() shown=() query="" typing="" drawn=0 top=0 i key rest wait height size mark box hint saved
+  raw_keys || { pick_numbers "$mode" "$cursor" "$title" "${rows[@]}"; return; }
   for ((i = 0; i < ${#rows[@]}; i++)); do low[i]="$(lower "${rows[i]%%  *}")"; marked[i]=1; done
   wait="$KEY_WAIT"; [ "${BASH_VERSINFO[0]}" -gt "$OLD_BASH" ] || wait="$KEY_WAIT_OLD"
   size="$(stty size <"$TERMINAL" 2>/dev/null)" || size=""
@@ -178,7 +277,7 @@ pick() {
 trust_notes=""
 quiet() {
   local out
-  if out="$("$@" 2>&1)"; then
+  if out="$(kit_tool "$@" 2>&1)"; then
     trust_notes="$(printf '%s\n' "$trust_notes" "$(sed -n 's/^.*by hand: \(.*guard.*\)$/\1/p' <<<"$out")" | awk 'NF && !seen[$0]++')"
     return 0
   fi
@@ -186,8 +285,10 @@ quiet() {
   stop "that did not work; the lines above say why"
 }
 
-# The newest released version the download knows of.
-latest_tag() { git -C "$SOURCE" tag --sort=-v:refname | grep -E "$VERSION_RE" | sed -n 1p; }
+# The newest version the download knows of, among the tags that match PATTERN.
+latest_tag() {   # latest_tag PATTERN
+  git -C "$SOURCE" -c versionsort.suffix="$TEST_VERSION_SUFFIX" tag --sort=-v:refname | grep -E "$1" | sed -n 1p
+}
 
 # Downloads new version numbers in the background, at most once a day, so nothing waits for the network.
 ask_for_versions() {
@@ -200,9 +301,9 @@ ask_for_versions() {
 notice() {
   local name release oldest="" latest
   [ "${AGENT_KIT_UPDATE_CHECK:-}" != "$CHECK_OFF" ] || return 0
-  [ -d "$SOURCE/.git" ] || return 0
+  [ -d "$SOURCE/.git" ] && [ -s "$ACCOUNTS" ] || return 0
   ask_for_versions
-  latest="$(latest_tag)" || return 0
+  latest="$(latest_tag "$VERSION_RE")" || return 0
   for name in $(names); do
     account_row "$name"
     release="$(jq -r '.release // empty' "$a_folder/$MANIFEST" 2>/dev/null)" || continue
@@ -216,11 +317,14 @@ notice() {
 }
 
 newest() {
+  local pattern="$VERSION_RE" origin
+  origin="$(git -C "$SOURCE" remote get-url origin 2>/dev/null)" || origin=""
+  case "$origin" in *.bundle) pattern="$TEST_VERSION_RE" ;; esac
   GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin ||
     stop "could not download. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
-  version="$(latest_tag)" || true
+  version="$(latest_tag "$pattern")" || true
   [ -n "$version" ] || stop "no released version found"
-  git -C "$SOURCE" checkout --quiet "$version"
+  git -C "$SOURCE" -c core.autocrlf=false checkout --quiet "$version"
 }
 
 # own_rules TOOL FOLDER: sets keep to the installer's flag when the folder has rules of its own and the person agrees to
@@ -229,14 +333,14 @@ own_rules() {
   local trial answer
   keep=()
   [ -e "$2" ] || return 0
-  trial="$("$SOURCE/kit/bin/install" --target "$1" --profile "$2" --no-brain --dry-run 2>&1)" || true
+  trial="$(kit_tool "$SOURCE/kit/bin/install" --target "$1" --profile "$2" --no-brain --dry-run 2>&1)" || true
   grep -q -e "$KEEP_FLAG" <<<"$trial" || return 0
   can_ask || stop "$2 has its own rules file; run this in a terminal, so it can ask what to do with it"
   {
     echo "This folder has its own CLAUDE.md or AGENTS.md."
     echo "The kit can move your text into AGENTS.md, below its own rules. You edit it in AGENTS.own.md from then on."
     echo "The original is backed up, and agent-kit remove puts your text back."
-  } >"$TERMINAL"
+  } | tell
   answer="$(ask "Move it? Type y for yes, or press Enter to stop:")"
   case "$answer" in y|Y|yes|Yes) keep=("$KEEP_FLAG") ;; *) stop "nothing was changed in $2" ;; esac
 }
@@ -263,7 +367,7 @@ tell_lanify() {
   local name pairs=() program="$SOURCE/kit/bin/host/lanify-folders"
   [ -x "$program" ] || return 0
   for name in $(names); do account_row "$name"; pairs+=("$a_tool" "$a_folder"); done
-  [ "${#pairs[@]}" -eq 0 ] || "$program" "${pairs[@]}" || true
+  [ "${#pairs[@]}" -eq 0 ] || kit_tool "$program" "${pairs[@]}" || true
 }
 
 add() {
@@ -272,8 +376,8 @@ add() {
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
-      --folder) [ $# -ge "$OPT_AND_VALUE" ] || stop "--folder needs a folder"; folder="$2"; shift "$OPT_AND_VALUE" ;;
-      --brain) [ $# -ge "$OPT_AND_VALUE" ] || stop "--brain needs a folder"; brain="$2"; shift "$OPT_AND_VALUE" ;;
+      --folder) [ $# -ge "$OPT_AND_VALUE" ] || stop "--folder needs a folder"; folder="$(shell_path "$2")"; shift "$OPT_AND_VALUE" ;;
+      --brain) [ $# -ge "$OPT_AND_VALUE" ] || stop "--brain needs a folder"; brain="$(shell_path "$2")"; shift "$OPT_AND_VALUE" ;;
       --no-brain) brain="$NO_BRAIN"; shift ;;
       *) stop "unknown option $1" ;;
     esac
@@ -332,6 +436,8 @@ setup() {
     tell_lanify
   fi
   [ -z "${AGENT_KIT_FROM_BREW:-}" ] || return 0   # Homebrew put the command in place itself
+  # install.ps1 wrote agent-kit.cmd and put it on PATH. A link here would be a copy that goes stale.
+  if [ "${AGENT_KIT_FROM_WINDOWS:-}" = "$ON" ]; then echo "Start it with: agent-kit (in a new terminal window)"; return 0; fi
   mkdir -p "$COMMAND_FOLDER"
   if [ -e "$COMMAND" ] && [ ! -L "$COMMAND" ]; then stop "$COMMAND is another program; move it away and run this again"; fi
   ln -sfn "$SOURCE/agent-kit" "$COMMAND"
@@ -353,7 +459,7 @@ check() {
   [ -z "${1:-}" ] || account_row "$1" || stop "no account named $1"
   for name in ${1:-$(names)}; do
     account_row "$name"; echo "== $name"
-    "$SOURCE/kit/bin/doctor" --profile "$a_folder" || failed=1
+    kit_tool "$SOURCE/kit/bin/doctor" --profile "$a_folder" || failed=1
   done
   return "$failed"
 }
@@ -370,6 +476,10 @@ remove() {
   done
   [ ! -s "$ACCOUNTS" ] || return 0
   if [ -n "${AGENT_KIT_FROM_BREW:-}" ]; then echo "Remove the command too: brew uninstall agent-kit"
+  elif [ -n "$WINDOWS" ]; then
+    echo "Remove the command too: powershell -ExecutionPolicy Bypass -File \"$(native_path "$SOURCE/install.ps1")\" -Remove"
+    echo "Your brain stays."
+    return 0
   elif [ -L "$COMMAND" ]; then rm "$COMMAND"; fi
   echo "Your brain stays. You can delete the download: $(dirname "$SOURCE")"
 }
@@ -383,6 +493,63 @@ show_accounts() {
     account_row "$name"; tool_row "$a_tool"
     printf '%-22s %s\n' "$name" "$t_label"
   done
+}
+
+# inspect ACCOUNT [--json]: what the account is, for a person who sets it up in another program. Only reads, and never
+# shows what is inside the folder's files.
+inspect() {
+  local name="" json="" word manifest release="" brain=false hook=false profile
+  for word in "$@"; do
+    case "$word" in
+      --json) json="$ON" ;;
+      -*) stop "unknown option $word" ;;
+      *) [ -z "$name" ] || stop "inspect takes one account"; name="$word" ;;
+    esac
+  done
+  [ -s "$ACCOUNTS" ] || { echo "$NO_ACCOUNTS"; return 0; }
+  [ -n "$name" ] || stop "name the account; agent-kit accounts lists them"
+  account_row "$name" || stop "no account named $name"
+  tool_row "$a_tool"
+  manifest="$a_folder/$MANIFEST"
+  if [ -f "$manifest" ]; then
+    release="$(read_json -r '.release // empty' <"$manifest" 2>/dev/null)" || release=""
+    ! read_json -e '(.brain // "") != ""' <"$manifest" >/dev/null 2>&1 || brain=true
+  fi
+  [ -n "$release" ] || release="$UNKNOWN"
+  if [ -f "$a_folder/$t_hooks" ] && read_json -e --arg guard "$GUARD_PATH_RE" \
+      '[.. | objects | (.command?, (.args? | arrays | .[])) | strings | split("\\") | join("/")] | any(test($guard))' \
+      <"$a_folder/$t_hooks" >/dev/null 2>&1; then
+    hook=true
+  fi
+  profile="$(native_path "$a_folder")"
+  if [ -n "$json" ]; then
+    read_json -n --arg name "$a_name" --arg tool "$a_tool" --arg profile "$profile" --arg version "$release" \
+      --argjson brain "$brain" --argjson hook "$hook" --arg field "$T3_FIELD" --arg command "$t_command" \
+      '{name: $name, tool: $tool, profile: $profile, version: $version, brain: $brain, hook: $hook,
+        t3: {field: $field, value: $profile, command: $command}}'
+    return
+  fi
+  printf 'name:            %s\n' "$a_name"
+  printf 'tool:            %s\n' "$a_tool"
+  printf 'profile folder:  %s\n' "$profile"
+  printf 'kit version:     %s\n' "$release"
+  printf 'brain:           %s\n' "$(yes_no "$brain")"
+  printf 'guard hook:      %s\n' "$(yes_no "$hook")"
+  echo "In T3 Code, add a $t_label provider with:"
+  printf '  %s: %s\n' "$T3_FIELD" "$profile"
+  printf '  command:       %s\n' "$t_command"
+  [ "$a_folder" != "$HOME/$t_folder" ] || echo "  This is the tool's usual folder, so you can also leave $T3_FIELD empty."
+}
+yes_no() { if [ "$1" = true ]; then echo yes; else echo no; fi; }
+
+# Git Bash rewrites an argument such as /init into a Windows path when it starts a Windows program. Arguments that start
+# with / and name no file are passed as typed.
+keep_slash_args() {
+  local arg typed=""
+  for arg in "$@"; do
+    case "$arg" in /*) [ -e "$arg" ] || typed="${typed:+$typed;}$arg" ;; esac
+  done
+  [ -z "$typed" ] || export MSYS2_ARG_CONV_EXCL="$typed"
 }
 
 # choose [TOOL]: lets the person pick an account and prints its name. The cursor starts on the one last used here.
@@ -407,8 +574,9 @@ start() {
   # In its usual folder a tool must start without the variable: Claude Code keeps another login when it is set.
   if [ -n "$t_variable" ]; then
     unset "$t_variable"
-    [ "$a_folder" = "$HOME/$t_folder" ] || export "$t_variable=$a_folder"
+    [ "$a_folder" = "$HOME/$t_folder" ] || export "$t_variable=$(native_path "$a_folder")"
   fi
+  if [ -n "$WINDOWS" ]; then unset AGENT_KIT_FROM_WINDOWS; keep_slash_args "$@"; fi
   exec "$t_command" "$@"
 }
 
@@ -419,19 +587,25 @@ main() {
     help|-h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; return ;;
     setup) setup; return ;;
   esac
-  [ -s "$ACCOUNTS" ] || [ "$word" = add ] || [ "$word" = remove ] || setup   # the first start after a Homebrew install
+  # The first start after a Homebrew install sets up. Looking at accounts never does.
+  case "$word" in add|remove|accounts|inspect) ;; *) [ -s "$ACCOUNTS" ] || setup ;; esac
   case "$word" in
-    add|update|check|lanify|remove) ;;
+    add|update|check|lanify|remove|inspect) ;;
     *) notice ;;
   esac
   case "$word" in
     "") name="$(choose)"; start "$name" ;;
     add) shift; add "$@"; tell_lanify ;;
-    accounts) # shellcheck disable=SC2046  # names have no spaces
+    accounts)
+      [ -s "$ACCOUNTS" ] || { echo "$NO_ACCOUNTS"; return 0; }
+      # shellcheck disable=SC2046  # names have no spaces
       show_accounts $(names) ;;
+    inspect) shift; inspect "$@" ;;
     update) update ;;
     check) check "${2:-}" ;;
-    lanify) exec "$SOURCE/kit/bin/host/lanify-setup" ;;
+    lanify)
+      [ -n "$WINDOWS" ] || exec "$SOURCE/kit/bin/host/lanify-setup"
+      kit_tool "$SOURCE/kit/bin/host/lanify-setup" ;;
     remove) remove "${2:-}" ;;
     *) shift
        if account_row "$word"; then start "$word" "$@"; fi

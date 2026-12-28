@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.0.4
+
+- **Windows, as an experiment.** A package with `install.ps1` sets the kit up for one user in PowerShell, without WSL or administrator rights. Codex, Claude Code and Grok can be set up. Antigravity can't yet. [Tools](docs/reference/tools.md#windows) lists what is missing.
+- **`agent-kit inspect NAME`** shows an account's folder and what to type into T3 Code. `agent-kit accounts` no longer starts the setup on a new computer.
+- **`/report-bug`** collects a report about the kit, removes passwords and names it recognises, and shows you the exact mail. Nothing is sent before you say yes. Until the report service runs, it saves the mail for you to send yourself.
+- **`/approve-ship` and `/auto-ship` share one way of working** and are now in Codex, Grok and Antigravity too. They can start from a saved plan. One agent writes the tests, another the code, and Opus and Sol review it. They never swap a named model in silence.
+- `/approve-ship` marks its pull request with the label `wait-for-owner`, so automatic merging leaves it to you.
+- **Your "merge" covers the commit you were shown.** A commit added after that needs a new "merge". This closes a known limit of v0.0.1.
+- An agent can push a new tag only after you ask for the release. This closes another known limit of v0.0.1.
+- The task files of a merged change are cleaned up. They stay in a holding folder for 30 days, and `/release` lists docs that no longer match the code.
+- In T3 Code a finished step can open the thread for the next step. It is off until you turn it on.
+
+Known limits:
+
+- Windows was tested on a GitHub test computer, not yet on a real desktop with T3 Code.
+- On Windows an agent can't merge, also not after your "merge". Merge on the website of your code host.
+- `/report-bug` can't send by itself yet. It saves the mail as a file for you to send.
+
 ## v0.0.3
 
 - `agent-kit` says when a newer version is out, above the list of accounts, for every tool.

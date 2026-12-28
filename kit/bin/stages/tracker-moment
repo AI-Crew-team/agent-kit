@@ -18,6 +18,7 @@
 #   Exit 0 when every line is one of those. Exit 1 for the slice cases above and when a command it ran failed, with the command's stderr; a tracker
 #   failure never blocks a stage. Exit 2 on a usage error, an id with other characters than letters, digits, `.`, `_`
 #   and `-`, no adapter, an unknown moment, a missing or unknown `writes`, a `parent_only` that is not true or false, a missing `moments` map, or a missing moment key.
+#   sent-back also runs `task-files restore` for each id given: its task files come back.
 #   Four moments also tell the Lanify connector what the session is (live-note): planning-started and build-started give the session its
 #   role, build-finished and landed end it. Nothing is printed or changed for that, with or without a connector.
 #   Each id appends one JSON line {ts, repo, moment, id, outcome} to moments.jsonl in the folder of $AGENT_KIT_CHECK_LOG,
@@ -27,7 +28,7 @@ set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 source "$(dirname "$0")/tracker-lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,26p'
+readonly HELP_LINES='2,27p'
 readonly MIN_ARGS=2
 readonly OPT_RUN=--run
 readonly OPT_SLICES=--slices
@@ -58,6 +59,8 @@ readonly MOMENT_LOG=moments.jsonl
 readonly GIT_DIR_NAME=.git
 readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
 readonly TOOL_LIVE_NOTE=live-note
+readonly TOOL_TASK_FILES=task-files
+readonly MOMENT_SENT_BACK=sent-back
 readonly ROLE_PLANNING=Planning
 readonly ROLE_BUILD=Build
 readonly ROLE_PLAYTEST=Playtest
@@ -131,6 +134,11 @@ note_moment() {   # note_moment ID: the note for the connector; it prints nothin
     landed) "$note_tool" end "$NOTE_END" --role "$ROLE_BUILD,$ROLE_PLAYTEST" --task "$1" ;;
   esac >/dev/null 2>&1 </dev/null || true
 }
+
+# An item that goes back gets its task files back. It prints nothing and changes no line or exit code.
+if [ "$moment" = "$MOMENT_SENT_BACK" ]; then
+  for id in "$@"; do "$(kit_tool "$TOOL_TASK_FILES")" restore "${id#\#}" >/dev/null 2>&1 </dev/null || true; done
+fi
 
 rc=0
 case " $SLICE_MOMENTS " in *" $moment "*) with_slices=1 ;; esac

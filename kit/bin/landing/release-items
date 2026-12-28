@@ -9,7 +9,7 @@
 #   with no handoff folder is printed as `<id> (no handoff folder)`.
 #   An XL parent is found through the `Parent: <id>` line of a landed child's planning-handoff.md. It is printed right
 #   after its last landed child once every child its `## Build order` lists (`- <id> text`) is in the list or under
-#   <private_dir>/shipped/.
+#   <private_dir>/shipped/ or released: landed-refs finds its landing on PROD, or PROD has the one it finds on DEV (its record is gone 30 days after its release).
 #   DEV and PROD default to environments.dev.branch (else main) and environments.prod.branch (else main), with `origin/`
 #   in front when the repository has an origin remote. The adapter's `base` key does not apply. No output and exit 0 when
 #   nothing has landed. Id 0 stands for "no item" and is never printed.
@@ -43,6 +43,7 @@ readonly SHIPPED_DIR=shipped
 readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
 readonly PLAN_FILE=planning-handoff.md
 readonly ITEM_FILE=item.md
+readonly TOOL_LANDED_REFS=landed-refs
 readonly KEY_SLICES=Slices
 readonly KEY_PARENT=Parent
 readonly KEY_TITLE=Title
@@ -105,6 +106,13 @@ folder() {
 }
 # shipped ID: 0 when a folder <id>-* sits under shipped/.
 shipped() { local d; for d in "$root/$SHIPPED_DIR/$1"-*/; do [ -d "$d" ] && return 0; done; return 1; }
+# released ID: landed-refs finds it on PROD, or PROD has the commit it finds on DEV (a merge release, whatever branches
+# the adapter names).
+released() {
+  local hit
+  "$(kit_tool "$TOOL_LANDED_REFS")" "$1" "$prod" >/dev/null 2>&1 && return 0
+  hit="$("$(kit_tool "$TOOL_LANDED_REFS")" "$1" "$dev" 2>/dev/null)" && git merge-base --is-ancestor "${hit%% *}" "$prod" 2>/dev/null
+}
 # parts_of TEXT: the parts of a comma-separated list, one per line, without the space around each and a leading `#`.
 parts_of() {
   local x
@@ -258,7 +266,7 @@ for id in ${items[@]+"${items[@]}"}; do
     [ -n "$c" ] || continue
     if in_list "$c" ${items[@]+"${items[@]}"}; then
       i=0; for x in "${out[@]}"; do i=$((i + 1)); [ "$x" = "$c" ] && last=$(( i > last ? i : last )); done
-    elif ! shipped "$c"; then ok=0; break
+    elif ! shipped "$c" && ! released "$c"; then ok=0; break
     fi
   done <<<"$children"
   [ "$ok" -eq 1 ] && [ "$last" -gt 0 ] || continue

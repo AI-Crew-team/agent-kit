@@ -1,22 +1,47 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # run.sh reads the constants, SHIP_ARGS and SHIP_NAMED
 # merge-word's check for a merge of a pull or merge request. run.sh sources it, after kit/bin/lib.sh. These functions belong
 # in lib.sh, next to owner_merge_items, once that file may change: they read the owner's messages the way it does.
 #
 # A merge is allowed by one of two things in the transcript:
 #   - the owner's latest message approves it (`owner_merge_items`): a bare "merge" approves every request; a message that names
-#     an id ("merge PR 12", "merge !12", "merge #12", "merge #5") approves the requests it names: by number, by the link or the
-#     branch the command gives, or by the item of the request (its branch name or request record). `request_words` turns
-#     "PR 12", "MR 12" and "pull request 12" into "#12" first, which owner_merge_items reads.
+#     requests approves those only. "PR 12", "MR 12", "pull request 12" and "!12" name the request numbered 12 and nothing
+#     else; "merge #12" and "merge 12" name the request by number or by its item (branch name or request record); a full link
+#     names that one request. A number counts in the folder's repository (its origin, or the link of the request record), not
+#     in another one the command names. A command without a number is the folder's branch: its item, or the number its
+#     request record holds.
 #   - a /auto-ship the owner typed, still running (`ship_run_open`), for `code-host merge` (the front door the skill uses) and
-#     nothing else. /approve-ship never merges, so it opens nothing.
-# Loaded with `source`.
+#     nothing else. It opens the run's own request: one that a record or a branch name ties to another item than the command's
+#     id is refused (`ship_allows`). A later message that names a request or an item narrows the run to it. /approve-ship
+#     never merges, so it opens nothing.
+#     The arguments may be the path of a ship plan (kit-docs/ship-workflow.md): the run's id is then the plan's `Item:`
+#     line (`ship_plan`).
+# Loaded with `source`. Also which repository a request is in (other_repo), which merge-word and the tag rules
+# (../push-guard/tags.sh) share.
 
 readonly SHIP_COMMAND=auto-ship
+readonly REVIEWED_RECORDS='*.jsonl'
 readonly HARMLESS_COMMANDS="compact context cost usage status help model effort fast config"
 readonly APPROVAL_PROBE="merge. "
 readonly MENTION_WORDS='\b(merg[a-z]*|ship|land|deliver)\b'
 readonly RECORD_SEP=$'\x1e'
 readonly COMMAND_NAME_GROUP=2
+readonly ARGS_GROUP=4
+readonly FIELD_SEP=$'\x1f'
+readonly SHIP_PLAN_TOOL=../../bin/gates/ship-plan
+readonly PLAN_SUFFIX=.md
+# Where the workflow writes plans (<private_dir>/ship/). A path of this shape that cannot be read opens nothing.
+readonly PLAN_FOLDER_PART=ship/
+# Modification and status-change time, the later one: a tool can set the first one back, not the second.
+readonly CHANGED_PERL='my @s = stat shift or exit 1; print $s[9] > $s[10] ? $s[9] : $s[10]'
+# A full link to a request: groups are the repository (host and path) and the number.
+readonly LINK_PERL='[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/\@]*\@)?([^\s/:]+)(?::\d+)?/([^\s?#]+?)(?:/-)?/(?:pull|pulls|merge_requests)/(\d+)(?:[/?#](?:[^\s.,;!?)]|[.?!](?=\S))*)?'
+readonly LINK_REF_RE='^[A-Za-z][A-Za-z0-9+.-]*://(.+)/(pull|pulls|-/merge_requests|merge_requests)/([0-9]+)([/?#].*)?$'
+readonly REQUEST_NAMED=REQUESTNO-
+readonly LINK_NUMBER_GROUP=3
+readonly LINK_NAMED_RE='^LINK([0-9]+)-([0-9]+)$'
+readonly LINK_PREFIX=link:
+readonly SHIP_ID_RE='^#?(([A-Za-z][A-Za-z0-9]*-)?[0-9]+(\.[0-9]+)*)$'
 # jq: a typed slash command, recorded as tags, as the text "/name args" the owner's-message reader counts. Outside T3 Code a
 # message that merely starts with a slash is no command (Claude Code records a typed one as tags), so it is marked.
 # shellcheck disable=SC2016  # jq variables
@@ -29,62 +54,202 @@ readonly TYPED_JQ='
       elif .entrypoint != "t3-code" and ($c | test("^\\s*/")) then .message.content = "\u0001" + $c
       else . end end;'
 
-# request_words: reads the owner's text on stdin, prints it with "PR 12", "MR 12", "pull request 12" and "merge request 12" as "#12".
+# request_words: reads the owner's text on stdin, prints it with every way of naming a request marked, so that
+# owner_merge_items reads it and it is not taken for an item: "PR 12", "MR 12", "pull request 12", "merge request 12" and
+# "!12" as "#REQUESTNO-12", and the n-th full link to request 12 as "#LINKn-12".
 request_words() {
-  perl -pe 's/\bmerge\s+request\s*#?(?=\d)/merge #/gi; s/(?<![A-Za-z])(?:pull\s+request|request|pr|mr)\s*#?(?=\d)/#/gi'
+  LP="$LINK_PERL" MARK="$REQUEST_NAMED" perl -pe 'BEGIN { $link = qr{$ENV{LP}}; $n = 0 }
+    s{<?$link>?}{"#LINK" . $n++ . "-$3"}ge;
+    s/\bmerge\s+request\s*#?(?=\d)/merge #$ENV{MARK}/gi; s/(?<![A-Za-z])(?:pull\s+request|request|pr|mr)\s*#?(?=\d)/#$ENV{MARK}/gi;
+    s/(?<![^\s(])!(?=\d)/#$ENV{MARK}/g'
 }
 
-# owner_typed FILE: one line per owner message of transcript FILE, the owner's typed commands as "/name args", newlines as
-# RECORD_SEP. The owner is who owner_texts in lib.sh says it is; a message T3 cannot place is an empty line.
+# The full links to a request in the text on stdin, one "host/owner/repo number" line each, in request_words' order.
+request_links() {
+  LP="$LINK_PERL" perl -ne 'BEGIN { $link = qr{$ENV{LP}} } print lc("$1/$2"), " $3\n" while /$link/g'
+}
+
+# owner_typed FILE: one line per owner message of transcript FILE: the time it was typed (empty where the record has none),
+# FIELD_SEP, then the text, the owner's typed commands as "/name args", newlines as RECORD_SEP. The owner is who owner_texts in lib.sh says it is; a message T3 cannot place is an empty line.
 owner_typed() {   # owner_typed FILE
   jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ $TYPED_JQ"'
-    [inputs | fromjson? | select(type == "object") | retag] | owner_marks($t3[0])[] | .text | gsub("\n"; "\u001e")' -r "$1" 2>/dev/null
+    [inputs | fromjson? | select(type == "object") | retag] | owner_marks($t3[0])[]
+    | "\(.at // "")\u001f\(.text | gsub("\n"; "\u001e"))"' -r "$1" 2>/dev/null
 }
 
 # approves TEXT [BRANCH...]: owner_merge_items on TEXT as the owner's latest message: prints the items it names, exit 0 when
-# it approves a merge.
+# it approves a merge. TEXT goes to jq on stdin: a long message is more than one argument of a program may be.
 approves() {
   local text="$1" file rc; shift
   file="$(mktemp "${TMPDIR:-/tmp}/merge-word.XXXXXX")" || return 1
-  jq -nc --arg t "$text" '{type: "user", origin: {kind: "human"}, message: {role: "user", content: $t}}' >"$file"
+  printf '%s' "$text" | jq -Rsc '{type: "user", origin: {kind: "human"}, message: {role: "user", content: .}}' >"$file"
   owner_merge_items "$file" "$@"; rc=$?
   rm -f "$file"
   return "$rc"
 }
 
-# owner_request_items FILE [BRANCH...]: the items the owner's latest message in transcript FILE names, read with "PR 12" and
-# "MR 12" as "#12"; nothing for a bare "merge"; exit 1 when it is no approval.
+# named_requests MESSAGE [BRANCH...]: what MESSAGE, as the owner's latest, approves: nothing for a bare "merge", else one line
+# per item id, REQUESTNO-<number> for a request, or link:<host/owner/repo>#<number>; exit 1 when it is no approval.
+named_requests() {
+  local message="$1" named links line repo number i; shift
+  named="$(approves "$(request_words <<<"$message")" "$@")" || return 1
+  [ -n "$named" ] || return 0
+  links="$(request_links <<<"$message")"
+  while IFS= read -r line; do
+    if [[ "$line" =~ $LINK_NAMED_RE ]]; then
+      i="${BASH_REMATCH[1]}"
+      read -r repo number <<<"$(sed -n "$((i + 1))p" <<<"$links")"
+      [ -z "$number" ] || printf '%s%s#%s\n' "$LINK_PREFIX" "$repo" "$number"
+    else printf '%s\n' "$line"; fi
+  done <<<"$named"
+}
+
+# owner_request_items FILE [BRANCH...]: named_requests on the owner's latest message in transcript FILE.
 owner_request_items() {
   local file="$1" message; shift
   [ -r "$file" ] || return 1
   message="$(owner_last_message "$file")"
   [ -n "$message" ] || return 1
-  approves "$(request_words <<<"$message")" "$@"
+  named_requests "$message" "$@"
 }
 
 # keeps_run TEXT: exit 0 when a message the owner types during a run leaves it going: nothing in it stops, holds off, reverses
-# or doubts a merge, as owner_merge_items reads them. A message about merging must itself approve.
+# or doubts a merge, as owner_merge_items reads them. A message about merging must itself approve. SHIP_NAMED then holds what
+# it narrows the run to (named_requests), nothing after a bare "merge", and is left alone by a message about something else.
 keeps_run() {   # keeps_run TEXT
-  local text="$1"
+  local text="$1" named
   [ -n "$text" ] || return 1
-  approves "$APPROVAL_PROBE$text" >/dev/null || return 1
+  approves "$APPROVAL_PROBE$(request_words <<<"$text")" >/dev/null || return 1
   grep -Eqi "$MENTION_WORDS" <<<"$text" || return 0
-  approves "$text" >/dev/null
+  named="$(named_requests "$text")" || return 1
+  SHIP_NAMED="$named"
 }
 
 # ship_run_open FILE: exit 0 when the owner's latest typed /auto-ship in transcript FILE still runs: every owner message after it
-# is no stop (keeps_run) and no other command (a harmless one, such as /compact, is no stop).
+# is no stop (keeps_run) and no other command (a harmless one, such as /compact, is no stop). Sets SHIP_ARGS to the command's
+# arguments, SHIP_AT to the time it was typed and SHIP_NAMED to what a later message narrowed the run to. Call it in this shell, not in a substitution.
 ship_run_open() {   # ship_run_open FILE
-  local line text name open=1
+  local line at text name open=1
+  SHIP_ARGS="" SHIP_NAMED="" SHIP_AT=""
   while IFS= read -r line; do
-    text="${line//$RECORD_SEP/$'\n'}"
-    if [[ "$text" =~ ^/([A-Za-z0-9_-]+:)?([A-Za-z0-9_-]+)([[:space:]]|$) ]]; then
+    at="${line%%"$FIELD_SEP"*}"
+    text="${line#*"$FIELD_SEP"}"
+    text="${text//$RECORD_SEP/$'\n'}"
+    if [[ "$text" =~ ^/([A-Za-z0-9_-]+:)?([A-Za-z0-9_-]+)([[:space:]]+(.*))?$ ]]; then
       name="${BASH_REMATCH[COMMAND_NAME_GROUP]}"
-      if [ "$name" = "$SHIP_COMMAND" ]; then open=0
+      if [ "$name" = "$SHIP_COMMAND" ]; then open=0; SHIP_ARGS="${BASH_REMATCH[ARGS_GROUP]}" SHIP_NAMED="" SHIP_AT="$at"
       elif [[ " $HARMLESS_COMMANDS " == *" $name "* ]]; then :
       else open=1; fi
     elif [ "$open" -eq 0 ] && ! keeps_run "$text"; then open=1
     fi
   done < <(owner_typed "$1")
   return "$open"
+}
+
+# plan_argument ARGS: the path ARGS as a whole holds, when it names a Markdown file: blanks, one pair of quotes and a
+# leading @ (a file mention) taken off, ~/ filled in. Nothing otherwise.
+plan_argument() {   # plan_argument ARGS
+  local p="$1"
+  p="${p#"${p%%[![:space:]]*}"}"
+  p="${p%"${p##*[![:space:]]}"}"
+  case "$p" in
+    \"*\") p="${p#\"}"; p="${p%\"}" ;;
+    \'*\') p="${p#\'}"; p="${p%\'}" ;;
+  esac
+  p="${p#@}"
+  # The tilde is text here: the owner typed it, and no shell expanded it.
+  # shellcheck disable=SC2088
+  case "$p" in "~/"*) p="$HOME/${p#??}" ;; esac
+  case "$p" in *$'\n'*) return 0 ;; *"$PLAN_SUFFIX") printf '%s' "$p" ;; esac
+}
+
+# The file PATH names: relative to the call's folder, else to that repository's main worktree. Nothing when neither has it.
+plan_file() {   # plan_file PATH
+  local p="$1" base main
+  if [ "${p#/}" != "$p" ]; then [ ! -e "$p" ] && [ ! -L "$p" ] || printf '%s' "$p"; return 0; fi
+  [ -n "$MW_CWD" ] || return 0
+  main="$(main_worktree "$MW_CWD")" || main=""
+  for base in "$MW_CWD" "$main"; do
+    [ -n "$base" ] || continue
+    if [ -e "$base/$p" ] || [ -L "$base/$p" ]; then printf '%s' "$base/$p"; return 0; fi
+  done
+}
+
+# Exit 0 when FILE is known not to have changed since AT, the time the owner typed the command. An unknown time proves nothing.
+plan_unchanged() {   # plan_unchanged FILE AT
+  local typed changed
+  [ -n "$2" ] || return 1
+  typed="$(jq -rn --arg at "$2" '$at | sub("\\.[0-9]+"; "") | fromdate' 2>/dev/null)" || return 1
+  changed="$(perl -e "$CHANGED_PERL" "$1")" || return 1
+  [ -n "$typed" ] && [ "$changed" -le "$typed" ]
+}
+
+# The request record files of DIR's repository whose change request is CR (its id or the end of its link).
+request_records() {   # request_records DIR CR
+  local common cr="${2#[#!]}" record
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
+  [ -d "$common/$LIB_REQUESTS_SUBDIR" ] || return 0
+  while IFS= read -r record; do
+    ! jq -e --arg cr "$cr" '(.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr))' "$record" >/dev/null || printf '%s\n' "$record"
+  done < <(find "$common/$LIB_REQUESTS_SUBDIR" -type f -name '*.json')
+}
+
+# A repository as host/owner/repo (or owner/repo as written), lower case, from a URL or `-R` value; nothing for a local path.
+# An SSH host without a dot is an alias of the machine's ssh settings, which says nothing of the host: owner/repo is kept.
+repo_name() {   # repo_name TEXT
+  local r="$1" host ssh=""
+  case "$r" in
+    ''|/*|.*|file:*) return 0 ;;
+    ssh://*|git+ssh://*) ssh=1; r="${r#*://}"; r="${r#*@}"; host="${r%%/*}"; r="${host%%:*}/${r#*/}" ;;
+    *://*) r="${r#*://}"; r="${r#*@}"; host="${r%%/*}"; r="${host%%:*}/${r#*/}" ;;
+    *@*:*) ssh=1; r="${r#*@}"; r="${r/://}" ;;
+    *:*) host="${r%%:*}"; [[ "$host" == */* ]] || { ssh=1; r="${r/://}"; } ;;
+  esac
+  [ -z "$ssh" ] || [[ "${r%%/*}" == *.* ]] || r="${r#*/}"
+  r="${r%/}"
+  printf '%s' "${r%.git}" | tr '[:upper:]' '[:lower:]'
+}
+
+# The repository of the request link REF, nothing when REF is no link.
+link_repo() {   # link_repo REF
+  local repo
+  [[ "$1" =~ $LINK_REF_RE ]] || return 0
+  repo="${BASH_REMATCH[1]%/-}"
+  repo_name "https://$repo"
+}
+
+# Exit 0 when A and B are one repository. One written without a host (`-R o/r`) matches it on any host.
+same_repo() {   # same_repo A B
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" = "$2" ] && return 0
+  if [[ "${1%%/*}" != *.* ]]; then [[ "/$2" == */"$1" ]] && return 0; fi
+  if [[ "${2%%/*}" != *.* ]]; then [[ "/$1" == */"$2" ]] && return 0; fi
+  return 1
+}
+
+# The repositories the records of folder DIR link request NUMBER to, one a line: the request records and the records of the
+# reviewed commits (kit-bin/gates/reviewed).
+record_repos() {   # record_repos DIR NUMBER
+  local record link common
+  [ -n "$2" ] || return 0
+  while IFS= read -r record; do
+    [ -z "$record" ] || link_repo "$(jq -r '.cr // empty' "$record")"
+    echo
+  done < <(request_records "$1" "$2")
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
+  [ -d "$common/$LIB_REVIEWED_SUBDIR" ] || return 0
+  while IFS= read -r link; do
+    ! [[ "$link" =~ $LINK_REF_RE ]] || [ "${BASH_REMATCH[$LINK_NUMBER_GROUP]}" != "$2" ] || { link_repo "$link"; echo; }
+  done < <(find "$common/$LIB_REVIEWED_SUBDIR" -type f -name "$REVIEWED_RECORDS" -exec jq -rR 'fromjson? | objects | .cr // empty' {} +)
+}
+
+# Exit 0 when REPO, which a command or the owner names, is another repository than the ones request NUMBER of folder DIR is
+# known in: the folder's origin, and the links of its records. Nothing known is nothing to differ from.
+other_repo() {   # other_repo DIR NUMBER REPO
+  local known repo
+  known="$(repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)")"
+  known="$known $(record_repos "$1" "$2" | tr '\n' ' ')"
+  [[ "$known" == *[![:space:]]* ]] || return 1
+  for repo in $known; do ! same_repo "$3" "$repo" || return 1; done
+  return 0
 }

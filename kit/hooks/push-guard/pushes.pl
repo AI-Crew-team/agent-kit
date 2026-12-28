@@ -8,7 +8,12 @@
 #                                                     null when the hook cannot tell which commits those are.
 #                                                     "alone" is true when the line holds nothing but the push and
 #                                                     literal `cd`s (alone.pl)
-# Prints nothing for a push that only updates short-lived branches or tags, and for a command that runs no push.
+#   {"verdict": "tag", "tag": NAME, "sha": COMMIT, "dir": FOLDER, "remote": R, "branch": "", "reason": ""}   a push that
+#                                                     creates tag NAME: run.sh asks tags.sh whether the owner's word and the
+#                                                     review open it. A tag push that no word opens (--tags, --follow-tags
+#                                                     with an annotated tag to take along, a wildcard, forced or deleting, a
+#                                                     tag this line makes, a line that holds more than the push) is a "deny".
+# Prints nothing for a push that only updates short-lived branches, and for a command that runs no push.
 # A line may instead pass whole, with no output, when it pushes only from repositories the owner opened
 # (kit/bin/open-repos.pl): see opened_line. Every other line is judged as above, and a result of a push from an opened
 # repository, or of a line started in one, carries "hint": the form that would pass.
@@ -34,7 +39,6 @@ my $RELEASE_PATTERN = qr{^release/};
 my %SHELLS = map { $_ => 1 } qw(bash sh zsh dash ksh);
 my %KEYWORDS = map { $_ => 1 } ('if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}', 'fi', 'done', 'esac');
 my %GIT_VALUE_OPTS = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --config-env --super-prefix);
-my %PUSH_VALUE_OPTS = map { $_ => 1 } qw(--repo --push-option --receive-pack --exec);
 my $DEFAULT_REMOTE = 'origin';
 my $DEFAULT_PUSH_MODE = 'simple';
 # The hook's own GIT_* variables that cannot move git to another repository. git config reads GIT_CONFIG_*, so the
@@ -47,6 +51,9 @@ my $NO_RECURSE = qr{^(?:check|no|false|off|0)$}i;
 my $OPENED_HINT = " To push to a repository the owner opened, run the push as its own command: `git -C <folder> push <remote> <branch>`, with nothing else in the line but literal `cd`s and other such pushes; a push that takes submodules along stays guarded. Only the owner can open the guard for a repository, in their machine settings; never change those settings yourself.";
 my $HEADS = 'refs/heads/';
 my $TAGS = 'refs/tags/';
+my $REFS = 'refs/';
+my $SHORT_REF = qr{^(?:heads|tags)/.};   # git reads these as the ref under refs/
+my $RELEASE_HEADS = "${HEADS}release/";
 
 our $home = $ENV{HOME} // '';
 my $lib = $ENV{PG_LIB} // '';
@@ -56,12 +63,18 @@ my $session_cwd = $ENV{PG_SESSION_CWD};
 my $pushed_opened;   # a push that was judged runs in an opened repository
 my @results;
 my $rewrites;   # an earlier git command of this line changes commits, so the push's commits are not yet what they will be
+my %made_tags;   # the tags an earlier git command of this line creates; "?" when a name cannot be read
+my %TAG_READS = map { $_ => 1 } qw(-l --list -d --delete -v --verify --contains --no-contains --points-at --merged --no-merged);
+my %TAG_VALUES = map { $_ => 1 } qw(-m --message -F --file -u --local-user);
+my $TAG_HOW = 'Push one tag by its name, as its own command: `git push <remote> <tag>`.';
+my $OWN_TERMINAL = 'The owner does that in their own terminal.';
 my %HISTORY_SUBS = map { $_ => 1 } qw(am branch cherry-pick commit merge pull rebase reset revert update-ref);
 
 # --- the shell reader: shell-reader.pl, next to this file, holds tokens() -----------------------------------------
 
 require File::Spec->catfile($RealBin, 'shell-reader.pl') or die;
 require File::Spec->catfile($RealBin, 'alone.pl') or die;
+require File::Spec->catfile($RealBin, 'push-options.pl') or die;
 require File::Spec->catfile($RealBin, '..', '..', 'bin', 'open-repos.pl') or die;
 
 # Flags a push may carry after a "merge" that names an item: none changes which commits go where. --receive-pack and
@@ -87,6 +100,21 @@ sub plain_push {
   }
   return 0 unless @w && shift(@w)->{v} eq 'push';
   return !grep { $_->{var} || ($_->{v} =~ /^-/ && !$PLAIN_PUSH_FLAGS{$_->{v}}) } @w;
+}
+
+# True when the line is only literal `cd`s and one `git [-C PATH] push`, whatever its flags: what a tag push must be, so
+# that what the hook read is what is pushed.
+sub plain_tag_push {
+  my ($cmd) = @_;
+  my ($dir, $words) = plain_run($cmd, $start_cwd ne '' ? $start_cwd : undef, $home) or return 0;
+  my ($git, @w) = @$words;
+  return 0 if $git->{var} || ($git->{v} ne 'git' && $git->{v} ne '/usr/bin/git');
+  while (@w && $w[0]{v} =~ /^(?:-C|--no-pager)$/) {
+    next if shift(@w)->{v} ne '-C';
+    $dir = literal_dir($dir, shift @w, $home, 1);
+    return 0 unless defined $dir;
+  }
+  return @w && shift(@w)->{v} eq 'push' && !grep { $_->{var} } @w;
 }
 
 # Walks shell text with DIR as the folder it starts in (undef when unknown). Returns the folder it ends in.
@@ -190,9 +218,47 @@ sub git_command {
   my $ctx = {dir => $gd, cfg => \@cfg, opts => \@opts};
   if ($sub eq 'switch' || $sub eq 'checkout') { branch_change($ctx, $sub, \@a) }
   elsif ($sub eq 'worktree') { worktree_add($ctx, \@a) }
+  elsif ($sub eq 'tag') { tag_made(\@a) }
   elsif ($sub eq 'push') { $pushed_opened ||= opened($ctx); push_command(\@a, $gd, \@cfg, \@opts, $xargs) }
   $rewrites = 1 if $HISTORY_SUBS{$sub};
   return;
+}
+
+# The tag `git tag` with ARGS creates, noted for a push later in the line.
+sub tag_made {
+  my ($args) = @_;
+  my @a = @$args;
+  my @names;
+  while (@a) {
+    my $t = shift @a;
+    my $v = $t->{v};
+    return if $TAG_READS{$v};
+    if ($TAG_VALUES{$v}) { shift @a; next }
+    push @names, $t unless $v =~ /^-/;
+  }
+  return unless @names;
+  $made_tags{$names[0]{x} ? '?' : $names[0]{v}} = 1;
+}
+
+sub tag_deny {
+  my ($why) = @_;
+  push @results, {verdict => 'deny', branch => '', reason => "push-guard: $why"};
+}
+
+# The annotated tags `--follow-tags` would take along with the commits SRCS: every one they reach. What the remote already
+# has cannot be told without asking it.
+sub follows {
+  my ($ctx, @srcs) = @_;
+  for my $src (@srcs) {
+    return 1 if grep { $_ eq 'tag' } git_out($ctx, 'for-each-ref', '--format=%(objecttype)', "--merged=$src", $TAGS);
+  }
+  return 0;
+}
+
+# True when NAME is no commit here and no branch of REMOTE.
+sub names_nothing {
+  my ($ctx, $remote, $name) = @_;
+  return !git_ok($ctx, 'rev-parse', '--verify', '--quiet', "$name^{commit}") && !git_ok($ctx, 'show-ref', '--verify', '--quiet', "refs/remotes/$remote/$name");
 }
 
 # --- branch changes earlier in the same command ------------------------------------------------------------------------
@@ -351,6 +417,34 @@ sub pushed_refs {
   return [map { [map { (my $id = $_) =~ s/^#//; $id } grep { $_ ne '' } split /[,\s]+/, substr($_, 1)] } grep { /^@/ } @lines];
 }
 
+# The local branches a matching push updates on REMOTE. Where that cannot be told (a URL, or a remote with no tracking
+# branch here), every local branch may be one.
+sub matching_heads {
+  my ($ctx, $remote) = @_;
+  my @local = git_out($ctx, 'for-each-ref', '--format=%(refname)', $HEADS);
+  my $tracking = "refs/remotes/$remote/";
+  my %there = map { substr($_, length $tracking) => 1 } git_out($ctx, 'for-each-ref', '--format=%(refname)', $tracking);
+  return @local unless %there && grep { $_ eq $remote } git_out($ctx, 'remote');
+  return grep { $there{substr($_, length $HEADS)} } @local;
+}
+
+# NAME as git resolves it: `tags/v9` is refs/tags/v9 and `heads/main` is refs/heads/main, unless a branch here or on REMOTE
+# has that whole name.
+sub qualified {
+  my ($ctx, $remote, $name) = @_;
+  return $name unless defined $name && $name =~ $SHORT_REF;
+  return $name if git_ok($ctx, 'show-ref', '--verify', '--quiet', "$HEADS$name")
+    || git_ok($ctx, 'show-ref', '--verify', '--quiet', "${REFS}remotes/$remote/$name");
+  return "$REFS$name";
+}
+
+# True when the wildcard ref PATTERN can match a ref that starts with PREFIX.
+sub reaches {
+  my ($pattern, $prefix) = @_;
+  (my $before = $pattern) =~ s/\*.*//s;
+  return index($before, $prefix) == 0 || index($prefix, $before) == 0;
+}
+
 sub unknown {
   my ($why) = @_;
   push @results, {verdict => 'deny', branch => '', reason => "push-guard: cannot tell which branch this push updates: $why. Run it again as an explicit `git push <remote> <branch>`, with the short-lived branch name written out, and open a pull request from that branch. Agents never push to a long-lived branch."};
@@ -432,37 +526,15 @@ sub opened_line {
 
 sub push_command {
   my ($args, $gd, $cfg, $opts, $xargs) = @_;
-  my ($force, $delete, $all, $mirror, $tags, $dry, $prune, $repo, $end) = (0) x 9;
-  my @pos;
-  my @a = @$args;
-  while (@a) {
-    my $t = shift @a;
-    my $v = $t->{v};
-    if ($end || $v !~ /^-/ || $v eq '-') { push @pos, $t; next }
-    if ($v eq '--') { $end = 1; next }
-    if ($v =~ /^--([^=]+)(=.*)?$/) {
-      my ($o, $val) = ($1, $2);
-      if ($o eq 'force' || $o =~ /^force-with-lease/) { $force = 1 }
-      elsif ($o eq 'delete') { $delete = 1 }
-      elsif ($o eq 'all' || $o eq 'branches') { $all = 1 }
-      elsif ($o eq 'mirror') { $mirror = 1 }
-      elsif ($o eq 'tags') { $tags = 1 }
-      elsif ($o eq 'dry-run') { $dry = 1 }
-      elsif ($o eq 'prune') { $prune = 1 }
-      elsif ($PUSH_VALUE_OPTS{"--$o"}) {
-        my $x = defined $val ? {v => substr($val, 1), x => $t->{x}} : shift @a;
-        $repo = $x if $o eq 'repo';
-      }
-      next;
-    }
-    for my $ch (split //, substr($v, 1)) {
-      if ($ch eq 'f') { $force = 1 }
-      elsif ($ch eq 'd') { $delete = 1 }
-      elsif ($ch eq 'n') { $dry = 1 }
-      elsif ($ch eq 'o') { shift @a if substr($v, -1) eq 'o'; last }
-    }
-  }
-  return if $dry;
+  my $read = read_push_args(@$args);
+  my $on = $read->{on};
+  return unknown("git has no single option `$read->{unknown}`, so the words after it cannot be read") if defined $read->{unknown};
+  my $force = $on->{force} || $on->{'force-with-lease'} || 0;
+  my $delete = $on->{delete} || 0;
+  my $all = $on->{all} || $on->{branches} || 0;
+  my ($mirror, $tags, $prune, $repo) = ($on->{mirror}, $on->{tags}, $on->{prune}, $read->{repo});
+  my @pos = @{$read->{positional}};
+  return if $on->{'dry-run'};
   my $remote_t = $repo || shift @pos;
   return unknown('xargs adds its arguments from its input') if $xargs;
   return unknown('a variable or a command\'s output names the remote or the branch') if grep { $_->{x} } grep { defined } ($remote_t, @pos);
@@ -470,6 +542,9 @@ sub push_command {
   my $over = %branch_of ? $branch_of{repo_key($ctx, $gd) // ''} : undef;
   $ctx->{dir} = undef unless defined $gd && -d $gd && git_ok($ctx, 'rev-parse', '--git-dir');
   $ctx->{dir} = $over->{repo} if !defined $ctx->{dir} && $over && defined $over->{repo} && -d $over->{repo};
+  if ($tags && (!defined $ctx->{dir} || %made_tags || git_out($ctx, 'for-each-ref', '--count=1', $TAGS))) {
+    return tag_deny("`git push --tags` publishes every tag this repository holds, so nothing says which one the owner approved. $TAG_HOW");
+  }
   $ctx->{adapter} = adapter_for(defined $ctx->{dir} ? $ctx->{dir} : defined $gd ? $gd : $start_cwd);
   my ($cur, $cur_why);
   if ($over) { $cur = $over->{name}; $cur_why = $over->{why} }
@@ -485,6 +560,7 @@ sub push_command {
     my @known = sort grep { is_long_lived($ll, $_) } keys %$ll;
     return join(', ', @known);
   };
+  $mirror ||= defined $ctx->{dir} && defined $remote && lc(git_config($ctx, "remote.$remote.mirror") // '') eq 'true';
   if ($mirror || $prune) {
     my $flag = $mirror ? '--mirror' : '--prune';
     push @results, {verdict => 'deny', branch => ($ll->{main} ? 'main' : (sort keys %$ll)[0]),
@@ -498,7 +574,7 @@ sub push_command {
     push @targets, map { [$_, 0, $force, $_] } git_out($ctx, 'for-each-ref', '--format=%(refname)', $HEADS);
   }
   if (!@specs && !$all) {
-    return if $tags || $delete;
+    return if $delete;
     return unknown('there is no git repository here') unless defined $ctx->{dir};
     my @cfg_specs = git_out($ctx, 'config', '--get-all', "remote.$remote.push");
     if (@cfg_specs) { @specs = @cfg_specs }
@@ -524,12 +600,23 @@ sub push_command {
   my $is_tag = sub { my ($n) = @_; return git_ok($ctx, 'show-ref', '--verify', '--quiet', "$TAGS$n") && !git_ok($ctx, 'show-ref', '--verify', '--quiet', "$HEADS$n") };
   while (@specs) {
     my $spec = shift @specs;
-    if ($spec eq 'tag') { shift @specs; next }
     my $forced = $force || $spec =~ s/^\+//;
+    if ($spec eq 'tag' && @specs) {
+      my $name = shift @specs;
+      push @targets, ["$TAGS$name", $delete, $forced || $delete, "$TAGS$name"];
+      next;
+    }
+    # `:` alone is git's matching push: every local branch the remote has too.
+    if ($spec eq ':' && !$delete) {
+      return unknown('there is no git repository here, so `:` has no branch list') unless defined $ctx->{dir};
+      push @targets, map { [$_, 0, $forced, $_] } matching_heads($ctx, $remote);
+      next;
+    }
     my ($src, $dst, $del) = ($spec, undef, $delete);
     if (!$delete && $spec =~ /^([^:]*):(.*)$/) { ($src, $dst) = ($1, $2); if ($src eq '') { $del = 1; $src = $dst } $dst = undef if $dst eq '' }
+    ($src, $dst) = map { qualified($ctx, $remote, $_) } $src, $dst;
     if ($del) {
-      push @targets, [$src =~ m{^refs/} ? $src : "$HEADS$src", 1, 1];
+      push @targets, [$src =~ m{^refs/} ? $src : ($is_tag->($src) ? "$TAGS$src" : "$HEADS$src"), 1, 1];
       next;
     }
     my $src_ref;
@@ -538,28 +625,43 @@ sub push_command {
       $src_ref = defined $cur ? "$HEADS$cur" : 'HEAD';
     }
     elsif ($src =~ m{^refs/}) { $src_ref = $src }
-    elsif ($is_tag->($src)) { $src_ref = "$TAGS$src" }
-    else { $src_ref = "$HEADS$src" }
+    elsif ($is_tag->($src) || $made_tags{$src}) { $src_ref = "$TAGS$src" }
+    else {
+      # A push on its own of a name that is nothing here may be meant as a tag that is still to be made. A name with a
+      # slash is a branch by the kit's naming, and git refuses a push of nothing by itself.
+      if (!defined $dst && index($src, '/') < 0 && !is_long_lived($ll, $src) && defined $ctx->{dir} && names_nothing($ctx, $remote, $src) && plain_tag_push($ENV{PG_CMD} // '')) {
+        return tag_deny("there is no branch or tag called $src here, so the hook cannot tell what this push would publish. Make it in its own call first, then push it.");
+      }
+      $src_ref = "$HEADS$src";
+    }
     if (!defined $dst) { push @targets, [$src_ref, 0, $forced, $src_ref]; next }
+    # What a new tag points at is the source as written: a commit id is not a branch name.
+    if ($dst =~ m{^\Q$TAGS\E}) { push @targets, [$dst, 0, $forced, $src_ref =~ m{^\Q$TAGS\E} ? $src_ref : $src]; next }
     if ($dst =~ m{^refs/}) { push @targets, [$dst, 0, $forced, $src_ref]; next }
     push @targets, [($src_ref =~ m{^\Q$TAGS\E} ? $TAGS : $HEADS) . $dst, 0, $forced, $src_ref];
   }
   my $dev = $ctx->{adapter} && ref($ctx->{adapter}{environments}) eq 'HASH' && ref($ctx->{adapter}{environments}{dev}) eq 'HASH'
     ? $ctx->{adapter}{environments}{dev}{branch} : undef;
   my ($deny, $dev_hit, @dev_srcs);
+  my $follow = $on->{'follow-tags'} // (defined $ctx->{dir} && lc(git_config($ctx, 'push.followTags') // '') eq 'true');
+  if ($follow && defined $ctx->{dir} && follows($ctx, grep { defined } map { $_->[1] ? undef : $_->[3] } @targets)) {
+    return tag_deny("this push takes annotated tags along (--follow-tags, or push.followTags in git's config), which publishes a tag nobody approved by name. Run it with `--no-follow-tags`, and push a tag by its name after the owner's word.");
+  }
+  my @tags;
   for my $t (@targets) {
     my ($ref, $del, $forced, $from) = @$t;
-    next unless $ref =~ m{^\Q$HEADS\E(.+)$};
-    my $b = $1;
+    my $wild = $ref =~ /\*/;
+    # A wildcard that can reach a tag publishes tags nobody named: `refs/*`, `refs/t*`, `refs/tags/*`.
+    if ($wild && reaches($ref, $TAGS)) { return tag_deny("`$ref` publishes or removes every tag it matches. $TAG_HOW") }
+    if ($ref =~ m{^\Q$TAGS\E(.*)$}s) { push @tags, [$1, $del, $forced, $from]; next }
     my $hit;
-    if ($b =~ /\*/) {
-      (my $re = quotemeta $b) =~ s/\\\*/.*/g;
-      ($hit) = grep { /^$re$/ } (sort(keys %$ll), 'release/x');
-      next unless defined $hit;
-      $hit = $b;
+    if ($wild) {
+      (my $re = quotemeta $ref) =~ s/\\\*/.*/g;
+      next unless reaches($ref, $RELEASE_HEADS) || grep { "$HEADS$_" =~ /^$re$/ } keys %$ll;
+      ($hit = $ref) =~ s{^\Q$HEADS\E}{};
     } else {
-      next unless is_long_lived($ll, $b);
-      $hit = $b;
+      next unless $ref =~ m{^\Q$HEADS\E(.+)$} && is_long_lived($ll, $1);
+      $hit = $1;
     }
     if (!$del && !$forced && defined $dev && !ref($dev) && $hit eq $dev) { $dev_hit //= $hit; push @dev_srcs, $from if defined $from; next }
     my $what = $del ? 'delete' : 'update';
@@ -568,6 +670,14 @@ sub push_command {
       reason => "push-guard: this push would $what $hit on $remote$how. $hit is a long-lived branch, and agents never push to one. Push your work to a short-lived branch (`git push -u $remote <type>/<id>-<slug>`) and open a pull request (a merge request on GitLab) into $hit; merging it stays the owner's call."};
   }
   if ($deny) { push @results, $deny; return }
+  for my $t (@tags) {
+    my ($name, $del, $forced, $from) = @$t;
+    if ($del || $forced) { return tag_deny("this push would " . ($del ? 'delete' : 'move') . " tag $name on $remote. $OWN_TERMINAL") }
+    if ($made_tags{$name} || $made_tags{'?'}) { return tag_deny("tag $name is made by this same command line, so the hook cannot read where it will point. Make the tag in its own call first, then push it.") }
+    my ($sha) = git_out($ctx, 'rev-parse', '--verify', '--quiet', "$from^{commit}");
+    return tag_deny("the hook cannot tell which commit tag $name would point at. $TAG_HOW") unless defined $sha;
+    push @results, {verdict => 'tag', tag => $name, sha => $sha, dir => $ctx->{dir}, remote => $remote, branch => '', reason => ''};
+  }
   if (defined $dev_hit) {
     my $prod = ref($ctx->{adapter}{environments}{prod}) eq 'HASH' ? $ctx->{adapter}{environments}{prod}{branch} : undef;
     push @results, {verdict => 'dev', branch => $dev_hit, commits => pushed_refs($ctx, $remote, $dev_hit, @dev_srcs), names => join(' ', grep { defined && !ref && /^\S+$/ } ($dev, $prod)),
@@ -580,6 +690,10 @@ exit 0 if opened_line($ENV{PG_CMD} // '');
 walk($ENV{PG_CMD} // '', $start_cwd ne '' ? $start_cwd : undef);
 my $alone = plain_push($ENV{PG_CMD} // '') ? JSON::PP::true() : JSON::PP::false();
 $_->{alone} = $alone for grep { $_->{verdict} eq 'dev' } @results;
+if ((grep { $_->{verdict} eq 'tag' } @results) && !plain_tag_push($ENV{PG_CMD} // '')) {
+  @results = grep { $_->{verdict} ne 'tag' } @results;
+  tag_deny('this line publishes a tag and holds more than the push, so what the hook read may not be what is pushed. Run `git push <remote> <tag>` as its own command, with at most a `cd <absolute path> &&` before it.');
+}
 if (@results && ($pushed_opened || opened({dir => $start_cwd ne '' ? $start_cwd : undef, opts => []}))) {
   $_->{hint} = $OPENED_HINT for @results;
 }

@@ -19,6 +19,7 @@
 #   branch shows a sign of the flow (`request_flow_sign` in lib.sh), in the repository the command runs in; either sign is enough: (1) <git common dir>/
 #   agent-kit/requests/<branch>.json (the branch's slashes are folders) has `.origin` `workflow`, or is not valid JSON;
 #   (2) some <private_dir>/features/*/playtest-handoff.md of the main worktree has the line `Integration branch: <branch>`.
+#   In an agent's session the head it pins must also be the commit the owner was shown (kit-bin/gates/reviewed), else exit 1.
 #   It also refuses (exit 1) when the branch name gives an item id, the base is the dev branch (environments.dev.branch,
 #   default main) and `may-merge <id>` does not pass: `code-host: merge: the merge waits: <line>`, or `code-host: merge:
 #   <text>` for an `After:` line that cannot be used. With `--record` the gate asks the same of the record's folder and its exit 3 is passed on.
@@ -26,7 +27,8 @@
 # Open records the request it makes
 #   When `find` showed no open request of the current branch before `open` and `open` then prints a link, the front door
 #   records it (`cr-record add --origin other`), so this clone's hourly merge may merge it (kit/bin/landing/auto-land). A
-#   request that was open before, or a `find` that fails, is not recorded. When `open` printed a link that the record here
+#   request that was open before, or a `find` that fails, is not recorded. The head of a request of this clone, new or open
+#   before, is also recorded as shown to the owner (kit-bin/gates/reviewed). When `open` printed a link that the record here
 #   does not name because `find` failed, or because a `workflow` record of another request is kept, one line on stderr
 #   says so.
 # Which driver
@@ -55,6 +57,7 @@ readonly CMD_SNAPSHOT=snapshot
 readonly CMD_OPEN=open
 readonly CMD_FIND=find
 readonly CR_RECORD=cr-record
+readonly REVIEWED_TOOL=reviewed
 readonly ORIGIN_OTHER=other
 readonly LINK_RE='^https?://'
 readonly VERDICT_TOOL=playtest-verdict
@@ -70,6 +73,14 @@ readonly OPT_AND_VALUE=2
 here="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=lib.sh
 source "$here/../lib.sh"
+
+# head_changed EXPECTED PRESENT: the request no longer holds the commit the caller pinned.
+head_changed() {
+  local present="${2:0:$LIB_SHORT_SHA}"
+  printf 'code-host: merge: the reviewed head changed: expected %s, the request now holds %s. Show the owner %s, record it with: kit-bin/gates/reviewed set, then ask for "merge" again\n' \
+    "${1:0:$LIB_SHORT_SHA}" "${present:-nothing}" "${present:-the new commit}" >&2
+  exit "$EXIT_REFUSED"
+}
 
 die() { echo "code-host: $1" >&2; exit "$EXIT_USAGE"; }
 
@@ -152,7 +163,13 @@ merge_gate() {
     fi
     [ -n "$expected" ] || die "merge with $OPT_OUTSIDE needs --expected-head SHA"
     head="$(jq -r "$KEY_HEAD // empty" <<<"$snap")"
-    [ "$head" = "$expected" ] || { echo "code-host: merge: the reviewed head changed" >&2; exit "$EXIT_REFUSED"; }
+    [ "$head" = "$expected" ] || head_changed "$expected" "$head"
+    # In an agent's session the pinned head must also be the commit the owner was shown.
+    git cat-file -e "$head^{commit}" 2>/dev/null || git fetch -q "$LIB_ORIGIN" 2>/dev/null || true
+    set -- --branch "$branch" --cr "$cr"
+    base="$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+    [ -z "$base" ] || set -- "$@" --base "$base"
+    require_reviewed "$expected" "$@" || exit "$EXIT_REFUSED"
     after_gate "$branch" "$(jq -r "$KEY_BASE // empty" <<<"$snap")"
     MERGE_ARGS+=(--expected-head "$expected")
     return 0
@@ -163,7 +180,7 @@ merge_gate() {
   snap="$("$0" "$CMD_SNAPSHOT" "$cr")" || { echo "code-host: merge: cannot read the change request $cr" >&2; exit "$EXIT_REFUSED"; }
   head="$(jq -r "$KEY_HEAD // empty" <<<"$snap")"; base="$(jq -r "$KEY_BASE // empty" <<<"$snap")"
   [[ "$head" =~ $FULL_COMMIT_SHA ]] || { echo "code-host: merge: the snapshot of $cr has no full head commit" >&2; exit "$EXIT_REFUSED"; }
-  [ -z "$expected" ] || [ "$expected" = "$head" ] || { echo "code-host: merge: the reviewed head changed" >&2; exit "$EXIT_REFUSED"; }
+  [ -z "$expected" ] || [ "$expected" = "$head" ] || head_changed "$expected" "$head"
   git cat-file -e "$head^{commit}" 2>/dev/null || git fetch -q "$LIB_ORIGIN" 2>/dev/null || true
   git cat-file -e "$head^{commit}" 2>/dev/null || { echo "code-host: merge: the head of $cr (${head:0:$LIB_SHORT_SHA}) is not in this repository; fetch it, then run merge again" >&2; exit "$EXIT_REFUSED"; }
   ref=""
@@ -194,26 +211,36 @@ run_driver() {   # run_driver COMMAND [ARGS...]: the chosen driver, the project'
   (cd "$top" && sh -c "$CMD"' "$@"' code-host "$@")
 }
 
+# record_shown BRANCH HEAD LINK: the head a request was handed over with is what the owner is shown (kit-bin/gates/reviewed).
+record_shown() {
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  "$(kit_tool "$REVIEWED_TOOL")" set --branch "$1" --rev "$2" --cr "$3" >/dev/null \
+    || echo "code-host: open: the head of $3 could not be recorded as shown; run kit-bin/gates/reviewed set before you ask for the merge" >&2
+}
 open_recorded() {   # open_recorded open [ARGS...]: the driver's open, and the record of a request it made
-  local branch before new=0 find_failed=0 out rc=0 link record why
+  local branch before new=0 find_failed=0 out rc=0 link record why shown
   branch="$(git symbolic-ref --short -q HEAD)" || branch=""
+  shown="$(git rev-parse --verify --quiet HEAD)" || shown=""   # the head this request is opened with
   if [ -n "$branch" ]; then
     if before="$(run_driver "$CMD_FIND" "$branch" </dev/null 2>/dev/null)"; then [ -n "$before" ] || new=1; else find_failed=1; fi
   fi
   out="$(run_driver "$@")" || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   [ "$rc" -eq 0 ] || return "$rc"
-  [ "$new" -eq 1 ] || [ "$find_failed" -eq 1 ] || return 0
   link="$(/usr/bin/grep -m 1 -E "$LINK_RE" <<<"$out")" || return 0
   record="$(kit_tool "$CR_RECORD")"
+  if [ "$new" -eq 0 ] && [ "$find_failed" -eq 0 ]; then   # open before: record what is shown only for this clone's own
+    ! "$record" owns "$branch" "$link" >/dev/null 2>&1 || record_shown "$branch" "$shown" "$link"
+    return 0
+  fi
   why="find failed"
   if [ "$new" -eq 1 ]; then
     "$record" add --branch "$branch" --origin "$ORIGIN_OTHER" --cr "$link" >/dev/null \
       || { echo "code-host: open: the request could not be recorded here, so the hourly merge leaves it alone" >&2; return 0; }
     why="the record of $branch names another request and is kept"
   fi
-  "$record" owns "$branch" "$link" >/dev/null 2>&1 \
-    || echo "code-host: open: $why: $link is not recorded here, so the hourly merge leaves it alone" >&2
+  if "$record" owns "$branch" "$link" >/dev/null 2>&1; then record_shown "$branch" "$shown" "$link"
+  else echo "code-host: open: $why: $link is not recorded here, so the hourly merge leaves it alone" >&2; fi
 }
 if [ "$1" = "$CMD_OPEN" ]; then open_recorded "$@"; exit; fi
 

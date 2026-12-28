@@ -20,11 +20,11 @@ Claude Code has all of the kit. This page lists what is different or missing in 
 
 <!-- generated: systems -->
 
-Mac and Linux are supported. Windows is coming.
+Mac and Linux are supported. Windows is experimental.
 
 <!-- end generated -->
 
-The folders and the commands are the same on both. These parts use what the system has:
+The folders and the commands are the same on Mac and Linux. These parts use what the system has:
 
 | Part | Mac | Linux |
 |---|---|---|
@@ -34,6 +34,19 @@ The folders and the commands are the same on both. These parts use what the syst
 | Notifications | Built in | `notify-send`, in the package `libnotify-bin` or `libnotify` |
 
 The Linux parts were tested in Debian containers. Copying with `wl-copy` and the notifications have not been tried on a real Linux desktop yet.
+
+### Windows
+
+Windows support is new and experimental. The kit runs in the Bash that comes with Git for Windows, and `install.ps1` calls it by its full path, so the Bash of WSL is never used. Not every part works yet:
+
+| Part | On Windows |
+|---|---|
+| Codex, Claude Code, Grok | Can be set up. We have tested the kit's check for Codex and Claude Code on a Windows test computer with made-up calls, not in a real session. Grok's was not tried there |
+| Antigravity | Not offered. It ignores a check that fails, so the refusals would not be safe |
+| The refusals | Read PowerShell as well as Bash. A command they can't read for certain, such as an encoded one, is refused |
+| Merging after your "merge", also with `/auto-ship` | Refused, because the kit can't yet prove there that you typed it. Merge on the website of your code host |
+| Automatic merging, saved passwords, copying to the clipboard, notifications | Missing |
+| Cleaning up finished working copies | Off, because the kit can't tell whether a program still uses them |
 
 ## How you type a command
 
@@ -62,10 +75,10 @@ These skills are missing in a tool today:
 
 <!-- generated: skill-gaps -->
 
-- Antigravity: `approve-ship`, `auto-ship`, `check-update`, `fresh-review`, `retro`, `sup`
+- Antigravity: `check-update`, `fresh-review`, `retro`, `sup`
 - Claude Code: none
-- Codex: `approve-ship`, `auto-ship`, `check-update`, `fresh-review`, `retro`, `sup`
-- Grok: `approve-ship`, `auto-ship`, `brain-ask`, `brain-capture`, `brain-lint`, `brain-triage`, `check-update`, `fresh-review`, `retro`, `sup`
+- Codex: `check-update`, `fresh-review`, `retro`, `sup`
+- Grok: `brain-ask`, `brain-capture`, `brain-lint`, `brain-triage`, `check-update`, `fresh-review`, `retro`, `sup`
 
 <!-- end generated -->
 
@@ -82,6 +95,17 @@ These parts work in some tools only:
 | `autoloop` | Claude Code and Codex | Type `/build` and `/playtest` yourself |
 
 `autoloop` in Codex can't use a task tracker that your agent reaches through an MCP server. Run `$build` and `$playtest` yourself for such a project.
+
+## Models for the two ship commands
+
+`/approve-ship` and `/auto-ship` name the model for each job and never swap one for another in silence. In T3 Code they use the models of every provider you have set up. Outside T3 Code it depends on the tool you are in:
+
+| Job | Model | Claude Code | Codex, Grok and Antigravity |
+|---|---|---|---|
+| Tests and code | Sonnet | Its own helpers | Needs the `claude` command |
+| Screens | Neon, else Sonnet | Needs the `agy` command for Neon | The same |
+| Review | Opus | Its own helpers | Needs the `claude` command. Without it the work stops and asks you |
+| Second review | Sol | Needs the `codex` command | The same. Without it Opus reviews alone |
 
 ## Turn the check on
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # held: the holding folder. What a cleanup would lose goes in here for 3 days (30 for files a worktree gave up) instead of being refused or deleted.
 # Usage: kit/bin/stages/held put [--keep DAYS] PATH...
+#        kit/bin/stages/held put [--keep DAYS] --as ORIGINAL PATH
 #        kit/bin/stages/held list
+#        kit/bin/stages/held path ID
 #        kit/bin/stages/held restore ID
 #        kit/bin/stages/held purge
 #   The folder is $AGENT_KIT_HELD (an absolute path), default ~/.local/state/agent-kit/held, mode 700 where this script makes it.
@@ -11,7 +13,10 @@
 #   `.keep-days`) and purge obeys them; retire-worktree uses 30. The move is a rename where it can be one (a folder of
 #   100,000 files is one rename). It prints one entry id per PATH. A PATH that cannot be moved stays where it was, nothing
 #   is printed for it, and the exit code is 1; the PATHs after it are still tried.
+#   With --as ORIGINAL (an absolute path) and one PATH, the entry is the one of ORIGINAL: its name, its `from` and what
+#   restore brings back, for a thing that was renamed just before it came here.
 #   list: `id TAB age in days TAB original path`, one line per entry.
+#   path: prints where the thing of entry ID lies now, so it can be read or copied and stays held.
 #   restore: moves entry ID back to its original path, making missing parent folders; refuses (exit 1) when that path exists.
 #   purge: removes the entries older than 3 days (or older than their own days) by the epoch in the name. An entry whose days
 #   cannot be read stays. It touches nothing whose name has another form or whose `from` does not name the same thing (a
@@ -20,7 +25,7 @@
 set -uo pipefail
 readonly EXIT_FAILED=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,19p'
+readonly HELP_LINES='2,24p'
 readonly RM=/bin/rm
 readonly MV=/bin/mv
 readonly HELD_DEFAULT_SUBDIR=.local/state/agent-kit/held
@@ -31,7 +36,7 @@ readonly KEEP_DAYS=3
 readonly KEEP_FILE=.keep-days
 readonly CLASH_SUFFIX=.held
 readonly FIND=/usr/bin/find
-readonly KEEP_OPTION_WORDS=2
+readonly OPTION_WORDS=2
 readonly DAYS_PATTERN='^(0|[1-9][0-9]{0,3})$'   # no leading zero: bash would read it as octal
 readonly ID_PATTERN='^([0-9]+)-[0-9]+-[0-9]+-.+$'
 
@@ -100,19 +105,20 @@ absolute_of() {
   echo "${dir%/}/$(basename "$p")"
 }
 
-put_one() {   # put_one PATH N DAYS: DAYS may be empty. Prints the entry id; fails and leaves PATH when it cannot move it
-  local abs base id entry stored
+put_one() {   # put_one PATH N DAYS ORIGINAL: DAYS and ORIGINAL may be empty. Prints the entry id; fails and leaves PATH when it cannot move it
+  local abs from base id entry stored
   [ -e "$1" ] || [ -L "$1" ] || { fail "$1 does not exist"; return 1; }
   abs="$(absolute_of "$1")" || { fail "cannot make $1 absolute"; return 1; }
-  case "$1$abs" in *$'\n'*) fail "a path with a line break is not held: $abs"; return 1 ;; esac
-  base="$(basename "$abs")"
+  from="${4:-$abs}"
+  case "$1$abs$from" in *$'\n'*) fail "a path with a line break is not held: $abs"; return 1 ;; esac
+  base="$(basename "$from")"
   id="$(date +%s)-$$-$2-$base"
   while [ -e "$held_dir/$id" ] || [ -L "$held_dir/$id" ]; do
     ENTRY_COUNTER=$((ENTRY_COUNTER + 1)); id="$(date +%s)-$$-$ENTRY_COUNTER-$base"
   done
   entry="$held_dir/$id"; stored="$(stored_name "$base")"
   mkdir "$entry" 2>/dev/null || { fail "cannot make $entry"; return 1; }
-  if ! printf '%s\n' "$abs" >"$entry/$FROM_FILE" || { [ -n "$3" ] && ! printf '%s\n' "$3" >"$entry/$KEEP_FILE"; } || ! "$MV" -- "$abs" "$entry/$stored" 2>/dev/null; then
+  if ! printf '%s\n' "$from" >"$entry/$FROM_FILE" || { [ -n "$3" ] && ! printf '%s\n' "$3" >"$entry/$KEEP_FILE"; } || ! "$MV" -- "$abs" "$entry/$stored" 2>/dev/null; then
     # A move that stopped half way leaves the entry: it may hold the only whole copy.
     if [ ! -e "$entry/$stored" ] && [ ! -L "$entry/$stored" ]; then "$RM" -rf -- "$entry"; fi
     fail "cannot move $abs"; return 1
@@ -121,11 +127,21 @@ put_one() {   # put_one PATH N DAYS: DAYS may be empty. Prints the entry id; fai
 }
 
 cmd_put() {
-  local p rc=0 days=""
-  if [ "${1:-}" = --keep ]; then
-    [ $# -ge "$KEEP_OPTION_WORDS" ] && [[ "$2" =~ $DAYS_PATTERN ]] || die "--keep needs a number of days"
-    days="$2"; shift "$KEEP_OPTION_WORDS"
-  fi
+  local p rc=0 days="" as=""
+  while :; do
+    case "${1:-}" in
+      --keep)
+        [ $# -ge "$OPTION_WORDS" ] && [[ "$2" =~ $DAYS_PATTERN ]] || die "--keep needs a number of days"
+        days="$2" ;;
+      --as)
+        [ $# -ge "$OPTION_WORDS" ] || die "--as needs the original path"
+        case "$2" in /*) ;; *) die "--as needs an absolute path: $2" ;; esac
+        as="$2" ;;
+      *) break ;;
+    esac
+    shift "$OPTION_WORDS"
+  done
+  [ -z "$as" ] || [ $# -le 1 ] || die "--as takes one PATH"
   [ $# -ge 1 ] || die "put needs a PATH"
   if [ ! -d "$held_dir" ]; then
     mkdir -p "$held_dir" 2>/dev/null && chmod "$HELD_MODE" "$held_dir" 2>/dev/null || { fail "cannot make $held_dir"; return "$EXIT_FAILED"; }
@@ -134,7 +150,7 @@ cmd_put() {
   ENTRY_COUNTER=0
   for p in "$@"; do
     ENTRY_COUNTER=$((ENTRY_COUNTER + 1))
-    put_one "$p" "$ENTRY_COUNTER" "$days" || rc=$EXIT_FAILED
+    put_one "$p" "$ENTRY_COUNTER" "$days" "$as" || rc=$EXIT_FAILED
   done
   return "$rc"
 }
@@ -151,15 +167,27 @@ cmd_list() {
   return 0
 }
 
-cmd_restore() {
-  local entry from base
-  [ $# -eq 1 ] || die "restore needs one ID"
+# entry_of ID: sets entry, from and base for an entry that holds something.
+entry_of() {
   case "$1" in */*|.*|"") fail "$1 is no entry id"; return "$EXIT_FAILED" ;; esac
   entry="$held_dir/$1"
   is_entry "$entry" || { fail "no entry $1"; return "$EXIT_FAILED"; }
   IFS= read -r from <"$entry/$FROM_FILE"
   base="$(stored_name "$(basename "$from")")"
   { [ -e "$entry/$base" ] || [ -L "$entry/$base" ]; } || { fail "entry $1 holds nothing to restore"; return "$EXIT_FAILED"; }
+}
+
+cmd_path() {
+  local entry from base
+  [ $# -eq 1 ] || die "path needs one ID"
+  entry_of "$1" || return "$EXIT_FAILED"
+  printf '%s\n' "$entry/$base"
+}
+
+cmd_restore() {
+  local entry from base
+  [ $# -eq 1 ] || die "restore needs one ID"
+  entry_of "$1" || return "$EXIT_FAILED"
   if [ -e "$from" ] || [ -L "$from" ]; then fail "$from exists; entry $1 stays"; return "$EXIT_FAILED"; fi
   mkdir -p "$(dirname "$from")" 2>/dev/null || { fail "cannot make the folder of $from"; return "$EXIT_FAILED"; }
   "$MV" -- "$entry/$base" "$from" 2>/dev/null || { fail "cannot move entry $1 back to $from"; return "$EXIT_FAILED"; }
@@ -171,9 +199,10 @@ cmd="${1:-}"
 case "$cmd" in
   put) cmd_put "$@" ;;
   list) cmd_list ;;
+  path) cmd_path "$@" ;;
   restore) cmd_restore "$@" ;;
   purge) purge ;;
-  "") die "usage: held put [--keep DAYS] PATH... | list | restore ID | purge" ;;
-  *) die "unknown command: $cmd (usage: held put [--keep DAYS] PATH... | list | restore ID | purge)" ;;
+  "") die "usage: held put [--keep DAYS] PATH... | list | path ID | restore ID | purge" ;;
+  *) die "unknown command: $cmd (usage: held put [--keep DAYS] PATH... | list | path ID | restore ID | purge)" ;;
 esac
 exit $?

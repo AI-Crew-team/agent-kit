@@ -1,6 +1,6 @@
 # Contributing
 
-Found a bug? Write to reports@ai-crew.dev. Say what you typed, what happened and what you expected.
+Found a bug? Type `/report-bug` in a session, or write to reports@ai-crew.dev. Say what you typed, what happened and what you expected.
 
 Want to change something? Write to the same address first, so nobody writes code that won't be merged. Then:
 

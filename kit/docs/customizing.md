@@ -10,7 +10,7 @@ In the table, `PROFILE` is the folder you install into, such as `~/my-profile`.
 |---|---|---|
 | Your own rules | `AGENTS.own.md` in `PROFILE` | Add it to the end of `AGENTS.md` |
 | One project's commands and paths | `agent-kit.json` in the project | Install and update never write it |
-| Guard and notice settings for this machine | `~/.config/agent-kit/settings.json` | Never written by install or update |
+| Guard, notice and thread handoff settings for this machine | `~/.config/agent-kit/settings.json` | Never written by install or update |
 | Switch off one hook | An `AGENT_KIT_...=off` variable | Do not touch it |
 | Your own skills | `PROFILE/skills/<name>` | Leave them alone |
 | Your own agents, in Claude Code | `PROFILE/agents/<name>.md` | Leave them alone |
@@ -41,7 +41,7 @@ The `watch` hook only logs and has no switch. The unattended loop ignores your `
 
 ### Machine settings
 
-This file sits outside every repository and profile. Its key `push_guard_off_in` [opens the push guard](../README.md#the-deny-list-and-the-watch-hook) for the repositories you list. `update_notice_after_days` delays the notice about a newer version, which only Claude Code shows. See [machine-local files](new-machine.md#3-machine-local-files).
+This file sits outside every repository and profile. Its key `push_guard_off_in` [opens the push guard](../README.md#the-deny-list-and-the-watch-hook) for the repositories you list. `update_notice_after_days` delays the notice about a newer version, which only Claude Code shows. `thread_handoff` lets a finished stage in T3 Code [open the next stage's thread](t3-handoff.md). See [machine-local files](new-machine.md#3-machine-local-files).
 
 ### Projects and models
 

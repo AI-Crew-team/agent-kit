@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# thread-handoff: does the thread handoff apply here? Exit 0 = applies, 1 = does not, 2 = usage error. Prints nothing on stdout.
+# Usage: kit/bin/stages/thread-handoff   (no arguments; -h prints this header)
+#   It applies when the machine settings file ($AGENT_KIT_SETTINGS, else ~/.config/agent-kit/settings.json) has
+#   "thread_handoff": true (JSON true), T3CODE_THREAD_ID is non-empty and AGENT_KIT_LOOP is not 1.
+#   No file, no key and false end in exit 1 with nothing on stderr. A file that is no JSON object, or any other value (the
+#   string "true" too), ends in exit 1 with one stderr line that starts `thread-handoff:`. It works outside a git repo.
+#   The rule for the stages is in docs/t3-handoff.md.
+set -uo pipefail
+source "$(dirname "$0")/../landing/removal-setting.sh"
+readonly EXIT_APPLIES=0
+readonly EXIT_NO=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,9p'
+readonly TOOL=thread-handoff
+readonly SETTING_KEY=thread_handoff
+readonly LOOP_SET=1
+readonly VALUE_TRUE='[true]'
+readonly VALUE_FALSE='[false]'
+readonly VALUE_ABSENT='[]'
+readonly KEY_VALUE_FILTER='if type != "object" then error elif has($k) then [.[$k]] else [] end'
+
+case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_APPLIES" ;; esac
+if [ $# -gt 0 ]; then echo "$TOOL: takes no arguments" >&2; exit "$EXIT_USAGE"; fi
+
+[ -n "${T3CODE_THREAD_ID:-}" ] && [ "${AGENT_KIT_LOOP:-}" != "$LOOP_SET" ] || exit "$EXIT_NO"
+file="$(wt_settings_file)"
+[ -e "$file" ] || [ -L "$file" ] || exit "$EXIT_NO"
+value="$(jq -c --arg k "$SETTING_KEY" "$KEY_VALUE_FILTER" "$file" 2>/dev/null)" || value=""
+case "$value" in
+  "$VALUE_TRUE") exit "$EXIT_APPLIES" ;;
+  "$VALUE_FALSE" | "$VALUE_ABSENT") ;;
+  "") echo "$TOOL: cannot read $file as a JSON object; the handoff stays off" >&2 ;;
+  *) echo "$TOOL: $file: $SETTING_KEY is ${value#\[}, not true or false; the handoff stays off" >&2 ;;
+esac
+exit "$EXIT_NO"

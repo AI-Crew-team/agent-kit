@@ -18,6 +18,10 @@
 # the remote's dev branch, at least one has a `Refs:` trailer, and each that has one lists a named item. Commits the hook
 # cannot work out (no tracking ref) are a deny, and so is a line that holds anything but literal `cd`s and that one push
 # (alone.pl says why). A bare "merge" opens the push whatever it holds.
+# A push that creates a tag on the remote waits for the owner's word, on the tip of the production branch and holding the
+# reviewed dev commit (tags.sh, which merge-word asks too). --tags, --follow-tags with an annotated tag to take along,
+# a wildcard that can reach a tag, a moved or deleted tag, a tag made in the same line and a line that holds more than the
+# push are refused. `tags/v1` and `heads/main` are read as git reads them: refs/tags/v1 and refs/heads/main.
 # The owner can open the guard for a repository: push_guard_off_in in the machine settings file ($AGENT_KIT_SETTINGS,
 # else ~/.config/agent-kit/settings.json), a list of top folders of git working trees (absolute or ~/...), each standing
 # for that whole repository. A line passes with no output and no log line, whatever it pushes and wherever to, when it
@@ -56,6 +60,9 @@ readonly LOG_UMASK=077
 readonly LOG_COMMAND_CHARS=200
 readonly VERDICT_DENY=deny
 readonly VERDICT_DEV=dev
+readonly VERDICT_TAG=tag
+readonly TAGS_LIB=tags.sh
+readonly REQUEST_LIB=../merge-word/request.sh
 readonly PRE_FILTER_WORD=push
 readonly UNIT_SEP=$'\x1f'
 # shellcheck disable=SC2016  # jq variables
@@ -67,6 +74,24 @@ readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $
 from_agent() {
   # shellcheck source=../../bin/landing/owner-record.sh
   [ -f "$HERE/$KIT_BIN_REL/$OWNER_READER_REL" ] && source "$HERE/$KIT_BIN_REL/$OWNER_READER_REL" && claude_agent_above "$1"
+}
+
+# Prints why the first tag of RESULTS may not be published, nothing when every one may; exit 1 when it cannot be checked.
+tag_verdict() {   # tag_verdict RESULTS TRANSCRIPT LIB
+  local rows tag sha dir remote transcript="$2" why
+  rows="$(jq -r --arg t "$VERDICT_TAG" 'select(.verdict == $t) | [.tag, .sha, .dir, .remote] | join("\u001f")' <<<"$1")" || return 1
+  [ -n "$rows" ] || return 0
+  # shellcheck source=../../bin/lib.sh
+  source "$3" || return 1
+  # shellcheck source=../merge-word/request.sh
+  source "$HERE/$REQUEST_LIB" || return 1
+  # shellcheck source=tags.sh
+  source "$HERE/$TAGS_LIB" || return 1
+  ! from_agent "$transcript" || transcript=""
+  while IFS="$UNIT_SEP" read -r tag sha dir remote; do
+    why="$(tag_refusal "$dir" "$tag" "$sha" "$transcript" "$remote")" || return 1
+    [ -z "$why" ] || { printf 'push-guard: %s.' "$why"; return 0; }
+  done <<<"$rows"
 }
 
 # The full check of a command the cheap test could not clear: prints the deny, or nothing. It ends with status 0 only with
@@ -93,8 +118,12 @@ check() {
   results="$(PG_CMD="$cmd" PG_CWD="$cwd" PG_LIB="$lib" PG_SETTINGS="$settings" perl "$HERE/$READER")" || exit 1
   [ -n "$results" ] || return 0
 
-  local hit item_reason=""
+  local hit item_reason="" tag_reason=""
   hit="$(jq -sc --arg d "$VERDICT_DENY" 'map(select(.verdict == $d)) | first // empty' <<<"$results")" || exit 1
+  if [ -z "$hit" ]; then
+    tag_reason="$(tag_verdict "$results" "$transcript" "$lib")" || exit 1
+    [ -z "$tag_reason" ] || hit="$(jq -nc --arg r "$tag_reason" --argjson all "$(jq -sc . <<<"$results")" '{reason: $r, branch: "", hint: ($all | map(.hint // "") | first)}')"
+  fi
   if [ -z "$hit" ]; then
     hit="$(jq -sc --arg d "$VERDICT_DEV" 'map(select(.verdict == $d)) | first // empty' <<<"$results")" || exit 1
     [ -n "$hit" ] || return 0

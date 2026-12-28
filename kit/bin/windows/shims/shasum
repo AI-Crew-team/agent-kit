@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# shasum for Git for Windows, which has only sha1sum, sha256sum and sha512sum: a real shasum further down PATH is used
+# when there is one, else `-a 1|256|512` (default 1) with stdin or files maps to shaNsum, printed the way shasum does.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+readonly OPT_AND_VALUE=2
+readonly SHA1=1 SHA256=256 SHA512=512
+while IFS= read -r candidate; do
+  [ "$candidate" -ef "$0" ] || exec "$candidate" "$@"
+done < <(type -aP shasum || true)
+
+bits="$SHA1"
+files=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -a) [ $# -ge "$OPT_AND_VALUE" ] || { echo "shasum shim: -a needs a number" >&2; exit "$EXIT_USAGE"; }; bits="$2"; shift "$OPT_AND_VALUE" ;;
+    -a*) bits="${1#-a}"; shift ;;
+    --) shift; while [ $# -gt 0 ]; do files+=("$1"); shift; done ;;
+    -?*) echo "shasum shim: unknown option $1" >&2; exit "$EXIT_USAGE" ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+case "$bits" in "$SHA1" | "$SHA256" | "$SHA512") ;; *) echo "shasum shim: -a takes 1, 256 or 512" >&2; exit "$EXIT_USAGE" ;; esac
+# MSYS marks a binary read with `*` before the name; shasum writes two spaces.
+"sha${bits}sum" ${files[@]+"${files[@]}"} | sed 's/^\([0-9a-f]*\) \*/\1  /'

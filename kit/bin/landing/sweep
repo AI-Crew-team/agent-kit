@@ -31,6 +31,7 @@
 #   trailer, is stopped as `started stop` does. A branch, a handoff folder and any file outside a removed worktree
 #   stay. --dry-run prints `would remove ...` and `would stop ...` and changes nothing. The last line, when it did
 #   something: `Cleaned: N worktree(s), M process(es)`. Nothing else is printed when there is nothing to do.
+#   On Windows no mode removes a worktree (whether a process uses one cannot be established); one line says so.
 #   Exit 0. Exit 2 on a usage error, a --prod that is not a commit, a missing jq when an adapter exists, or outside a
 #   git worktree.
 #   --merged-into BRANCH is the other scan, for /build: only worktrees whose HEAD is in the second-parent side of a merge
@@ -57,10 +58,12 @@
 #   skip-worktree); `another worktree is inside it`. Ignored files such as `.env` do not keep a
 #   worktree: `git worktree remove` would delete them, so retire-worktree holds them first (what a tool makes again, logs, links
 #   and files equal to the same path in the main folder are not held). No recorded process is stopped. Excludes --prod and --merged-into.
+#   It ends with `task-files sweep`, which cleans the task folders of landed and released items, also when `"none"` keeps
+#   the worktrees (its own setting is `clean_task_files`); not with --dry-run, and it says nothing.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,60p'
+readonly HELP_LINES='2,63p'
 readonly OPTION_WORDS=2
 readonly STATE_DIR=agent-kit
 readonly STARTED_FILE=started.tsv
@@ -83,7 +86,9 @@ readonly KEY_ENVIRONMENT_BRANCHES='.environments[]?.branch'
 readonly FETCH_SECONDS=30
 readonly WHY_UNKNOWN_USE="cannot tell whether a process uses it"
 readonly TOOL_RETIRE=retire-worktree
+readonly TOOL_TASK_FILES=task-files
 readonly WHY_OUTSIDE="it is not in a folder where sessions make worktrees"
+readonly WHY_WINDOWS="no worktree is removed on Windows: whether a process uses one cannot be established"
 # own_work reads a branch's reflog, newest entry first: `sha TAB message`. It prints `made` (the newest move is work done on the
 # branch, or a rebase of it that kept commits), `moved` (work under a fast-forward or a rebase that ended at its target),
 # `host` (created from the origin branch of the same name, no work here) or nothing. OWN is the branch name.
@@ -120,6 +125,7 @@ while [ $# -gt 0 ]; do
 done
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
 if [ -n "$(project_config)" ]; then command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"; fi
+! is_windows || echo "sweep: $WHY_WINDOWS"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 main="$(dirname "$common")"
 
@@ -134,8 +140,20 @@ fetch_dev() {
 
 removal_allowed() { wt_removal_allowed sweep; }
 
+# --landed ends with the scan of the task folders (task-files sweep), on every way out, so a folder goes after its
+# worktree did. It prints nothing and changes neither this script's output nor its exit code.
+tmp=""; scan=0
+on_exit() {
+  local code=$?
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  [ "$scan" -eq 0 ] || "$(kit_tool "$TOOL_TASK_FILES")" sweep >/dev/null 2>&1 </dev/null || true
+  exit "$code"
+}
+trap on_exit EXIT
+
 if [ "$landed" -eq 1 ]; then
   [ -z "$prods$into" ] || die "--landed excludes --prod and --merged-into"
+  [ "$dry" -eq 1 ] || scan=1
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; dev="${dev:-$LIB_DEFAULT_BRANCH}"
   fetch_dev "$dev"
   for r in "$HEADS_PREFIX$dev" "$ORIGIN_REFS_PREFIX$dev"; do
@@ -156,7 +174,7 @@ else
 fi
 [ -n "$prods" ] || exit 0
 
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)"
 real() { ( cd "$1" 2>/dev/null && pwd -P ); }
 here_top="$(real "$(git rev-parse --show-toplevel)")"
 
@@ -372,6 +390,7 @@ flush() {
     landed_in_prod "$head" || { [ -z "$into" ] && squash_landed "$head" "$branch"; } || return 0
   fi
   if outside_session_folders "$path"; then return 0; fi
+  if is_windows; then keep "$path" "$WHY_WINDOWS"; return 0; fi
   if [ -n "$into" ]; then
     if loses_work "$path"; then return 0; fi
   elif must_stay "$path" "$rp"; then return 0; fi

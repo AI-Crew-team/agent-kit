@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# jq on Windows: $AGENT_KIT_JQ (jq.exe) with -b, so lines end in LF, and MSYS2_ARG_CONV_EXCL='*', so a filter or value such
+# as /foo is not rewritten into a Windows path. Only the file operands are converted: the files after the filter, -f,
+# --slurpfile, --rawfile, --argfile and -L. A /dev/fd or /proc/N/fd operand, which jq.exe cannot open, is copied to a temp
+# file first. Without cygpath (a unix jq) paths stay as they are. The exit code is jq's.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+real="${AGENT_KIT_JQ:-}"
+[ -n "$real" ] || { echo "jq shim: AGENT_KIT_JQ is not set; run kit tools through windows/run" >&2; exit "$EXIT_USAGE"; }
+windows_paths=0
+! command -v cygpath >/dev/null 2>&1 || windows_paths=1
+tmp=""
+trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+
+# Sets `converted` to the operand as jq.exe can open it.
+converted="" copies=0
+convert() {   # convert FILE
+  converted="$1"
+  case "$converted" in
+    /dev/fd/* | /proc/*/fd/*)
+      [ -n "$tmp" ] || tmp="$(mktemp -d)"
+      copies=$((copies + 1))
+      cat "$converted" >"$tmp/$copies"
+      converted="$tmp/$copies" ;;
+  esac
+  [ "$windows_paths" -eq 0 ] || converted="$(cygpath -m "$converted")"
+}
+
+args=()
+filter_seen=0 from_file=0 values=0 options=1
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
+  if [ "$options" -eq 1 ]; then
+    case "$arg" in
+      --) options=0; args+=("$arg"); continue ;;
+      --arg | --argjson)
+        args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }
+        [ $# -eq 0 ] || { args+=("$1"); shift; }
+        continue ;;
+      --slurpfile | --rawfile | --argfile)
+        args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }
+        [ $# -eq 0 ] || { convert "$1"; args+=("$converted"); shift; }
+        continue ;;
+      --indent) args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }; continue ;;
+      --from-file) from_file=1; args+=("$arg"); continue ;;
+      --args | --jsonargs) values=1; args+=("$arg"); continue ;;
+      -L) args+=("$arg"); [ $# -eq 0 ] || { convert "$1"; args+=("$converted"); shift; }; continue ;;
+      -L*) convert "${arg#-L}"; args+=("-L$converted"); continue ;;
+      --*) args+=("$arg"); continue ;;
+      -?*)
+        case "$arg" in *f*) from_file=1 ;; esac
+        args+=("$arg"); continue ;;
+    esac
+  fi
+  if [ "$filter_seen" -eq 0 ]; then
+    filter_seen=1
+    if [ "$from_file" -eq 1 ]; then convert "$arg"; arg="$converted"; fi
+  elif [ "$values" -eq 0 ]; then
+    convert "$arg"; arg="$converted"
+  fi
+  args+=("$arg")
+done
+status=0
+MSYS2_ARG_CONV_EXCL='*' "$real" -b ${args[@]+"${args[@]}"} || status=$?
+exit "$status"

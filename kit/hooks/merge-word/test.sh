@@ -25,11 +25,16 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 case "$here" in */merge-word) hook="$here/run.sh" ;; *) hook="$here/../kit/hooks/merge-word/run.sh" ;; esac
 guard_lib="${hook%/*}/../push-guard/guard.sh"; cheap_lib="${hook%/*}/cheap.sh"
+# shellcheck source=../reviewed-fixture.sh
+source "${hook%/*}/../reviewed-fixture.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/state/merge-word.jsonl"
 unset AGENT_KIT_MERGE_WORD AGENT_KIT_PROJECT AGENT_KIT_SETTINGS
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
+# One identity and one date for every fixture commit: each repository's first commit is the same, so one SHA pins them all.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export GIT_AUTHOR_DATE=2019-01-01T00:00:00Z GIT_COMMITTER_DATE=2019-01-01T00:00:00Z
 readonly READABLE_MODE=600
 readonly RAW_JSON_ARRAY='[1, 2]'
 readonly LOG_LINES_AFTER_TWO_DENIES=2
@@ -45,6 +50,17 @@ fails=0
 for r in landproj bareproj outside; do git init -q "$tmp/$r"; mkdir -p "$tmp/$r/sub"; done
 echo '{"land": "just ship --to dev"}' >"$tmp/landproj/agent-kit.json"
 echo '{}' >"$tmp/bareproj/agent-kit.json"
+mkdir -p "$tmp/landproj/x"
+readonly -a SEED_ITEMS=(5 5.2 6 7 8 12 42 66 ENG-42) SEED_REQUESTS=(5 6 7 9 12 13 27 31 99)
+# seed DIR: what the owner was shown is on record for every branch, item and request the cases below name, and the
+# playtest records their merges name give the folder's commit as their Head.
+seed() {
+  rv_branches "$1"; rv_items "$1" "${SEED_ITEMS[@]}"; rv_requests "$1" "${SEED_REQUESTS[@]}"; rv_proof "$1" playtest.md p.md
+}
+for r in landproj bareproj outside; do rv_commit "$tmp/$r"; git -C "$tmp/$r" remote add origin "$RV_HOST.git"; seed "$tmp/$r"; done
+SHA="$(rv_sha "$tmp/outside")"; readonly SHA
+# How a direct merge with the host's own command names the commit it merges.
+readonly P_GH=" --match-head-commit $SHA" P_GL=" --sha $SHA" P_API=" -f sha=$SHA" P_JSON="-d '{\"sha\": \"$SHA\"}'"
 
 # Transcript lines. human TEXT is an owner message; the others are records that must not count.
 human() { jq -nc --arg t "$1" '{type: "user", entrypoint: "cli", origin: {kind: "human"}, message: {role: "user", content: $t}}'; }
@@ -138,7 +154,7 @@ for c in "kit-bin/landing/auto-land --now $ITEM_NO" "~/.claude/kit-bin/landing/a
   "cd x && kit-bin/landing/auto-land --now $ITEM_NO" "kit-bin/landing/auto-land --project x --now $ITEM_NO" "kit-bin/landing/auto-land $ITEM_NO --now" \
   "AGENT_KIT_X=1 auto-land --now $ITEM_NO"; do
   denies "$land" "$plain" "$c"
-  allows "$land" "$word" "$c"
+  case "$c" in *"--project x"*) ;; *) allows "$land" "$word" "$c" ;; esac
 done
 for c in 'kit-bin/landing/auto-land' 'kit-bin/landing/auto-land --dry-run' 'kit-bin/landing/auto-land --project x' 'kit-bin/landing/auto-land --list' 'kit-bin/landing/auto-land --add x' 'kit-bin/landing/auto-land --remove x' 'grep auto-land --now x' 'echo "auto-land --now x"' 'git commit -m "run auto-land --now"' 'cat kit/bin/landing/auto-land'; do
   allows "$land" "$plain" "$c"
@@ -148,10 +164,10 @@ allows "$tmp/outside" "$word" "kit-bin/landing/auto-land --now $ITEM_NO"
 
 # --- Outside the flow, switched off, a subfolder, a folder that is gone. ---
 allows "$tmp/outside" "$plain" './land.sh'
-allows "$tmp/outside/sub" "$plain" 'kit-bin/landing/catch-up main'
+denies "$tmp/outside/sub" "$plain" 'kit-bin/landing/catch-up main'   # the kit's own landing command is held in any folder
 # With the session's folder gone, no land can be told apart: it waits for the word like any other.
 denies "$tmp/nowhere" "$plain" './land.sh'
-allows "$tmp/nowhere" "$word" './land.sh'
+denies "$tmp/nowhere" "$word" './land.sh'   # no branch can be told, so no reviewed commit can be compared
 AGENT_KIT_MERGE_WORD=off allows "$land" "$plain" './land.sh'
 AGENT_KIT_MERGE_WORD=off allows "$land" "$tmp/missing.jsonl" 'kit-bin/landing/catch-up main'
 AGENT_KIT_MERGE_WORD=on denies "$land" "$plain" './land.sh'
@@ -263,7 +279,9 @@ silent_raw 'not json' 'not json'
 silent_raw '' 'empty input'
 silent_raw '{"tool_name": "Bash"' 'truncated JSON'
 silent_raw "$RAW_JSON_ARRAY" 'a JSON array'
-silent_raw "$(jq -nc --arg tp "$word" '{tool_name: "Bash", transcript_path: $tp, tool_input: {command: "./land.sh"}}')" 'no cwd'
+# No cwd: the branch cannot be told, so even with the word the project's own land command is refused.
+got="$(raw "$(jq -nc --arg tp "$word" '{tool_name: "Bash", transcript_path: $tp, tool_input: {command: "./land.sh"}}')")"
+case "$got" in 0\|*'"deny"'*"from the branch's folder"*) ;; *) echo "  no cwd: want a deny that says to run it from the branch's folder, got '$got'"; fails=$((fails + 1)) ;; esac
 silent_raw "$(jq -nc --arg c "$land" --arg tp "$plain" '{tool_name: "Bash", cwd: $c, transcript_path: $tp}')" 'no tool_input'
 silent_raw "$(jq -nc --arg c "$land" --arg tp "$plain" --argjson n "$ITEM_NO" '{tool_name: "Bash", cwd: $c, transcript_path: $tp, tool_input: {command: $n}}')" 'a command that is not a string'
 
@@ -415,6 +433,7 @@ wt() { git -C "$items" worktree add -q -b "$2" "$tmp/$1"; echo '{"land": "just s
 wt w6 feat/${LANDING}-x; wt wkey fix/ENG-${KEY_NO}-y; wt wnone login; wt wslice feat/5.2-z
 w6="$tmp/w6"; wkey="$tmp/wkey"; wnone="$tmp/wnone"; wslice="$tmp/wslice"
 says_to() { transcript "$(human "$1")"; }
+seed "$items"
 # The branch, or --item, names the item.
 for c in './land.sh' 'bash land.sh --push' 'kit-bin/landing/catch-up main' 'just ship --to dev'; do
   denies "$w6" "$(says_to "merge #${NAMED}")" "$c"
@@ -498,6 +517,7 @@ case "$reason" in *"names item ${NAMED}"*"lands item ${LANDING}"*) ;; *) echo " 
 # to change what lands. A bare "merge" is not held to this.
 git -C "$items" -c user.name=t -c user.email=t@example.invalid branch -q develop
 w5="$tmp/w5"; wt w5 feat/${NAMED}-x
+rv_branches "$items"
 five="$(says_to "merge #${NAMED}")"
 for c in "gh pr checkout ${LANDING} && ./land.sh" "eval \"cd $w6\"; ./land.sh" "env -C $w6 ./land.sh" "env --chdir=$w6 ./land.sh" \
   "env X=1 ./land.sh" "GIT_DIR=$w6/.git ./land.sh" "GIT_WORK_TREE=$w6 ./land.sh" "time ./land.sh" "command ./land.sh" "nohup ./land.sh" \
@@ -528,7 +548,7 @@ for c in "bash -c \"cd $w6 && ./land.sh\"" "sh -c 'cd $w6 && ./land.sh'" "zsh -c
   "if true; then ./land.sh; fi" '{ ./land.sh; }' 'f() { ./land.sh; }; f' 'function f { ./land.sh; }; f' 'source ./land.sh' '. ./land.sh' \
   "bash -c 'just ship --to dev'" "bash -c 'kit-bin/landing/catch-up develop'" "bash -c 'auto-land --now $CR_NO'"; do
   denies "$items" "$plain" "$c"
-  allows "$items" "$word" "$c"
+  case "$c" in *'$WT'*) denies "$items" "$word" "$c" ;; *) allows "$items" "$word" "$c" ;; esac
 done
 # Process substitutions and unquoted heredoc bodies run their commands too (the reader: push-guard/shell-reader.pl).
 for c in 'cat <(./land.sh)' 'while read -r l; do :; done < <(./land.sh)' 'echo hi > >(./land.sh)' "cat >n <<EOF${nl}\$(./land.sh)${nl}EOF" \
@@ -595,35 +615,45 @@ echo '{"code_host": {"merge": "scripts/release-merge.sh"}}' >"$tmp/bareproj/agen
 w5="$tmp/w5"; [ -d "$w5" ] || wt w5 feat/${NAMED}-x
 req_dirs=("$land" "$tmp/outside")
 req_forms=(
-  "gh pr merge $REQ_NO" "gh pr merge $REQ_NO --squash --delete-branch" "gh pr merge --auto $REQ_NO" "gh pr merge --auto" 'gh pr merge'
-  "gh -R owner/repo pr merge $REQ_NO" "gh --repo owner/repo pr merge $REQ_NO" "command gh pr merge $REQ_NO" "/opt/homebrew/bin/gh pr merge $REQ_NO"
-  "env GH_TOKEN=x gh pr merge $REQ_NO" "sudo gh pr merge $REQ_NO" "time gh pr merge $REQ_NO" "xargs gh pr merge"
-  "bash -c 'gh pr merge $REQ_NO'" "sh -c \"cd x && gh pr merge $REQ_NO\"" "eval 'gh pr merge $REQ_NO'" "eval \"gh pr merge $REQ_NO\""
-  "bash -c \"bash -c 'gh pr merge $REQ_NO'\"" "echo \$(gh pr merge $REQ_NO)" "x=\`gh pr merge $REQ_NO\`" "gh pr merge \$(gh pr list -q '.[0].number' --json number)"
-  "cat <<'EOF' | bash${nl}gh pr merge $REQ_NO${nl}EOF" "bash <<EOF${nl}gh pr merge $REQ_NO${nl}EOF"
-  "G=gh; \$G pr merge $REQ_NO" "N=$REQ_NO; gh pr merge \$N" "export G=gh; \${G} pr merge $REQ_NO" "alias m='gh pr merge'; m $REQ_NO" "alias m='gh pr merge $REQ_NO'; m"
-  "glab mr merge $REQ_NO" "glab mr accept $REQ_NO" "glab mr merge $REQ_NO --when-pipeline-succeeds" "glab -R o/r mr merge $REQ_NO"
-  "gh api -X PUT repos/o/r/pulls/$REQ_NO/merge" "gh api --method PUT repos/o/r/pulls/$REQ_NO/merge -f merge_method=squash" "gh api repos/o/r/pulls/$REQ_NO/merge -f merge_method=squash"
-  "gh api repos/o/r/pulls/$REQ_NO/merge --input body.json" "gh api -X PUT /repos/o/r/pulls/$REQ_NO/merge"
-  "glab api -X PUT projects/9/merge_requests/$REQ_NO/merge" "glab api --method PUT projects/o%2Fr/merge_requests/$REQ_NO/merge" "glab api projects/9/merge_requests/$REQ_NO/merge -f squash=true"
-  "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
+  "gh pr merge $REQ_NO$P_GH" "gh pr merge $REQ_NO --squash --delete-branch$P_GH" "gh pr merge$P_GH"
+  "gh -R o/r pr merge $REQ_NO$P_GH" "gh --repo o/r pr merge $REQ_NO$P_GH" "command gh pr merge $REQ_NO$P_GH" "/opt/homebrew/bin/gh pr merge $REQ_NO$P_GH"
+  "env GH_TOKEN=x gh pr merge $REQ_NO$P_GH" "sudo gh pr merge $REQ_NO$P_GH" "time gh pr merge $REQ_NO$P_GH"
+  "bash -c 'gh pr merge $REQ_NO$P_GH'" "sh -c \"cd sub && gh pr merge $REQ_NO$P_GH\"" "eval 'gh pr merge $REQ_NO$P_GH'" "eval \"gh pr merge $REQ_NO$P_GH\""
+  "bash -c \"bash -c 'gh pr merge $REQ_NO$P_GH'\"" "echo \$(gh pr merge $REQ_NO$P_GH)" "x=\`gh pr merge $REQ_NO$P_GH\`"
+  "cat <<'EOF' | bash${nl}gh pr merge $REQ_NO$P_GH${nl}EOF" "bash <<EOF${nl}gh pr merge $REQ_NO$P_GH${nl}EOF"
+  "G=gh; \$G pr merge $REQ_NO$P_GH" "N=$REQ_NO; gh pr merge \$N$P_GH" "export G=gh; \${G} pr merge $REQ_NO$P_GH" "alias m='gh pr merge'; m $REQ_NO$P_GH" "alias m='gh pr merge $REQ_NO$P_GH'; m"
+  "glab mr merge $REQ_NO$P_GL" "glab mr accept $REQ_NO$P_GL" "glab mr merge $REQ_NO --when-pipeline-succeeds$P_GL" "glab -R o/r mr merge $REQ_NO$P_GL"
+  "gh api -X PUT repos/o/r/pulls/$REQ_NO/merge$P_API" "gh api --method PUT repos/o/r/pulls/$REQ_NO/merge -f merge_method=squash$P_API" "gh api repos/o/r/pulls/$REQ_NO/merge -f merge_method=squash$P_API"
+  "gh api -X PUT /repos/o/r/pulls/$REQ_NO/merge$P_API"
+  "glab api -X PUT projects/9/merge_requests/$REQ_NO/merge$P_API" "glab api --method PUT projects/o%2Fr/merge_requests/$REQ_NO/merge$P_API" "glab api projects/9/merge_requests/$REQ_NO/merge -f squash=true$P_API"
+  "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\", expectedHeadOid: \"$SHA\"}) { clientMutationId } }'"
+  "glab api graphql -f query='mutation { mergeRequestAccept(input: {sha: \"$SHA\"}) { clientMutationId } }'"
+  "kit-bin/host/code-host merge $REQ_NO --method squash --record playtest.md" '~/.claude/kit-bin/host/code-host merge '"$REQ_NO"' --method merge --record p.md'
+  "kit-bin/host/code-host-github merge $REQ_NO --expected-head $SHA"
+  "kit-bin/landing/auto-land --now $REQ_NO"
+)
+# What cannot be pinned, or does not say which request it merges: refused with the owner's word too.
+unpinnable=(
+  "gh pr merge --auto $REQ_NO$P_GH" "gh pr merge --auto" "xargs gh pr merge" "gh pr merge \$(gh pr list -q '.[0].number' --json number)"
+  "gh api repos/o/r/pulls/$REQ_NO/merge --input body.json"
   "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'"
   "gh api graphql --input query.json" "gh api graphql -F query=@merge.graphql" "gh api graphql -f query=\"\$Q\"" "echo '{}' | gh api graphql --input -"
-  "glab api graphql -f query='mutation { mergeRequestAccept(input: {}) { clientMutationId } }'"
-  "kit-bin/host/code-host merge $REQ_NO --method squash --record playtest.md" '~/.claude/kit-bin/host/code-host merge '"$REQ_NO"' --method merge --record p.md'
-  "kit-bin/host/code-host-github merge $REQ_NO --expected-head abc" "bash kit/bin/host/code-host merge $REQ_NO"
-  "kit-bin/landing/auto-land --now $REQ_NO" "kit-bin/landing/auto-land --project x --now $REQ_NO"
+  "bash kit/bin/host/code-host merge $REQ_NO" "kit-bin/landing/auto-land --project x --now $REQ_NO"
 )
 for d in "${req_dirs[@]}"; do
   for c in "${req_forms[@]}"; do
     denies "$d" "$plain" "$c"
     allows "$d" "$word" "$c"
   done
+  for c in "${unpinnable[@]}"; do
+    denies "$d" "$plain" "$c"
+    denies "$d" "$word" "$c"
+  done
 done
 # The project's own code_host.merge.
 denies "$tmp/bareproj" "$plain" "scripts/release-merge.sh $REQ_NO --expected-head abc"
 denies "$tmp/bareproj" "$plain" "bash ./scripts/release-merge.sh $REQ_NO --expected-head abc"
-allows "$tmp/bareproj" "$word" "scripts/release-merge.sh $REQ_NO --expected-head abc"
+allows "$tmp/bareproj" "$word" "scripts/release-merge.sh $REQ_NO --expected-head $SHA"
 allows "$tmp/bareproj" "$plain" 'cat scripts/release-merge.sh'
 # --input and @file hold a GraphQL query the reader can open.
 printf '{"query": "query { viewer { login } }"}' >"$tmp/outside/read.json"
@@ -671,9 +701,9 @@ case "$reason" in *"/playtest"*) echo "  the request deny talks about the land s
 # --- An approval that names a request: "merge PR 12", "merge !12", "merge #12", or the item of the request. ---
 for w in "merge PR $REQ_NO" "merge pr $REQ_NO" "merge PR #$REQ_NO" "merge PR${REQ_NO}" "merge MR $REQ_NO" "merge !$REQ_NO" "merge #$REQ_NO" "merge $REQ_NO" \
   "ok, merge PR $REQ_NO please" "merge pull request $REQ_NO" "merge request $REQ_NO" "merge PR $REQ_NO. Go."; do
-  for c in "gh pr merge $REQ_NO" "gh pr merge $REQ_NO --squash" "glab mr merge $REQ_NO" "gh -R o/r pr merge $REQ_NO" "gh pr merge $REQ_LINK" "gh pr merge '$REQ_LINK'" \
-    "gh api -X PUT repos/o/r/pulls/$REQ_NO/merge" "kit-bin/host/code-host merge $REQ_NO --method squash" "kit-bin/landing/auto-land --now $REQ_NO" \
-    "bash -c 'gh pr merge $REQ_NO'" "cd /tmp && gh pr merge $REQ_NO"; do
+  for c in "gh pr merge $REQ_NO$P_GH" "gh pr merge $REQ_NO --squash$P_GH" "glab mr merge $REQ_NO$P_GL" "gh -R o/r pr merge $REQ_NO$P_GH" "gh pr merge $REQ_LINK$P_GH" "gh pr merge '$REQ_LINK'$P_GH" \
+    "gh api -X PUT repos/o/r/pulls/$REQ_NO/merge$P_API" "kit-bin/host/code-host merge $REQ_NO --method squash --record playtest.md" "kit-bin/landing/auto-land --now $REQ_NO" \
+    "bash -c 'gh pr merge $REQ_NO$P_GH'" "cd sub && gh pr merge $REQ_NO$P_GH"; do
     allows "$tmp/outside" "$(says_to "$w")" "$c"
   done
   denies "$tmp/outside" "$(says_to "$w")" "gh pr merge $REQ_OTHER"
@@ -686,22 +716,23 @@ for w in "merge PR $REQ_NO" "merge pr $REQ_NO" "merge PR #$REQ_NO" "merge PR${RE
   denies "$tmp/outside" "$(says_to "$w")" 'gh pr merge'
 done
 # A link alone is no approval, a bare word covers every request.
-denies "$tmp/outside" "$(says_to "merge $REQ_LINK")" "gh pr merge $REQ_NO"
+noorigin="$tmp/no_origin"; git init -q "$noorigin"; seed "$noorigin"   # no origin: nothing says which repository a link means
+denies "$noorigin" "$(says_to "merge $REQ_LINK")" "gh pr merge $REQ_NO$P_GH"
 denies "$tmp/outside" "$(says_to "$REQ_LINK")" "gh pr merge $REQ_NO"
-allows "$tmp/outside" "$(says_to "merge")" "gh pr merge $REQ_OTHER && gh pr merge $REQ_NO"
+allows "$tmp/outside" "$(says_to "merge")" "gh pr merge $REQ_OTHER$P_GH && gh pr merge $REQ_NO$P_GH"
 # The item of the request: its branch name, or its record. In a project, "merge #6" covers request 31 of item 6.
-allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge $CR_NO"
-allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge https://example.invalid/o/r/pull/$CR_NO"
-allows "$items" "$(says_to "merge PR $CR_NO")" "gh pr merge $CR_NO"
+allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge $CR_NO$P_GH"
+allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge https://example.invalid/o/r/pull/$CR_NO$P_GH"
+allows "$items" "$(says_to "merge PR $CR_NO")" "gh pr merge $CR_NO$P_GH"
 denies "$items" "$(says_to "merge #${NAMED}")" "gh pr merge $CR_NO"
 denies "$items" "$(says_to "merge #${LANDING}")" "gh pr merge $CR_GONE"
-allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge feat/${LANDING}-x"
+allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge feat/${LANDING}-x$P_GH"
 denies "$items" "$(says_to "merge #${NAMED}")" "gh pr merge feat/${LANDING}-x"
-allows "$items" "$(says_to "merge #${NAMED}")" "gh pr merge feat/${NAMED}-y"
+allows "$items" "$(says_to "merge #${NAMED}")" "gh pr merge feat/${NAMED}-y$P_GH"
 # `gh pr merge` with no number is the request of the branch in the folder: its item, from the name or the record.
-allows "$w6" "$(says_to "merge #${LANDING}")" 'gh pr merge'
-allows "$w6" "$(says_to "merge #${LANDING}")" 'gh pr merge --squash'
-allows "$w6" "$(says_to "merge #${LANDING}")" "cd $w6 && gh pr merge"
+allows "$w6" "$(says_to "merge #${LANDING}")" 'gh pr merge --match-head-commit '"$SHA"''
+allows "$w6" "$(says_to "merge #${LANDING}")" 'gh pr merge --squash --match-head-commit '"$SHA"''
+allows "$w6" "$(says_to "merge #${LANDING}")" "cd $w6 && gh pr merge$P_GH"
 denies "$w6" "$(says_to "merge #${NAMED}")" 'gh pr merge'
 denies "$w6" "$(says_to "merge PR $REQ_NO")" 'gh pr merge'
 denies "$wnone" "$(says_to "merge #${LANDING}")" 'gh pr merge'
@@ -711,10 +742,10 @@ denies "$w6" "$(says_to "merge #${LANDING}")" "git checkout -q feat/${NAMED}-x &
 denies "$w6" "$(says_to "merge #${LANDING}")" "bash -c 'cd $w5 && gh pr merge'"
 denies "$w6" "$(says_to "merge #${LANDING}")" 'echo 1 | xargs gh pr merge'
 printf '{"branch": "login", "item": "%s"}' "$LANDING" >"$items/.git/agent-kit/requests/login.json"
-allows "$wnone" "$(says_to "merge #${LANDING}")" 'gh pr merge'
+allows "$wnone" "$(says_to "merge #${LANDING}")" 'gh pr merge --match-head-commit '"$SHA"''
 denies "$wnone" "$(says_to "merge #${NAMED}")" 'gh pr merge'
 rm "$items/.git/agent-kit/requests/login.json"
-allows "$w6" "$word" 'gh pr merge'
+allows "$w6" "$word" 'gh pr merge --match-head-commit '"$SHA"''
 # A deny that cannot tell says what to type.
 out="$(jq -nc --arg c "$tmp/outside" --arg tp "$(says_to "merge PR $REQ_NO")" '{tool_name: "Bash", cwd: $c, transcript_path: $tp, tool_input: {command: "gh pr merge $N"}}' | bash "$hook")"
 reason="$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out")"
@@ -750,7 +781,7 @@ denies "$tmp/bareproj" "$(transcript "$ship")" "scripts/release-merge.sh $REQ_NO
 # The run holds across what is no stop: an agent turn, a tool result, a question answered, a plain message, a harmless command.
 tail_ok=("$(assistant 'the CR is open, watching checks')" "$(tool_result 'ok')" "$(human 'what is the status?')" "$(human 'use the second option')"
   "$(human 'yes')" "$(human 'looks fine so far')" "$(cmd_record compact)" "$(cmd_record model)" "$(peer 'child finished')" "$(notice 'task done')"
-  "$(human 'ok, merge')" "$(human "merge #${NAMED}")" "$(human 'please merge it')" "$(human 'continue')")
+  "$(human 'ok, merge')" "$(human "merge #${REQ_NO}")" "$(human 'please merge it')" "$(human 'continue')")
 for r in "${tail_ok[@]}"; do
   allows "$tmp/outside" "$(transcript "$ship" "$(assistant 'x')" "$r" "$(assistant 'y')")" "$front"
 done
@@ -838,6 +869,7 @@ main1="$tmp/main1"; git init -q -b main "$main1"; git -C "$main1" -c user.name=t
 mkdir -p "$main1/private"; echo '{"land": "task deliver --now-please"}' >"$main1/private/agent-kit.json"
 git -C "$main1" worktree add -q -b feat/8-w "$tmp/lw"; lw="$tmp/lw"
 out_dir="$tmp/outside"
+seed "$projb"; seed "$spaced"; seed "$main1"
 for c in "cd $land && kit-bin/landing/catch-up main" "cd $land; ./land.sh" "cd $land${nl}kit-bin/landing/catch-up" "pushd $land && ./land.sh" \
   "(cd $land && ./land.sh)" "env -C $land ./land.sh" "env --chdir=$land ./land.sh" "env -iC$land ./land.sh" "cd $land && just ship --to dev" \
   "cd $projb && just deploy --to dev" "cd ../projb && just deploy --to dev" "cd $projb/sub && just deploy --to dev" "cd $tmp && cd projb && just deploy --to dev" \
@@ -847,7 +879,8 @@ for c in "cd $land && kit-bin/landing/catch-up main" "cd $land; ./land.sh" "cd $
   "cd $lw && task deliver --now-please" "cd $main1 && task deliver --now-please" "kit-bin/landing/auto-land --project $land --now $ITEM_NO" \
   "cd $land && git worktree add ../made-later && cd ../made-later && ./land.sh"; do
   denies "$out_dir" "$plain" "$c"
-  allows "$out_dir" "$word" "$c"
+  # a worktree the command has yet to make has no branch the hook can read
+  case "$c" in *made-later*) denies "$out_dir" "$word" "$c" ;; *) allows "$out_dir" "$word" "$c" ;; esac
 done
 # cwd in another kit project, whose land string differs: the target's counts, and the cwd's too.
 for c in "cd $projb && just deploy --to dev" "cd $land && just ship --to dev" "cd $projb && just ship --to dev" "cd $out_dir && ./land.sh"; do
@@ -861,13 +894,14 @@ denies "$projb/sub" "$plain" 'just deploy --to dev'
 AGENT_KIT_PROJECT="$projb/agent-kit.json" denies "$out_dir" "$plain" 'just deploy --to dev'
 # The other project's own merge command, run from outside it.
 denies "$out_dir" "$plain" "cd $projb && scripts/release-merge.sh $REQ_NO"
-allows "$out_dir" "$word" "cd $projb && scripts/release-merge.sh $REQ_NO"
+allows "$out_dir" "$word" "cd $projb && scripts/release-merge.sh $REQ_NO --expected-head $SHA"
+denies "$out_dir" "$word" "cd $projb && scripts/release-merge.sh $REQ_NO"
 # A named item approves the land in the other folder when the command stands there alone.
 allows "$out_dir" "$(says_to "merge #${LANDING}")" "cd $w6 && ./land.sh"
 denies "$out_dir" "$(says_to "merge #${NAMED}")" "cd $w6 && ./land.sh"
 allows "$out_dir" "$(says_to "merge #${LANDING}")" "cd $w6 && just ship --to dev"
 # A folder that is really outside every kit project stays silent, as before.
-for c in "cd $out_dir/sub && ./land.sh" "cd $out_dir; kit-bin/landing/catch-up main" "env -C $out_dir ./land.sh" "(cd $projb && ls); cd $out_dir && ./land.sh" \
+for c in "cd $out_dir/sub && ./land.sh" "env -C $out_dir ./land.sh" "(cd $projb && ls); cd $out_dir && ./land.sh" \
   "cd $out_dir && just deploy --to dev" 'just deploy --to dev' "kit-bin/landing/auto-land --project $out_dir --dry-run"; do
   allows "$out_dir" "$plain" "$c"
 done
@@ -877,7 +911,8 @@ for c in 'cd $REPO && ./land.sh' 'cd "$REPO" && kit-bin/landing/catch-up main' '
   'cd $REPO; bash -c ./land.sh' 'GIT_DIR=$REPO/.git kit-bin/landing/catch-up main' "kit-bin/landing/auto-land --project \$REPO --now $ITEM_NO" \
   "cd $projb && cd \$SUB && just deploy --to dev"; do
   denies "$out_dir" "$plain" "$c"
-  allows "$out_dir" "$word" "$c"
+  # the kit's own tools compare the commit themselves; a project's own command with no branch to read is refused
+  case "$c" in *kit-bin/landing/*) allows "$out_dir" "$word" "$c" ;; *) denies "$out_dir" "$word" "$c" ;; esac
   denies "$out_dir" "$(says_to "merge #${LANDING}")" "$c"
 done
 for c in 'cd $REPO && ls' 'cd - && git status' 'cd "$(pwd)" && grep land.sh x' 'cd $REPO && kit-bin/landing/catch-up --no-land'; do
@@ -889,7 +924,7 @@ for c in "d=$projb; cd \"\$d\" && just deploy --to dev" "for d in $projb; do cd 
   "cd \$(echo $projb) && just deploy --to dev" "d='$spaced'; cd \"\$d\" && just deploy --to dev" \
   "d=${spaced// /\\ }; cd \"\$d\" && just deploy --to dev" "d=$projb/sub; cd \"\$d\" && just deploy --to dev"; do
   denies "$out_dir" "$plain" "$c"
-  allows "$out_dir" "$word" "$c"
+  case "$c" in d=*) allows "$out_dir" "$word" "$c" ;; *) denies "$out_dir" "$word" "$c" ;; esac
 done
 # However many folders it names before that one.
 many=""
@@ -919,14 +954,14 @@ spread="$(printf '{\n "tool_name" : "Bash",\n "tool_input" : {\n  "command"\n :\
 got="$(raw "$spread")"; case "$got" in 0\|*deny*) ;; *) echo "  a payload over several lines: want a deny, got '$got'"; fails=$((fails + 1)) ;; esac
 
 # --- Review findings: wrappers. The command given after one is read as if it stood alone. ---
-for c in "mise exec -- gh pr merge $REQ_NO" "mise x node@24 -- gh pr merge $REQ_NO" "mise -C $out_dir exec -- gh pr merge $REQ_NO" \
-  "mise x -c 'gh pr merge $REQ_NO'" "with-secret GH_TOKEN=item -- gh pr merge $REQ_NO" "/x/kit/bin/with-secret A=b C=d@e -- gh pr merge $REQ_NO" \
-  "mise exec -- with-secret T=i -- gh pr merge $REQ_NO" "op run --env-file=.env -- gh pr merge $REQ_NO" "npx -y code-host merge $REQ_NO" \
-  "npx -c 'gh pr merge $REQ_NO'" "pnpm exec gh pr merge $REQ_NO" "pnpm exec -c 'gh pr merge $REQ_NO'" "npm exec -- gh pr merge $REQ_NO" \
-  "uv run --with x gh pr merge $REQ_NO" "uvx --from y gh pr merge $REQ_NO" "direnv exec . gh pr merge $REQ_NO" "caffeinate -i gh pr merge $REQ_NO" \
-  "script -q /dev/null gh pr merge $REQ_NO" "timeout -s KILL 60 gh pr merge $REQ_NO" "nice -n 5 gh pr merge $REQ_NO" "stdbuf -oL gh pr merge $REQ_NO" \
-  "xcrun --sdk macosx gh pr merge $REQ_NO" "watch -n 5 'gh pr merge $REQ_NO'" "bunx gh pr merge $REQ_NO" "bun x gh pr merge $REQ_NO" \
-  "poetry run gh pr merge $REQ_NO" "bundle exec gh pr merge $REQ_NO" "corepack pnpm exec gh pr merge $REQ_NO"; do
+for c in "mise exec -- gh pr merge $REQ_NO$P_GH" "mise x node@24 -- gh pr merge $REQ_NO$P_GH" "mise -C $out_dir exec -- gh pr merge $REQ_NO$P_GH" \
+  "mise x -c 'gh pr merge $REQ_NO$P_GH'" "with-secret GH_TOKEN=item -- gh pr merge $REQ_NO$P_GH" "/x/kit/bin/with-secret A=b C=d@e -- gh pr merge $REQ_NO$P_GH" \
+  "mise exec -- with-secret T=i -- gh pr merge $REQ_NO$P_GH" "op run --env-file=.env -- gh pr merge $REQ_NO$P_GH" "npx -y code-host merge $REQ_NO --record playtest.md" \
+  "npx -c 'gh pr merge $REQ_NO$P_GH'" "pnpm exec gh pr merge $REQ_NO$P_GH" "pnpm exec -c 'gh pr merge $REQ_NO$P_GH'" "npm exec -- gh pr merge $REQ_NO$P_GH" \
+  "uv run --with x gh pr merge $REQ_NO$P_GH" "uvx --from y gh pr merge $REQ_NO$P_GH" "direnv exec . gh pr merge $REQ_NO$P_GH" "caffeinate -i gh pr merge $REQ_NO$P_GH" \
+  "script -q /dev/null gh pr merge $REQ_NO$P_GH" "timeout -s KILL 60 gh pr merge $REQ_NO$P_GH" "nice -n 5 gh pr merge $REQ_NO$P_GH" "stdbuf -oL gh pr merge $REQ_NO$P_GH" \
+  "xcrun --sdk macosx gh pr merge $REQ_NO$P_GH" "watch -n 5 'gh pr merge $REQ_NO$P_GH'" "bunx gh pr merge $REQ_NO$P_GH" "bun x gh pr merge $REQ_NO$P_GH" \
+  "poetry run gh pr merge $REQ_NO$P_GH" "bundle exec gh pr merge $REQ_NO$P_GH" "corepack pnpm exec gh pr merge $REQ_NO$P_GH"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
 done
@@ -944,14 +979,16 @@ for c in "echo 'mise exec -- gh pr merge $REQ_NO'" "git commit -m 'with-secret X
 done
 
 # --- Review findings: a command or a folder from a variable of the same command. ---
-for c in "GH=\"gh -R o/r\"; \$GH pr merge $REQ_NO" "CMD=\"gh pr merge $REQ_NO\"; \$CMD" "CMD='gh pr merge $REQ_NO' && \${CMD}" \
-  "export GH=gh; \"\$GH\" pr merge $REQ_NO" "G=g; H=h; \$G\$H pr merge $REQ_NO" "A='pr merge'; gh \$A $REQ_NO" "\$X pr merge $REQ_NO" \
-  "\${X} mr merge $REQ_NO" "\"\$(which gh)\" pr merge $REQ_NO" "T=echo; T=\$(cat t); \$T pr merge $REQ_NO" "\$CH merge $REQ_NO --method squash" "\`cat tool\` pr merge $REQ_NO" \
-  "G=gh; (G=echo); \$G pr merge $REQ_NO" "G=gh; bash -c 'G=echo'; \$G pr merge $REQ_NO" "G=gh; true || G=echo; \$G pr merge $REQ_NO" \
-  "\$GH api -X PUT repos/o/r/pulls/$REQ_NO/merge" "\$GLAB mr update $REQ_NO --auto-merge"; do
+for c in "GH=\"gh -R o/r\"; \$GH pr merge $REQ_NO$P_GH" "CMD=\"gh pr merge $REQ_NO$P_GH\"; \$CMD" "CMD='gh pr merge $REQ_NO$P_GH' && \${CMD}" \
+  "export GH=gh; \"\$GH\" pr merge $REQ_NO$P_GH" "G=g; H=h; \$G\$H pr merge $REQ_NO$P_GH" "A='pr merge'; gh \$A $REQ_NO$P_GH" "\$X pr merge $REQ_NO$P_GH" \
+  "\${X} mr merge $REQ_NO$P_GL" "\"\$(which gh)\" pr merge $REQ_NO$P_GH" "T=echo; T=\$(cat t); \$T pr merge $REQ_NO$P_GH" "\$CH merge $REQ_NO --method squash --record playtest.md" "\`cat tool\` pr merge $REQ_NO$P_GH" \
+  "G=gh; (G=echo); \$G pr merge $REQ_NO$P_GH" "G=gh; bash -c 'G=echo'; \$G pr merge $REQ_NO$P_GH" "G=gh; true || G=echo; \$G pr merge $REQ_NO$P_GH" \
+  "\$GH api -X PUT repos/o/r/pulls/$REQ_NO/merge$P_API"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
 done
+denies "$out_dir" "$plain" "\$GLAB mr update $REQ_NO --auto-merge"
+denies "$out_dir" "$word" "\$GLAB mr update $REQ_NO --auto-merge"
 for c in "K=kit-bin/landing/catch-up; \$K --item $REQ_NO" "\$K --item $REQ_NO" 'CMD="just ship --to dev"; $CMD' 'CMD="just ship"; ${CMD} --to dev' \
   "\$LANDIT --land squash --item $REQ_NO"; do
   denies "$land" "$plain" "$c"
@@ -971,24 +1008,29 @@ done
 allows "$land" "$plain" 'K=kit-bin/landing/catch-up; $K --no-land'
 
 # --- Review findings: other forms of merging. ---
-merge_query="mutation(\$id: ID!) { mergePullRequest(input: {pullRequestId: \$id}) { clientMutationId } }"
+merge_query="mutation(\$id: ID!) { mergePullRequest(input: {pullRequestId: \$id, expectedHeadOid: \"$SHA\"}) { clientMutationId } }"
 read_query="query(\$owner: String!) { repository(owner: \$owner, name: \"r\") { id } }"
-printf '{"query": "mutation { mergePullRequest(input: {}) { clientMutationId } }"}\n' >"$out_dir/merge.json"
+printf '{"query": "mutation { mergePullRequest(input: {expectedHeadOid: \\"%s\\"}) { clientMutationId } }"}\n' "$SHA" >"$out_dir/merge.json"
 printf '{"query": "query { viewer { login } }"}\n' >"$out_dir/read.json"
 api="https://api.github.com/repos/o/r/pulls/$REQ_NO/merge"
+# GitLab's auto-merge cannot name a commit: refused with the word too.
 for c in "glab mr create --fill --auto-merge" "glab mr update $REQ_NO --auto-merge" "glab mr create --auto-merge=true" "glab mr new --auto-merge" "glab mr create --when-pipeline-succeeds" \
   "git push -o merge_request.merge_when_pipeline_succeeds" "git push -o merge_request.auto_merge origin feat/7-x" \
   "git push --push-option=merge_request.auto_merge" "git push --push-option merge_request.merge_when_pipeline_succeeds origin HEAD" \
   "git push -omr.auto_merge" "git -c push.pushOption=merge_request.auto_merge push" "git -C $out_dir push -u origin feat/7-x -o merge_request.auto_merge" \
-  "curl -X PUT $api" "curl -sSXPUT -H 'a: b' $api" "curl --request PUT https://gitlab.example/api/v4/projects/1/merge_requests/$REQ_NO/merge" \
-  "curl -d '{\"commit_title\": \"x\"}' -X PUT $api" "curl -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' https://api.github.com/graphql" \
-  "curl -d @merge.json https://api.github.com/graphql" 'curl -d "$BODY" https://api.github.com/graphql' \
-  "wget --method=PUT $api" "http PUT api.github.com/repos/o/r/pulls/$REQ_NO/merge" "xh put $api" \
-  "http POST https://api.github.com/repos/o/r/merges base=main head=x"; do
+  'curl -d "$BODY" https://api.github.com/graphql'; do
+  denies "$out_dir" "$plain" "$c"
+  denies "$out_dir" "$word" "$c"
+done
+denies "$out_dir" "$plain" "http POST https://api.github.com/repos/o/r/merges base=main head=x"
+for c in "curl -X PUT $api $P_JSON" "curl -sSXPUT -H 'a: b' $api $P_JSON" "curl --request PUT https://gitlab.example/api/v4/projects/1/merge_requests/$REQ_NO/merge $P_JSON" \
+  "curl -d '{\"commit_title\": \"x\", \"sha\": \"$SHA\"}' -X PUT $api" "curl -d '{\"query\":\"mutation{mergePullRequest(input:{expectedHeadOid:\\\"$SHA\\\"})}\"}' https://api.github.com/graphql" \
+  "curl -d @merge.json https://api.github.com/graphql" \
+  "wget --method=PUT --body-data='{\"sha\": \"$SHA\"}' $api" "http PUT api.github.com/repos/o/r/pulls/$REQ_NO/merge sha=$SHA" "xh put $api sha=$SHA"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
 done
-allows "$out_dir" "$(says_to 'merge #7')" 'git push -o merge_request.auto_merge origin feat/7-x'
+denies "$out_dir" "$(says_to 'merge #7')" 'git push -o merge_request.auto_merge origin feat/7-x'
 denies "$out_dir" "$(says_to 'merge #8')" 'git push -o merge_request.auto_merge origin feat/7-x'
 for c in "curl $api" "curl -I $api" "curl -X GET $api" "curl -sS -H 'a: b' $api" "wget $api" "http GET $api" "xh $api" \
   "curl -d '{\"query\":\"query{viewer{login}}\"}' https://api.github.com/graphql" "curl -d @read.json https://api.github.com/graphql" \
@@ -1034,7 +1076,18 @@ for c in './land.sh' 'bash land.sh' 'kit-bin/landing/catch-up main' 'task land' 
   "cd $projb && just deploy --to dev"; do
   denies "$gone" "$plain" "$c"
   denies "" "$plain" "$c"
+done
+# With the word: the kit's own tool decides for itself, and a folder the command writes out tells the branch.
+for c in 'kit-bin/landing/catch-up main' "cd $land && just ship --to dev" "cd $projb && just deploy --to dev"; do
   allows "$gone" "$word" "$c"
+done
+# A project's own land command in an unknown folder lands a branch nobody can tell: refused, and the reason says where to run it.
+for c in './land.sh' 'bash land.sh' 'task land' 'just land' 'make land'; do
+  for dir in "$gone" ""; do
+    denies "$dir" "$word" "$c"
+    got="$(raw "$(jq -nc --arg c "$dir" --arg tp "$word" --arg cmd "$c" '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $c, transcript_path: $tp, tool_input: {command: $cmd}}')")"
+    case "$got" in *"from the branch's folder"*) ;; *) echo "  $c in '$dir': the reason does not say to run it from the branch's folder: $got"; fails=$((fails + 1)) ;; esac
+  done
 done
 for c in 'git status --short' 'grep land.sh x' 'git commit -m "land"' 'echo task land' "cd $out_dir && ./land.sh" 'make check'; do
   allows "$gone" "$plain" "$c"
@@ -1066,11 +1119,12 @@ for c in "echo $backslashes" "echo$folders ${dots:0:$WORST_WORDS_CHARS}"; do
 done
 
 # --- Second review: a word the cheap test cannot read goes to the full check, and one the full check cannot read is refused. ---
-for c in "A=mer; A+=ge; gh pr \"\$A\" $REQ_NO" "B=mer; gh pr \"\$B\"ge $REQ_NO" "B=mer; gh pr \$B''ge $REQ_NO" \
-  '$GLAB mr create --when-pipeline-succeeds'; do
+for c in "A=mer; A+=ge; gh pr \"\$A\" $REQ_NO$P_GH" "B=mer; gh pr \"\$B\"ge $REQ_NO$P_GH" "B=mer; gh pr \$B''ge $REQ_NO$P_GH"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
 done
+denies "$out_dir" "$plain" '$GLAB mr create --when-pipeline-succeeds'
+denies "$out_dir" "$word" '$GLAB mr create --when-pipeline-succeeds'
 allows "$out_dir" "$plain" "A=vie; A+=w; gh pr \"\$A\" $REQ_NO"
 allows "$out_dir" "$plain" "B=vie; gh pr \"\$B\"w $REQ_NO"
 
@@ -1078,8 +1132,8 @@ allows "$out_dir" "$plain" "B=vie; gh pr \"\$B\"w $REQ_NO"
 for c in 'false && G=echo' 'true && G=echo' 'if false; then :; G=echo; fi' 'while false; do :; G=echo; done' 'for i in; do :; G=echo; done' \
   'case x in y) :; G=echo;; esac' 'f() { G=echo; }' 'false && { :; G=echo; }' "false &&${nl}G=echo" 'false && eval G=echo' 'G=echo &' 'G=echo | cat' \
   'true | G=echo' 'false && G=echo || :' 'printf -v G %s echo'; do
-  denies "$out_dir" "$plain" "G=gh; $c; \"\$G\" pr merge $REQ_NO"
-  allows "$out_dir" "$word" "G=gh; $c; \"\$G\" pr merge $REQ_NO"
+  denies "$out_dir" "$plain" "G=gh; $c; \"\$G\" pr merge $REQ_NO$P_GH"
+  allows "$out_dir" "$word" "G=gh; $c; \"\$G\" pr merge $REQ_NO$P_GH"
 done
 for c in "G=echo; \$G pr merge $REQ_NO" "cd sub && G=echo && \$G pr merge $REQ_NO" "true && :; G=echo; \$G pr merge $REQ_NO" \
   "if true; then :; fi; G=echo; \$G pr merge $REQ_NO" "{ :; }; G=echo; \$G pr merge $REQ_NO" "false && G=echo && \$G pr merge $REQ_NO"; do
@@ -1090,7 +1144,7 @@ done
 for c in "gh api graphql -F query=@- <<EOF${nl}\$QUERY${nl}EOF" "cat <<EOF | gh api graphql -F query=@-${nl}\${QUERY}${nl}EOF" \
   "gh api graphql -F query=@- <<EOF${nl}query { \$FIELDS }${nl}EOF" "curl -d @- https://api.github.com/graphql <<EOF${nl}\$BODY${nl}EOF"; do
   denies "$out_dir" "$plain" "$c"
-  allows "$out_dir" "$word" "$c"
+  denies "$out_dir" "$word" "$c"
 done
 for c in "gh api graphql -F query=@- -f owner=o <<'EOF'${nl}$read_query${nl}EOF" "gh api graphql -F query=@- -f owner=o <<EOF${nl}${read_query//\$/\\\$}${nl}EOF" \
   "F=id; gh api graphql -F query=@- <<EOF${nl}query { viewer { \$F } }${nl}EOF"; do
@@ -1098,8 +1152,8 @@ for c in "gh api graphql -F query=@- -f owner=o <<'EOF'${nl}$read_query${nl}EOF"
 done
 
 # Each request of a curl line stands on its own.
-for c in "curl -X PUT $api --next -X GET https://api.github.com/user" "curl -X PUT $api -: -X GET https://api.github.com/user" \
-  "curl -sS https://api.github.com/user --next -X PUT $api"; do
+for c in "curl -X PUT $api $P_JSON --next -X GET https://api.github.com/user" "curl -X PUT $api $P_JSON -: -X GET https://api.github.com/user" \
+  "curl -sS https://api.github.com/user --next -X PUT $api $P_JSON"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
 done
@@ -1107,12 +1161,14 @@ allows "$out_dir" "$plain" "curl -X PUT https://api.example.com/users/1 --next $
 allows "$out_dir" "$plain" "curl $api --next -d x=1 https://api.example.com/users"
 
 # `--help` asks for help only as an option of its own, never as the value of one.
-for c in "gh pr merge $REQ_NO --body \"--help\"" "gh pr merge $REQ_NO -b -h" "gh pr merge $REQ_NO -t --help" "gh pr merge $REQ_NO --squash --body -h" \
-  "gh pr merge $REQ_NO -sb --help" "glab mr merge $REQ_NO -m --help" "glab mr merge $REQ_NO --squash-message -h" \
-  "glab mr create --auto-merge --title --help" "glab mr update $REQ_NO --auto-merge --description -h" \
-  "kit-bin/host/code-host merge $REQ_NO --message --help" "curl -X PUT $api -d --help"; do
+for c in "gh pr merge $REQ_NO --body \"--help\"$P_GH" "gh pr merge $REQ_NO -b -h$P_GH" "gh pr merge $REQ_NO -t --help$P_GH" "gh pr merge $REQ_NO --squash --body -h$P_GH" \
+  "gh pr merge $REQ_NO -sb --help$P_GH" "glab mr merge $REQ_NO -m --help$P_GL" "glab mr merge $REQ_NO --squash-message -h$P_GL" \
+  "kit-bin/host/code-host merge $REQ_NO --message --help --record playtest.md"; do
   denies "$out_dir" "$plain" "$c"
   allows "$out_dir" "$word" "$c"
+done
+for c in "glab mr create --auto-merge --title --help" "glab mr update $REQ_NO --auto-merge --description -h" "curl -X PUT $api -d --help"; do
+  denies "$out_dir" "$plain" "$c"
 done
 for c in "gh pr merge $REQ_NO --help" "gh pr merge $REQ_NO -h" "gh pr merge --body x --help" "gh pr merge --body=x --help" "gh pr merge -s -h" \
   "glab mr merge -m x -h" "glab mr update $REQ_NO --auto-merge --help" "kit-bin/host/code-host merge $REQ_NO --help"; do
@@ -1211,6 +1267,418 @@ mkdir -p "$HOME/.config/agent-kit"
 jq -nc --arg p "$land" '{push_guard_off_in: [$p]}' >"$HOME/.config/agent-kit/settings.json"
 denies "$land" "$plain" 'just ship --to dev'
 rm -f "$HOME/.config/agent-kit/settings.json"
+
+# --- a refusal or a condition on another line, or a later sentence, and every kind of quotation mark, approve nothing. ---
+# The command text is never run: the hook only reads it.
+ask="gh pr merge $REQ_NO$P_GH"
+for w in "Please do not${nl}merge #$REQ_NO" "do not${nl}merge" "Please don't${nl}merge #$REQ_NO" "Never${nl}merge #$REQ_NO" "Tell me if${nl}merge #$REQ_NO" \
+  "Do nothing unless${nl}merge #$REQ_NO" "Keep it open until${nl}merge #$REQ_NO" "Run the checks before${nl}merge #$REQ_NO" "Should I${nl}merge #$REQ_NO" \
+  "Can you${nl}merge #$REQ_NO" \
+  "merge #$REQ_NO. Wait until I approve." "merge. Wait for CI first." "merge #$REQ_NO. Not before I say so." "merge. Only after I approve." \
+  "merge #$REQ_NO. Please don't." "merge. Not now."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$ask"
+done
+# shellcheck disable=SC1112  # the quotation marks are the input
+for q in "'|'" '"|"' '‘|’' '“|”' '„|“' '„|”' '«|»' '»|«' '‹|›' '’|’' '"|'"'" "'|\"" '“|"' '«|”' '‘|"'; do
+  open="${q%%|*}" close="${q##*|}"
+  denies "$tmp/outside" "$(says_to "${open}merge${close}")" "$ask"
+  denies "$tmp/outside" "$(says_to "${open}merge #$REQ_NO${close}")" "$ask"
+done
+# shellcheck disable=SC1112  # the quotation marks are the input
+for open in "'" '"' '‘' '“' '„' '«' '‹'; do
+  denies "$tmp/outside" "$(says_to "${open}merge")" "$ask"
+done
+for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Tests don't fail any more${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
+  "merge, don't wait" "don't worry, merge" "let’s merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+  allows "$tmp/outside" "$(says_to "$w")" "$ask"
+done
+allows "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${NAMED}$P_GH"
+denies "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${LANDING}"
+
+# --- a GitLab merge option of `git push`, however git lets the option be written. ---
+for c in "git push --push-opt=merge_request.auto_merge" "git push --push-o=merge_request.auto_merge origin feat/7-x" \
+  "git push --push-o merge_request.auto_merge origin feat/7-x" "git push --pus=merge_request.merge_when_pipeline_succeeds origin HEAD" \
+  "git push -fomerge_request.auto_merge origin feat/7-x" "git push -uo merge_request.auto_merge origin feat/7-x" \
+  "git push --bogus -o merge_request.auto_merge origin feat/7-x"; do
+  denies "$out_dir" "$plain" "$c"
+  denies "$out_dir" "$word" "$c"
+done
+for c in 'git push --push-opt=ci.skip origin feat/7-x' 'git push --bogus origin feat/7-x' 'git push -ofoo origin feat/7-x'; do
+  allows "$out_dir" "$plain" "$c"
+done
+
+# --- a word written with $'...' or $"..." is judged as the text bash makes of it. ---
+for c in "gh pr \$'merge' $REQ_NO$P_GH" "gh pr \$'m\\x65rge' $REQ_NO$P_GH" "gh pr \$'\\155erge' $REQ_NO$P_GH" "gh pr \$'\\u006derge' $REQ_NO$P_GH" "gh pr \$\"merge\" $REQ_NO$P_GH" \
+  "gh \$'\\x70r' \$'\\x6derge' $REQ_NO$P_GH" "\$'\\x67h' pr merge $REQ_NO$P_GH"; do
+  denies "$out_dir" "$plain" "$c"
+  allows "$out_dir" "$word" "$c"
+done
+denies "$out_dir" "$plain" "git push -o \$'merge_request.auto\\x5fmerge'"
+denies "$out_dir" "$word" "git push -o \$'merge_request.auto\\x5fmerge'"
+for c in "printf \$'a\\nb'" "echo \$'gh pr merge $REQ_NO\\n'" "git commit -m \$'docs\\n\\nhow to merge'" "gh pr view \$'$REQ_NO'"; do
+  allows "$out_dir" "$plain" "$c"
+done
+# After a named item the line still may hold plain words only.
+denies "$w5" "$five" "./land.sh --item \$'${NAMED}'"
+
+# --- the kit's own landing commands are held outside a kit project too. ---
+for c in 'kit-bin/landing/catch-up main --land ff' '~/.claude/kit-bin/landing/catch-up main --land ff' 'bash kit/bin/landing/catch-up dev --land squash' \
+  "cd $out_dir && kit-bin/landing/catch-up main --land ff" "kit-bin/landing/auto-land --now $ITEM_NO"; do
+  denies "$out_dir" "$plain" "$c"
+  allows "$out_dir" "$word" "$c"
+done
+for c in 'kit-bin/landing/catch-up main --no-land' 'kit-bin/landing/catch-up --help' './land.sh' 'bash scripts/land.sh'; do
+  allows "$out_dir" "$plain" "$c"
+done
+
+# --- "PR 12" names a request, not an item. ---
+# req_repo: branch feat/12-one, item 12, its request 27; request 31 of item 6. Its origin is github.com/o/r.
+readonly PR_NO=12 PR_ITEM12=27 PR_OTHER=31 HUB=https://github.com/o
+repo_on() {   # repo_on DIR BRANCH: a repository on BRANCH whose origin is $HUB/r
+  git init -q -b "$2" "$1"; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  git -C "$1" remote add origin "$HUB/r.git"
+}
+record() {   # record DIR BRANCH ITEM NUMBER: the request record of BRANCH; an empty ITEM leaves the field out
+  mkdir -p "$(dirname "$1/.git/agent-kit/requests/$2.json")"
+  jq -nc --arg b "$2" --arg i "$3" --arg c "$HUB/r/pull/$4" '{branch: $b, cr: $c} + (if $i == "" then {} else {item: $i} end)' >"$1/.git/agent-kit/requests/$2.json"
+}
+rq="$tmp/req_repo"; repo_on "$rq" "feat/$PR_NO-one"
+record "$rq" "feat/$PR_NO-one" "$PR_NO" "$PR_ITEM12"
+record "$rq" "feat/${LANDING}-x" "$LANDING" "$PR_OTHER"
+# reviewed DIR REPO NUMBER: the folder's commit is on record as what the owner saw of request NUMBER of $HUB/REPO.
+reviewed() { rv_record "$1" "rv/$2-$3" "" "" "$HUB/$2/pull/$3"; }
+rv_branches "$rq"; reviewed "$rq" r "$PR_NO"
+for w in "merge PR $PR_NO" "merge MR $PR_NO" "merge pull request $PR_NO" "merge !$PR_NO"; do
+  denies "$rq" "$(says_to "$w")" "gh pr merge $PR_ITEM12"
+  denies "$rq" "$(says_to "$w")" "gh pr merge feat/$PR_NO-one"
+  denies "$rq" "$(says_to "$w")" 'gh pr merge'
+  allows "$rq" "$(says_to "$w")" "gh pr merge $PR_NO$P_GH"
+  allows "$rq" "$(says_to "$w")" "gh -R o/r pr merge $PR_NO$P_GH"
+  allows "$rq" "$(says_to "$w")" "gh pr merge $HUB/r/pull/$PR_NO$P_GH"
+done
+for c in "gh pr merge $PR_ITEM12" "gh pr merge feat/$PR_NO-one" 'gh pr merge' "gh pr merge $PR_NO"; do
+  allows "$rq" "$(says_to "merge #$PR_NO")" "$c$P_GH"
+  allows "$rq" "$word" "$c$P_GH"
+done
+# A branch with no id whose request record names number 12 is PR 12.
+rb="$tmp/req_login"; repo_on "$rb" feat/login; record "$rb" feat/login "" "$PR_NO"
+rv_branches "$rb"
+allows "$rb" "$(says_to "merge PR $PR_NO")" "gh pr merge$P_GH"
+denies "$rb" "$(says_to "merge PR $PR_ITEM12")" 'gh pr merge'
+# A number approves it in this repository only, and no word lands a request of another one from here.
+for w in "merge PR $PR_NO" "merge #$PR_NO"; do
+  for c in "gh -R o/other pr merge $PR_NO" "gh --repo o/other pr merge $PR_NO" "gh pr merge $PR_NO --repo=o/other" "gh pr merge $HUB/other/pull/$PR_NO"; do
+    denies "$rq" "$(says_to "$w")" "$c$P_GH"
+    denies "$rq" "$word" "$c$P_GH"
+  done
+done
+# A full link in the message approves that request, from a folder of its repository.
+ro="$tmp/req_far"; repo_on "$ro" main; git -C "$ro" remote set-url origin "$HUB/other.git"; reviewed "$ro" other "$PR_NO"
+linked="$(says_to "merge $HUB/other/pull/$PR_NO")"
+allows "$ro" "$linked" "gh pr merge $HUB/other/pull/$PR_NO$P_GH"
+allows "$ro" "$linked" "gh -R o/other pr merge $PR_NO$P_GH"
+denies "$rq" "$linked" "gh pr merge $HUB/other/pull/$PR_NO$P_GH"
+denies "$rq" "$linked" "gh pr merge $HUB/r/pull/$PR_NO$P_GH"
+denies "$rq" "$linked" "gh pr merge $PR_NO$P_GH"
+
+# --- /auto-ship and a later word, and the request of its run. ---
+# How the run's request is read (brief A14, prefer the real run): with an id, `code-host merge` is refused only for a request
+# that a record or a branch name shows to be another item. A request whose item cannot be told passes. With no id in the
+# argument, the run may merge the request of the branch the session works on; when that branch has a record, a request whose
+# record ties it to an item on another branch is refused.
+front_of() { echo "kit-bin/host/code-host merge $1 --method squash --record p.md"; }
+shipped="$(cmd_record auto-ship "$PR_NO")"
+allows "$out_dir" "$(transcript "$shipped" "$(human "merge #${NAMED}")")" "$(front_of "$NAMED")"
+denies "$out_dir" "$(transcript "$shipped" "$(human "merge #${NAMED}")")" "$(front_of "$PR_NO")"
+allows "$out_dir" "$(transcript "$shipped" "$(human "merge PR $PR_ITEM12")")" "$(front_of "$PR_ITEM12")"
+denies "$out_dir" "$(transcript "$shipped" "$(human "merge PR $PR_ITEM12")")" "$(front_of "$PR_NO")"
+for c in "$PR_NO" "$PR_ITEM12" "$PR_OTHER"; do
+  allows "$out_dir" "$(transcript "$shipped" "$(human 'merge')")" "$(front_of "$c")"
+done
+# By id: request 27 is item 12, request 31 is item 6.
+for d in "$rq" "$rb"; do
+  allows "$d" "$(transcript "$shipped")" "$(front_of "$PR_NO")"
+done
+allows "$rq" "$(transcript "$shipped")" "$(front_of "$PR_ITEM12")"
+allows "$rq" "$(transcript "$shipped" "$(human 'also fix the typo in the README')")" "$(front_of "$PR_ITEM12")"
+denies "$rq" "$(transcript "$shipped")" "$(front_of "$PR_OTHER")"
+denies "$rq" "$(transcript "$shipped" "$(human 'also fix the typo in the README')")" "$(front_of "$PR_OTHER")"
+denies "$rq" "$(transcript "$(cmd_record auto-ship "$PR_NO keep the old route")")" "$(front_of "$PR_OTHER")"
+allows "$rq" "$(transcript "$(cmd_record auto-ship "$PR_NO keep the old route")")" "$(front_of "$PR_ITEM12")"
+# Only the branch name ties the request to an item.
+record "$rb" "feat/${NAMED}-two" "" "$PR_OTHER"
+denies "$rb" "$(transcript "$shipped")" "$(front_of "$PR_OTHER")"
+# A record that says another item refuses even the request numbered like the run's item.
+rn="$tmp/req_num"; repo_on "$rn" main; record "$rn" "feat/${NAMED}-two" "$NAMED" "$PR_NO"
+denies "$rn" "$(transcript "$shipped")" "$(front_of "$PR_NO")"
+# A key, as an id.
+rk="$tmp/req_key"; repo_on "$rk" main; record "$rk" "fix/ENG-${KEY_NO}-y" "ENG-${KEY_NO}" "$PR_ITEM12"; record "$rk" "feat/${LANDING}-x" "$LANDING" "$PR_OTHER"
+allows "$rk" "$(transcript "$(cmd_record auto-ship "ENG-${KEY_NO}")")" "$(front_of "$PR_ITEM12")"
+denies "$rk" "$(transcript "$(cmd_record auto-ship "ENG-${KEY_NO}")")" "$(front_of "$PR_OTHER")"
+# No id: the branch the session works on.
+rt="$tmp/req_typo"; repo_on "$rt" feat/typo; record "$rt" feat/typo "" "$PR_ITEM12"; record "$rt" "feat/${NAMED}-two" "$NAMED" "$PR_OTHER"
+typo="$(cmd_record auto-ship 'fix the typo')"
+allows "$rt" "$(transcript "$typo")" "$(front_of "$PR_ITEM12")"
+allows "$rt" "$(transcript "$typo")" "$(front_of "$REQ_OTHER")"
+denies "$rt" "$(transcript "$typo")" "$(front_of "$PR_OTHER")"
+
+# --- /auto-ship with a ship plan's path: the run is the item on the plan's `Item:` line. ---
+# rp is on a branch whose record names no item (request PR_ITEM12). PR_OTHER is item LANDING's request, PR_NO is item NAMED's.
+# The hook compares the typed time with the later of the plan's mtime and ctime, since an mtime can be set back. So a command for an
+# unchanged plan is stamped after every write here, and one for a plan changed since is stamped before them.
+readonly PLAN_TYPED=2029-01-01T00:00:00.000Z PLAN_TYPED_BEFORE=2020-01-01T00:00:00.000Z PLAN_WRITTEN=2026-11-01 PLAN_BACKDATED=2019-01-01
+rp="$tmp/req_plan"; repo_on "$rp" feat/typo
+record "$rp" feat/typo "" "$PR_ITEM12"; record "$rp" "feat/${LANDING}-x" "$LANDING" "$PR_OTHER"; record "$rp" "feat/${NAMED}-two" "$NAMED" "$PR_NO"
+mkdir -p "$rp/private/ship"
+write_plan() {   # write_plan FILE ITEM [MTIME]: a plan; an empty ITEM leaves the line out
+  { printf '# Plan\n\n'; [ -z "$2" ] || printf 'Item: %s\n' "$2"; printf 'Base: %s\n\n## Unresolved\n\nnone\n' "$SHA"; } >"$1"
+  touch -d "${3:-$PLAN_WRITTEN}" "$1"
+}
+plan_rel="private/ship/a plan.md"
+write_plan "$rp/$plan_rel" "$LANDING"
+# The same session in a linked worktree that does not hold the plan.
+git -C "$rp" worktree add -q -b feat/linked "$tmp/req_plan_wt" feat/typo
+plan_cmd() { cmd_record "$1" "${2:-}" | jq -c --arg at "${3:-$PLAN_TYPED}" '.timestamp = $at'; }
+opens_plan() {   # opens_plan FOLDER TRANSCRIPT: the plan's item, and no other item's request
+  allows "$1" "$2" "$(front_of "$PR_OTHER")"
+  denies "$1" "$2" "$(front_of "$PR_NO")"
+}
+for args in "$plan_rel" "\"$plan_rel\"" "'$plan_rel'" "$rp/$plan_rel" "\"$rp/$plan_rel\""; do
+  opens_plan "$rp" "$(transcript "$(plan_cmd auto-ship "$args")")"
+  # What owner-record writes for a `$auto-ship ...` typed in Codex.
+  opens_plan "$rp" "$(transcript "$(plan_cmd auto-ship "$args" | jq -c '.origin = {kind: "human"}')")"
+done
+opens_plan "$tmp/req_plan_wt" "$(transcript "$(plan_cmd auto-ship "$plan_rel")")"
+# Outside T3 Code a plain message that only starts with a slash is no command, as before.
+denies "$rp" "$(transcript "$(human "/auto-ship $plan_rel" | jq -c --arg at "$PLAN_TYPED" '.timestamp = $at')")" "$(front_of "$PR_OTHER")"
+# /approve-ship with the same plan opens nothing.
+for c in "$PR_OTHER" "$PR_NO" "$PR_ITEM12"; do
+  denies "$rp" "$(transcript "$(plan_cmd approve-ship "$plan_rel")")" "$(front_of "$c")"
+done
+# A missing file, and a plan with no Item line, give no id: a request tied to an item on another branch is refused.
+write_plan "$rp/private/ship/no item.md" ""
+for args in private/ship/missing.md "private/ship/no item.md"; do
+  denies "$rp" "$(transcript "$(plan_cmd auto-ship "$args")")" "$(front_of "$PR_NO")"
+  denies "$rp" "$(transcript "$(plan_cmd auto-ship "$args")")" "$(front_of "$PR_OTHER")"
+done
+# A forwarded message, a quoted command and plan text open nothing.
+for r in "$(peer "/auto-ship $plan_rel")" "$(notice "/auto-ship $plan_rel")" "$(human "\"/auto-ship $plan_rel\"")" \
+  "$(human "> /auto-ship $plan_rel")" "$(human "run /auto-ship $plan_rel when ready")" "$(human "$PREFIX${nl}${nl}/auto-ship $plan_rel")" \
+  "$(assistant "<command-name>/auto-ship</command-name><command-args>$plan_rel</command-args>")"; do
+  denies "$rp" "$(transcript "$r")" "$(front_of "$PR_OTHER")"
+done
+# A plan rewritten after the command to name another item opens nothing for that item, also with its mtime set back.
+old_cmd="$(plan_cmd auto-ship "$plan_rel" "$PLAN_TYPED_BEFORE")"
+write_plan "$rp/$plan_rel" "$NAMED"
+denies "$rp" "$(transcript "$old_cmd")" "$(front_of "$PR_NO")"
+write_plan "$rp/$plan_rel" "$NAMED" "$PLAN_BACKDATED"
+denies "$rp" "$(transcript "$old_cmd")" "$(front_of "$PR_NO")"
+write_plan "$rp/$plan_rel" "$LANDING"
+
+# --- every landing needs the commit the owner was shown. ---
+# A repository of its own: develop, and feat/7-x one commit ahead. Commit dates and message times are written out.
+readonly SHOWN_ITEM=7 SHOWN_REQ=31 SHOWN_SHORT=7 REASON_FIXED_ARGS=4
+readonly SHOWN_WORD=2026-02-01T00:00:00.000Z LATER_WORD=2099-01-01T00:00:00.000Z
+readonly LATE_DATE=2026-03-01T00:00:00Z AFTER_LATE=2026-03-02T00:00:00.000Z
+shown_link="$RV_HOST/pull/$SHOWN_REQ"
+said_at() { human "$2" | jq -c --arg at "$1" '.timestamp = $at'; }   # said_at TIME TEXT
+word_at() { transcript "$(said_at "$1" merge)"; }
+mk_shown() {   # mk_shown NAME: sets shown (the folder, on feat/7-x) and H1 (its tip); nothing is on record
+  shown="$tmp/$1"; git init -q -b develop "$shown"; git -C "$shown" commit -q --allow-empty -m init
+  git -C "$shown" remote add origin "$RV_HOST.git"
+  echo '{}' >"$shown/agent-kit.json"   # a kit project: its land.sh is held
+  git -C "$shown" checkout -q -b "feat/$SHOWN_ITEM-x"; git -C "$shown" commit -q --allow-empty -m work
+  H1="$(rv_sha "$shown")"
+}
+show_it() { rv_record "$shown" "feat/$SHOWN_ITEM-x" "$H1" "$SHOWN_ITEM" "$shown_link"; }
+move_on() { GIT_AUTHOR_DATE="$LATE_DATE" GIT_COMMITTER_DATE="$LATE_DATE" git -C "$shown" commit -q --allow-empty -m late; H2="$(rv_sha "$shown")"; }
+reason_holds() {   # reason_holds LABEL DIR TRANSCRIPT COMMAND TEXT...: a deny whose reason holds every TEXT
+  local label="$1" dir="$2" t="$3" c="$4" why part; shift "$REASON_FIXED_ARGS"
+  why="$(jq -nc --arg d "$dir" --arg t "$t" --arg c "$c" '{tool_name: "Bash", cwd: $d, transcript_path: $t, tool_input: {command: $c}}' | bash "$hook" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  [ -n "$why" ] || { echo "  $label: not denied: $c"; fails=$((fails + 1)); return; }
+  for part in "$@"; do [[ "$why" == *"$part"* ]] || { echo "  $label: the reason lacks '$part': $why"; fails=$((fails + 1)); }; done
+}
+mk_shown shown; w="$(word_at "$SHOWN_WORD")"
+gh_merge="gh pr merge $SHOWN_REQ"; pin1="--match-head-commit $H1"
+# No record: every way of landing says what is missing.
+for c in "$gh_merge $pin1" "glab mr merge $SHOWN_REQ --sha $H1" "kit-bin/host/code-host merge $SHOWN_REQ --outside-workflow --expected-head $H1" \
+  "kit-bin/landing/auto-land --now $SHOWN_REQ" 'kit-bin/landing/catch-up develop' './land.sh'; do
+  reason_holds "no record" "$shown" "$w" "$c" 'reviewed set'
+done
+show_it
+for c in "$gh_merge $pin1" "glab mr merge $SHOWN_REQ --sha $H1" "glab mr merge $SHOWN_REQ --auto-merge --sha $H1" \
+  "kit-bin/host/code-host merge $SHOWN_REQ --outside-workflow --expected-head $H1" "kit-bin/landing/auto-land --now $SHOWN_REQ" \
+  'kit-bin/landing/catch-up develop' './land.sh'; do
+  allows "$shown" "$w" "$c"
+done
+# A direct merge names the commit; the refusal holds the command with the reviewed SHA in it.
+reason_holds "gh, not pinned" "$shown" "$w" "$gh_merge --squash" "$gh_merge" "--match-head-commit $H1"
+reason_holds "glab, not pinned" "$shown" "$w" "glab mr merge $SHOWN_REQ" "glab mr merge $SHOWN_REQ" "--sha $H1"
+reason_holds "gh api, not pinned" "$shown" "$w" "gh api -X PUT repos/o/r/pulls/$SHOWN_REQ/merge" "sha=$H1"
+reason_holds "curl, not pinned" "$shown" "$w" "curl -X PUT https://api.github.com/repos/o/r/pulls/$SHOWN_REQ/merge" "$H1"
+reason_holds "graphql, not pinned" "$shown" "$w" "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'" expectedHeadOid
+reason_holds "gh pr merge --auto" "$shown" "$w" "$gh_merge --auto" "--match-head-commit"
+reason_holds "glab auto-merge" "$shown" "$w" "glab mr update $SHOWN_REQ --auto-merge" "--sha"
+reason_holds "the merge push option" "$shown" "$w" "git push -o merge_request.auto_merge origin feat/$SHOWN_ITEM-x" "--sha"
+reason_holds "project code_host.merge, no head" "$tmp/bareproj" "$word" "scripts/release-merge.sh $REQ_NO" "--expected-head"
+for c in "$gh_merge --disable-auto" "gh pr view $SHOWN_REQ"; do allows "$shown" "$plain" "$c"; done
+# The pinned commit has to be the reviewed one.
+move_on
+for c in "$gh_merge --match-head-commit $H2" "glab mr merge $SHOWN_REQ --sha $H2" "gh api -X PUT repos/o/r/pulls/$SHOWN_REQ/merge -f sha=$H2" \
+  "kit-bin/host/code-host merge $SHOWN_REQ --outside-workflow --expected-head $H2" 'kit-bin/landing/catch-up develop' './land.sh'; do
+  reason_holds "moved after the review" "$shown" "$w" "$c" "${H1:0:SHOWN_SHORT}" "${H2:0:SHOWN_SHORT}"
+done
+allows "$shown" "$w" "$gh_merge $pin1"   # the reviewed commit itself still merges: the host refuses it if it moved
+# Recorded after the commit that came after the word: the owner has to see it.
+rv_record "$shown" "feat/$SHOWN_ITEM-x" "$H2" "$SHOWN_ITEM" "$shown_link" "$AFTER_LATE"
+for c in "$gh_merge --match-head-commit $H2" './land.sh' 'kit-bin/landing/catch-up develop'; do
+  denies "$shown" "$w" "$c"
+  allows "$shown" "$(word_at "$LATER_WORD")" "$c"
+done
+# A record made after the word counts when the commit was there before it.
+mk_shown late_record; rv_record "$shown" "feat/$SHOWN_ITEM-x" "$H1" "$SHOWN_ITEM" "$shown_link" "$AFTER_LATE"
+allows "$shown" "$(word_at "$SHOWN_WORD")" "$gh_merge --match-head-commit $H1"
+# The request has to be one of this repository, run from inside it.
+mk_shown where; show_it; mkdir -p "$tmp/norepo"
+reason_holds "outside any repository" "$tmp/norepo" "$word" "gh -R o/r pr merge $SHOWN_REQ --match-head-commit $H1" repository
+reason_holds "another repository" "$shown" "$word" "gh -R o/other pr merge $SHOWN_REQ --match-head-commit $H1" repository
+# A project's own land command whose branch cannot be told runs on its own from the branch's folder.
+reason_holds "no branch to read" "$tmp/outside" "$word" "cd \"\$WT\" && ./land.sh" "on its own"
+# code-host merge --record: the record's Head is what was reviewed.
+mk_shown proof; show_it; rv_proof "$shown" p.md
+front_p="kit-bin/host/code-host merge $SHOWN_REQ --method squash --record p.md"
+allows "$shown" "$(word_at "$SHOWN_WORD")" "$front_p"
+move_on; rv_proof "$shown" p.md
+denies "$shown" "$(word_at "$SHOWN_WORD")" "$front_p"
+allows "$shown" "$(word_at "$LATER_WORD")" "$front_p"
+# A running /auto-ship commits after the word by design: its merges go as before.
+allows "$shown" "$(transcript "$(cmd_record auto-ship "$SHOWN_ITEM" | jq -c --arg at "$SHOWN_WORD" '.timestamp = $at')")" "$front_p"
+
+# --- host commands that publish a tag. ---
+mk_shown tags; rel="$shown"; git -C "$rel" checkout -q -B main; git -C "$rel" update-ref refs/remotes/origin/main HEAD
+git -C "$rel" tag v1.2.3
+for c in 'gh release create v1.2.3 --verify-tag' 'gh release view v1.2.3' 'gh release list' 'gh api repos/o/r/releases' 'gh api repos/o/r/git/refs' 'glab release list'; do
+  allows "$rel" "$plain" "$c"
+done
+# gh makes a missing tag on the host's default branch, so only --verify-tag may create a release, also for a tag that is here.
+for c in 'gh release create v1.2.3' 'gh release create v1.2.3 --notes x'; do
+  for t in "$plain" "$word" "$(says_to 'release v1.2.3')"; do denies "$rel" "$t" "$c"; done
+  reason_holds "gh release create without --verify-tag" "$rel" "$word" "$c" 'gh release create v1.2.3 --verify-tag' 'push'
+done
+for c in 'gh release edit v1.2.3 --draft=false' 'glab release create v1.2.3'; do
+  denies "$rel" "$plain" "$c"
+  allows "$rel" "$word" "$c"
+  allows "$rel" "$(says_to 'release v1.2.3')" "$c"
+  denies "$rel" "$(says_to 'release v9.9.9')" "$c"
+done
+for c in 'gh release create v9.9.9' 'gh api -X POST repos/o/r/releases -f tag_name=v9.9.9' 'gh api repos/o/r/git/refs -f ref=refs/tags/v9.9.9 -f sha=abc' \
+  'gh api -X POST repos/o/r/git/tags -f tag=v9.9.9' 'glab api -X POST projects/9/repository/tags -f tag_name=v9.9.9' 'curl -X POST https://api.github.com/repos/o/r/releases -d x=1'; do
+  denies "$rel" "$plain" "$c"
+  denies "$rel" "$word" "$c"
+done
+reason_holds "an API write of a tag names the plain way" "$rel" "$word" 'gh api repos/o/r/git/refs -f ref=refs/tags/v9.9.9 -f sha=abc' 'git push'
+
+
+# --- the dev branch is no base of its own. A feature merged into it after the review is new work. ---
+mk_dev() {   # mk_dev NAME: develop (checked out, recorded as request 9) with a feature branch one commit ahead
+  dv="$tmp/$1"; git init -q -b main "$dv"; git -C "$dv" commit -q --allow-empty -m init
+  git -C "$dv" remote add origin "$RV_HOST.git"
+  echo '{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}}' >"$dv/agent-kit.json"
+  git -C "$dv" checkout -q -b feat/8-y; git -C "$dv" commit -q --allow-empty -m feature
+  git -C "$dv" checkout -q -b develop main; git -C "$dv" commit -q --allow-empty -m dev
+  D="$(rv_sha "$dv")"; rv_record "$dv" develop "$D" "" "$RV_HOST/pull/9"
+}
+mk_dev devbase
+for c in "gh pr merge 9 --merge --match-head-commit $D" "kit-bin/host/code-host merge 9 --outside-workflow --expected-head $D"; do
+  allows "$dv" "$word" "$c"
+done
+git -C "$dv" merge -q --no-ff --no-edit feat/8-y; M="$(rv_sha "$dv")"
+for c in "gh pr merge 9 --merge --match-head-commit $M" "kit-bin/host/code-host merge 9 --outside-workflow --expected-head $M"; do
+  denies "$dv" "$word" "$c"
+done
+
+# --- a line that is a complete answer "no" is not joined to the next line. ---
+gh12="gh pr merge $REQ_NO$P_GH" gh13="gh pr merge 13$P_GH"
+readonly LIST_TWO=2 LIST_THREE=3
+rv_requests "$tmp/outside" "$LIST_TWO" "$LIST_THREE"
+for w in "12. no${nl}13. merge" "no${nl}merge"; do
+  denies "$tmp/outside" "$(says_to "$w")" "$gh12"
+  denies "$tmp/outside" "$(says_to "$w")" "$gh13"
+done
+for w in "2. no${nl}3. merge" "1. yes${nl}2. no${nl}3. merge"; do
+  for n in "$LIST_TWO" "$LIST_THREE"; do denies "$tmp/outside" "$(says_to "$w")" "gh pr merge $n$P_GH"; done
+done
+allows "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh13"
+denies "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh12"
+for w in "don't${nl}${nl}merge" "please do not${nl}merge" "not${nl}merge"; do denies "$tmp/outside" "$(says_to "$w")" "$gh12"; done
+
+# --- what follows the merge is no condition on it. ---
+for w in "merge. After the merge, run /release." "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
+  "merge. Once you have merged, tell me."; do
+  allows "$tmp/outside" "$(says_to "$w")" "$gh12"
+done
+allows "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh12"
+denies "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh13"
+for w in "merge. After the merge freeze ends." "merge. If the merge looks risky, wait." "merge. Only after I approve." \
+  "merge. If CI is red, don't merge." "merge. Before the merge, ask me."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$gh12"
+done
+
+# --- a project's own land command outside every kit project is not the guard's, whatever was said. ---
+own="$tmp/own-land"; git init -q -b feat/3-z "$own"; git -C "$own" commit -q --allow-empty -m one
+for c in './land.sh' 'bash land.sh'; do
+  for t in "$(says_to 'hello')" "$word"; do allows "$own" "$t" "$c"; done
+done
+denies "$own" "$word" 'kit-bin/landing/catch-up main'
+denies "$own" "$word" "gh pr merge 41$P_GH"
+
+# --- an SSH host alias, and the links the reviewed records hold. ---
+readonly LINKED_NO=12
+readonly GH_LINK="https://github.com/o/r/pull/$LINKED_NO" GH_OTHER="https://github.com/x/r/pull/$LINKED_NO"
+al="$tmp/alias"; git init -q -b feat/12-a "$al"; git -C "$al" commit -q --allow-empty -m one
+git -C "$al" remote add origin git@github-work:o/r.git
+A="$(rv_sha "$al")"; rv_record "$al" feat/12-a "$A" "" "$LINKED_NO"
+pinA="--squash --match-head-commit $A"
+allows "$al" "$word" "gh pr merge $GH_LINK $pinA"
+allows "$al" "$(says_to "merge $GH_LINK")" "gh pr merge $LINKED_NO $pinA"
+denies "$al" "$word" "gh pr merge $GH_OTHER $pinA"
+denies "$al" "$(says_to "merge $GH_OTHER")" "gh pr merge $LINKED_NO $pinA"
+# A fork: origin is another repository, and the reviewed record holds the link of the request.
+fk="$tmp/fork"; git init -q -b feat/12-a "$fk"; git -C "$fk" commit -q --allow-empty -m one
+git -C "$fk" remote add origin git@github.com:me/r.git
+F="$(rv_sha "$fk")"; rv_record "$fk" feat/12-a "$F" "" "$GH_LINK"
+pinF="--squash --match-head-commit $F"
+allows "$fk" "$word" "gh pr merge $GH_LINK $pinF"
+allows "$fk" "$(says_to "merge PR $LINKED_NO")" "gh -R o/r pr merge $LINKED_NO $pinF"
+denies "$fk" "$word" "gh pr merge $GH_OTHER $pinF"
+# A local origin names nothing; the record's link still says which repository request 12 is in.
+git -C "$fk" remote set-url origin "$tmp/nowhere.git"
+denies "$fk" "$word" "gh pr merge $GH_OTHER $pinF"
+
+# --- the project's own merge command with only a pin, as /release runs it in plain git. ---
+pl="$tmp/plainrel"; git init -q -b main "$pl"; git -C "$pl" commit -q --allow-empty -m init
+echo '{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}, "code_host": {"merge": "scripts/release-merge.sh"}}' >"$pl/agent-kit.json"
+git -C "$pl" checkout -q -b develop; git -C "$pl" commit -q --allow-empty -m work; R="$(rv_sha "$pl")"
+rv_record "$pl" develop "$R"
+for b in main develop; do
+  git -C "$pl" checkout -q "$b"
+  allows "$pl" "$word" "scripts/release-merge.sh --expected-head $R"
+  denies "$pl" "$plain" "scripts/release-merge.sh --expected-head $R"
+done
+git -C "$pl" commit -q --allow-empty -m unshown; U="$(rv_sha "$pl")"; git -C "$pl" checkout -q main
+denies "$pl" "$word" "scripts/release-merge.sh --expected-head $U"
+
+# --- each merging mutation needs its own pin. ---
+mk_shown gql; show_it
+gql() { printf "gh api graphql -f query='mutation { %s }'" "$1"; }
+upd="updatePullRequestBranch(input:{pullRequestId:\"P\", expectedHeadOid:\"$H1\"}) { clientMutationId }"
+merge_pinned="mergePullRequest(input:{pullRequestId:\"P\", expectedHeadOid:\"$H1\"}) { clientMutationId }"
+merge_bare='mergePullRequest(input:{pullRequestId:"P"}) { clientMutationId }'
+denies "$shown" "$word" "$(gql "$upd $merge_bare")"
+allows "$shown" "$word" "$(gql "$upd $merge_pinned")"
+allows "$shown" "$word" "$(gql "a: $merge_pinned b: $merge_pinned")"
+denies "$shown" "$word" "$(gql "a: $merge_pinned b: $merge_bare")"
+allows "$shown" "$word" "gh api graphql -f query='mutation(\$o: GitObjectID!) { mergePullRequest(input:{pullRequestId:\"P\", expectedHeadOid:\$o}) { clientMutationId } }' -f o=$H1"
 
 if [ "$fails" = 0 ]; then echo "merge-word: all tests pass"; else echo "merge-word: $fails failed"; fi
 exit "$fails"

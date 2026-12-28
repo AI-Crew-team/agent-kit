@@ -14,18 +14,26 @@
 #           option, a write call of curl, wget, http or xh to a merge address or with a merging GraphQL mutation, a merging
 #           `gh api` or `glab api` call, `code-host merge` or a driver's (`code-host-*`), the project's own code_host.merge (or `<code_host.driver> merge`), and an `auto-land` run that can merge (every form
 #           but --dry-run, --applies, --list, --add, --remove, the timer job's commands and --help). agy-guard asks this.
-#   merges  the same commands, but prints one line for each, kind, request and folder, split by \x1f. Kinds: host (gh, glab, git or an API call), front (the kit's `code-host merge`), driver (`code-host-* merge`),
+#   merges  the same commands, but prints one line for each, kind, request, folder, the repository it names (empty: the
+#           folder's own) and the folder that command itself runs in, split by \x1f. Kinds: host (gh, glab, git or an API call), front (the kit's `code-host merge`), driver (`code-host-* merge`),
 #           own (the project's code_host.merge), auto (`auto-land --now CR`: without --now the run keeps its quiet hour and
 #           is the timer's, so it counts as no merge). The request is its number, link or branch as the command gives it,
 #           empty for the branch of the folder (`gh pr merge`), or ? when the reader cannot tell (a variable, a $( ), an
 #           --input file it cannot read, xargs). The folder is where the command runs, or ? when the line is more than literal
 #           `cd`s and that one command. merge-word asks this.
+#           merges adds a sixth field, what pins the merge to one commit: `sha:<full sha>[,<sha>]`, `record:<path>` (code-host
+#           merge --record), `tool` (auto-land --now: the tool holds it) or `none:<what>` (nothing pins it). The folder of an
+#           `auto-land --project` is that project's, or `!` when the value names no work tree's top folder.
+#   landings  every land command of the line, counted or not, one a line: kind (tool: the kit's `catch-up`; project: land.sh,
+#           the land string), the folder it runs in (? when that cannot be told), catch-up's target, and 1 when an earlier
+#           command of the line can change what is checked out, split by \x1f. merge-word asks it for the commit that lands.
 # detect and merges also read MW_ADAPTER (the cwd's adapter) and MW_LIB (bin/lib.sh): a command is then held against the
 # project of the folder it would run in (a literal `cd`, `pushd`, `env -C`, a subshell, `auto-land --project`) and the cwd's.
 # A land command counts in a folder of a kit project, from a cwd in one, and where the folder cannot be told (a variable,
 # `cd -`, a substitution, a folder that is not there, a `cd` that may be skipped, GIT_DIR). Without MW_LIB (agy-guard) only
 # the cwd's project counts, as MW_LAND, MW_MERGE and MW_DRIVER give it.
 # A land command: the adapter's land string, a script named land.sh, `catch-up` without --no-land, or `auto-land --now`.
+# The kit's own `catch-up` counts in any folder, in a kit project or not; `auto-land --now` outside one is a request merge.
 # A shell that reads such a file from its input (`bash < x`, `cat x | sh`, `bash <(cat x)`, `bash -c "$(cat x)"`) runs it
 # too, and so does a literal `system`/`exec` string in perl, ruby or python code. A script's own text is never read.
 # A program that runs the command after it (shell-reader.pl, %WRAPPERS) is read through. A variable set earlier in the
@@ -41,7 +49,7 @@ use File::Spec ();
 use FindBin qw($RealBin);
 
 our $home = $ENV{HOME} // '';
-for my $lib (qw(shell-reader.pl alone.pl)) {
+for my $lib (qw(shell-reader.pl alone.pl push-options.pl)) {
   require File::Spec->catfile($RealBin, File::Spec->updir, 'push-guard', $lib) or die;
 }
 
@@ -77,7 +85,30 @@ my %FLAGS = (
 );
 
 my $COLLECT = ($ENV{MW_MODE} // '') eq 'merges';
-my $REQUEST = $COLLECT || ($ENV{MW_MODE} // '') eq 'request';
+my $LANDINGS = ($ENV{MW_MODE} // '') eq 'landings';
+my @LANDS;           # landings mode: [kind, folder, catch-up's target, rewritten]
+my $REWRITTEN = 0;   # an earlier command of the line can change what is checked out, or where a branch points
+my %REWRITERS = map { $_ => 1 } qw(am apply branch checkout cherry-pick commit merge pull rebase reset revert stash switch
+  symbolic-ref update-ref worktree);
+my $CHECKOUT = 'checkout';
+my $TOOL_LAND = 'tool';
+my $PROJECT_LAND = 'project';
+my %CATCH_UP_VALUES = map { $_ => 1 } qw(--item --land --message-file --check);
+my $BAD_PROJECT = '!';
+my $FULL_SHA = qr/(?:[0-9a-f]{64}|[0-9a-f]{40})/;
+my $PIN_SHA = 'sha:';
+my $PIN_RECORD = 'record:';
+my $PIN_TOOL = 'tool';
+my $PIN_NONE = 'none:';
+# A commit pinned in a GraphQL query or a JSON body: `expectedHeadOid: "<sha>"`, its quotes escaped or not.
+my $QUERY_PIN = qr/(?:expectedHeadOid|\bsha)\\*["']?\s*:\s*\\*["']($FULL_SHA)\\*["']/;
+my $QUERY_VARIABLE = qr/(?:expectedHeadOid|\bsha)\s*:\s*\$(\w+)/;
+# What may stand between a mutation's name and its arguments: blanks, commas, comments, and their escapes in a JSON body.
+my $QUERY_GAP = qr/(?:[\s,]|\\[nrt]|#[^\n]*\n)*/;
+# A string (plain or escaped, as in a JSON body), which is skipped, or a bracket.
+my $QUERY_STEP = qr/\\"(?:[^\\"]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|([()])/;
+my $TAGGING = ($ENV{MW_MODE} // '') eq 'tags';
+my $REQUEST = $COLLECT || $TAGGING || ($ENV{MW_MODE} // '') eq 'request';
 my $DETECT = ($ENV{MW_MODE} // '') eq 'detect';
 my $HIT_MARK = 'yes';
 # Folders: $DIR is where the command being read runs, undef when that cannot be told.
@@ -113,11 +144,13 @@ my $BACKGROUND = '&';
 my $REPOINTS = qr/^(?:GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|AGENT_KIT_PROJECT)=/;
 my $PROJECT_FLAG = '--project';
 my @FOUND;          # merges mode: the merges seen, each [kind, request]
+my @TAGGED;         # tags mode: the host commands that publish a tag, each [what, tag, repository, folder, how]
 our %VARS;          # variables set earlier in the text to a value the reader knows; a subshell's stay in it
 my %ALIASES;        # aliases of the text, each name to its words
 our %UNFILLED;      # the words of the command being read that hold a variable or a $( ) the reader cannot fill in
 our @STDIN_FROM;    # the tokens the command being read takes its input from: its pipeline, then its own
 our $UNREADABLE_ARGS = 0;   # the command being read has an argument the reader cannot see (a $( ), xargs)
+our $XARGS_ARGS = 0;        # xargs adds arguments to the command being read
 my $KIND_HOST = 'host';
 my $KIND_FRONT = 'front';
 my $KIND_DRIVER = 'driver';
@@ -168,13 +201,17 @@ my %GLAB_SETTERS = map { $_ => 1 } qw(create new update);
 my %GLAB_SETTER_VALUES = map { $_ => 1 } qw(-d --description -l --label -u --unlabel -a --assignee --reviewer -m --milestone
   -s --source-branch --target-branch -i --related-issue);
 my $GLAB_UPDATE = 'update';
+my $REPO_FLAG = qr/^(?:-[A-Za-z]*R|--repo)$/;
+my $REPO_ATTACHED = qr/^(?:-[A-Za-z]*R=?|--repo=)(.+)$/s;
+my $REPO_VARIABLE = qr/\b(?:GH_REPO|GH_HOST|GITLAB_REPO|GITLAB_HOST|GL_HOST)=/;
+my $API_REPO = qr{(?:^|/)repos/([^/{}]+/[^/{}]+)/(?:pulls|merges)};
+my $API_PROJECT = qr{(?:^|/)projects/([^/]+)/merge_requests/};
 my $SOURCE_BRANCH = qr/^(?:-s|--source-branch)(?:=(.*))?$/s;
 my $AUTO_MERGE_FLAG = qr/^--(?:auto-merge|when-pipeline-succeeds)(?:=(?!false$).*)?$/s;
 # GitLab's push options that merge the request once its pipeline passes; the older name is still read. `mr` is its alias.
 my $MERGE_PUSH_OPTION = qr/^(?:merge_request|mr)\.(?:merge_when_pipeline_succeeds|auto_merge)(?:=.*)?$/s;
 my %GIT_VALUES = map { $_ => 1 } qw(-C -c --git-dir --work-tree --namespace --config-env --super-prefix);
 my $GIT_ELSEWHERE = qr/^(?:-C|--git-dir|--work-tree)/;
-my %PUSH_VALUES = map { $_ => 1 } qw(--repo --receive-pack --exec);
 # The HTTP programs, how each is told its method and its body, and GraphQL's address.
 my %HTTP_TOOLS = map { $_ => 1 } qw(curl wget http https xh xhs);
 my $READ_METHOD = qr/^(?:GET|HEAD|OPTIONS)$/i;
@@ -187,7 +224,8 @@ my $CURL_VALUE = qr/^(?:-${CURL_SHORT}[HdFoAebumwXTK]|--(?:data(?:-[a-z]+)?|json
 my $GRAPHQL_URL = qr{(?:api\.github\.com/graphql|/api/graphql)}i;
 # Options of `gh` and `glab` that take the next word, so that word is no subcommand or endpoint.
 my %HOST_VALUES = map { $_ => 1 } qw(-R --repo --hostname -X --method -f -F --field --raw-field -H --header -q --jq
-  -t --template --input --cache -p --preview --output --form -b --body --body-file --subject --match-head-commit -A --author-email);
+  -t --template --input --cache -p --preview --output --form -b --body --body-file --subject --match-head-commit -A --author-email
+  --sha -m --message --squash-message);
 my $FIELD_FLAG = qr/^(?:-[fF]|--field|--raw-field|--form|--input)/;
 my $ANSWER_FLAG = qr/^(?:--(?:jq|template|header)|-[qtH])$/;
 my $ANSWER_JOINED = qr/^(?:--(?:jq|template|header)=|-[qtH].)/s;
@@ -289,10 +327,15 @@ sub counts {
   return $CWD_PROJECT{adapter} ne '' || project_of($DIR)->{adapter} ne '';
 }
 
-# Notes a land command that matched land string TEXT (may be empty) of ADAPTER; true when it counts.
+# Notes a land command that matched land string TEXT (may be empty) of ADAPTER; true when it counts. ANYWHERE: it is the
+# kit's own `catch-up`, held in any folder (`auto-land --now` is held there too, as a merge of a request).
 sub hit {
-  my ($text, $adapter) = @_;
-  return 0 unless counts();
+  my ($text, $adapter, $anywhere) = @_;
+  return 0 unless $anywhere || counts();
+  if ($LANDINGS) {
+    push @LANDS, [$PROJECT_LAND, $DIR // $UNKNOWN, '', $REWRITTEN];
+    return 0;
+  }
   $adapter //= $FOLDERS && defined $DIR ? project_of($DIR)->{adapter} : '';
   @HIT = ($adapter, $text) unless @HIT;
   return 1;
@@ -390,6 +433,7 @@ sub is_land_script {
 sub lands_script {
   my ($script, @args) = @_;
   return 0 unless is_land_script($script, @args);
+  my $anywhere = base_name($script) eq $CATCH_UP;
   local $DIR = $DIR;
   if (base_name($script) eq $AUTO_LAND) {
     for my $i (0 .. $#args) {
@@ -397,7 +441,12 @@ sub lands_script {
       elsif ($args[$i] =~ /^\Q$PROJECT_FLAG\E=(.*)$/s) { $DIR = folder($1) }
     }
   }
-  return hit('');
+  if ($LANDINGS) {
+    # auto-land is read with the merges; catch-up holds its own commit, so the hook adds only what it can read.
+    push @LANDS, [$TOOL_LAND, $DIR // $UNKNOWN, first_operand(\%CATCH_UP_VALUES, @args), $REWRITTEN] if $anywhere;
+    return 0 if $anywhere || base_name($script) eq $AUTO_LAND;
+  }
+  return hit('', undef, $anywhere);
 }
 
 # The first word of ARGS that is no option, skipping the options of VALUES that take the next word.
@@ -494,6 +543,172 @@ sub graphql_merges {
   return 0;
 }
 
+# The values ARGS give option FLAG (`--flag value` or `--flag=value`).
+sub option_values {
+  my ($flag, @args) = @_;
+  my @values;
+  for (my $i = 0; $i < @args; $i++) {
+    if ($args[$i] eq $flag) { push @values, $args[++$i] // '' }
+    elsif ($args[$i] =~ /^\Q$flag\E=(.*)$/s) { push @values, $1 }
+  }
+  return @values;
+}
+
+# The pin SHAS make: every one a full commit id, else nothing pins; WHAT says what kind of merge it is.
+sub pin_shas {
+  my ($what, @shas) = @_;
+  return $PIN_NONE . $what unless @shas && !grep { $_ !~ /^$FULL_SHA$/ } @shas;
+  return $PIN_SHA . join(',', @shas);
+}
+
+# A file the command line also writes, or names twice, says nothing about what it holds when the command runs.
+sub named_once {
+  my ($name) = @_;
+  my $base = base_name($name);
+  return 1 if $STDIN_PATHS{$name};
+  my @seen = (($ENV{MW_CMD} // '') =~ /\Q$base\E/g);
+  return @seen <= 1;
+}
+
+# The argument list of each merging mutation TEXT calls: the text between its brackets. Brackets inside a string do not
+# count; a name after `mutation` is the operation's own.
+sub mutation_calls {
+  my ($text) = @_;
+  my @starts;
+  push @starts, $+[0] while $text =~ /(?<!\bmutation )$MERGE_MUTATION$QUERY_GAP\(/g;
+  my @calls;
+  for my $start (@starts) {
+    my ($depth, $end) = (1, length $text);
+    pos($text) = $start;
+    while ($text =~ /$QUERY_STEP/g) {
+      my $step = $1 // next;
+      $depth += $step eq '(' ? 1 : -1;
+      if (!$depth) { $end = $-[0]; last }
+    }
+    push @calls, substr($text, $start, $end - $start);
+  }
+  return @calls;
+}
+
+# The pin of GraphQL texts TEXTS: each merging mutation needs its own commit among its own arguments; VARIABLES holds
+# `name=value` fields.
+sub query_pin {
+  my ($variables, @texts) = @_;
+  my (@shas, $calls, $bare);
+  for my $text (@texts) {
+    for my $call (mutation_calls($text)) {
+      $calls++;
+      my @own = $call =~ /$QUERY_PIN/g;
+      my @names = $call =~ /$QUERY_VARIABLE/g;
+      for my $name (@names) {
+        my @given = (map({ /^\Q$name\E=(.*)$/s ? $1 : () } @$variables), $text =~ /\\*"\Q$name\E\\*"\s*:\s*\\*"($FULL_SHA)\\*"/g);
+        push @own, @given ? $given[-1] : $UNKNOWN;
+      }
+      $bare = 1 unless @own;
+      push @shas, @own;
+    }
+  }
+  return $calls && !$bare ? pin_shas('graphql', @shas) : $PIN_NONE . 'graphql';
+}
+
+# The pin of a `gh api` or `glab api` call.
+sub api_pin {
+  my ($endpoint, @args) = @_;
+  my (@fields, @files, $input);
+  for (my $i = 0; $i < @args; $i++) {
+    my ($flag, $value) = $args[$i] =~ /^(--[a-z-]+)=(.*)$/s || $args[$i] =~ /^(-[fF])(.+)$/s ? ($1, $2) : ($args[$i], undef);
+    next unless $flag =~ $FIELD_FLAG;
+    $value = $args[++$i] // '' unless defined $value;
+    if ($flag eq '--input') { $input = $value }
+    else { push @fields, $value }
+  }
+  if ($endpoint eq $GRAPHQL) {
+    my @texts = grep { $_ =~ $MERGE_MUTATION } sent_words(@args);
+    for my $field (@fields) { push @files, $1 if $field =~ /^query=\@(.*)$/s }
+    push @files, $input if defined $input;
+    for my $name (@files) {
+      my $text = named_once($name) ? body_text($name) : undef;
+      return $PIN_NONE . 'graphql' unless defined $text;
+      push @texts, $text;
+    }
+    return query_pin(\@fields, @texts);
+  }
+  return $PIN_NONE . 'api' if defined $input;
+  my @shas = map { /^sha=(.*)$/s ? $1 : () } @fields;
+  push @shas, $endpoint =~ /[?&]sha=([^&]*)/g;
+  push @shas, map { /^head=($FULL_SHA)$/ ? $1 : () } @fields if $endpoint =~ m{/merges/?$};
+  return pin_shas('api', @shas);
+}
+
+# The pin of one request of an HTTP program that merges.
+sub http_pin {
+  my ($tool, @args) = @_;
+  my ($merge) = grep { $_ =~ $MERGE_PATH } @args;
+  my ($text, $unseen, @values) = http_body($tool, @args);
+  return $PIN_NONE . 'http' if $unseen;
+  for my $i (0 .. $#args) { return $PIN_NONE . 'http' if $args[$i] =~ /\@(.+)$/s && !named_once($1) }
+  return query_pin([], $text) unless defined $merge;
+  my @shas = $merge =~ /[?&]sha=([^&]*)/g;
+  for my $value (@values) {
+    if ($value =~ /^\s*\{/) {
+      require JSON::PP;
+      my $data = eval { JSON::PP->new->decode($value) };
+      return $PIN_NONE . 'http' unless ref $data eq 'HASH';
+      push @shas, $data->{sha} if defined $data->{sha} && !ref $data->{sha};
+      push @shas, $data->{head} if $merge =~ m{/merges} && defined $data->{head} && !ref $data->{head};
+    } else {
+      push @shas, $1 if $value =~ /(?:^|&)sha(?:=|:=)"?([^&"]*)"?(?:&|$)/;
+      push @shas, $1 if $merge =~ m{/merges} && $value =~ /(?:^|&)head=($FULL_SHA)(?:&|$)/;
+    }
+  }
+  return pin_shas('http', @shas);
+}
+
+# What pins the merge of command SCRIPT ARGS of KIND to one commit (see the head of this file).
+sub pin_of {
+  my ($kind, $script, @args) = @_;
+  return $PIN_TOOL if $kind eq $KIND_AUTO;
+  my $tool = base_name($script);
+  return $PIN_NONE . 'xargs' if $XARGS_ARGS;
+  if ($kind eq $KIND_FRONT || $kind eq $KIND_DRIVER || $kind eq $KIND_OWN) {
+    my @records = $kind eq $KIND_FRONT ? option_values('--record', @args) : ();
+    if (@records) {
+      my $name = $records[-1];
+      return $PIN_NONE . 'record' unless named_once($name) && (defined $DIR || $name =~ m{^/});
+      return $PIN_RECORD . File::Spec->rel2abs($name, $DIR);
+    }
+    return pin_shas($kind, option_values('--expected-head', @args));
+  }
+  return $PIN_NONE . 'push' if $tool eq 'git';
+  if ($HTTP_TOOLS{$tool}) {
+    my @requests = ([]);
+    for my $i (0 .. $#args) {
+      if ($tool eq 'curl' && $args[$i] =~ $NEXT_REQUEST && !($i && $args[$i - 1] =~ $CURL_VALUE)) { push @requests, [] }
+      else { push @{$requests[-1]}, $args[$i] }
+    }
+    my @shas;
+    for my $request (@requests) {
+      next unless request_merge($tool, @$request);
+      my $pin = http_pin($tool, @$request);
+      return $pin unless $pin =~ s/^\Q$PIN_SHA\E//;
+      push @shas, split /,/, $pin;
+    }
+    return pin_shas('http', @shas);
+  }
+  my @pos;
+  for (my $i = 0; $i < @args; $i++) {
+    if ($HOST_VALUES{$args[$i]}) { $i++ }
+    elsif ($args[$i] !~ /^-/) { push @pos, $args[$i] }
+  }
+  return api_pin($pos[1] // '', @args) if ($pos[0] // '') eq 'api';
+  if ($tool eq 'gh') {
+    return $PIN_NONE . 'gh-auto' if grep { /^--auto(?:=(?!false$).*)?$/s } @args;
+    return pin_shas('gh', option_values('--match-head-commit', @args));
+  }
+  return $PIN_NONE . 'glab-auto' if $GLAB_SETTERS{$pos[1] // ''};
+  return pin_shas('glab', option_values('--sha', @args));
+}
+
 # The request a merging `gh` or `glab` API path names: its number, else ?.
 sub path_request { my ($path) = @_; return $path =~ m{(?:pulls|merge_requests)/(\d+)/merge} ? $1 : $UNKNOWN }
 
@@ -508,16 +723,13 @@ sub push_merge {
     $asks = 1 if $option eq '-c' && $value =~ /^push\.pushoption=(.*)$/is && $1 =~ $MERGE_PUSH_OPTION;
   }
   return unless @args && shift(@args) eq 'push';
-  my @pos;
-  while (@args) {
-    my $a = shift @args;
-    if ($a =~ /^--push-option=(.*)$/s || $a =~ /^-[A-Za-z0-9]*?o(.+)$/s) { $asks = 1 if $1 =~ $MERGE_PUSH_OPTION }
-    elsif ($a eq '--push-option' || $a =~ /^-[A-Za-z0-9]*o$/) { $asks = 1 if (shift(@args) // '') =~ $MERGE_PUSH_OPTION }
-    elsif ($a eq '-n' || $a eq '--dry-run') { return }
-    elsif ($PUSH_VALUES{$a}) { shift @args }
-    elsif ($a !~ /^-/) { push @pos, $a }
-  }
+  my $read = read_push_args(map { {v => $_} } @args);
+  return if $read->{on}{'dry-run'} && !defined $read->{unknown};
+  $asks ||= grep { $_ =~ $MERGE_PUSH_OPTION } @{$read->{push_options}};
+  # Past an option git does not have, a merge option may stand anywhere: attached to it, or as a word of its own.
+  $asks ||= grep { (my $value = $_) =~ s/^(?:--[^=]*=|-[A-Za-z0-9]*?o)//; $value =~ $MERGE_PUSH_OPTION } @args if defined $read->{unknown};
   return unless $asks;
+  my @pos = map { $_->{v} } @{$read->{positional}};
   my $ref = $pos[1] // '';
   $ref =~ s/^\+//;
   $ref =~ s/^.*://;
@@ -578,7 +790,7 @@ sub http_body {
   }
   # httpie and xh read a body from standard input when something gives them one.
   $from->('-') if $tool ne 'curl' && $tool ne 'wget' && has_input(@STDIN_FROM);
-  return (join("\n", @values), $unseen);
+  return (join("\n", @values), $unseen, @values);
 }
 
 # The merge a call of HTTP program TOOL with ARGS makes, as (kind, request), or nothing. A read of the same address passes.
@@ -628,7 +840,8 @@ sub merge_info {
   for my $own (own_merges()) {
     next unless starts_with([$script, @args], $own);
     my @rest = ($script, @args)[scalar(@$own) .. $#args + 1];
-    return ($KIND_OWN, $unread // first_operand({}, @rest));
+    # The options of the front door take their value here too: a commit after --expected-head is no request.
+    return ($KIND_OWN, $unread // first_operand(\%FRONT_VALUES, @rest));
   }
   my $tool = base_name($script);
   if ($tool eq $AUTO_LAND) {
@@ -672,12 +885,124 @@ sub merge_info {
   return ($KIND_HOST, $unread // $pos[2] // '');
 }
 
+# The repository a `gh`, `glab` or API merge names besides its request (OWNER/REPO, or a URL as written): empty for the
+# folder's own, ? for one that cannot be read. A link to the request names its repository itself, which merge-word reads.
+sub named_repo {
+  my ($script, @args) = @_;
+  return $UNKNOWN if ($ENV{MW_CMD} // '') =~ $REPO_VARIABLE;
+  if ($REQUEST_MERGE{base_name($script)}) {
+    for my $i (0 .. $#args) {
+      return $1 if $args[$i] =~ $REPO_ATTACHED;
+      return $args[$i + 1] // $UNKNOWN if $args[$i] =~ $REPO_FLAG;
+    }
+  }
+  for (@args) {
+    return $1 if $_ =~ $API_REPO;
+    if ($_ =~ $API_PROJECT) { (my $project = $1) =~ s{%2F}{/}gi; return $project =~ m{/} ? $project : $UNKNOWN }
+  }
+  return '';
+}
+
+# A host command that publishes a tag: a release made or edited with gh or glab, or a write of a release or tag through
+# the host's API. A release of a tag that is already on the host (--verify-tag) publishes none.
+my %HOSTS = map { $_ => 1 } qw(gh glab);
+my $RELEASE_GROUP = 'release';
+my %RELEASE_WRITES = map { $_ => 1 } qw(create new edit);
+my $RELEASE_EDIT = 'edit';
+my %RELEASE_VALUES = map { $_ => 1 } qw(-n --notes -F --notes-file -t --title -N --name -m --milestone -a --assets-links
+  -D --released-at -R --repo --discussion-category --notes-start-tag --latest);
+my $VERIFY_TAG = '--verify-tag';
+my $ELSEWHERE_FLAG = qr/^(?:--target|--ref|-r)(?:=|$)/;
+my $RETAG_FLAG = '--tag';
+my $TAG_RELEASE = 'release';
+my $TAG_API = 'api';
+my $TAG_ELSEWHERE = 'elsewhere';
+my $TAG_VERIFIED = 'verified';
+my $TAG_UNVERIFIED = 'unverified';   # gh would make a missing tag on the host's default branch
+my $GH = 'gh';
+my $API_TAG_PATH = qr{(?:^|/)(?:repos/[^/]+/[^/]+/(?:releases|git/refs|git/tags)|projects/[^/]+/(?:releases|repository/tags))(?=[/?]|$)};
+my $BRANCH_REF = qr{refs/heads\b};
+my $TAG_REF = qr{refs/tags\b};
+my $REFS_PATH = qr{/git/refs(?=[/?]|$)};
+my $REF_MUTATION = qr/\b(?:createRef|updateRefs?|deleteRef|createRelease|updateRelease)\b/;
+
+sub tagged { push @TAGGED, [$_[0], $_[1], $_[2] // '', $DIR // $UNKNOWN, $_[3] // ''] }
+
+# The release command of `gh` or `glab` with words POS (the positional ones) and ARGS.
+sub release_tag {
+  my ($tool, @args) = @_;
+  my (@pos, $verify, $elsewhere, $retag);
+  for (my $i = 0; $i < @args; $i++) {
+    my $a = $args[$i];
+    return () if $a eq '--help';
+    if ($a eq $VERIFY_TAG || $a eq "$VERIFY_TAG=true") { $verify = 1 }
+    elsif ($a =~ $ELSEWHERE_FLAG) { $elsewhere = 1; $i++ unless $a =~ /=/ }
+    elsif ($a =~ /^\Q$RETAG_FLAG\E(?:=(.*))?$/s) { $retag = $1 // $args[++$i] // '' }
+    elsif ($RELEASE_VALUES{$a}) { $i++ }
+    elsif ($a !~ /^-/) { push @pos, $a }
+  }
+  return () unless @pos >= 2 && $pos[0] eq $RELEASE_GROUP && $RELEASE_WRITES{$pos[1]};
+  my $tag = $pos[2] // '';
+  $tag = $retag if defined $retag && $pos[1] eq $RELEASE_EDIT;
+  # An edit of a release's text makes no tag; a new release, or a release moved to another tag, can.
+  my $makes = $tool eq $GH && ($pos[1] ne $RELEASE_EDIT || defined $retag);
+  return ($tag, $verify ? $TAG_VERIFIED : $elsewhere ? $TAG_ELSEWHERE : $makes ? $TAG_UNVERIFIED : '');
+}
+
+sub tag_info {
+  my ($script, @args) = @_;
+  return unless defined $script;
+  my $tool = base_name($script);
+  my $writes = sub { my ($path, $text) = @_; return !($path =~ $REFS_PATH && ($path =~ $BRANCH_REF || ($text =~ $BRANCH_REF && $text !~ $TAG_REF))) };
+  if ($HTTP_TOOLS{$tool}) {
+    my ($path) = grep { $_ =~ $API_TAG_PATH } @args;
+    return unless defined $path && http_method($tool, @args) !~ $READ_METHOD;
+    my ($text) = http_body($tool, @args);
+    tagged($TAG_API, '') if $writes->($path, $text);
+    return;
+  }
+  return unless $HOSTS{$tool};
+  my (@pos, $method, $fields);
+  for (my $i = 0; $i < @args; $i++) {
+    my $a = $args[$i];
+    $fields = 1 if $a =~ $FIELD_FLAG;
+    if ($a =~ /^(?:-X|--method=)(.+)$/s) { $method = $1 }
+    elsif ($HOST_VALUES{$a}) { my $v = $args[++$i] // ''; $method = $v if $a eq '-X' || $a eq '--method' }
+    elsif ($a !~ /^-/) { push @pos, $a }
+  }
+  if (@pos >= 2 && $pos[0] eq 'api') {
+    my $sent = join("\n", sent_words(@args));
+    if ($pos[1] eq $GRAPHQL) {
+      tagged($TAG_API, '') if $sent =~ $REF_MUTATION && !($sent =~ $BRANCH_REF && $sent !~ $TAG_REF);
+      return;
+    }
+    tagged($TAG_API, '') if $pos[1] =~ $API_TAG_PATH && uc($method // ($fields ? 'POST' : 'GET')) !~ $READ_METHOD && $writes->($pos[1], $sent);
+    return;
+  }
+  my ($tag, $how) = release_tag($tool, @args);
+  return unless defined $tag;
+  $tag = $UNKNOWN if $tag eq '' || $tag =~ /[\$`*?{\[]/ || $UNREADABLE_ARGS;
+  tagged($TAG_RELEASE, $tag, named_repo(@_), $how);
+}
+
 # True when the words of one command merge a pull or merge request. In merges mode it only records the merge.
 sub merges_request {
+  if ($TAGGING) { tag_info(@_); return 0 }
   my @info = merge_info(@_) or return 0;
   $info[1] = $UNKNOWN if $info[1] =~ /[\$`*?{\[]/;   # a word the shell would still expand
   return 1 unless $COLLECT;
-  push @FOUND, \@info;
+  my ($script, @args) = @_;
+  my $runs_in = $DIR // $UNKNOWN;
+  if ($info[0] eq $KIND_AUTO) {
+    my @projects = option_values($PROJECT_FLAG, @args);
+    if (@projects) {
+      my $named = $projects[-1];
+      my $to = folder($named);
+      require Cwd;
+      $runs_in = $named =~ /[\$`]/ ? $UNKNOWN : defined $to && (work_tree($to) // '') eq (Cwd::realpath($to) // $to) ? $to : $BAD_PROJECT;
+    }
+  }
+  push @FOUND, [@info, named_repo(@_), $runs_in, pin_of($info[0], @_)];
   return 0;
 }
 
@@ -900,6 +1225,16 @@ sub known_words {
   return @w;
 }
 
+# True when a command of program NAME with ARGS can change what is checked out, or where a branch points.
+sub rewrites {
+  my ($name, @args) = @_;
+  if ($name eq 'git') {
+    while (@args && $args[0] =~ /^-/) { shift @args if $GIT_VALUES{shift @args} }
+    return $REWRITERS{$args[0] // ''} ? 1 : 0;
+  }
+  return $REQUEST_MERGE{$name} && grep({ $_ eq $CHECKOUT } @args) ? 1 : 0;
+}
+
 # True when a command whose program cannot be told shows a merge or a landing in the rest of it.
 sub unknown_program {
   my (@args) = @_;
@@ -913,8 +1248,12 @@ sub unknown_program {
   }
   my $front = @args && $args[0] eq $MERGE_VERB && grep { $_ =~ $FRONT_MERGE_ARG } @args[1 .. $#args];
   return 0 unless $front || ($now && $project) || grep { my @info = merge_info($_, @args); @info } @MERGING_PROGRAMS;
+  return 0 if $TAGGING;
   return 1 unless $COLLECT;
-  push @FOUND, [$KIND_HOST, $UNKNOWN];
+  my @commits = (option_values('--match-head-commit', @args), option_values('--sha', @args));
+  my $pin = $front ? pin_of($KIND_FRONT, $FRONT_DOOR, @args) : @commits ? pin_shas('gh', @commits)
+    : (grep { $_ eq 'api' } @args) ? api_pin((grep { $_ =~ $MERGE_PATH } @args)[0] // $GRAPHQL, @args) : $PIN_NONE . 'gh';
+  push @FOUND, [$KIND_HOST, $UNKNOWN, $UNKNOWN, $DIR // $UNKNOWN, $pin];
   return 0;
 }
 
@@ -933,6 +1272,7 @@ sub command_lands {
   local @STDIN_FROM = ($fed, @toks);
   my @w = known_words(@toks);
   local $UNREADABLE_ARGS = (grep { $_->{t} eq 'sub' } @toks) || (grep { base_name($_) eq $XARGS } @w) ? 1 : 0;
+  local $XARGS_ARGS = (grep { base_name($_) eq $XARGS } @w) ? 1 : 0;
   $DIR = undef if grep { $_ =~ $REPOINTS } @w;
   my $skippable = $AFTER_OR || (@w && $CONDITIONAL{$w[0]});
   $MOVED = [undef] if @w && $ASSIGNERS{$w[0]} && grep { $_ =~ $REPOINTS } @w;
@@ -1000,6 +1340,7 @@ sub command_lands {
     return 1 if grep { runs_apart($_) } @bodies;
     return input_lands($fed, \@in, @args);
   }
+  $REWRITTEN = 1 if rewrites($name, @args);
   # A backtick leaves its word empty.
   return unknown_program(@args) if $script eq '' || $name =~ $UNKNOWN_PROGRAM;
   return merges_request($script, @args) if $REQUEST;
@@ -1061,12 +1402,27 @@ sub alone {
   return join("\x1f", $tool eq $AUTO_LAND ? $KIND_AUTO : $KIND_LAND, $at, $cr, @ids);
 }
 
+if ($TAGGING) {
+  runs_land($ENV{MW_CMD} // '');
+  my %seen;
+  print join($UNIT_SEP, @$_), "\n" for grep { !$seen{join $UNIT_SEP, @$_}++ } @TAGGED;
+  exit 0;
+}
 if ($COLLECT) {
   runs_land($ENV{MW_CMD} // '');
   exit 0 unless @FOUND;
   my ($at) = request_folder();
   my %seen;
-  print join($UNIT_SEP, @$_, $at), "\n" for grep { !$seen{join $UNIT_SEP, @$_}++ } @FOUND;
+  for (grep { !$seen{join $UNIT_SEP, @$_}++ } @FOUND) {
+    my ($kind, $ref, $repo, $runs_in, $pin) = @$_;
+    print join($UNIT_SEP, $kind, $ref, $at, $repo, $runs_in, $pin), "\n";
+  }
+  exit 0;
+}
+if ($LANDINGS) {
+  runs_land($ENV{MW_CMD} // '');
+  my %seen;
+  print "$_\n" for grep { !$seen{$_}++ } map { join $UNIT_SEP, @$_ } @LANDS;
   exit 0;
 }
 if (($ENV{MW_MODE} // '') eq 'alone') {

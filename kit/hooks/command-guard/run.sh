@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# command-guard TOOL: the kit's PreToolUse guard for Codex, Grok and Antigravity (TOOL is codex, grok or antigravity). Claude
-# Code has the hooks it runs on; these tools get one entry point that does what those do. It reads the tool's payload on
+# command-guard TOOL: the kit's PreToolUse guard for Codex, Grok and Antigravity (TOOL is codex, grok or antigravity), and
+# for Claude Code's PowerShell tool (TOOL is claude). Claude Code has the hooks it runs on for Bash; these get one entry
+# point that does what those do. It reads the tool's payload on
 # stdin and answers in the tool's own denial format, or prints nothing so the tool's own permissions apply. It never answers
 # "allow" or "ask": an auto-approve mode could answer a prompt.
 #
@@ -24,6 +25,10 @@
 #     session's folder: cwd is the call's own folder when it names one.
 #     A folder that does not exist runs them from / (a push of a named long-lived branch still shows), and a command that
 #     names a land is refused there, because the project's own land command cannot be read.
+# PowerShell: on Windows (AGENT_KIT_OS=windows, as kit/bin/windows/run sets it) a shell command of Codex or Grok is
+# PowerShell text, and so is every call of TOOL claude. powershell.pl turns it into the Bash form the checks above read; a
+# command it cannot read for certain, or a failure of the reader, is refused. The paths it writes are held against the Edit
+# entries and the settings files too.
 # AGENT_KIT_MERGE_WORD, AGENT_KIT_PUSH_GUARD, AGENT_KIT_KILL_GUARD and AGENT_KIT_BG_JOB=off turn their refusals off. Without jq
 # or perl a call that names a land, a merge or a push is refused, and any other passes. A payload it cannot read, or a TOOL it
 # does not know: no output, exit 0. Works with bash 3.2.
@@ -53,6 +58,14 @@ readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly DENY_REL=../../settings/claude/deny.json
 readonly MATCHER_REL=../agy-guard/denied.pl
 readonly TOOLS_FILE=tools.json
+readonly PS_READER=powershell.pl
+readonly CLAUDE_TOOL=claude
+readonly OS_WINDOWS=windows
+readonly PS_OK=ok
+readonly PS_REFUSE=refuse
+readonly WRITES_MARK=$'\x1e'
+readonly CLAUDE_AGENT=subagent
+readonly NEWLINE=$'\n'
 readonly MAPS_DIR=maps
 readonly GUARDS="merge-word push-guard kill-guard bg-job"
 readonly SHAPE_NESTED=nested
@@ -76,6 +89,8 @@ readonly ASK_OWNER="Ask the owner to run the command in their own terminal"
 # does each settings file of the tool (an entry that starts with / is under that folder).
 # shellcheck disable=SC2016  # jq variables
 readonly RULES_JQ='
+  include "common";
+  ($home | posix_path) as $home |
   def row($rule; $shown): [$rule, $shown] | join("\t");
   def anchored: if startswith("/") then $home + . else . end;
   ((.permissions.deny // [])[] as $e
@@ -93,6 +108,12 @@ readonly DENIAL_JQ='
 # Code's shape, so merge-word and push-guard judge it as they do there (../../bin/landing/owner-record.sh). Empty when nothing
 # proves it, with the reason in OWNER_WHY. Asked for only when one of the two refuses. The caller removes the file.
 owner_transcript() {
+  # Claude Code's own transcript is already in the shape the guards read.
+  if [ "$TOOL" = "$CLAUDE_TOOL" ]; then
+    OWNER_FILE="$2" OWNER_WHY=""
+    [ -n "$2" ] || OWNER_WHY="the payload names no transcript"
+    return 0
+  fi
   OWNER_FILE="" OWNER_WHY="the kit's reader is missing"
   [ "$3" != true ] || { OWNER_WHY="it is a subagent's session, which no person types in"; return 0; }
   [ -f "$HERE/$OWNER_READER_REL" ] || return 0
@@ -103,6 +124,20 @@ owner_transcript() {
   OWNER_FILE="$(mktemp "${TMPDIR:-/tmp}/command-guard.XXXXXX")" || exit 1
   owner_record "$TOOL" "$1" "$2" "$OWNER_FILE" && return 0
   rm -f "$OWNER_FILE"; OWNER_FILE=""
+}
+
+# Removes the transcript owner_transcript made, never Claude Code's own.
+drop_owner_file() {
+  [ -z "$OWNER_FILE" ] || [ "$TOOL" = "$CLAUDE_TOOL" ] || rm -f "$OWNER_FILE"
+}
+
+# True when the shell commands of this tool are PowerShell text.
+reads_powershell() {
+  [ "$TOOL" = "$CLAUDE_TOOL" ] || [ "${AGENT_KIT_OS:-}" = "$OS_WINDOWS" ]
+}
+
+ps_refusal() {   # ps_refusal SHAPE WHY
+  deny "$1" "command-guard: the kit cannot read this PowerShell command for certain ($2), so it is refused. Run the plain command: each program by its own name with its arguments written out, without aliases, variables or built strings as the command."
 }
 
 deny() {   # deny SHAPE REASON
@@ -195,11 +230,24 @@ check() {
   fi
   [ -n "$request" ] || return 0
   local cmd cwd session_cwd session transcript subagent edit truncated bytes
-  fields="$(jq -r '[.session_id, .transcript, .subagent, .edit, .truncated, (.command | utf8bytelength), .session_cwd, .cwd, .command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
-  IFS="$UNIT_SEP" read -r -d '' session transcript subagent edit truncated bytes session_cwd cwd cmd <<<"$fields"
+  local nul
+  fields="$(jq -r '[.session_id, .transcript, .subagent, .edit, .truncated, (.command | utf8bytelength), (.command | explode | index(0) != null), .session_cwd, .cwd, .command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
+  IFS="$UNIT_SEP" read -r -d '' session transcript subagent edit truncated bytes nul session_cwd cwd cmd <<<"$fields"
   cmd="${cmd%$'\n'}"
   if [ "$truncated" = true ] || [ "$bytes" -gt "$MAX_COMMAND_BYTES" ]; then
     deny "$shape" "command-guard: this call is too long for the kit to check, so it is refused. Split the command into smaller ones, or write the content in smaller parts."
+  fi
+  # From here cmd is Bash; shown stays what the tool sent, for the owner.
+  local sent="$cmd" writes=""
+  if [ -n "$cmd" ] && reads_powershell; then
+    [ "$nul" != true ] || ps_refusal "$shape" "it holds a NUL character"
+    local read_out verdict
+    read_out="$(printf '%s' "$cmd" | AG_CWD="$cwd" AG_PS_WRITES=1 perl "$HERE/$PS_READER")" || ps_refusal "$shape" "the reader failed"
+    verdict="${read_out%%"$NEWLINE"*}"
+    cmd="${read_out#"$verdict"}"; cmd="${cmd#"$NEWLINE"}"
+    [ "$verdict" != "$PS_REFUSE" ] || ps_refusal "$shape" "$cmd"
+    [ "$verdict" = "$PS_OK" ] || ps_refusal "$shape" "the reader failed"
+    case "$cmd" in *"$WRITES_MARK"*) writes="${cmd#*"$WRITES_MARK"}"; cmd="${cmd%%"$WRITES_MARK"*}" ;; esac
   fi
   # Each path as given, trimmed, expanded and resolved.
   local paths
@@ -207,13 +255,22 @@ check() {
 
   local deny_file="$HERE/$DENY_REL" table rules rule shown deny_json="{}"
   if [ -f "$deny_file" ]; then deny_json="$(cat "$deny_file")" || exit 1; fi
-  table="$(jq -r --arg home "$home" --arg tool_label "$label" --argjson edit "$edit" --argjson settings "$settings" "$RULES_JQ" <<<"$deny_json")" || exit 1
-  rules="$(cut -f1 <<<"$table")" || exit 1
-  rule="$(AG_CMD="$cmd" AG_PATHS="$paths" AG_CWD="$cwd" AG_RULES="$rules" perl "$HERE/$MATCHER_REL")" || exit 1
-  if [ -n "$rule" ]; then
-    shown="$(HIT="$rule" awk -F'\t' '$1 == ENVIRON["HIT"] {print $2; exit}' <<<"$table")" || exit 1
-    deny "$shape" "$(deny_list_reason "${shown:-$rule}")"
-  fi
+  # One pass over the call; a second, as a write, over what PowerShell text writes.
+  local pass pass_edit pass_cmd pass_paths
+  for pass in call writes; do
+    pass_edit="$edit" pass_cmd="$cmd" pass_paths="$paths"
+    if [ "$pass" = writes ]; then
+      [ -n "$writes" ] || break
+      pass_edit=true pass_cmd="" pass_paths="$writes"
+    fi
+    table="$(jq -r -L "$HERE/$MAPS_DIR" --arg home "$home" --arg tool_label "$label" --argjson edit "$pass_edit" --argjson settings "$settings" "$RULES_JQ" <<<"$deny_json")" || exit 1
+    rules="$(cut -f1 <<<"$table")" || exit 1
+    rule="$(AG_CMD="$pass_cmd" AG_PATHS="$pass_paths" AG_CWD="$cwd" AG_RULES="$rules" perl "$HERE/$MATCHER_REL")" || exit 1
+    if [ -n "$rule" ]; then
+      shown="$(HIT="$rule" awk -F'\t' '$1 == ENVIRON["HIT"] {print $2; exit}' <<<"$table")" || exit 1
+      deny "$shape" "$(deny_list_reason "${shown:-$rule}")"
+    fi
+  done
 
   [ -n "$cmd" ] || return 0
   # A folder that cannot be read is no reason to let a land or a push through: the guards run from NO_FOLDER.
@@ -223,6 +280,9 @@ check() {
   OWNER_FILE="" OWNER_WHY=""
   claude="$(jq -nc --arg c "$cmd" --arg d "$run_in" --arg s "$session" --arg w "$session_cwd" \
     '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, session_id: $s, transcript_path: "", session_cwd: $w}')" || exit 1
+  # Claude Code's guards are told of a subagent by its id.
+  [ "$TOOL" != "$CLAUDE_TOOL" ] || [ "$subagent" != true ] ||
+    claude="$(jq -c --arg a "$CLAUDE_AGENT" '.agent_id = $a' <<<"$claude")" || exit 1
   for guard in $GUARDS; do
     input="$claude"; [ "$guard" = "$PUSH_GUARD" ] || input="$(jq -c 'del(.session_cwd)' <<<"$claude")" || exit 1
     if [[ "$OWNER_GUARDS" != *" $guard "* ]]; then
@@ -233,15 +293,15 @@ check() {
       [ -n "$answer" ] || continue
       [ -n "$owner_asked" ] || { owner_transcript "$session" "$transcript" "$subagent"; owner_asked=1; }
       input="$(jq -c --arg t "$OWNER_FILE" '.transcript_path = $t' <<<"$input")" || exit 1
-      answer="$(ask_guard "$guard" "$input")" || { [ -z "$OWNER_FILE" ] || rm -f "$OWNER_FILE"; exit 1; }
+      answer="$(ask_guard "$guard" "$input")" || { drop_owner_file; exit 1; }
     fi
     [ -n "$answer" ] || continue
-    [ -z "$OWNER_FILE" ] || { rm -f "$OWNER_FILE"; OWNER_WHY=""; }
-    deny "$shape" "$(guard_reason "$guard" "${answer#"$guard: "}" "$label" "$cwd" "$cmd" "$background" "$OWNER_WHY")"
+    [ -z "$OWNER_FILE" ] || { drop_owner_file; OWNER_WHY=""; }
+    deny "$shape" "$(guard_reason "$guard" "${answer#"$guard: "}" "$label" "$cwd" "$sent" "$background" "$OWNER_WHY")"
   done
-  [ -z "$OWNER_FILE" ] || rm -f "$OWNER_FILE"
+  drop_owner_file
   if [ -n "$unreadable" ] && [[ "$cmd" =~ $LAND_WORD ]]; then
-    deny "$shape" "command-guard: this command names a land, and its folder (${cwd:-none given}) cannot be read, so the kit cannot tell which project it lands. $ASK_OWNER: ${cmd:0:SHOWN_CHARS}"
+    deny "$shape" "command-guard: this command names a land, and its folder (${cwd:-none given}) cannot be read, so the kit cannot tell which project it lands. $ASK_OWNER: ${sent:0:SHOWN_CHARS}"
   fi
 }
 
@@ -253,7 +313,8 @@ main() {
   [ -n "$GUARD_PAYLOAD" ] || return 0
   if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
     # Nothing can be checked. What names a landing or a push, or is too long to look at, waits; the rest goes on.
-    [ -z "$GUARD_LONG" ] && ! [[ "$GUARD_PAYLOAD" =~ $LANDING_TEXT ]] || deny_unchecked "$NO_PROGRAM"
+    # PowerShell text cannot be read at all without them.
+    ! reads_powershell && [ -z "$GUARD_LONG" ] && ! [[ "$GUARD_PAYLOAD" =~ $LANDING_TEXT ]] || deny_unchecked "$NO_PROGRAM"
     return 0
   fi
   guard_deadline "$DEADLINE_S"

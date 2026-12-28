@@ -21,6 +21,7 @@
 #   - more than 20000 characters, or bytes that are not UTF-8
 # Exit 2: no text, text given as arguments, no usable clipboard tool (pbcopy; wl-copy with WAYLAND_DISPLAY; xclip or xsel
 # with DISPLAY), or the tool failed.
+# Windows: not supported (exit 2).
 # When nothing was copied for any reason except a secret, the message tells the agent to show the text in its
 # reply, so the owner copies it by hand. For a secret it says not to show the text.
 #
@@ -43,6 +44,9 @@ if (@ARGV == 1 && ($ARGV[0] eq '--help' || $ARGV[0] eq '-h')) {
         "Markdown links and local paths, and says which line and why.\n";
   exit 0;
 }
+# No clipboard tool is wired up there. AGENT_KIT_OS overrides what Perl reports, as in lib.sh.
+my $os = $ENV{AGENT_KIT_OS} // '';
+die_no_copy("clip does not work on Windows yet") if $os eq 'windows' || ($os eq '' && $^O =~ /^(?:msys|cygwin|MSWin32)$/);
 die_usage("pass the text on stdin (a quoted heredoc), not as arguments") if @ARGV;
 die_usage("no text on stdin (run it with a quoted heredoc; see --help)") if -t STDIN;
 

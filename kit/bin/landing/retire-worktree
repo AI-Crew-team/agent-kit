@@ -15,7 +15,7 @@
 #   Success prints `removed worktree PATH (BRANCH)` (`(detached)` for a detached HEAD), and nothing about held files.
 #   A held file is found with `held list` and put back with `held restore ID`; a signal between the move and the removal
 #   leaves the entries there, each with its original path.
-#   Exit 0 removed, 1 kept, 2 usage error.
+#   Exit 0 removed, 1 kept, 2 usage error. On Windows it always keeps: whether a process uses a folder cannot be established.
 set -uo pipefail
 readonly EXIT_KEPT=1
 readonly EXIT_USAGE=2
@@ -30,6 +30,7 @@ readonly FLAG_UNUSED=--unused
 readonly SUBMODULES_DIR=modules
 readonly REF_NAME_CHARS='A-Za-z0-9_\n-'   # what a ref name can always hold
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
 source "$here/worktree-guard.sh"
 
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
@@ -39,6 +40,8 @@ if [ "${1:-}" = "$FLAG_UNUSED" ]; then unused=1; shift; fi
 path="$1"
 held="$here/../$HELD_TOOL"
 kept() { echo "kept $path: $1"; exit "$EXIT_KEPT"; }
+# Whether a process uses a folder cannot be established there, so nothing is removed.
+! is_windows || kept "no worktree is removed on Windows: whether a process uses it cannot be established"
 
 top="$(cd "$path" 2>/dev/null && pwd -P)" || kept "it is not a folder"
 [ "$(git -C "$top" rev-parse --show-toplevel 2>/dev/null)" = "$top" ] || kept "it is not the top folder of a worktree"

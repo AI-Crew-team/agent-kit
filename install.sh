@@ -13,7 +13,10 @@ stop() { echo "agent-kit: $*" >&2; exit 1; }
 
 # Everything runs from main, called on the last line, so a download that breaks off runs nothing.
 main() {
-  case "$(uname -s)" in Darwin|Linux) ;; *) stop "agent-kit works on Mac and Linux; Windows is coming" ;; esac
+  case "$(uname -s)" in
+    Darwin|Linux) ;;
+    *) stop "install.sh is for Mac and Linux. Windows has its own installer: run install.ps1 in PowerShell" ;;
+  esac
   local tool missing=""
   for tool in git jq perl; do
     # On a new Mac `git` is a stub that opens a dialog, so ask it for its version.

@@ -24,6 +24,10 @@
 #   Conventional Commits message (templates/project/check-commits.sh --base TARGET), whatever the ledger says and with
 #   --no-check too: a message reworded with --no-verify leaves the files and so the ledger pass unchanged. A refused
 #   message prints `catch-up: commit messages refused on BRANCH; nothing landed` and exits 1.
+#   In an agent's session (Claude Code, Codex, Grok, Antigravity) the commit that lands must be the one the owner was shown
+#   (kit-bin/gates/reviewed; clean merges of TARGET on top of it keep it), else nothing lands and it exits 1. It is read once,
+#   checked under the lock and written to TARGET by its id. With --land project it is checked before the command, and a
+#   command that puts more on TARGET exits 1. In your own terminal nothing is asked.
 #   5. Land. --land project runs the adapter's `land` command (sh -c, in the worktree, AGENT_KIT_CATCH_UP=1); it is the
 #      default when the adapter has `land` and AGENT_KIT_CATCH_UP is not set. squash lands ONE commit on TARGET: its only
 #      parent is TARGET's tip, its tree is the checked head's tree, its message is the content of --message-file FILE
@@ -69,7 +73,7 @@ readonly EXIT_INTERRUPTED=130
 readonly MOVE_TARGET_MOVED=5
 readonly MOVE_INDEX_LOCKED=6
 readonly MAX_ATTEMPTS=3
-readonly HELP_LINES='2,62p'
+readonly HELP_LINES='2,66p'
 readonly OPTION_WORDS=2
 readonly DEFAULT_LOCK_WAIT=1800
 readonly DEFAULT_INDEX_LOCK_WAIT=10
@@ -106,6 +110,7 @@ readonly TOOL_CHECK_COMMIT=check-commit
 readonly TOOL_STARTED=started
 readonly TOOL_SWEEP=sweep
 readonly TOOL_RETIRE=retire-worktree
+readonly TOOL_REVIEWED=reviewed
 readonly TOOL_MAY_MERGE=may-merge
 readonly MERGE_WAITS=1
 readonly DEV_BRANCH_KEY=.environments.dev.branch
@@ -119,6 +124,7 @@ readonly OBJECT_BLOB=blob
 readonly TOOL_LANDING_MESSAGE=landing-message
 readonly LANDING_CHECK=--check
 readonly MOVE_MESSAGE_REFUSED=7
+readonly MOVE_NOT_REVIEWED=8
 readonly HOOK_COMMIT_MSG=commit-msg
 readonly HOOK_USAGE_EXIT=129   # `git hook run -h`: usage printed when the subcommand exists
 readonly HOOK_COPY=hook-message
@@ -474,6 +480,16 @@ squash_landed() {
   return 1
 }
 
+# beyond_checked BEFORE HEAD: the commits TARGET gained since BEFORE that are neither in HEAD nor hold HEAD's tree.
+beyond_checked() {
+  local tree sha t found=""
+  tree="$(git rev-parse "$2^{tree}")"
+  while read -r sha t; do
+    [ "$t" = "$tree" ] || found="$found${found:+, }$(short "$sha")"
+  done < <(git log --format='%H %T' "$HEADS_PREFIX$target" "^$1" "^$2" 2>/dev/null)
+  printf '%s' "$found"
+}
+
 # run_message_hook: the project's commit-msg hook on a copy of the message; sets landfile to the text to land. Returns 0, or 1
 # with the hook's output shown. A hook is run where git would run it for a commit on TARGET: its worktree, else the main folder.
 run_message_hook() {
@@ -494,9 +510,17 @@ run_message_hook() {
   return 1
 }
 
+# The commit that lands is read once, held against what the owner was shown (kit-bin/gates/reviewed, in an agent's session
+# only) and written to TARGET by its id, so nothing committed after the check lands with it.
 do_land() {
-  local old head rc before refused
+  local old head rc before refused beyond
   old="$(git rev-parse "$HEADS_PREFIX$target")"; head="$(git rev-parse HEAD)"
+  git merge-base --is-ancestor "$old" "$head" 2>/dev/null || return "$MOVE_TARGET_MOVED"
+  # Only where nothing moves is nothing asked: head is the target's commit, or a squash of the same tree. An empty commit
+  # or a reverted change moves a fast-forward or the project's land command, so it is checked.
+  if [ "$head" != "$old" ] && { [ "$landmode" != "$LAND_SQUASH" ] || [ "$(git rev-parse "$old^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; }; then
+    require_reviewed "$head" --branch "$branch" --base "$target" || return "$MOVE_NOT_REVIEWED"
+  fi
   case "$landmode" in
     "$LAND_FF") move_target "$old" "$head"; rc=$?; [ "$rc" -eq 0 ] || return "$rc" ;;
     "$LAND_SQUASH")
@@ -517,6 +541,10 @@ do_land() {
       if [ "$rc" -ne 0 ]; then echo "catch-up: the land command failed (exit $rc); nothing landed" >&2; return 1; fi
       git merge-base --is-ancestor "$head" "$HEADS_PREFIX$target" 2>/dev/null || squash_landed "$before" "$head" ||
         { echo "catch-up: the land command exited 0 but $branch is not in $target, and no commit it added to $target lists ${item:+item $item in }a \`Refs:\` trailer ${item:+and }holds the checked tree $(git rev-parse "$head^{tree}")" >&2; return 1; }
+      if beyond="$(beyond_checked "$before" "$head")" && [ -n "$beyond" ] && agent_word_time >/dev/null; then
+        echo "catch-up: the land command put more on $target than the checked head $(short "$head") that the owner was shown: $beyond. Show the owner what landed" >&2
+        return 1
+      fi
       head="$(git rev-parse "$HEADS_PREFIX$target")" ;;
   esac
   newhead="$head"
@@ -604,6 +632,9 @@ while :; do
 done
 release_lock
 echo "catch-up: landed $branch into $target at $(short "$newhead")"
+# The record of what the owner was shown ends with the landing; the dev branch keeps its own, which a release reads.
+dev="$(project_key "$DEV_BRANCH_KEY")"
+[ "$branch" = "${dev:-$DEFAULT_DEV_BRANCH}" ] || "$(kit_tool "$TOOL_REVIEWED")" forget --branch "$branch" || true
 
 # ---- cleanup ----------------------------------------------------------------------------------------------------------
 cd "$main" || exit 0
