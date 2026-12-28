@@ -22,10 +22,10 @@ Options of `agent-kit add`:
 | Option | What it does |
 |---|---|
 | `--folder DIR` | Uses a settings folder you already have. You stay logged in |
-| `--brain DIR` | Gives the account its own brain. The folder is made if it is missing |
+| `--brain DIR` | Connects the account to the brain in `DIR`. If the folder is missing, the kit makes an empty brain there |
 | `--no-brain` | Gives the account no brain |
 
-Without `--brain` or `--no-brain` the account uses `~/brain`.
+Without `--brain` or `--no-brain` the account uses `~/brain`. The guide has [examples of each choice](../guide.md#choose-a-brain).
 
 To install with the script and without questions, name the tools first:
 
