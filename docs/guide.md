@@ -7,6 +7,7 @@ This guide follows one change from idea to release. After that it explains the b
 - [One change, four steps](#one-change-four-steps)
 - [Smaller changes](#smaller-changes)
 - [The brain](#the-brain)
+- [Choose a brain](#choose-a-brain)
 - [Accounts](#accounts)
 - [Every day](#every-day)
 - [Update](#update)
@@ -67,7 +68,7 @@ The script does not install `gitleaks` and `node`, which `agent-kit check` needs
 ### First start
 
 1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
-2. The kit lists the coding tools it finds. Type the numbers of the ones that should use it, or press Enter for all. It also makes a brain in `~/brain` if you have none.
+2. The kit lists the coding tools it finds. Type the numbers of the ones that should use it, or press Enter for all. It connects each of them to the brain in `~/brain`, and makes an empty one if you have none. For another choice, see [Choose a brain](#choose-a-brain) before you start.
 3. With Homebrew, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
 4. Pick an account, and log in to your tool when it asks.
 5. In Codex and Grok, turn the kit's check on. The install names this step too:
@@ -174,9 +175,9 @@ If a change turns out to be hard to undo, `/auto-ship` stops and asks before it 
 
 ## The brain
 
-An agent forgets you when a session ends. The brain is a folder of notes on your computer, `~/brain`. Every session reads its index first, in every project, so you explain a thing once.
+An agent forgets you when a session ends. The brain is a folder of notes on your computer, usually `~/brain`. Every session of an account that is connected to it reads its index first, in every project, so you explain a thing once.
 
-It starts empty. This is how one opinion gets in and stays:
+A new brain starts empty. This is how one opinion gets in and stays:
 
 1. You say it: "Save this to my brain: no pop-ups for errors. People close them unread."
 2. It waits in the inbox as one small file. Nothing else changes, so a wrong note does no harm.
@@ -189,7 +190,83 @@ To write a rule yourself, add a line to `~/brain/rules.local.md`. New sessions g
 
 Keep passwords, figures about money or health, and facts about other people out of the brain. What an agent reads goes to the company that runs its model, like any prompt, and the agent may repeat it.
 
-You can also work without a brain, or give an account another one. See [Accounts](#accounts).
+## Choose a brain
+
+A brain does not belong to an account. It is an ordinary folder, and each [account](#accounts) is connected to one brain or to none. Several accounts can share one. What you save from one of them, the others can read.
+
+You choose when you add the account:
+
+| You want | Add the account with | What happens |
+|---|---|---|
+| The usual brain | no option | Connects to `~/brain`, and makes it if it is missing |
+| A brain you already have | `--brain DIR` | Connects to that folder and keeps your notes |
+| A new, separate brain | `--brain DIR`, with a folder that does not exist yet | Makes an empty brain there and connects to it |
+| No brain | `--no-brain` | The account has no notes to read or save to |
+
+`~/brain` is the usual brain even when other accounts use another one. To connect a new account to any other brain, name its folder.
+
+The examples use Claude Code. For another tool, start the name with `codex`, `grok` or `antigravity`.
+
+**If you installed with Homebrew and have not started the kit yet,** `agent-kit add` as your first command makes only the account you name, with the brain you choose. A bare `agent-kit` would instead connect every tool you pick to `~/brain`. The install script does that as part of installing. To change the choice afterwards, see [Change an account's brain](#change-an-accounts-brain).
+
+### Example 1: make a new brain
+
+You want one client's notes kept apart from your own:
+
+```sh
+agent-kit add claude-client --brain ~/client-brain
+```
+
+`~/client-brain` does not exist, so the kit makes an empty brain there. `~/brain` stays as it is, and `claude-client` does not read it.
+
+If you have no brain at all, you don't need the option. Your first account makes `~/brain`.
+
+### Example 2: connect to a brain you already have
+
+You have an account that uses `~/brain`, and you want a second one that knows the same things:
+
+```sh
+agent-kit add claude-work
+```
+
+Your brain is in another folder, such as the one from example 1:
+
+```sh
+agent-kit add claude-client2 --brain ~/client-brain
+```
+
+Both accounts now read and write the same notes. Nothing is copied.
+
+To bring a brain from another computer, copy the folder to this one. Put it at `~/brain` before you install, or name its folder with `--brain`.
+
+### Example 3: work without a brain
+
+```sh
+agent-kit add claude-plain --no-brain
+```
+
+The account gets the refusals and every skill except the four for the brain. It reads none of your notes, and `agent-kit update` keeps it that way.
+
+### See which brain an account uses
+
+Ask the account's settings folder. It is named after the account unless you chose another with `--folder`:
+
+```sh
+jq -r .brain ~/.claude-work/.agent-kit/manifest.json
+```
+
+It prints the brain's folder, or `null` for an account without a brain.
+
+### Change an account's brain
+
+`agent-kit add` refuses an account that exists. Take the kit out of the account, then add it again with the brain you want:
+
+```sh
+agent-kit remove claude-work
+agent-kit add claude-work --brain ~/client-brain
+```
+
+The settings folder, your login and both brains stay. If the account has its own settings folder, name it again with `--folder`. Always say which brain you want here: without `--brain` or `--no-brain` the account goes to `~/brain`, not to the brain it had before. Then start a new session.
 
 ## Accounts
 
@@ -202,7 +279,7 @@ An account is one coding tool plus one settings folder, under one name: the tool
 | `agent-kit claude` | Starts your only Claude Code account, or lists them if there are several |
 | `agent-kit add claude-work` | Adds an account in a new folder, `~/.claude-work` |
 | `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
-| `agent-kit add claude-client --brain ~/client-brain` | Adds an account with its own brain. `--no-brain` gives it none |
+| `agent-kit add claude-client --brain ~/client-brain` | Adds an account connected to the brain in that folder, new or existing. `--no-brain` gives it none. See [Choose a brain](#choose-a-brain) |
 | `agent-kit accounts` | Lists your accounts and starts nothing |
 
 If a folder you add already has its own `CLAUDE.md` or `AGENTS.md`, the kit asks before it touches it. With your yes it moves your text to `AGENTS.own.md` and adds it below its own rules, so every session still reads it. From then on edit `AGENTS.own.md`, then run `agent-kit update`.
