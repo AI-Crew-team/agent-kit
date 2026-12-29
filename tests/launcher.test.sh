@@ -8,7 +8,7 @@ readonly V1=v9.0.0 V2=v9.0.1 V_TEST=v9.0.2-rc1
 readonly T3_FIELD="Config folder" NONE_YET="no accounts yet"
 readonly TOKEN=hidden-login-text BRAIN_SECRET=hidden-brain-text RULES_SECRET=hidden-rules-text
 readonly JSON_KEYS='["brain","hook","name","profile","t3","tool","version"]' T3_KEYS='["command","field","value"]'
-readonly PICK_TITLE="Choose an account" PICK_WAIT_TENTHS=300 KEY_PAUSE=0.5
+readonly PICK_TITLE="Choose an account"
 
 setup_home
 copy_checkout "$tmp/dist"
@@ -117,38 +117,7 @@ out="$(CLAUDE_CONFIG_DIR=/elsewhere kit claude-main)"
 contains "start in the usual folder sets no variable" "STUB claude CLAUDE_CONFIG_DIR=unset" "$out"
 
 # --- the list picker -------------------------------------------------------------------------------------------------
-# script(1) gives the command a terminal. The two flavours take different arguments.
-pty() {   # pty SCRIPT-FILE
-  if script --version 2>/dev/null | grep -q util-linux; then script -qec "bash '$1'" /dev/null
-  else script -q /dev/null bash "$1"; fi
-}
-# pick_with WAIT-TEXT KEYS ARGS...: starts the command on a terminal, sends KEYS once WAIT-TEXT shows. Sets picked.
-pick_with() {
-  local wait_for="$1" keys="$2" pid i; shift 2
-  { printf 'cd %q\n' "$tmp/proj"; printf 'bash %q' "$source_dir/agent-kit"; [ $# -eq 0 ] || printf ' %q' "$@"
-    printf '\necho PICK-EXIT=$?\n'; } >"$tmp/pick.sh"
-  rm -f "$tmp/keys"; mkfifo "$tmp/keys"; : >"$tmp/pick.out"
-  pty "$tmp/pick.sh" <"$tmp/keys" >"$tmp/pick.out" 2>&1 &
-  pid=$!
-  exec 3>"$tmp/keys"
-  for ((i = 0; i < PICK_WAIT_TENTHS; i++)); do
-    ! grep -q -- "$wait_for" "$tmp/pick.out" || break
-    sleep 0.1
-  done
-  sleep "$KEY_PAUSE"   # the list is drawn before the terminal is in key mode on a slow machine
-  printf '%b' "$keys" >&3 2>/dev/null
-  for ((i = 0; i < PICK_WAIT_TENTHS; i++)); do
-    ! grep -q 'PICK-EXIT=' "$tmp/pick.out" || break
-    sleep 0.1
-  done
-  grep -q 'PICK-EXIT=' "$tmp/pick.out" || { fail "picker did not end after keys '$keys'"; kill "$pid" 2>/dev/null; }
-  exec 3>&-
-  wait "$pid" 2>/dev/null
-  picked="$(tr -d '\r' <"$tmp/pick.out")"
-}
-
-printf 'if { : </dev/tty; } 2>/dev/null; then echo PTY-OK; fi\n' >"$tmp/probe.sh"
-if command -v script >/dev/null 2>&1 && pty "$tmp/probe.sh" </dev/null 2>/dev/null | grep -q PTY-OK; then
+if has_pty; then
   kit claude-work >/dev/null   # the last one used here
   pick_with "$PICK_TITLE" '\r'
   contains "picker: enter starts the last used account" "STUB claude CLAUDE_CONFIG_DIR=$home/.claude-work" "$picked"
