@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# code-checks.mjs literals: which files are read, settings in agent-kit.json and --config, the Python text mode, the shell
+# scan, and the ways it cannot run without a JavaScript linter in play.
+# reads: kit/templates/project/lint
+# shellcheck source=lib/code-checks.sh
+source "$(dirname "$0")/lib/code-checks.sh"
+readonly TWO=2 THREE=3 FOUR=4 FIVE=5 SIX=6
+
+new_repo files
+put .gitignore 'ignored/'
+for path in tracked.py untracked.py ignored/x.py node_modules/p/x.py dist/x.py vendor/x.py deep/vendor/x.py gen/x.py; do
+  calls "$path" open 1
+done
+git -C "$R" add .gitignore tracked.py
+git -C "$R" add -f node_modules dist vendor deep/vendor
+run
+finds "a tracked file" "tracked.py:1"
+finds "an untracked file" "untracked.py:1"
+finds "gen/ is read until excluded" "gen/x.py:1"
+for path in ignored/x.py node_modules/p/x.py dist/x.py vendor/x.py deep/vendor/x.py; do no_path "left out: $path" "$path"; done
+settings '{"code_checks":{"literals":{"exclude":["gen/**"]}}}'
+run
+no_path "excluded by the settings" gen/x.py
+finds "the rest stays" "tracked.py:1"
+
+# ROOT defaults to the current folder
+out="$(cd "$R" && node "$CHECK" literals 2>"$tmp/stderr")"; rc=$?; all="$out$(<"$tmp/stderr")"
+exits "no ROOT" "$EXIT_FINDINGS"
+finds "no ROOT: paths from there" "tracked.py:1"
+
+# --config replaces the agent-kit.json key
+mkdir -p "$R/conf"
+echo '{"literals":{"exclude":["*.py","**/*.py"]}}' >"$R/conf/checks.json"
+run --config "$R/conf/checks.json"
+clean "--config"
+run --config "$R/conf/none.json"
+broken "--config that is not there" none.json
+
+# the Python text mode
+new_repo text
+put text.py '"""A module docstring."""' \
+  'def f(name):' \
+  '    """A function docstring."""' \
+  '    show("Sample data reset")' \
+  '    show(f"Hello {name}")' \
+  '    split("\n")' \
+  '    return {"first name": 0, "second name": -1, "third name": 1, "last name": ""}' \
+  'LABEL = "A named text"' \
+  'if __name__ == "__main__":' \
+  '    pass'
+stage
+run
+finds "text with whitespace" "text.py:$FOUR"
+finds "f-string text" "text.py:$FIVE"
+finds "a separator" "text.py:$SIX"
+total "docstrings, dict keys, constants, the main guard, 0, 1, -1 and the empty string are allowed" "$THREE"
+settings '{"code_checks":{"literals":{"text":false}}}'
+run
+no_path "text false: no sentence" "text.py:$FOUR"
+no_path "text false: no f-string text" "text.py:$FIVE"
+finds "text false: a separator stays" "text.py:$SIX"
+
+# the shell scan: numbers only
+new_repo shell
+mkdir -p "$R"
+cat >"$R/a.sh" <<'SHELL'
+echo "a sentence with words"
+sleep 42
+readonly WAIT_SECONDS=30
+x=$((1 + 0))
+SHELL
+cat >"$R/tool" <<'SHELL'
+#!/usr/bin/env bash
+retry 17
+SHELL
+cat >"$R/main.go" <<'GO'
+package main
+var x = 99
+GO
+stage
+run
+finds "a number in a .sh file" "a.sh:$TWO"
+finds "a shell shebang without extension" "tool:$TWO"
+total "numbers only, and Go is not covered" "$TWO"
+
+# settings the command cannot use
+new_repo bad
+calls a.py open 1
+stage
+# refused LABEL JSON TEXT
+refused() { settings "$2"; run; broken "$1" "$3"; }
+refused "an unknown check" '{"code_checks":{"literalz":{}}}' literalz
+refused "an unknown key" '{"code_checks":{"literals":{"excludes":[]}}}' excludes
+refused "an unknown vue_template key" '{"code_checks":{"vue_template":{"text":true}}}' text
+refused "code_checks is not an object" '{"code_checks":"literals"}' code_checks
+refused "exclude is not a list" '{"code_checks":{"literals":{"exclude":"gen"}}}' exclude
+refused "exclude holds a number" "{\"code_checks\":{\"literals\":{\"exclude\":[$FIVE]}}}" exclude
+refused "text is not a boolean" '{"code_checks":{"literals":{"text":"no"}}}' text
+refused "keyFunctions is not a list" '{"code_checks":{"literals":{"keyFunctions":"t"}}}' keyFunctions
+refused "linter is not a list" '{"code_checks":{"literals":{"linter":"eslint"}}}' linter
+refused "linter is empty" '{"code_checks":{"literals":{"linter":[]}}}' linter
+refused "agent-kit.json is not JSON" '{"code_checks":' "$CONFIG_NAME"
+run --list; broken "--list with bad settings"
+settings '{"check":"true","base":"main"}'
+run; exits "other keys of agent-kit.json are not this command's" "$EXIT_FINDINGS"
+rm -f "${R:?}/${CONFIG_NAME:?}"
+run --nope; broken "an unknown option" --nope
+run_check nonsense; broken "an unknown check name" nonsense
+
+# never a silent pass
+new_repo broken-py
+put a.py 'def ('
+stage
+run; broken "a Python file that does not parse" a.py
+run --update-baseline; broken "no baseline from a file that does not parse" a.py
+[ ! -e "$R/$LITERALS_BASELINE" ] || fail "a baseline was written from a run that could not check"
+
+new_repo no-python
+calls a.py open 1
+stage
+nojq_bin "$tmp/no-python"; ln -s "$node_bin" "$tmp/no-python/node"
+PATH="$tmp/no-python" run
+broken "without python3" python
+
+R="$tmp/no-git"; mkdir -p "$R"; calls a.py open 1
+GIT_CEILING_DIRECTORIES="$tmp" run; broken "a folder without git"
+exit $((fails > 0))
