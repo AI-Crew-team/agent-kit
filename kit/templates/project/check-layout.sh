@@ -17,7 +17,7 @@ readonly MODULE_GLOBS="server/internal/* web/src/modules/* site/src/modules/* se
 readonly CLIENTS_DIR="clients"
 readonly CLIENT_NAME_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
 readonly CLIENT_FIX="Name it after exactly the platform the app runs on"
-readonly PATH_FIX="then change every path in $ADAPTER_NAME and the other files that name it"
+readonly PATH_FIX="then change every path to it in $ADAPTER_NAME, the CI files, the native project (such as the Xcode project) and the other files that name it"
 
 die() { echo "check-layout: $*" >&2; exit "$EXIT_USAGE"; }
 

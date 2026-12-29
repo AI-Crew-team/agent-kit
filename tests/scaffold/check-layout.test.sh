@@ -58,7 +58,7 @@ vague() {   # vague NAME WANTED...: clients/NAME is refused in one line that nam
   is "(b) clients/$n: exit" 1 "$rc"; is "(b) clients/$n: one line" 1 "$lines"
   for w in "clients/$n" "$@"; do contains "(b) clients/$n: names $w" "$w" "$out"; done
 }
-vague apple macos iphone ipad 'git mv clients/apple clients/macos' agent-kit.json 'other files that name it'
+vague apple macos iphone ipad 'git mv clients/apple clients/macos' agent-kit.json 'CI files' 'native project' 'other files that name it'
 vague mobile iphone ipad android
 vague desktop macos windows linux
 vague native macos iphone ipad android windows linux

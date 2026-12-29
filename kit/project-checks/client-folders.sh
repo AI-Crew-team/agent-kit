@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# changelog: By hand: a project with several parts copies the new `check-layout.sh`
-# A project's clients/ folders are named after exactly the platform each app runs on, and its copy of check-layout.sh holds no
-# closed list of names, and agent-kit.json names no client folder that is gone. The names are judged by the kit's own check-layout.sh, so the rule and the fix are written once. Other
-# layout problems are left to the project's check. A project without `parts`, or with neither the script nor clients/, does not apply.
+# changelog: By hand: a project with `clients/apple/` runs `git mv clients/apple clients/macos`
+# A project's clients/ folders are named after exactly the platform each app runs on, its copy of check-layout.sh holds no closed
+# list of names, and agent-kit.json names no client folder that is gone. The kit's own check-layout.sh judges the names, so the rule
+# and the fix are written once. Other layout problems are left to the project's check. A project without `parts`, or with neither the
+# script nor clients/, does not apply.
 set -uo pipefail
 readonly EXIT_NOT_APPLICABLE=2
 readonly EXIT_CANNOT_CHECK=3
@@ -28,7 +29,7 @@ if grep -Eq "$CLOSED_LIST_RE" "$1/$LAYOUT_SCRIPT" 2>/dev/null; then
 fi
 # A rename that leaves an old path behind passes every other check: the globs match nothing, so the part's tests go unguarded.
 while IFS= read -r path; do
-  [ -z "$path" ] || [ -e "$1/$path" ] || fixes+=("$ADAPTER still names $path, which does not exist. Change every $path in it to the folder's new name, in test_paths and runtime_paths too, and in the other files that name it.")
+  [ -z "$path" ] || [ -e "$1/$path" ] || fixes+=("$ADAPTER still names $path, which does not exist. Change every $path in it to the folder's new name, in test_paths and runtime_paths too, and in the CI files, the native project and the other files that name it.")
 done < <(jq -r --arg re "$PATH_RE" '[.. | strings | scan($re)] | unique[]' "$1/$ADAPTER" 2>/dev/null)
 [ "${#fixes[@]}" -gt 0 ] || exit 0
 echo "This project has not finished naming each folder under $CLIENTS_DIR/ after exactly the platform its app runs on"
