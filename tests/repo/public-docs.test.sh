@@ -542,6 +542,17 @@ Claude Code only.
 <!-- end one tool -->
 And Codex too.' Codex
 
+# A published spec and plan are for the people who build the item, not public pages.
+readonly ONE_TOOL_TEXT='Use it with Codex.'
+features_case() {   # features_case LABEL PATH EXPECTED-EXIT: a page at docs/PATH that names one tool of three
+  rm -rf "$tmp/work"; cp -R "$site_full" "$tmp/work"
+  mkdir -p "$(dirname "$tmp/work/docs/$2")"; printf '%s\n' "$ONE_TOOL_TEXT" >"$tmp/work/docs/$2"
+  run pd check --docs "$tmp/work"; check "$1" "$3" "$rc"
+}
+features_case "a plan under docs/features/ is no public page" features/ABC-1-search/plan.md 0
+features_case "docs/features.md is a public page" features.md "$EXIT_PROBLEM"
+features_case "a features folder deeper down holds public pages" reference/features/search.md "$EXIT_PROBLEM"
+
 # ---- check 6: the pages of kit/docs ----
 mkrepo; cp -R "$site_empty" "$tmp/k0"; run pd write --docs "$tmp/k0"
 mkdir -p "$repo/kit/docs/sub"

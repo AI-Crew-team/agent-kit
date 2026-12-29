@@ -2,7 +2,7 @@
 // Writes and checks the generated lists of the public pages (README.md and docs/**/*.md). See bin/public-docs for usage and exit codes.
 // The kit is read from the repo this script is in, the text data from its bin/public-docs.json; the pages from --docs DIR.
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const NAME = 'public-docs';
@@ -34,6 +34,7 @@ const README = 'README.md';
 const LAUNCHER = 'agent-kit';
 const INSTALL = 'install.sh';
 const DOCS_FOLDER = 'docs';
+const FEATURES_FOLDER = 'features';   // a published spec and plan, for the people who build the item; gone when it lands
 const KIT_SKILLS = 'kit/skills';
 const KIT_HOOKS = 'kit/hooks';
 const KIT_DOCS = 'kit/docs';
@@ -643,7 +644,7 @@ function checkKitDocs() {
 function pageFiles(docsDir) {
   const files = [join(docsDir, README)];
   const folder = join(docsDir, DOCS_FOLDER);
-  if (isDir(folder)) files.push(...walkFiles(folder, (n) => n.endsWith(MD_EXT)));
+  if (isDir(folder)) files.push(...walkFiles(folder, (n) => n.endsWith(MD_EXT)).filter((f) => !relative(folder, f).startsWith(FEATURES_FOLDER + sep)));
   return files;
 }
 
