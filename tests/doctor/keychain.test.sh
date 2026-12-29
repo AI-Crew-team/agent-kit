@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # kit/bin/doctor's Keychain-item and dead-path checks. Never touches the real Keychain or a
-# real profile: `security` is a shim first on PATH, the kit and profile are throwaway. The shim records a
+# real profile or HOME: `security` is a shim first on PATH, the kit and profile are throwaway. The shim records a
 # violation if it is ever passed -w (or -g, which also prints the value), and the suite fails on it.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly MAC_BASH_MAJOR=3
@@ -13,6 +13,8 @@ readonly SETTINGS_NUMBER=3
 readonly WANT_SECURITY_CALLS=3
 readonly MODE_READABLE=644
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+# doctor reads settings of the person under HOME, such as the Lanify connection.
+export HOME="$tmp/home"; mkdir -p "$HOME"
 
 # --- fixtures ---------------------------------------------------------------------------------------------
 # The kit must work with macOS's bash 3.2; PATH's bash is newer here. Make "env bash" mean /bin/bash.
