@@ -4,8 +4,9 @@ import { analyse } from "./analyse.mjs";
 import { exceptedIds } from "./baseline.mjs";
 import { finding, key, LIMIT, Rule, SIZE_RULES, some } from "./report.mjs";
 import { Broken } from "./settings.mjs";
-import { parentOf, shown } from "./tree.mjs";
+import { join, parentOf, relativeTo, segmentsOf, SEP, shown, TOP, within } from "./tree.mjs";
 
+const MAJORITY = 0.5;
 const NOT_CI = new Set(["", "false", "0"]);
 const ORIGIN = "origin/";
 const SIDE_RULES = Object.freeze([["production", Rule.SIZE], ["tests", Rule.SIZE_TESTS]]);
@@ -21,6 +22,44 @@ function mergeBase(repository, options, settings) {
   if (!commit) return { reason: `the base ${ref} cannot be resolved.` };
   const merge = repository.mergeBase(commit);
   return merge ? { merge } : { reason: `the base ${ref} has no common commit with HEAD (a shallow clone?).` };
+}
+
+// the folder a moved file was renamed from, taken to be its root: the same path below it, or else the same depth
+function placeBefore(was, rest) {
+  if (was.endsWith(SEP + rest)) return was.slice(0, -(SEP + rest).length);
+  return segmentsOf(was).slice(0, -segmentsOf(rest).length).join(SEP);
+}
+
+// A part or root renamed together with its path in the settings has no file at the base: its place there is the folder
+// most of its files were renamed from. Returns [today's place, the place at the base] pairs.
+function movedRoots(settings, before, now, renames) {
+  const registered = new Set([...settings.parts, ...settings.roots].map((root) => root.path));
+  return [...registered].flatMap((path) => {
+    if (path === TOP || before.some((entry) => within(entry.path, path))) return [];
+    const files = now.filter((entry) => within(entry.path, path));
+    const votes = new Map();
+    for (const file of files) {
+      const was = renames.get(file.path);
+      if (!was) continue;
+      const old = placeBefore(was, relativeTo(file.path, path));
+      if (old !== TOP && !registered.has(old)) votes.set(old, (votes.get(old) ?? 0) + 1);
+    }
+    const [best] = [...votes].sort((a, b) => b[1] - a[1]);
+    return best && best[1] > files.length * MAJORITY ? [[path, best[0]]] : [];
+  });
+}
+
+// the base tree and the renames with each moved root already at today's place, so both sides name a case alike
+function atTodaysPlaces(settings, snapshot, now, renames) {
+  const moved = movedRoots(settings, snapshot.entries, now, renames).sort((a, b) => b[1].length - a[1].length);
+  const today = (path) => {
+    const pair = moved.find(([, old]) => within(path, old));
+    return pair ? join(pair[0], relativeTo(path, pair[1])) : path;
+  };
+  return {
+    snapshot: { ...snapshot, entries: snapshot.entries.map((entry) => ({ ...entry, path: today(entry.path) })) },
+    renames: new Map([...renames].map(([path, was]) => [path, today(was)])),
+  };
 }
 
 // which of a case's files were not there before, in this case or another of its rule
@@ -81,9 +120,10 @@ export function history(repository, options, settings, profiles, current, stored
     return { findings: [], unavailable: reason };
   }
   if (!current.cases.size && !stored.exceptions.length) return { findings: [], unavailable: null };
-  const past = analyse(repository.tree(merge), settings, profiles);
+  const base = atTodaysPlaces(settings, repository.tree(merge), repository.index().entries, repository.renames(merge));
+  const past = analyse(base.snapshot, settings, profiles);
   return {
-    findings: [...growth(current, past, repository.renames(merge), exceptedIds(stored)), ...ceilings(stored, past)],
+    findings: [...growth(current, past, base.renames, exceptedIds(stored)), ...ceilings(stored, past)],
     unavailable: null,
   };
 }

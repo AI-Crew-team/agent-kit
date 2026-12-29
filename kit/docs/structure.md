@@ -112,7 +112,7 @@ The check also reads the tree at the merge base of the base branch and `HEAD`, w
 
 The base is `--base`, else `base` in `agent-kit.json`, else `origin/<environments.dev.branch>`, else `origin/main`, without `origin/` when there is no such remote. In CI, fetch the full history (GitLab `GIT_DEPTH: "0"`, GitHub checkout `fetch-depth: 0`), or the run exits 2. On your own computer a missing base only prints a note.
 
-Renaming the folder of a whole part and its path in the settings in one change shows the old cases as new, because the base has no root at the new path.
+You can also rename the folder of a whole part or root. Change its path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most files of the folder must be renames.
 
 ## Go exceptions
 
