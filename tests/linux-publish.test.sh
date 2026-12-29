@@ -33,6 +33,9 @@ readonly SECRET_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_
 readonly PLAIN_VARS=(R2_ENDPOINT R2_BUCKET)
 readonly POOL=apt/pool/main/a/agent-kit DIST=apt/dists/stable
 readonly PUBLIC_KEY=agent-kit.asc
+readonly MANIFEST=agent-kit.packages ARCHIVE=undo/metadata.tar CURRENT=undo/current.tar
+readonly NEXT_SIGNATURE=undo/agent-kit.packages.asc.next
+readonly UNDO_ONLY="PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY"
 readonly EXIT_NOT_RUNNABLE=126 PRIVATE_DIR_MODE=700 REFUSED_ARGS=2
 # Five versions are kept: the sixth publish drops the first from the lists, the seventh from the undo copy too.
 readonly FIRST_LATER_PUBLISH=3 SIXTH_PUBLISH=6 SEVENTH_PUBLISH=7
@@ -330,7 +333,7 @@ if __name__ == "__main__":
     print("\n".join(problems(sys.argv[1], sys.argv[2:] == ["full"])), end="")
 PYTHON
 # aws: the store is a folder; what each object was given at upload is kept beside it. FAIL_AT_WRITE=N: the Nth change
-# and every call after it fail. FAIL_READS: every read fails. FAIL_GET: listing works, downloads fail.
+# and every call after it fail. FAIL_ONCE_AT=N: the Nth change fails, and only that one. FAIL_READS: every read fails. FAIL_GET: listing works, downloads fail.
 cat >"$tmp/stubs/aws" <<'PYTHON'
 #!/usr/bin/env python3
 import fnmatch
@@ -424,6 +427,9 @@ def change(kind, key, source=None, data=None, given=None):
         handle.write(str(count))
     if broken() or count == int(os.environ.get("FAIL_AT_WRITE") or 0):
         open(os.path.join(LOGS, "broken"), "w").close()
+        die("upload failed: An error occurred (InternalError): stand-in failure", 1)
+    if count == int(os.environ.get("FAIL_ONCE_AT") or 0):
+        log("failed-once", key)
         die("upload failed: An error occurred (InternalError): stand-in failure", 1)
     target = path_of(key)
     if kind == "delete":
@@ -634,7 +640,7 @@ export FAKE_BUCKET="$BUCKET" FAKE_ENDPOINT="$ENDPOINT" FAKE_KEY_ID="$KEY_ID" FAK
 # Words in $without name variables to leave out; SIGNING_KEY, SIGNING_PASS and ALPINE_KEY replace the good ones.
 publish() {
   local var settings=()
-  rm -f "${logs:?}/writes" "${logs:?}/count" "${logs:?}/broken" "${logs:?}/violations" "${logs:?}/builder"
+  rm -f "${logs:?}/writes" "${logs:?}/failed-once" "${logs:?}/count" "${logs:?}/broken" "${logs:?}/violations" "${logs:?}/builder"
   : >"$logs/writes"
   settings=(
     "PACKAGES_SIGNING_KEY=$(cat "${SIGNING_KEY:-$keys/main.secret.asc}")"
@@ -701,13 +707,23 @@ signed_site() {
     gpgv --keyring "$keys/ring.gpg" "$sig" "$data" >/dev/null 2>&1 || fail "$1: repomd.xml.asc of $arch does not verify"
   done
   apk_site "$1"
+  manifest_site "$1"
+}
+# manifest_site LABEL: the manifest is signed, and its hashes are those of the packages in the store.
+manifest_site() {
+  gpgv --keyring "$keys/ring.gpg" "$store/$MANIFEST.asc" "$store/$MANIFEST" >/dev/null 2>&1 ||
+    fail "$1: $MANIFEST.asc does not verify"
+  (cd "$store" && sha256sum --strict --status -c "$MANIFEST") 2>/dev/null ||
+    fail "$1: $MANIFEST does not hold the hashes of the packages"
+  [ ! -e "$store/$NEXT_SIGNATURE" ] || fail "$1: $NEXT_SIGNATURE was left behind"
 }
 # upload_order LABEL: packages, then the lists, then the signatures and InRelease; package files go away last.
 upload_order() {
   local bad
   bad="$(awk -F'\t' '
     { key = $2; kind = "" }
-    key ~ /^undo\// { if ($1 == "put") { undo = NR }; next }
+    key ~ /^undo\/metadata/ { if ($1 == "put") { undo = NR }; next }
+    key ~ /^undo\// { next }
     key ~ /\.(deb|rpm|apk)$/ { if ($1 == "delete") { if (!drop) drop = NR; next }; kind = "package" }
     key ~ /(^|\/)APKINDEX\.tar\.gz$/ { if ($1 == "put") { if (!apkindex) apkindex = NR; lastapk = NR }; next }
     key ~ /(^|\/)(InRelease|Release\.gpg|repomd\.xml|repomd\.xml\.asc)$/ { kind = "entry" }
@@ -811,6 +827,7 @@ released() {
 }
 released "$tmp/work/v0.0.1" 0.0.1
 keep first
+cp "$logs/writes" "$tmp/first.writes"
 
 before="$(tree "$store")"
 publish --undo "$tmp/work/undo"
@@ -823,6 +840,72 @@ CORRUPT=apt refused "an InRelease that does not verify" . v0.0.2 "$tmp/work/bad-
 CORRUPT=rpm refused "a repomd.xml that does not verify" . v0.0.2 "$tmp/work/bad-rpm"
 FAIL_READS=1 refused "the store cannot be read" . v0.0.2 "$tmp/work/bad-read"
 FAIL_GET=1 refused "the store's files cannot be fetched" . v0.0.2 "$tmp/work/bad-get"
+
+# --- only what this publisher made is signed again ----------------------------------------------------------------------
+# refused_early LABEL NEEDLE: the publish of v0.0.2 over a tampered store stops before the builder runs.
+refused_early() {
+  refused "$1" "$2" v0.0.2 "$tmp/work/tampered"
+  [ ! -s "$logs/builder" ] || fail "$1: the builder was started"
+  back_to first
+}
+sign_manifest() {
+  rm -f "${store:?}/$MANIFEST.asc"
+  gpg_in "$keys/${1:-main}" --passphrase "$PASSPHRASE" --armor --output "$store/$MANIFEST.asc" --detach-sign "$store/$MANIFEST"
+}
+old_deb="$POOL/agent-kit_0.0.1-1_amd64.deb" old_rpm=rpm/x86_64/agent-kit-0.0.1-1.x86_64.rpm
+old_apk="$APK_DIR/x86_64/agent-kit-0.0.1-r1.apk"
+for file in "$old_deb" "$old_rpm" "$old_apk"; do
+  foreign="${file/0.0.1/0.0.9}"
+  echo changed >>"$store/$file"
+  refused_early "changed bytes of $file" "$file"
+  # A foreign package that the manifest names, which only the key holder can do.
+  cp "$store/$file" "$store/$foreign"
+  (cd "$store" && sha256sum "$foreign") >>"$store/$MANIFEST"
+  refused_early "a foreign ${file##*.} added to the manifest" "$MANIFEST"
+  # One that no manifest names is neither signed nor kept.
+  cp "$store/$file" "$store/$foreign"
+  must_publish v0.0.2 "$tmp/work/foreign"
+  signed_site "a foreign ${file##*.} in the store"
+  [ ! -e "$store/$foreign" ] || fail "a foreign ${file##*.} is still in the store"
+  ! grep -qF -- "${foreign##*/}" "$store/$MANIFEST" || fail "the manifest names a foreign ${file##*.}"
+  back_to first
+done
+rm "$store/$old_deb"
+refused_early "a package the manifest names is gone" "$old_deb"
+echo >>"$store/$MANIFEST"
+refused_early "the manifest was changed" "$MANIFEST"
+sign_manifest other
+refused_early "the manifest is signed with another key" "$MANIFEST\.asc"
+rm "$store/$MANIFEST.asc"
+refused_early "the signature of the manifest is missing" "$MANIFEST\.asc"
+rm "$store/$MANIFEST"
+refused_early "the manifest is missing" "$MANIFEST"
+rm "$store/$MANIFEST" "$store/$MANIFEST.asc"
+find "$store/apt" "$store/rpm" "$store/apk" -type f ! -name '*.deb' -delete
+refused_early "packages only, and no manifest" "$MANIFEST"
+for path in apt/../../apk.pub "$POOL/../../../../../../apk.pub" "$DIST/Release" rpm/x86_64/agent-kit-0.0.1-1.aarch64.rpm; do
+  printf '%064d  %s\n' 0 "$path" >>"$store/$MANIFEST"
+  sign_manifest
+  refused_early "a signed manifest that names $path" "${path//./\\.}"
+done
+echo changed >>"$store/$CURRENT"
+refused "the copy of the live metadata was changed" "$CURRENT" v0.0.2 "$tmp/work/tampered"
+back_to first
+
+# A first publish that stops is finished by the same command: at each write around the manifest, at the first and the
+# last package, at the first entry point, at the copy of the metadata, and at the last write.
+empty_store() { rm -rf "${store:?}" "${store:?}.meta"; mkdir -p "$store" "$store.meta"; }
+written() { grep -nE -- "$1" "$tmp/first.writes" | cut -d: -f1; }
+points="$( { written "$MANIFEST|$NEXT_SIGNATURE|undo/publishing|$CURRENT"
+  written '\.(deb|rpm|apk)$' | sed -n '1p;$p'; written 'InRelease$'; grep -c . "$tmp/first.writes"; } | sort -un)"
+for n in $points; do
+  empty_store
+  FAIL_AT_WRITE="$n" publish v0.0.1 "$tmp/work/first-fail"
+  [ "$status" -ne 0 ] || fail "first publish, a failure at write $n: the publisher said it succeeded"
+  must_publish v0.0.1 "$tmp/work/first-fail"
+  signed_site "first publish again after write $n"
+done
+back_to first
 
 # --- a package file that is there with other contents -------------------------------------------------------------------
 MARK_DEB=second refused "a published deb with other contents" 'agent-kit_0\.0\.1-1_|contents' v0.0.1 "$tmp/work/other-deb"
@@ -918,6 +1001,62 @@ FAIL_AT_WRITE="$(at "$entry_pattern" "$FIRST")" publish --undo "$tmp/work/undo-h
 must_publish --undo "$tmp/work/undo-half"
 restored "undo run again" "$tmp/first"
 signed_site "undo run again"
+
+# --- the manifest of a publish that stopped between it and its signature ------------------------------------------------
+back_to first
+FAIL_AT_WRITE="$(at $'\t'"$MANIFEST\.asc\$" "$FIRST")" publish v0.0.2 "$tmp/work/pair"
+[ "$status" -ne 0 ] || fail "a failure between the manifest and its signature: the publisher said it succeeded"
+keep pair
+# The second run stops too, after the new signature is beside the old one and before the manifest is replaced.
+FAIL_AT_WRITE="$(at $'\t'"$MANIFEST\$" "$FIRST")" publish v0.0.2 "$tmp/work/pair"
+[ "$status" -ne 0 ] || fail "a second failure at the manifest: the publisher said it succeeded"
+must_publish v0.0.2 "$tmp/work/pair"
+signed_site "two failures at the manifest"
+back_to pair
+must_publish --undo "$tmp/work/pair-undo"
+restored "undo of a publish that stopped at the manifest" "$tmp/first"
+signed_site "undo of a publish that stopped at the manifest"
+
+# --- one upload that fails once is tried again ---------------------------------------------------------------------------
+for name in "$MANIFEST" repomd.xml.asc InRelease; do
+  back_to first
+  FAIL_ONCE_AT="$(at "${name//./\\.}\$" "$FIRST")" publish v0.0.2 "$tmp/work/once"
+  [ "$status" -eq 0 ] || fail "an upload of $name that failed once stopped the publish: $out"
+  [ -f "$logs/failed-once" ] || fail "fixture: the upload of $name did not fail"
+  signed_site "a failed upload of $name"
+done
+pairs="$(awk -F'\t' 'want { print ($2 == want ? "pair" : "apart"); want = "" }
+  $1 == "put" && $2 ~ /repomd\.xml$/ { want = $2 ".asc" }' "$tmp/second.writes")"
+[ "$pairs" = $'pair\npair' ] || fail "repomd.xml and its signature are not uploaded one after the other: $pairs"
+
+# --- undo puts back nothing that does not verify -------------------------------------------------------------------------
+back_to second
+without="$UNDO_ONLY" must_publish --undo "$tmp/work/undo-r2"
+restored "undo with the four store values only" "$tmp/first"
+back_to second
+echo changed >>"$store/$ARCHIVE"
+refused "a changed undo copy" "$ARCHIVE" --undo "$tmp/work/bad-undo"
+back_to second
+rm "$store/$ARCHIVE.asc"
+refused "an undo copy without a signature" "$ARCHIVE" --undo "$tmp/work/bad-undo"
+back_to second
+python3 -I - "$store/$ARCHIVE" <<'PYTHON'
+import io
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "w") as archive:
+    link = tarfile.TarInfo("out")
+    link.type, link.linkname = tarfile.SYMTYPE, "/"
+    archive.addfile(link)
+    for name in ("../escaped", "apt/../../escaped"):
+        member = tarfile.TarInfo(name)
+        member.size = 1
+        archive.addfile(member, io.BytesIO(b"x"))
+PYTHON
+refused "an undo copy that writes outside its folder" "$ARCHIVE" --undo "$tmp/work/bad-undo"
+[ -z "$(find "$tmp" -name escaped)" ] || fail "the undo copy wrote outside its folder"
+back_to second
 
 # --- pruning keeps what undo needs -------------------------------------------------------------------------------------
 back_to second

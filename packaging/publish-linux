@@ -27,10 +27,20 @@ readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/
 readonly MIN_SUBKEY_DAYS=90 SECONDS_PER_DAY=86400
 readonly REGION=auto CHECKSUMS=when_required
 readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
-# MANIFEST names the package files of the repositories. ARCHIVE holds the metadata of the publish before, in one
-# object, so it is never half written. MARKER is there while the metadata in the store may be half replaced.
-readonly MANIFEST=agent-kit.packages ARCHIVE=undo/metadata.tar MARKER=undo/publishing
+# The store is not trusted: whatever is taken from it again has to verify with the keys of the repository.
+# MANIFEST has one line "SHA256  PATH" for each package file, and MANIFEST.asc signs it. MANIFEST_NEXT holds the new
+# signature while the pair is replaced. CURRENT holds the metadata of the live repositories and ARCHIVE that of the
+# publish before, each in one signed tar. MARKER is there while the metadata in the store may be half replaced.
+readonly MANIFEST=agent-kit.packages MANIFEST_NEXT=undo/agent-kit.packages.asc.next
+readonly CURRENT=undo/current.tar ARCHIVE=undo/metadata.tar MARKER=undo/publishing
 readonly DIST=apt/dists/stable DEB_POOL=apt/pool/main/a/agent-kit APK_POOL=apk/stable
+readonly SIGNING_DIGEST=SHA512
+# The only paths this script gives a package.
+readonly N='[0-9]+\.[0-9]+\.[0-9]+'
+readonly DEB_PATH_RE="$DEB_POOL/agent-kit_$N-[0-9]+_(amd64|arm64)\\.deb"
+readonly RPM_PATH_RE="rpm/(x86_64/agent-kit-$N-[0-9]+\\.x86_64|aarch64/agent-kit-$N-[0-9]+\\.aarch64)\\.rpm"
+readonly APK_PATH_RE="$APK_POOL/(x86_64|aarch64)/agent-kit-$N-r[0-9]+\\.apk"
+readonly MANIFEST_LINE_RE="^[0-9a-f]{64}  ($DEB_PATH_RE|$RPM_PATH_RE|$APK_PATH_RE)\$"
 
 readonly RANK_PACKAGE=1 RANK_HASHED=2 RANK_LIST=3 RANK_RELEASE=4 RANK_SIGNATURE=5 RANK_ENTRY=6 RANK_APK_INDEX=7
 
@@ -59,6 +69,7 @@ store_put() {   # store_put FILE KEY
 store_delete() { store delete-object --key "$1" >/dev/null || stop "cannot delete $1"; }
 
 files_in() { (cd "$1" && find . -type f -printf '%P\n' | sort); }
+metadata_in() { files_in "$1" | grep -vE '\.(deb|rpm|apk)$'; }
 
 # The order that never lets a reader see a list that names a missing file.
 upload_rank() {
@@ -73,10 +84,24 @@ upload_rank() {
   esac
 }
 
+# put_manifest DIR: the manifest and its signature go up first, so that no package is ever in a store that does not
+# name it. A stop between any two of these writes leaves a manifest that one of the two signatures fits.
+put_manifest() {
+  [ -z "$half_signature" ] || store_put "$half_signature" "$MANIFEST.asc"
+  store_put "$1/$MANIFEST.asc" "$MANIFEST_NEXT"
+  store_put "$1/$MANIFEST" "$MANIFEST"
+  echo "uploaded $MANIFEST"
+  store_put "$1/$MANIFEST.asc" "$MANIFEST.asc"
+  echo "uploaded $MANIFEST.asc"
+  store_delete "$MANIFEST_NEXT"
+}
+
 # upload DIR: every file of DIR. A package that the store has stays as it is.
 upload() {
   local path paths
-  paths="$(files_in "$1" | while read -r path; do echo "$(upload_rank "$path") $path"; done | sort | cut -d' ' -f2-)"
+  put_manifest "$1"
+  paths="$(files_in "$1" | grep -vxE "$MANIFEST(\.asc)?" |
+    while read -r path; do echo "$(upload_rank "$path") $path"; done | sort | cut -d' ' -f2-)"
   for path in $paths; do
     case "$path" in *.deb|*.rpm|*.apk) ! store_has "$path" || continue ;; esac
     store_put "$1/$path" "$path"
@@ -139,17 +164,24 @@ same_package() {
 
 gpg_batch() { gpg --batch --quiet --pinentry-mode loopback "$@"; }
 
-# Leaves the signing subkey without its passphrase in GNUPGHOME and in $temp/sign.asc, which is what nFPM can use.
+# committed PATH FILE: the file as the commit holds it.
+committed() { git -C "$root" show "HEAD:$1" >"$2" 2>/dev/null || stop "the commit holds no $1"; }
+
 # Sets fingerprint, the primary key's, and fills $temp/ring.gpg with the public key.
-prepare_keys() {
-  local status valid subkey expires
-  git -C "$root" show "HEAD:$REPO_KEY" >"$temp/public.asc" 2>/dev/null || stop "the commit holds no $REPO_KEY"
-  mkdir -m u=rwx,go= "$temp/public" "$temp/gnupg"
+prepare_ring() {
+  committed "$REPO_KEY" "$temp/public.asc"
+  mkdir -m u=rwx,go= "$temp/public"
   export GNUPGHOME="$temp/public"
   gpg_batch --import "$temp/public.asc" 2>/dev/null || stop "$REPO_KEY is not a public key"
   fingerprint="$(gpg_batch --with-colons --list-keys | awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
   gpg_batch --output "$temp/ring.gpg" --export "$fingerprint"
+}
 
+# Leaves the signing subkey without its passphrase in GNUPGHOME and in $temp/sign.asc, which is what nFPM can use.
+prepare_keys() {
+  local status valid subkey expires
+  prepare_ring
+  mkdir -m u=rwx,go= "$temp/gnupg"
   export GNUPGHOME="$temp/gnupg"
   printf '%s\n' "$signing_key" | gpg_batch --import 2>/dev/null || stop "PACKAGES_SIGNING_KEY is not a key"
   gpg_batch --list-secret-keys "$fingerprint" >/dev/null 2>&1 ||
@@ -174,7 +206,7 @@ prepare_keys() {
 
 # Leaves the key of the apks in $temp/apk.pem, and the public key of the commit in $temp/apk.pub.
 prepare_apk_key() {
-  git -C "$root" show "HEAD:$APK_REPO_KEY" >"$temp/apk.pub" 2>/dev/null || stop "the commit holds no $APK_REPO_KEY"
+  committed "$APK_REPO_KEY" "$temp/apk.pub"
   printf '%s\n' "$apk_key" >"$temp/apk.pem"
   openssl pkey -in "$temp/apk.pem" -passin pass: -pubout -out "$temp/apk.derived" 2>/dev/null ||
     stop "PACKAGES_ALPINE_KEY is not a private key without a passphrase"
@@ -182,20 +214,72 @@ prepare_apk_key() {
     stop "PACKAGES_ALPINE_KEY does not belong to the public key in $APK_REPO_KEY"
 }
 
-# Downloads the metadata in the store to $temp/before, and the packages its manifest names to $temp/site.
+# sign FILE: leaves FILE.asc, with the signing subkey.
+sign() {
+  gpg_batch --passphrase "" --local-user "$fingerprint" --digest-algo "$SIGNING_DIGEST" --armor --output "$1.asc" \
+    --detach-sign "$1" || stop "cannot sign ${1##*/}"
+}
+
+# Fetches the manifest and succeeds when a signature in the store fits it. half_signature is that signature when it
+# is only the one of a publish that stopped before it replaced MANIFEST.asc.
+live_manifest() {
+  local signature
+  half_signature=""
+  store_has "$MANIFEST" || return 1
+  store_get "$MANIFEST" "$temp/before/$MANIFEST"
+  for signature in "$MANIFEST.asc" "$MANIFEST_NEXT"; do
+    store_has "$signature" || continue
+    store_get "$signature" "$temp/before/$signature"
+    verify "$temp/before/$signature" "$temp/before/$MANIFEST" || continue
+    [ "$signature" = "$MANIFEST.asc" ] || half_signature="$temp/before/$signature"
+    return 0
+  done
+  return 1
+}
+
+# fetch_archive KEY FILE: one of the two signed tars of metadata.
+fetch_archive() {
+  store_has "$1.asc" || stop "$1: the store has no $1.asc"
+  store_get "$1" "$2"
+  store_get "$1.asc" "$2.asc"
+  verify "$2.asc" "$2" || stop "$1: the signature does not verify with $REPO_KEY"
+}
+
+# put_archive FILE KEY
+put_archive() {
+  store_put "$1" "$2"
+  store_put "$1.asc" "$2.asc"
+}
+
+# Downloads the packages the signed manifest names to $temp/site, and checks each one. Nothing else in the store is
+# read, except the copy of the live metadata, which becomes the undo copy.
 fetch_site() {
-  local path
+  local line hash path
   mkdir -p "$temp/before" "$temp/site"
   store_list
-  grep -E "^(apt|rpm|apk)/|^($MANIFEST|agent-kit\.asc)\$" "$temp/listing" | grep -vE '\.(deb|rpm|apk)$' >"$temp/metadata" || true
-  while read -r path; do store_get "$path" "$temp/before/$path" </dev/null; done <"$temp/metadata"
-  [ -f "$temp/before/$MANIFEST" ] || return 0
-  while read -r path; do store_get "$path" "$temp/site/$path" </dev/null; done <"$temp/before/$MANIFEST"
+  half_signature=""
+  # A store with nothing in it yet, or with nothing but what a first publish wrote before its first package.
+  grep -qE '^(apt|rpm|apk)/' "$temp/listing" || return 0
+  live_manifest ||
+    stop "the store has files, but no $MANIFEST with a signature in $MANIFEST.asc that verifies with $REPO_KEY"
+  while IFS= read -r line; do
+    [[ "$line" =~ $MANIFEST_LINE_RE ]] || stop "$MANIFEST names what is no package of ours: $line"
+  done <"$temp/before/$MANIFEST"
+  while read -r hash path; do
+    if ! store_has "$path"; then
+      # Missing only while a publish that stopped has not uploaded it yet.
+      store_has "$MARKER" || stop "the store lacks $path, which $MANIFEST names"
+      continue
+    fi
+    store_get "$path" "$temp/site/$path" </dev/null
+    [ "$(sha256 "$temp/site/$path")" = "$hash" ] || stop "$path: its contents are not the ones $MANIFEST names"
+  done <"$temp/before/$MANIFEST"
+  if ! store_has "$MARKER" && store_has "$CURRENT"; then fetch_archive "$CURRENT" "$temp/current.tar"; fi
 }
 
 # Sets packages: the built files to publish. A package the store has already is taken from there.
 settle_packages() {
-  local file name path
+  local file name path stored
   packages=()
   for file in "$temp/built/"*.deb "$temp/built/"*.rpm "$temp/built/"*.apk; do
     name="${file##*/}"
@@ -205,10 +289,15 @@ settle_packages() {
       # The file for the GitHub release names the architecture, the one in the repository has it as its folder.
       *) path="${name%.apk}" path="$APK_POOL/${path##*.}/${path%.*}.apk" ;;
     esac
-    if store_has "$path"; then
-      store_get "$path" "$temp/stored/$name"
-      same_package "$file" "$temp/stored/$name" || stop "$name: the store has this package with other contents"
-      cp "$temp/stored/$name" "$file"
+    # One the manifest names is here already, checked. One it does not name, as after an undo, is fetched now.
+    stored="$temp/site/$path"
+    if [ ! -f "$stored" ] && store_has "$path"; then
+      stored="$temp/stored/$name"
+      store_get "$path" "$stored"
+    fi
+    if [ -f "$stored" ]; then
+      same_package "$file" "$stored" || stop "$name: the store has this package with other contents"
+      cp "$stored" "$file"
     fi
     case "$name" in
       *.rpm)
@@ -231,19 +320,23 @@ verify_site() {
   done
 }
 
-# Copies the present metadata to the archive. Not when it may be half replaced, and not when this run adds nothing:
-# the archive then still holds what an undo should go back to.
+# The copy of the live metadata becomes the undo copy. Not when the metadata may be half replaced, and not when this
+# run adds nothing: the undo copy then still holds what an undo should go back to. Either way $temp/metadata.tar ends
+# up as the verified undo copy, when there is one.
 keep_for_undo() {
-  ! store_has "$MARKER" && [ -s "$temp/metadata" ] || return 0
-  ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST" || return 0
-  tar -C "$temp/before" -cf "$temp/metadata.tar" -T "$temp/metadata"
-  store_put "$temp/metadata.tar" "$ARCHIVE"
+  if ! store_has "$MARKER" && [ -f "$temp/current.tar" ] && ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST"; then
+    cp "$temp/current.tar" "$temp/metadata.tar"
+    cp "$temp/current.tar.asc" "$temp/metadata.tar.asc"
+    put_archive "$temp/metadata.tar" "$ARCHIVE"
+  elif store_has "$ARCHIVE"; then
+    fetch_archive "$ARCHIVE" "$temp/metadata.tar"
+  fi
 }
 
 # named_by DIR: the files with changing names that the metadata in DIR names.
 named_by() {
   local repomd base
-  cat "$1/$MANIFEST"
+  awk '{ print $2 }' "$1/$MANIFEST"
   awk -v dist="$DIST" '/^SHA256:/ { on = 1; next }
     on && /^ / { dir = $3; sub(/\/[^\/]*$/, "", dir); print dist "/" dir "/by-hash/SHA256/" $1 }' "$1/$DIST/Release"
   for repomd in "$1/rpm/"*/repodata/repomd.xml; do
@@ -255,7 +348,6 @@ named_by() {
 # Deletes what neither the new repositories nor the metadata in the archive name.
 prune() {
   local path
-  [ -f "$temp/metadata.tar" ] || ! store_has "$ARCHIVE" || store_get "$ARCHIVE" "$temp/metadata.tar"
   files_in "$temp/site" >"$temp/keep"
   if [ -f "$temp/metadata.tar" ]; then
     mkdir "$temp/archive"
@@ -273,18 +365,24 @@ publish() {
   local file name
   prepare_apk_key
   prepare_keys
+  fetch_site
   "$root/packaging/fetch-linux-tools"
   "$root/packaging/build-linux-packages" "$version" "$temp/built" --repo-key "$temp/public.asc" --sign-key "$temp/sign.asc" \
     --apk-sign-key "$temp/apk.pem"
-  fetch_site
   settle_packages
   "$root/packaging/build-linux-repo" "$temp/site" --key "$fingerprint" --apk-key "$temp/apk.pem" "${packages[@]}"
-  (cd "$temp/site" && find apt rpm apk -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.apk' \) | sort) >"$temp/site/$MANIFEST"
+  (cd "$temp/site" && find apt rpm apk -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.apk' \) | sort |
+    xargs sha256sum) >"$temp/site/$MANIFEST"
+  sign "$temp/site/$MANIFEST"
   verify_site
+  metadata_in "$temp/site" >"$temp/metadata"
+  tar -C "$temp/site" -cf "$temp/new.tar" -T "$temp/metadata"
+  sign "$temp/new.tar"
 
   keep_for_undo
   mark
   upload "$temp/site"
+  put_archive "$temp/new.tar" "$CURRENT"
   prune
   unmark
 
@@ -310,14 +408,20 @@ undo() {
     echo "$PROGRAM: there is nothing to undo to; the store is unchanged"
     return
   fi
-  store_get "$ARCHIVE" "$temp/metadata.tar"
-  mkdir "$temp/site"
+  prepare_ring
+  committed "$APK_REPO_KEY" "$temp/apk.pub"
+  mkdir "$temp/before" "$temp/site"
+  fetch_archive "$ARCHIVE" "$temp/metadata.tar"
   tar -C "$temp/site" -xf "$temp/metadata.tar"
-  while read -r path; do
+  verify_site
+  while read -r _ path; do
     store_has "$path" || stop "cannot undo: the store lacks $path"
   done <"$temp/site/$MANIFEST"
+  # Only to learn whether a stopped publish left the manifest with the other signature.
+  live_manifest || true
   mark
   upload "$temp/site"
+  put_archive "$temp/metadata.tar" "$CURRENT"
   unmark
 }
 
