@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # agent-kit finds the settings folders a person already has, on throwaway HOMEs.
 # Usage: bash tests/find-accounts.test.sh
-# shellcheck source=lib/lib.sh
-source "$(dirname "$0")/lib/lib.sh"
+# shellcheck source=lib/dist.sh
+source "$(dirname "$0")/lib/dist.sh"
 
 readonly V_OLD=v9.0.0 V_NEW=v9.0.1
 readonly TOKEN=hidden-login-text SESSION=old-session-text OWN_RULE=my-own-rule-text OWN_VALUE=my-own-setting
