@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.0.7
 
 - **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
 - An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
