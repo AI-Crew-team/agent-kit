@@ -3,6 +3,7 @@
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly HALF=6 SEVEN=7 MANY=20 TESTS=10 HELPERS=3 LONG=200
+readonly GO_PROFILES=(go-server go-command)
 
 new_repo limit; flat scripts
 files tasks "$LIMIT" .sh
@@ -39,6 +40,17 @@ counts "go: production over" folder-size internal/billing/domain "$OVER" "$LIMIT
 counts "go: tests over" folder-size-tests internal/invoices/domain "$OVER" "$LIMIT"
 counts "go: SQL counts with production" folder-size internal/ledger/adapters "$OVER"
 total "go: one side each" "$HELPERS"
+
+# the CSS and JavaScript of a Go package count with its production files, not with its tests
+for profile in "${GO_PROFILES[@]}"; do
+  new_repo "pages-$profile"; flat "$profile"
+  files internal/platform/pages "$HALF" .css
+  files internal/platform/pages "$SEVEN" .js
+  files internal/platform/pages "$LIMIT" _test.go
+  checked
+  counts "$profile: CSS and JavaScript count with production" folder-size internal/platform/pages "$OVER" "$LIMIT"
+  total "$profile: the tests stay within the limit" 1
+done
 
 # ordered migrations are left out of the size rule only
 new_repo migrations; flat go-server

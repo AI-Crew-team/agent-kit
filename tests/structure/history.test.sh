@@ -7,6 +7,8 @@ source "$(dirname "$0")/lib/project.sh"
 readonly FIVE=5 TEN=10 FOURTEEN=14 FIFTEEN=15 SIXTEEN=16 TWENTY=20 HALF=15 BIG=30
 readonly LARGE_FOLDERS=200 LARGE_PER_FOLDER=12 LARGE_PILES=10 LARGE_LIMIT_SECONDS=10
 readonly HOW_TO_FETCH='GIT_DEPTH|fetch-depth|--unshallow'
+readonly OLD_PLACE=clients/apple NEW_PLACE=clients/macos
+readonly MOVED_PILE=Sources/Planner/Tasks/domain MOVED_NAME=Sources/Planner/misc
 # move FROM_DIR TO_DIR COUNT: the files f1.sh..f<COUNT>.sh, renamed FROM_DIR-<n>.sh
 move() {
   local i; mkdir -p "$R/$2"
@@ -161,6 +163,32 @@ checked --update-baseline
 exits "a new part: update takes the old cases" "$EXIT_CLEAN"
 is "a new part: the entry" "$FIFTEEN" "$(entry folder-size server/internal/tasks/domain)"
 run; clean "a new part after the update"
+
+# a whole part or root renamed, with its path in the settings, in one change keeps its old cases
+part_at() { settings "{\"parts\":{\"client\":{\"path\":\"$1\",\"profile\":\"swift-macos\"}}}"; }
+root_at() { settings "{\"layout\":{\"profile\":\"scripts\",\"roots\":[{\"path\":\"$1\",\"profile\":\"swift-macos\"}]}}"; }
+for kind in part root; do
+  new_repo "renamed-$kind"; "${kind}_at" "$OLD_PLACE"
+  files "$OLD_PLACE/$MOVED_PILE" "$FIFTEEN" .swift
+  put "$OLD_PLACE/$MOVED_NAME/Text.swift"
+  commit piles
+  run --update-baseline
+  base_commit
+  git -C "$R" mv "$OLD_PLACE" "$NEW_PLACE"
+  "${kind}_at" "$NEW_PLACE"
+  checked
+  no_rule "renamed $kind is no growth" baseline-growth
+  run --update-baseline
+  exits "renamed $kind: update" "$EXIT_CLEAN"
+  is "renamed $kind: the pile's entry" "$FIFTEEN" "$(entry folder-size "$NEW_PLACE/$MOVED_PILE")"
+  is "renamed $kind: the old entry is gone" none "$(entry folder-size "$OLD_PLACE/$MOVED_PILE")"
+  is "renamed $kind: the folder name's entry" 1 "$(entry family-name "$NEW_PLACE/$MOVED_NAME")"
+  run; clean "renamed $kind after the update"
+  files "$NEW_PLACE/$MOVED_PILE" 1 .swift new
+  checked
+  rule_says "renamed $kind: a new file in a pile is growth" baseline-growth new1.swift
+  refuses "renamed $kind with a new file"
+done
 
 # about 2,500 files, history comparison included
 new_repo large; flat scripts

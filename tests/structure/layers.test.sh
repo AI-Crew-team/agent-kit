@@ -2,7 +2,7 @@
 # family-depth, module-layer and module-entry: strict modules (vue), loose modules (Go, Swift, js-service), two family levels.
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
-readonly ROOTS=3
+readonly ROOTS=3 ROUTE_FINDINGS=2
 
 # vue: strict modules
 new_repo vue-good; flat vue
@@ -21,6 +21,20 @@ exits "vue: exit" "$EXIT_FINDINGS"
 rule_says "a folder beside the layers" module-layer src/modules/tasks store
 rule_says "a file beside the layers" module-layer src/modules/tasks extra
 rule_says "a strict module without its entry" module-entry src/modules/billing index.ts
+
+# vue: an area's lazy routes may stand beside its entry; they are optional and replace nothing
+new_repo vue-routes; flat vue
+put src/modules/tasks/index.ts
+put src/modules/tasks/routes.ts
+put src/modules/tasks/domain/task.ts
+checked
+clean "routes.ts beside index.ts"
+put src/modules/billing/routes.ts
+put src/modules/tasks/router.ts
+checked
+rule_says "routes.ts does not stand in for the entry" module-entry src/modules/billing index.ts
+rule_says "another file beside the layers" module-layer src/modules/tasks/router.ts
+total "routes.ts itself is no finding" "$ROUTE_FINDINGS"
 
 # loose modules: judged only once the area has a layer folder
 new_repo go-loose; flat go-server

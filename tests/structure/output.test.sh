@@ -5,6 +5,7 @@
 source "$(dirname "$0")/lib/project.sh"
 readonly LINE_SHAPE="^${FINDING_PREFIX}[a-z-]+ .+: .+; .+\. .+"
 readonly FAMILIES=3 PILES=2
+readonly GO_PROFILES=(go-server go-command)
 
 new_repo order; flat scripts
 for d in zebra alpha mike bravo; do files "$d" "$OVER" .sh; done
@@ -48,6 +49,17 @@ contains "--list warns about a one-file family" src/lib/dates "$out"
 lacks "no warning for a family of two" src/lib/text "$out"
 lacks "no warning for __tests__" __tests__ "$out"
 
+# in Go a folder is a package, so one file is normal
+for profile in "${GO_PROFILES[@]}"; do
+  new_repo "packages-$profile"; flat "$profile"
+  put internal/platform/clock/clock.go
+  put internal/tasks/domain/model/task.go
+  checked
+  clean "$profile: one-file packages"
+  run --list
+  lacks "$profile: no one-file-family warning" one-file-family "$all"
+done
+
 # notes: one line per used profile that is unproven
 new_repo notes
 settings '{"parts":{"web":{"path":"web","profile":"vue"},"a":{"path":"a","profile":"python"},"b":{"path":"b","profile":"python"}}}'
@@ -70,7 +82,7 @@ rm -f "${R:?}/tools/untracked.sh"
 run; counts "a staged file that left the work tree is read" folder-size tools "$OVER"
 printf '# @generated\n' >"$R/tools/f1.sh"
 run; counts "contents come from the index, not the work tree" folder-size tools "$OVER"
-stage
+git -C "$R" add tools/f1.sh
 run; clean "once staged, the marker counts"
 
 # odd names

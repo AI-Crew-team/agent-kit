@@ -3,7 +3,8 @@
 # source and build files that no profile accepts (unowned, unsupported-source, unowned-build, no-profile, unknown-profile).
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
-readonly TWO=2
+readonly TWO=2 REFUSED=3
+readonly GO_PROFILES=(go-server go-command)
 readonly PARTS='"parts":{"web":{"path":"web","profile":"vue"},"server":{"path":"server","profile":"go-server"}}'
 
 new_repo parts; settings "{$PARTS}"
@@ -85,6 +86,25 @@ done
 new_repo scripts-vue; flat scripts; put ui/App.vue; put site/Page.astro; checked
 rule_says "scripts has no Vue" unsupported-source ui
 rule_says "scripts has no Astro" unsupported-source site
+
+# Go profiles take the CSS and JavaScript of embedded pages, and still no TypeScript, Vue or Python
+for profile in "${GO_PROFILES[@]}"; do
+  new_repo "pages-$profile"; flat "$profile"
+  put internal/platform/pages/page.css
+  put internal/platform/pages/page.js
+  checked
+  clean "$profile accepts CSS and JavaScript"
+  put internal/platform/typed/page.ts
+  put internal/platform/views/Page.vue
+  put internal/platform/tools/gen.py
+  checked
+  rule_says "$profile has no TypeScript" unsupported-source internal/platform/typed
+  rule_says "$profile has no Vue" unsupported-source internal/platform/views
+  rule_says "$profile has no Python" unsupported-source internal/platform/tools
+  total "$profile: only the three refused languages" "$REFUSED"
+done
+new_repo scripts-graphql; flat scripts; put tools/query.graphql; put tools/schema.gql; checked
+clean "scripts accepts GraphQL"
 
 # testdata and fixtures take any language and ignore build files
 new_repo data; flat go-server
