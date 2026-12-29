@@ -11,8 +11,8 @@ readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs
   python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
 readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
   python3 python3-pyyaml ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
-# They make real projects with pnpm, Go, Swift and Chromium: about those projects, not about the distribution.
-readonly NEEDS_TOOLCHAINS='^tests/scaffold/(analytics|stacks)\.test\.sh$'
+# They need pnpm, Go, Swift, Chromium or lefthook: about projects and about work on the kit, not the distribution.
+readonly NEEDS_TOOLCHAINS='^tests/(scaffold/(analytics|stacks|layout-lint)|repo/release-gate-hook)\.test\.sh$'
 # The bug-report service runs on our server, with a newer node than some distributions have.
 readonly NEEDS_NODE_SQLITE='^tests/report/(service|e2e)\.test\.sh$'
 # The Windows shim for jq passes -b, which jq has since 1.7.
