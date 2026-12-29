@@ -51,9 +51,10 @@ echo '{"check":"true"}' >"$R/agent-kit.json"
 run; is "flat project: exit" 0 "$rc"; is "flat project: no output" "" "$out"
 
 # (b) clients subfolders
+vague_no=0   # numbers the projects: on a disk that ignores letter case b-apple and b-Apple are one folder
 vague() {   # vague NAME WANTED...: clients/NAME is refused in one line that names the folder and each wanted name
   local n="$1" w; shift
-  mk "b-$n" $GOOD "clients/$n" clients/linux
+  vague_no=$((vague_no+1)); mk "b-$vague_no" $GOOD "clients/$n" clients/linux
   run
   is "(b) clients/$n: exit" 1 "$rc"; is "(b) clients/$n: one line" 1 "$lines"
   for w in "clients/$n" "$@"; do contains "(b) clients/$n: names $w" "$w" "$out"; done
