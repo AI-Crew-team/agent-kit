@@ -375,7 +375,8 @@ latest_tag() {   # latest_tag PATTERN
 
 # Downloads new version numbers in the background, at most once a day, so nothing waits for the network.
 ask_for_versions() {
-  [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || return 0   # the package's command just took what the package has
+  # The package's command just took what the package has. A download it left alone still asks where it came from.
+  case "${AGENT_KIT_FROM_PACKAGE:-}|$(git -C "$SOURCE" remote get-url origin 2>/dev/null)" in "$ON|"*.bundle) return 0 ;; esac
   [ -z "$(find "$ASKED" -mtime "-$ASK_EVERY_DAYS" 2>/dev/null)" ] || return 0
   mkdir -p "$(dirname "$ASKED")" && touch "$ASKED" || return 0
   (GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin </dev/null >/dev/null 2>&1 &)

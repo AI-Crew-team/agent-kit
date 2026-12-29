@@ -112,6 +112,12 @@ contains "package start keeps the variable from the tool" "STUB claude FROM_PACK
 rm -f "$home/.local/state/agent-kit/version-asked"
 spy_on; kit claude-main >/dev/null; spy_off
 fetched || fail "fixture: a start without a package no longer asks for versions"
+# A download the package left alone still asks its own origin.
+rm -f "$home/.local/state/agent-kit/version-asked"
+git -C "$source_dir" remote set-url origin "$NET_ORIGIN"
+spy_on; packaged claude-main >/dev/null; spy_off
+fetched || fail "a start of a download with another origin no longer asks for versions"
+git -C "$source_dir" remote set-url origin "$bundle"
 
 # remove: the package manager found decides the words; the first of apt-get, dnf, zypper, apk wins.
 remove_with() {   # remove_with WANTED MANAGER...
