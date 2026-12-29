@@ -59,4 +59,16 @@ lacks "keyFunctions reach the template check" "menu title" "$out"
 
 put src/X.vue '<template><p>'
 run_check vue-template; broken "a file that does not parse" X.vue
+
+# a formatter changes no key: the quoting of a string, also inside a condition
+new_repo vue-keys
+mkdir -p "$R/node_modules"; ln -s "$modules/vue" "$R/node_modules/vue"
+put .gitignore 'node_modules'
+put src/A.vue '<template>' "<p v-if=\"a === 'x'\" :id=\"'open'\">{{ 'Sample text' }}</p>" '</template>'
+stage
+run_check vue-template --update-baseline; exits "keys: adoption" "$EXIT_CLEAN"
+put src/A.vue '<template>' "<p v-if='a === \"x\"' :id='\"open\"'>{{ \"Sample text\" }}</p>" '</template>'
+run_check vue-template; clean "single to double quotes"
+put src/A.vue '<template>' '<p v-if="a === `x`" :id="`open`">{{ `Sample text` }}</p>' '</template>'
+run_check vue-template; clean "quotes to a template without placeholders"
 exit $((fails > 0))

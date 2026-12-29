@@ -829,5 +829,15 @@
   "findings": [
    "literal"
   ]
+ },
+ {
+  "id": "v-t-string",
+  "template": "<p v-t=\"'menu.title'\" />",
+  "findings": []
+ },
+ {
+  "id": "v-t-object",
+  "template": "<p v-t=\"{ path: 'menu.title', args: { name } }\" />",
+  "findings": []
  }
 ]

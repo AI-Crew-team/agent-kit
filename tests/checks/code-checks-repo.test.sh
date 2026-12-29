@@ -22,6 +22,10 @@ grep -qF code-checks.mjs "$src/bin/lint-literals" || fail "bin/lint-literals doe
 hook="$(grep -E 'run: +bin/lint-literals' "$src/lefthook.yml")"
 [ -n "$hook" ] || fail "lefthook does not run bin/lint-literals"
 lacks "the hook checks the whole tree" "{staged_files}" "$hook"
+# every commit: a filter would miss a file the check reads (a root script, a service)
+command="$(awk '/^    literals:$/ { on = 1; next } on && !/^      / { exit } on' "$src/lefthook.yml")"
+contains "the literals command of lefthook.yml is found" "bin/lint-literals" "$command"
+for filter in glob: files: exclude: root: file_types: only: skip:; do lacks "the literals command has no $filter" "$filter" "$command"; done
 [ "$fails" -eq 0 ] || exit 1
 
 # the working tree as it is, in a repository of its own, so a planted file touches nothing here

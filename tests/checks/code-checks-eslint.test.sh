@@ -172,4 +172,33 @@ fake "another JSON shape" 'echo "{}"'
 fake "killed" 'kill -KILL $$'
 settings "{\"code_checks\":{\"literals\":{\"linter\":[\"$tmp/fake/no-such-eslint\"]}}}"
 cannot "a command that is not there" no-such-eslint
+
+# files the project's config ignores are named, never silently passed
+readonly IGNORED_FILES=7
+ignored_note() { grep -E "^$NOTE_PREFIX .*ignored by the ESLint config were not checked" <<<"$out"; }
+project ignored-note
+put a.js 'export const f = () => 0;'
+stage
+run; clean "nothing ignored"
+[ -z "$(ignored_note)" ] || fail "nothing ignored: a note: $(ignored_note)"
+for ((i = 1; i <= IGNORED_FILES; i++)); do put "generated/g$i.js" 'export const f = (send) => send("generated");'; done
+stage
+run; clean "ignored files do not fail"
+contains "the note counts and names them" "note: $IGNORED_FILES file(s) ignored by the ESLint config were not checked: generated/g1.js" "$out"
+lacks "only the first few are named" "generated/g$IGNORED_FILES.js" "$(ignored_note)"
+
+# a formatter changes no key: quoting of a string is not part of it, the spelling of a number is
+readonly HEX=0x10 SAME_IN_DECIMAL=16
+project keys
+put a.js "export const f = (send) => send('open');" "export const g = (send) => send('it\\'s');" "export const h = (send) => send($HEX);"
+put b.py "send('open')"
+stage
+run --update-baseline; exits "keys: adoption" "$EXIT_CLEAN"
+put a.js 'export const f = (send) => send("open");' 'export const g = (send) => send("it'\''s");' "export const h = (send) => send($HEX);"
+put b.py 'send("open")'
+run; clean "single to double quotes"
+put a.js 'export const f = (send) => send(`open`);' 'export const g = (send) => send(`it'\''s`);' "export const h = (send) => send($HEX);"
+run; clean "quotes to a template without placeholders"
+put a.js 'export const f = (send) => send(`open`);' 'export const g = (send) => send(`it'\''s`);' "export const h = (send) => send($SAME_IN_DECIMAL);"
+run; finds "a number is kept as written" "a.js:$THREE"
 exit $((fails > 0))

@@ -124,4 +124,90 @@ broken "without python3" python
 
 R="$tmp/no-git"; mkdir -p "$R"; calls a.py open 1
 GIT_CEILING_DIRECTORIES="$tmp" run; broken "a folder without git"
+
+# f-strings: with text on, any literal part is a value, as in a JavaScript template literal
+new_repo fstrings
+put f.py 'def f(a, b, n):' \
+  '    send(f"open")' \
+  '    send(f"{a}:closed")' \
+  '    send(f"https://x/{a}")' \
+  '    send(f"{a}{b}")' \
+  '    send(f"{n:.2f}")' \
+  'URL = f"https://x/{HOST}"'
+stage
+run
+finds "an f-string with no placeholder" "f.py:$TWO"
+finds "an f-string with a short literal part" "f.py:$THREE"
+finds "an f-string URL" "f.py:$FOUR"
+total "no literal part, a format spec and a constant are allowed" "$THREE"
+settings '{"code_checks":{"literals":{"text":false}}}'
+run
+clean "text false: f-strings as before"
+
+# a lambda body is not covered by a capitalised name
+readonly PAUSE=5000 CAP=30 MADE=40 COUNT=7
+new_repo lambdas
+put l.py "Handler = lambda x: retry(x, $PAUSE, 'boom')" "LIMIT = $CAP" "Make = lambda: $MADE"
+stage
+run
+says "a number in a lambda" literal "l.py:1:" "$PAUSE"
+says "a string in a lambda" literal "l.py:1:" boom
+finds "a lambda that returns a value" "l.py:$THREE"
+total "the constant stays allowed" "$THREE"
+
+# names that would break code or be wrong
+new_repo names
+put n.py 'from typing import Literal' \
+  '__all__ = ["first_name", "second_name"]' \
+  '__all__ += ["third_name"]' \
+  'def f(mode: Literal["read", "write"], other: "Node") -> "Tree":' \
+  '    value: "Node" = other' \
+  '    items: list["Leaf"] = []' \
+  '    _("Sample data reset")' \
+  '    gettext("Sample data reset")' \
+  '    ngettext("one file", "many files", value)'
+stage
+run
+clean "__all__, Literal, string annotations and gettext calls"
+
+new_repo gettext-rest
+put g.py '_("Sample data reset", "extra_one")' 'gettext("a b", "extra_two")' "ngettext('one file', 'many files', $COUNT)"
+stage
+run
+says "only the first argument of _" literal "g.py:1:" extra_one
+says "only the first argument of gettext" literal "g.py:$TWO:" extra_two
+says "the count of ngettext" literal "g.py:$THREE:" "$COUNT"
+total "the messages are exempt" "$THREE"
+
+new_repo py-keys
+put k.py 'tr("menu.title")' 'tr("menu.title", "fallback_name")'
+stage
+run
+total "an unknown function is no key function" "$THREE"
+settings '{"code_checks":{"literals":{"keyFunctions":["tr"]}}}'
+run
+says "keyFunctions reach Python: the rest is reported" literal "k.py:$TWO:" fallback_name
+total "keyFunctions reach Python: the key is exempt" 1
+
+# a constant statement exempts itself, not the rest of its line
+new_repo statements
+mkdir -p "$R"
+cat >"$R/s.sh" <<'SHELL'
+readonly A=1; sleep 5000
+f() { local -r x="$1"; retry 37; }
+declare -r B=1 && sleep 5000
+C=1;sleep 5000
+readonly D=30; readonly E=40
+readonly F=50 G=60
+readonly -a SIZES=(12 14)
+readonly H="a;b 5"; echo done # then 7
+readonly I=$((60 * 60))
+SHELL
+stage
+run
+finds "after readonly" "s.sh:1"
+finds "after local -r" "s.sh:$TWO"
+finds "after declare -r and &&" "s.sh:$THREE"
+finds "after an assignment with no space" "s.sh:$FOUR"
+total "constant statements stay allowed" "$FOUR"
 exit $((fails > 0))

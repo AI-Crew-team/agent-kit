@@ -608,5 +608,49 @@
    "'abc'"
   ],
   "ext": "ts"
+ },
+ {
+  "id": "glob-import",
+  "code": "const pages = import.meta.glob('./pages/*.js', { query: '?raw' }); f(import.meta.glob(['./a/*.js', './b/*.js']));",
+  "findings": []
+ },
+ {
+  "id": "require-source",
+  "code": "const fs = require('node:fs'); f(require('./data.json'));",
+  "findings": []
+ },
+ {
+  "id": "mock-path",
+  "code": "vi.mock('./a.js'); vi.doMock('./b.js'); jest.mock('./c.js');",
+  "findings": []
+ },
+ {
+  "id": "mock-import",
+  "code": "await vi.importActual('./a.js'); await vi.importMock('./b.js');",
+  "findings": []
+ },
+ {
+  "id": "mock-factory-still-checked",
+  "code": "vi.mock('./a.js', () => ({ name: 'abc' }));",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "asset-url",
+  "code": "f(new URL('./logo.svg', import.meta.url));",
+  "findings": []
+ },
+ {
+  "id": "other-url-still-checked",
+  "code": "f(new URL('/path', base));",
+  "findings": [
+   "'/path'"
+  ]
+ },
+ {
+  "id": "inline-snapshot",
+  "code": "expect(x).toMatchInlineSnapshot(`\"a b\"`); expect(g).toThrowErrorMatchingInlineSnapshot(`[Error: a b]`);",
+  "findings": []
  }
 ]

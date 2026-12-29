@@ -156,4 +156,58 @@ for name in "$LITERALS" "$TEMPLATE"; do
   "$runner" "$p" --only "$name" >/dev/null 2>&1; check "runner, $name does not apply" "$EXIT_NOT_APPLICABLE" $?
 done
 
+
+# --- calls that cannot fail anything --------------------------------------------------------------------------------------
+unwired "|| true" scripts/check.sh "$RUN_LITERALS || true"
+unwired "|| : in a hook" .husky/pre-commit "$RUN_LITERALS || :"
+unwired "; true" Makefile "	$RUN_LITERALS; true"
+unwired "|| true in a package script" package.json "{\"scripts\":{\"lint\":\"$RUN_LITERALS || true\"}}"
+unwired "|| true in a workflow" .github/workflows/ci.yml "      - run: $RUN_LITERALS || true"
+unwired "an echo of the call" scripts/check.sh "echo \"$RUN_LITERALS\""
+unwired "a printf of the call" .husky/pre-commit "printf '%s' '$RUN_LITERALS'"
+unwired "an echo in a CI job" .gitlab-ci.yml "    - echo \"$RUN_LITERALS\""
+unwired "a job allowed to fail" .gitlab-ci.yml "lint:" "  allow_failure: true" "  script:" "    - $RUN_LITERALS"
+unwired "a job allowed to fail, said last" .gitlab-ci.yml "lint:" "  script:" "    - $RUN_LITERALS" "  allow_failure: true"
+
+# --- calls that do fail, and more files that run things -------------------------------------------------------------------
+# counted LABEL FILE TEXT...
+counted() { local label="$1" file="$2"; shift; shift; base; put "$file" "$@"; want "$label" "$LITERALS" "$EXIT_DONE"; }
+counted "|| exit" scripts/check.sh "$RUN_LITERALS || exit 1"
+counted "after an echo" scripts/check.sh "echo checking && $RUN_LITERALS"
+counted "another job is allowed to fail" .gitlab-ci.yml "other:" "  allow_failure: true" "  script:" "    - npm audit" \
+  "lint:" "  script:" "    - $RUN_LITERALS"
+counted "Taskfile.yaml" Taskfile.yaml "      - $RUN_LITERALS"
+counted "lefthook.yaml" lefthook.yaml "      run: $RUN_LITERALS"
+counted ".pre-commit-config.yaml" .pre-commit-config.yaml "        entry: $RUN_LITERALS"
+counted "a file in .gitlab/" .gitlab/lint.yml "    - $RUN_LITERALS"
+counted "a file deeper in .gitlab/" .gitlab/ci/jobs/lint.yml "    - $RUN_LITERALS"
+for file in scripts/check.sh .husky/pre-commit Makefile; do
+  base; mkdir -p "$(dirname "$p/$file")"
+  printf '%s' "$RUN_LITERALS" >"$p/$file"
+  want "a last line without newline in $file" "$LITERALS" "$EXIT_DONE"
+done
+
+# --- what vue-template cannot check, and a legacy ESLint config ------------------------------------------------------------
+readonly HTML_VUE='<template><p /></template>' PUG_VUE='<template lang="pug">'
+pug() { put "$1" "$PUG_VUE" 'p hello' '</template>'; }
+fresh; put package.json '{"dependencies":{"vue":"^2.7.16"}}'; put src/A.vue "$HTML_VUE"
+want "a Vue 2 project" "$TEMPLATE" "$EXIT_NOT_APPLICABLE"
+fresh; put package.json '{"dependencies":{"vue":"^3.5.0"}}'; put src/A.vue "$HTML_VUE"
+want "a Vue 3 project" "$TEMPLATE" "$EXIT_MISSING"
+fresh; put package.json '{}'; pug src/A.vue; pug src/B.vue
+want "only pug templates" "$TEMPLATE" "$EXIT_NOT_APPLICABLE"
+fresh; put package.json '{}'; pug src/A.vue; put src/B.vue "$HTML_VUE"
+want "pug and HTML templates" "$TEMPLATE" "$EXIT_MISSING"
+
+readonly FLAT_FIRST='flat'
+for legacy in .eslintrc .eslintrc.json .eslintrc.cjs; do
+  fresh; put package.json '{}'; put "$legacy" '{}'
+  want "only $legacy" "$LITERALS" "$EXIT_MISSING"
+  matches "only $legacy: the message asks for oxlint or a flat config" 'oxlint.*flat ESLint config|flat ESLint config.*oxlint' "$out"
+done
+for modern in eslint.config.mjs .oxlintrc.json; do
+  fresh; put package.json '{}'; put .eslintrc.json '{}'; put "$modern" '{}'
+  run "$LITERALS"
+  lacks "$modern beside a legacy config needs nothing first" "$FLAT_FIRST" "$out"
+done
 exit "$fails"
