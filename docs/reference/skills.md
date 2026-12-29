@@ -34,7 +34,7 @@ The lists below are made from the kit's own files.
 
 | Command | What it does | Starts by itself |
 | --- | --- | --- |
-| `/approve-ship` | Takes one small change to a pull request that is checked, reviewed and ready for you to merge. Never merges. | No |
+| `/approve-ship` | Takes one change, from a saved plan, a task or a few words, to a pull request that is checked, reviewed and waits for you to merge. Never merges. | No |
 | `/auto-ship` | The same, and it also merges the pull request once every check passes. Typing it is your yes to that merge. | No |
 | `/idea` | Adds one idea to the project's task list and goes back to work. | Yes |
 
@@ -91,6 +91,7 @@ The lists below are made from the kit's own files.
 
 | Command | What it does | Starts by itself |
 | --- | --- | --- |
+| `/report-bug` | Reports a fault of the kit itself to its team. Shows you the exact mail first and sends nothing without your yes. | No |
 | `/check-update` | Checks that an update of the kit arrived in this account and this project. | No |
 | `/write-great-skill` | Writes a new skill, or repairs one that starts at the wrong time. | Yes |
 | `/writing-for-agents` | Writes or repairs an instructions file that agents ignore or misread. | Yes |

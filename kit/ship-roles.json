@@ -1,0 +1,7 @@
+{
+  "lead": ["opus", "astra"],
+  "tests": ["sonnet"],
+  "code": ["sonnet"],
+  "ui": ["neon", "sonnet"],
+  "review": { "required": ["opus"], "optional": ["sol"] }
+}

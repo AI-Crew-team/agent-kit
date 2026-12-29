@@ -10,7 +10,9 @@
 #  - The real target counts: explicit refspecs, several of them, none (current branch, upstream, push.default,
 #    remote.<name>.push), --delete and :branch, --all, --mirror, git -C, git -c, env prefixes, cd DIR &&, compound
 #    commands, bash -c, a heredoc fed to a shell. Quoted text, heredoc bodies and other commands' arguments that only
-#    mention a push pass. A tag push passes.
+#    mention a push pass.
+#  - A push that creates a tag on the remote needs the owner's word: the tag sits on the tip of the production
+#    branch and that tip holds the reviewed commit. Only a repository of push_guard_off_in keeps tag pushes open.
 #  - A target it cannot work out (a variable, a detached HEAD with no refspec) is a deny that asks for
 #    `git push <remote> <branch>`.
 #  - It never answers "allow". Every deny names the branch and says to push a short-lived branch and open a pull
@@ -27,6 +29,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 hook="$here/run.sh"
 guard_lib="$here/guard.sh"
+# shellcheck source=../reviewed-fixture.sh
+source "$here/../reviewed-fixture.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export AGENT_KIT_PUSH_GUARD_LOG="$tmp/state/push-guard.jsonl"
@@ -109,14 +113,13 @@ silent_raw() { local got; got="$(raw "$1")"; [ "$got" = "0|" ] || { echo "  want
 
 P="$tmp/plain"; nl=$'\n'
 
-# --- Short-lived branches, tags and text that only mentions a push: silence. ---
+# --- Short-lived branches and text that only mentions a push: silence. ---
 for c in \
   'git push origin feat/1-x' 'git push -u origin feat/1-x' 'git push --set-upstream origin feat/1-x' \
   'git push --force-with-lease origin feat/1-x' 'git push -f origin feat/1-x' 'git push --force origin feat/1-x' \
   'git push origin +feat/1-x' 'git push -fu origin feat/1-x' 'git push origin HEAD' 'git push origin @' 'git push' 'git push origin' \
   'git push origin HEAD:feat/1-x' 'git push origin HEAD:refs/heads/feat/9-new' 'git push origin feat/1-x:feat/3-z' \
-  'git push origin feat/1-x feat/2-y' 'git push origin v1.0' 'git push origin tag v1.0' 'git push --tags' 'git push origin --tags' \
-  'git push origin refs/tags/v1.0' 'git push origin v1.0:refs/tags/v1.1' 'git push --follow-tags origin feat/1-x' \
+  'git push origin feat/1-x feat/2-y' 'git push --follow-tags origin feat/1-x' \
   'git push --delete origin feat/old' 'git push -d origin feat/old' 'git push origin :feat/old' 'git push origin --delete feat/old' \
   'git push -o ci.skip origin feat/1-x' 'git push --push-option=ci.skip origin feat/1-x' 'git push --no-verify origin feat/1-x' \
   'git push origin feat/1-x 2>&1' 'git push origin feat/1-x >/dev/null 2>&1' 'git push -q origin feat/1-x | tail -1' \
@@ -1043,6 +1046,225 @@ with "merge #${NAMED}"
 quiet "$tmp/itemsmix" "$push"
 hinted "$tmp/itemsmix" "git status && $push" "$named_t"
 rm -f "$SETTINGS"
+
+# --- every way git lets a push option be written. ---
+git clone -q "$remote" "$tmp/nolong" && git -C "$tmp/nolong" checkout -q -b feat/9-z && git -C "$tmp/nolong" branch -q -D main
+clone localonly; git -C "$tmp/localonly" branch -q -D main; git -C "$tmp/localonly" branch -q staging   # the remote has no staging
+for c in 'git push -ofoo origin main' 'git push -fofoo origin main' 'git push -uo foo origin main' \
+  'git push origin :' 'git push origin +:' 'git push -f origin :' \
+  'git push --del origin main' 'git push --dele origin main' 'git push --mir' 'git push --mir origin' 'git push --al origin' \
+  'git push -n --no-dry-run origin main'; do
+  denies "$P" "$plain_t" "$c"
+done
+denies "$tmp/onmain" "$plain_t" 'git push --tags --no-tags origin'
+denies "$tmp/nogit" "$plain_t" 'git push origin :'
+for c in 'git push -ofoo origin feat/1-x' 'git push -ofoo origin feat/x' 'git push -fofoo origin feat/1-x' 'git push -uo foo origin feat/1-x' \
+  'git push --push-opt=ci.skip origin feat/1-x' 'git push --push-o ci.skip origin feat/1-x' 'git push --del origin feat/old' 'git push --dry origin main'; do
+  silent "$P" "$plain_t" "$c"
+done
+denies "$tmp/onmain" "$plain_t" 'git push --ta origin'   # short for --tags, and this repository has a tag
+silent "$tmp/nolong" "$plain_t" 'git push origin :'
+silent "$tmp/localonly" "$plain_t" 'git push origin +:'
+# An option git does not have, or that two options start with: the target cannot be told.
+for c in 'git push --fo origin feat/1-x' 'git push --bogus origin feat/1-x' 'git push -x origin feat/1-x'; do
+  denies "$P" "$plain_t" "$c"
+  says "$P" "$plain_t" "$c" 'cannot tell which branch'
+done
+
+# --- a word written with $'...' or $"..." is judged as the text bash makes of it. ---
+for c in "git \$'push' origin main" "git \$'pu\\x73h' origin main" "git \$\"push\" origin main" "\$'g\\151t' push origin main" \
+  "git push origin \$'m\\141in'" "git push origin \$'main'" "git push origin \$\"main\"" "git push \$'--mirror'"; do
+  denies "$P" "$plain_t" "$c"
+done
+for c in "git commit -m \$'a\\nb' && git push origin feat/1-x" "git push origin \$'feat/1-x'" "printf \$'a\\nb'" "echo \$'git push origin main'"; do
+  silent "$P" "$plain_t" "$c"
+done
+
+# --- a push that creates a tag on the remote needs the owner's word, on the commit the owner was shown. ---
+for c in 'git push origin v1.0' 'git push origin tag v1.0' 'git push --tags' 'git push origin --tags' 'git push origin refs/tags/v1.0' \
+  'git push origin v1.0:refs/tags/v1.1'; do
+  denies "$P" "$plain_t" "$c"
+done
+# Every commit date and message time is written out.
+readonly INIT_DATE=2026-01-05T00:00:00Z WORK_DATE=2026-01-10T00:00:00Z RELEASE_DATE=2026-01-11T00:00:00Z LATE_DATE=2026-03-01T00:00:00Z
+readonly WORD_TIME=2026-02-01T00:00:00.000Z AFTER_LATE=2026-03-02T00:00:00.000Z LATER_WORD=2099-01-01T00:00:00.000Z AN_HOUR_ON=2026-02-01T01:10:00.000Z
+readonly REL_REQ=12 REL_SHORT=7
+readonly SPLIT='{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}}'
+dated() { local d="$1"; shift; GIT_AUTHOR_DATE="$d" GIT_COMMITTER_DATE="$d" git "$@"; }
+add_file() {   # add_file DIR DATE NAME: one commit that adds NAME
+  echo "$3" >"$1/$3" && git -C "$1" add "$3" && dated "$2" -C "$1" commit -qm "$3"
+}
+said() { local f; f="$(mktemp "$tmp/said.XXXXXX")"; human "$1" >"$f"; echo "$f"; }   # said TEXT: a transcript
+said_at() { local f; f="$(mktemp "$tmp/said.XXXXXX")"; human "$2" | jq -c --arg at "$1" '.timestamp = $at' >"$f"; echo "$f"; }
+new_project() {   # new_project NAME [DEFAULT]: sets rel, a repository with its own bare remote and one pushed commit
+  rel="$tmp/$1"; git init -q --bare "$tmp/$1.git"; git init -q -b "${2:-main}" "$rel"
+  git -C "$rel" remote add origin "$tmp/$1.git"
+  add_file "$rel" "$INIT_DATE" init && git -C "$rel" push -q origin HEAD
+}
+# mk_release NAME HOW: develop one commit ahead (DEV), released to main by HOW (merge or squash) and pushed (TIP), with
+# tag v1.2.3 on it. Nothing is on record.
+mk_release() {
+  new_project "$1"; echo "$SPLIT" >"$rel/agent-kit.json"
+  git -C "$rel" checkout -q -b develop; add_file "$rel" "$WORK_DATE" work; git -C "$rel" push -q origin develop
+  DEV="$(rv_sha "$rel")"; git -C "$rel" checkout -q main
+  if [ "$2" = squash ]; then git -C "$rel" merge -q --squash develop >/dev/null && dated "$RELEASE_DATE" -C "$rel" commit -qm release
+  else dated "$RELEASE_DATE" -C "$rel" merge -q --no-ff -m release develop; fi
+  git -C "$rel" push -q origin main; TIP="$(rv_sha "$rel")"; git -C "$rel" tag v1.2.3
+}
+show_dev() { rv_record "$rel" develop "${1:-$DEV}" "" "$RV_HOST/pull/$REL_REQ" "${2:-}"; }
+tagpush='git push origin v1.2.3'
+
+mk_release unshown merge
+denies "$rel" "$word_t" "$tagpush"
+says "$rel" "$word_t" "$tagpush" 'reviewed set'
+show_dev
+silent "$rel" "$word_t" "$tagpush"
+
+mk_release shipped merge; show_dev; ship="$rel"
+# Every way of writing a tag push: held without a word, open with "merge".
+for c in "$tagpush" 'git push origin refs/tags/v1.2.3' 'git push origin v1.2.3:refs/tags/v1.2.3' 'git push origin HEAD:refs/tags/v1.2.3' \
+  "git push origin $TIP:refs/tags/v1.2.3" 'git push origin tag v1.2.3' "git -C $ship push origin v1.2.3" "cd $ship && git push origin v1.2.3"; do
+  denies "$ship" "$plain_t" "$c"
+  denies "$ship" "$headless_t" "$c"
+  denies "$ship" "$tmp/missing.jsonl" "$c"
+  silent "$ship" "$word_t" "$c"
+done
+git -C "$ship" config remote.origin.push refs/tags/v1.2.3
+for c in 'git push origin' 'git push'; do denies "$ship" "$plain_t" "$c"; silent "$ship" "$word_t" "$c"; done
+git -C "$ship" config --unset remote.origin.push
+# The words that approve the tag, and the ones that do not.
+for w in 'merge' 'yes, merge' "merge #${REL_REQ}" 'deliver to production' 'ship it to prod' 'release v1.2.3' 'tag v1.2.3' \
+  'push the tag v1.2.3' 'merge and tag v1.2.3'; do
+  silent "$ship" "$(said "$w")" "$tagpush"
+done
+for w in 'looks good' "don't tag v1.2.3" 'do not release v1.2.3' 'should I tag v1.2.3?' 'if CI passes, tag v1.2.3' \
+  'the note says "release v1.2.3"' 'merge #99' 'tag v1.2.4' 'release v1.2.30'; do
+  denies "$ship" "$(said "$w")" "$tagpush"
+done
+# A named tag opens that tag only.
+git -C "$ship" tag v1.2.4
+denies "$ship" "$(said 'tag v1.2.3')" 'git push origin v1.2.4'
+denies "$ship" "$(said 'tag v1.2.3')" 'git push origin v1.2.3 v1.2.4'
+silent "$ship" "$word_t" 'git push origin v1.2.3 v1.2.4'
+# The word an hour before the tag, with the pipeline and other agents' messages in between, still opens it.
+hour_t="$tmp/hour.jsonl"
+{ human merge | jq -c --arg at "$WORD_TIME" '.timestamp = $at'
+  jq -nc --arg at "$AN_HOUR_ON" '{type: "assistant", timestamp: $at, message: {role: "assistant", content: [{type: "text", text: "the pipeline passed"}]}},
+    {type: "user", isMeta: true, timestamp: $at, origin: {kind: "peer"}, message: {role: "user", content: "do not tag yet"}},
+    {type: "user", timestamp: $at, origin: {kind: "task-notification"}, message: {role: "user", content: "done"}}'; } >"$hour_t"
+silent "$ship" "$hour_t" "$tagpush"
+# Refused whatever was said: the way that works is another one.
+for c in 'git push --tags' 'git push origin --tags' "git push origin 'refs/tags/*'" "git push origin 'refs/tags/*:refs/tags/*'" \
+  'git push -f origin v1.2.3' 'git push --force origin v1.2.3' 'git push --force-with-lease origin v1.2.3' 'git push origin +v1.2.3' \
+  'git push origin +refs/tags/v1.2.3:refs/tags/v1.2.3' 'git push --delete origin v1.2.3' 'git push -d origin tag v1.2.3' \
+  'git push origin :refs/tags/v1.2.3' 'git tag v9.0.0 && git push origin v9.0.0' 'git tag -a v9.0.0 -m x; git push origin v9.0.0' \
+  'git push origin "$TAG"' 'git status && git push origin v1.2.3' "bash -c 'git push origin v1.2.3'" 'nohup git push origin v1.2.3'; do
+  denies "$ship" "$word_t" "$c"
+done
+# The tag has to be on the tip of the production branch as last fetched.
+git -C "$ship" tag v1.2.2 "$TIP^"; git -C "$ship" tag v0.9.0 "$DEV"
+for c in 'git push origin v1.2.2' 'git push origin v0.9.0' "git push origin $DEV:refs/tags/v1.2.6"; do denies "$ship" "$word_t" "$c"; done
+says "$ship" "$word_t" 'git push origin v1.2.2' "$(git -C "$ship" rev-parse --short="$REL_SHORT" "$TIP^")" "${TIP:0:REL_SHORT}"
+add_file "$ship" "$RELEASE_DATE" unpushed; git -C "$ship" tag v1.3.0
+denies "$ship" "$word_t" 'git push origin v1.3.0'
+denies "$ship" "$word_t" 'git push origin HEAD:refs/tags/v1.3.1'
+git -C "$ship" reset -q --hard "$TIP"
+# --follow-tags, when an annotated tag would go along.
+git -C "$ship" checkout -q -b feat/3-r; git -C "$ship" push -q -u origin feat/3-r
+silent "$ship" "$plain_t" 'git push --follow-tags origin feat/3-r'
+git -C "$ship" tag -a v1.2.5 -m annotated
+denies "$ship" "$plain_t" 'git push --follow-tags origin feat/3-r'
+says "$ship" "$plain_t" 'git push --follow-tags origin feat/3-r' '--no-follow-tags'
+silent "$ship" "$plain_t" 'git push origin feat/3-r'
+git -C "$ship" config push.followTags true
+denies "$ship" "$plain_t" 'git push origin feat/3-r'
+says "$ship" "$plain_t" 'git push origin feat/3-r' '--no-follow-tags'
+silent "$ship" "$plain_t" 'git push --no-follow-tags origin feat/3-r'
+git -C "$ship" config --unset push.followTags; git -C "$ship" checkout -q main
+# A repository the owner opened keeps its tag pushes.
+list "$ship"
+for c in "$tagpush" 'git push --tags'; do quiet "$ship" "$c"; done
+rm -f "$SETTINGS"
+
+# The dev branch moved after the review.
+mk_release moved merge; show_dev
+git -C "$rel" checkout -q develop; add_file "$rel" "$LATE_DATE" late; git -C "$rel" push -q origin develop; DEV2="$(rv_sha "$rel")"
+git -C "$rel" checkout -q main; dated "$LATE_DATE" -C "$rel" merge -q --no-ff -m release2 develop; git -C "$rel" push -q origin main
+git -C "$rel" tag v2.0.0
+denies "$rel" "$(said_at "$WORD_TIME" merge)" 'git push origin v2.0.0'
+says "$rel" "$(said_at "$WORD_TIME" merge)" 'git push origin v2.0.0' reviewed
+show_dev "$DEV2" "$AFTER_LATE"
+denies "$rel" "$(said_at "$WORD_TIME" merge)" 'git push origin v2.0.0'
+silent "$rel" "$(said_at "$LATER_WORD" merge)" 'git push origin v2.0.0'
+
+# A release squashed to one parent: its tree is the reviewed one, or it is not.
+mk_release squashed squash; show_dev
+silent "$rel" "$word_t" "$tagpush"
+mk_release edited squash; show_dev
+add_file "$rel" "$RELEASE_DATE" extra; git -C "$rel" push -q origin main; git -C "$rel" tag -f v1.2.3 >/dev/null
+denies "$rel" "$word_t" "$tagpush"
+
+# One branch for both: the word and the tip are enough. Without an adapter it is the remote's default branch.
+new_project single; git -C "$rel" tag v1.2.3
+denies "$rel" "$plain_t" "$tagpush"
+silent "$rel" "$word_t" "$tagpush"
+git -C "$rel" checkout -q -b feat/4-s; add_file "$rel" "$WORK_DATE" side; git -C "$rel" tag v1.2.4
+denies "$rel" "$word_t" 'git push origin v1.2.4'
+new_project trunked trunk; git -C "$rel" remote set-head origin trunk
+git -C "$rel" tag v1.2.3; git -C "$rel" checkout -q -b main; add_file "$rel" "$WORK_DATE" side; git -C "$rel" tag v1.2.4
+silent "$rel" "$word_t" "$tagpush"
+denies "$rel" "$word_t" 'git push origin v1.2.4'
+# No remote-tracking ref yet: the local branch.
+rel="$tmp/unfetched"; git init -q -b main "$rel"; git -C "$rel" remote add origin "$tmp/unfetched.git"
+add_file "$rel" "$INIT_DATE" init; git -C "$rel" tag v1.2.3
+git -C "$rel" checkout -q -b feat/4-s; add_file "$rel" "$WORK_DATE" side; git -C "$rel" tag v1.2.4
+silent "$rel" "$word_t" "$tagpush"
+denies "$rel" "$word_t" 'git push origin v1.2.4'
+
+
+# --- a source and a destination are resolved as git resolves them. ---
+git -C "$tmp/plain" tag v9
+for c in 'git push origin tags/v9' 'git push origin HEAD:tags/v9' 'git push origin tags/v9:tags/v9' 'git push origin HEAD:heads/main' \
+  'git push origin heads/main' 'git push origin feat/1-x:heads/develop' 'git push origin :heads/main' 'git push --delete origin heads/main' \
+  'git push --delete origin tags/v1.0' 'git push origin :tags/v1.0'; do
+  denies "$P" "$plain_t" "$c"
+done
+# A branch that really has that whole name is a branch.
+clone longname; git -C "$tmp/longname" branch tags/v9; git -C "$tmp/longname" branch heads/main
+for c in 'git push origin tags/v9' 'git push origin heads/main'; do silent "$tmp/longname" "$plain_t" "$c"; done
+# A wildcard that can reach a tag or a long-lived branch is refused, whatever was said, with the plain form.
+for c in "git push origin 'refs/*:refs/*'" "git push origin '+refs/*:refs/*'" "git push origin 'refs/t*:refs/t*'" \
+  "git push origin 'refs/heads/feat/*:refs/tags/*'"; do
+  denies "$P" "$word_t" "$c"
+  says "$P" "$word_t" "$c" 'git push'
+done
+silent "$P" "$plain_t" "git push origin 'refs/heads/feat/*:refs/heads/feat/*'"
+
+# --- \c? in $'...' is byte 127, as in bash. ---
+ansi_byte() { perl -e 'require $ARGV[0]; my ($out) = ansi_quoted($ARGV[1], 0); print join(",", map { ord } split //, $out)' "$here/shell-reader.pl" "$1'"; }
+readonly DEL_BYTE=127 ESC_BYTE=27
+for pair in "\c?|$DEL_BYTE" '\cA|1' '\ca|1' "\c[|$ESC_BYTE"; do
+  got="$(ansi_byte "${pair%|*}")"
+  [ "$got" = "${pair#*|}" ] || { echo "  \$'${pair%|*}': want byte ${pair#*|}, got '$got'"; fails=$((fails + 1)); }
+done
+
+# --- a release that holds a feature merged into the dev branch after the review. ---
+mk_release devmerge merge; show_dev
+git -C "$rel" checkout -q -b feat/8-y develop; add_file "$rel" "$WORK_DATE" feature
+git -C "$rel" checkout -q develop; dated "$WORK_DATE" -C "$rel" merge -q --no-ff -m into-dev feat/8-y; git -C "$rel" push -q origin develop
+git -C "$rel" checkout -q main; dated "$RELEASE_DATE" -C "$rel" merge -q --no-ff -m release2 develop; git -C "$rel" push -q origin main
+git -C "$rel" tag v2.1.0
+denies "$rel" "$word_t" 'git push origin v2.1.0'
+
+# --- what the word names keeps its kind. ---
+readonly TAG_ITEM=12 TAG_OTHER_REQ=27
+mk_release item12 merge; rv_record "$rel" develop "$DEV" "$TAG_ITEM" "$RV_HOST/pull/$TAG_OTHER_REQ"
+denies "$rel" "$(said "merge PR $TAG_ITEM")" "$tagpush"
+for w in "merge PR $TAG_OTHER_REQ" "merge #$TAG_ITEM" "merge #$TAG_OTHER_REQ"; do silent "$rel" "$(said "$w")" "$tagpush"; done
+mk_release req12 merge; show_dev
+silent "$rel" "$(said "merge PR $REL_REQ")" "$tagpush"
+silent "$rel" "$(said "merge $RV_HOST/pull/$REL_REQ")" "$tagpush"
+denies "$rel" "$(said "merge https://example.invalid/o/other/pull/$REL_REQ")" "$tagpush"
 
 if [ "$fails" = 0 ]; then echo "push-guard: all tests pass"; else echo "push-guard: $fails failed"; fi
 exit "$fails"

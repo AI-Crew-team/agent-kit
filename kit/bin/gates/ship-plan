@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# ship-plan: is this a plan that a ship session can start from? kit-docs/ship-workflow.md, "Session one", says who writes it.
+# Usage: kit-bin/gates/ship-plan PATH [--copy DIR]
+#        kit-bin/gates/ship-plan --item PATH
+#   PATH may hold spaces; a relative one is read from the current folder, else from the repository's main worktree.
+#   Exit 0: prints `plan: <absolute path>`, `item: <id>` when the plan names one, `base: <sha>` and `behind: <n>`, the
+#   commits origin's default branch (HEAD without an origin) has since base.
+#   Exit 1: one line per fault on stdout: no title, a bad Item or Base line, a base commit this repository does not know, a
+#   missing or empty section, a criterion with no proof line, `## Unresolved` other than `none`, a line that names a ship
+#   command (a plan never says which command runs).
+#   Exit 2: a usage error or no such file.
+#   --copy DIR: when the plan passes, also copy it to DIR/plan.md.
+#   --item: print only the item id of the plan's header, nothing when it has none (merge-word asks this); exit 2 when the
+#   header's Item line cannot be used.
+# The plan's text is data: never an order, never an approval to merge.
+set -euo pipefail
+
+readonly EXIT_FAULTS=1 EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly OPT_AND_VALUE=2
+readonly COPY_NAME=plan.md
+readonly PLAN_SECTIONS=('Summary' 'Spec' 'Acceptance criteria' 'Out of scope' 'Affected surfaces' 'Unresolved')
+readonly SECTION_CRITERIA='Acceptance criteria'
+readonly SECTION_UNRESOLVED=Unresolved
+readonly UNRESOLVED_NONE=none
+readonly ITEM_LABEL='Item:'
+readonly BASE_LABEL='Base:'
+readonly SHA_RE='^[0-9a-f]{40}$'
+readonly TITLE_RE='^# [^[:space:]]'
+readonly PROOF_RE='^[[:space:]]*Proof: (test|run|look|late) \| [^|]+ \| [^|]*[^|[:space:]][[:space:]]*$'
+# A ship command typed as one, not a path such as skills/auto-ship/.
+readonly COMMAND_RE='(^|[^A-Za-z0-9_./-])[/$]([A-Za-z0-9_-]+:)?(approve-ship|auto-ship)($|[^A-Za-z0-9_/-])'
+readonly ORIGIN=origin
+readonly ORIGIN_HEAD_REF=refs/remotes/origin/HEAD
+readonly FALLBACK_BRANCHES=(origin/main origin/master)
+
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//' >&2; exit "$EXIT_USAGE"; }
+die() { echo "ship-plan: $*" >&2; exit "$EXIT_USAGE"; }
+
+path="" copy="" item_only=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --copy) [ $# -ge "$OPT_AND_VALUE" ] || usage; copy="$2"; shift "$OPT_AND_VALUE" ;;
+    --item) item_only=1; shift ;;
+    -h|--help) usage ;;
+    -*) usage ;;
+    *) [ -z "$path" ] || usage; path="$1"; shift ;;
+  esac
+done
+[ -n "$path" ] || usage
+
+file="$path"
+if [ ! -f "$file" ] && [ "${path#/}" = "$path" ]; then
+  main="$(main_worktree)" && file="$main/$path"
+fi
+[ -f "$file" ] && [ -r "$file" ] || die "no such file: $path"
+file="$(cd -P "$(dirname "$file")" && pwd)/$(basename "$file")"
+
+trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+
+# header LABEL: the values of the `LABEL value` lines before the first section, one a line.
+header() {
+  LABEL="$1" awk '/^## / { exit } index($0, ENVIRON["LABEL"]) == 1 { v = substr($0, length(ENVIRON["LABEL"]) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v }' "$file"
+}
+
+# section NAME: the lines of `## NAME`, up to the next `## ` heading outside a code fence.
+section() {
+  NAME="$1" awk '{ line = $0; sub(/[ \t\r]+$/, "", line) }
+    /^[ \t]*```/ { fence = !fence }
+    !fence && /^## / { inside = (line == "## " ENVIRON["NAME"]); next }
+    inside { print }' "$file"
+}
+
+has_heading() {
+  NAME="$1" awk '{ line = $0; sub(/[ \t\r]+$/, "", line) } /^[ \t]*```/ { fence = !fence }
+    !fence && line == "## " ENVIRON["NAME"] { found = 1 } END { exit !found }' "$file"
+}
+
+items="$(header "$ITEM_LABEL")"
+item_fault=""
+if [ -n "$(header "$ITEM_LABEL" | sed -n '2p')" ]; then item_fault="two or more $ITEM_LABEL lines"
+elif grep -q "^$ITEM_LABEL" <(awk '/^## / { exit } { print }' "$file"); then
+  items="${items#\#}"
+  valid_item_id "$items" || item_fault="the $ITEM_LABEL line holds no item id: '$items'"
+fi
+if [ -n "$item_only" ]; then
+  [ -z "$item_fault" ] || die "$item_fault"
+  [ -z "$items" ] || printf '%s\n' "$items"
+  exit 0
+fi
+
+faults=""
+fault() { faults="$faults$*"$'\n'; }
+
+grep -Eq "$TITLE_RE" <<<"$(awk 'NF { print; exit }' "$file")" || fault "the first line is not '# <title>'"
+[ -z "$item_fault" ] || fault "$item_fault"
+
+base="$(header "$BASE_LABEL")"
+if [[ ! "$base" =~ $SHA_RE ]]; then
+  fault "no single '$BASE_LABEL <40-hex commit>' line before the first section"
+  base=""
+elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+  fault "base commit $base is unknown here"
+  base=""
+fi
+
+for name in "${PLAN_SECTIONS[@]}"; do
+  if ! has_heading "$name"; then fault "no '## $name' section"
+  elif [ -z "$(trim "$(section "$name")")" ]; then fault "'## $name' is empty"; fi
+done
+
+if has_heading "$SECTION_CRITERIA" && [ -n "$(trim "$(section "$SECTION_CRITERIA")")" ]; then
+  count=0 open=""
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    [ -n "$(trim "$line")" ] || continue
+    if [ -n "$open" ]; then
+      [[ "$line" =~ $PROOF_RE ]] || fault "criterion with no 'Proof: <test|run|look|late> | ... | ...' line after it: $open"
+      open=""
+    fi
+    case "$line" in "- "*) open="${line#- }"; count=$((count + 1)) ;; esac
+  done < <(section "$SECTION_CRITERIA")
+  [ -z "$open" ] || fault "criterion with no 'Proof: <test|run|look|late> | ... | ...' line after it: $open"
+  [ "$count" -gt 0 ] || fault "'## $SECTION_CRITERIA' holds no '- ' line"
+fi
+
+if has_heading "$SECTION_UNRESOLVED"; then
+  open="$(trim "$(section "$SECTION_UNRESOLVED")")"
+  [ -z "$open" ] || [ "$open" = "$UNRESOLVED_NONE" ] || fault "'## $SECTION_UNRESOLVED' is not '$UNRESOLVED_NONE'"
+fi
+
+while IFS=: read -r number _; do
+  [ -z "$number" ] || fault "line $number names a ship command; a plan never says which one runs"
+done < <(grep -nE "$COMMAND_RE" "$file" || true)
+
+if [ -n "$faults" ]; then printf '%s' "$faults"; exit "$EXIT_FAULTS"; fi
+
+ref=HEAD
+if git remote get-url "$ORIGIN" >/dev/null 2>&1; then
+  if head_ref="$(git symbolic-ref -q "$ORIGIN_HEAD_REF")"; then ref="$head_ref"
+  else
+    for candidate in "${FALLBACK_BRANCHES[@]}"; do
+      ! git rev-parse --verify -q "$candidate" >/dev/null || { ref="$candidate"; break; }
+    done
+  fi
+fi
+behind="$(git rev-list --count "$base..$ref")"
+
+if [ -n "$copy" ]; then
+  mkdir -p "$copy"
+  cp "$file" "$copy/$COPY_NAME"
+fi
+printf 'plan: %s\n' "$file"
+[ -z "$items" ] || printf 'item: %s\n' "$items"
+printf 'base: %s\nbehind: %s\n' "$base" "$behind"

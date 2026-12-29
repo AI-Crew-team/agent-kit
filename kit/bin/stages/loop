@@ -152,7 +152,7 @@ readonly TOOL_LIVE_NOTE=live-note
 readonly NOTE_STOPPED=stopped NOTE_END=end NOTE_FAILED=FAILED NOTE_SESSION_OPT=--session NOTE_ROLE=role
 readonly ROLE_BUILD=Build ROLE_PLAYTEST=Playtest ROLE_CRITIC=Critic ROLE_RESOLVER=Resolver
 # The session ids of the other tools: a child of one tool must not see another's (live-note would write on the wrong session).
-readonly FOREIGN_IDS_CLAUDE="CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID" FOREIGN_IDS_CODEX="CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID"
+readonly FOREIGN_IDS_CLAUDE="CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID T3CODE_THREAD_ID" FOREIGN_IDS_CODEX="CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID T3CODE_THREAD_ID"
 readonly STOP_MARKER_FILE=stop-requested
 readonly SESSION_ID_OPT=--session-id
 readonly KERNEL_UUID_FILE=/proc/sys/kernel/random/uuid   # Debian has uuidgen only with the uuid-runtime package

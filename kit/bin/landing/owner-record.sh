@@ -8,7 +8,7 @@
 # owner_record TOOL SESSION TRANSCRIPT OUT
 #   TOOL is codex, grok or antigravity, SESSION its session id, TRANSCRIPT the session file the hook names (empty: found by
 #   the id). Writes the owner's messages to OUT, one record each in the shape owner_texts (lib.sh) counts as typed by a
-#   person; a message whose author cannot be told is an empty one, which approves nothing and ends an earlier approval.
+#   person, the last with the time it was typed (`timestamp`) where the tool or T3 Code records one; a message whose author cannot be told is an empty one, which approves nothing and ends an earlier approval.
 #   Exit 1, with the reason in OWNER_WHY, when nothing proves who typed.
 #
 # A session T3 Code knows: its database says who wrote each message. The owner's are the ones created by the user on web or
@@ -211,8 +211,9 @@ or_codex_from() {
 # does. Else OWNER_WHY.
 or_codex_typed() {
   local verdict
-  verdict="$(jq -nRr --arg i "$1" --argjson own "$2" '
-    def flat: gsub("\\s+"; " ") | gsub("^ | $"; "");
+  # The texts reach jq as a stream: a long history is more than one argument of a program may be.
+  verdict="$(jq -nRr --arg i "$1" --slurpfile all <(printf '%s' "$2") '
+    $all[0] as $own | def flat: gsub("\\s+"; " ") | gsub("^ | $"; "");
     [inputs | select(test("\\S")) | (try fromjson catch null)
       | if type != "object" or (.session_id | type) != "string" then null
         else select(.session_id == $i) | if (.text | type) == "string" then (.text | flat) else null end end] as $lines
@@ -227,6 +228,39 @@ or_codex_typed() {
     *) OWNER_WHY="its last message is not the last one Codex's history.jsonl has, so it was not typed in the terminal" ;;
   esac
   return 1
+}
+
+# or_codex_time SESSION FILE: when the last typed message of a Codex terminal session was typed, in UTC: the rollout's
+# `timestamp`, else history.jsonl's `ts` (seconds); nothing when neither has one.
+or_codex_time() {
+  local at
+  at="$(jq -nRr 'last(inputs | fromjson? | objects | select(.type == "response_item") | select(.payload.type == "message" and .payload.role == "user")
+      | select(any(.payload.internal_chat_message_metadata_passthrough.content_item_kinds[]?; . == "user.text"))) | .timestamp | strings' "$2" 2>/dev/null)"
+  [ -n "$at" ] || at="$(jq -nRr --arg i "$1" 'last(inputs | fromjson? | objects | select(.session_id == $i)) | .ts | numbers | todate' "${CODEX_HOME:-$HOME/.codex}/history.jsonl" 2>/dev/null)"
+  printf '%s' "$at"
+}
+
+# The <timestamp> Grok writes before a typed message, "Saturday, Dec 26, 2026, 9:22 PM (UTC+2)", as UTC. It has minutes only,
+# so the last second of that minute, or a quick answer would read as made after the word. Nothing for another form.
+readonly OR_GROK_TIME_PL='
+  use Time::Local qw(timegm);
+  my %month; @month{qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)} = (0 .. 11);
+  my ($MINUTE, $HOUR, $NOON, $LAST_SECOND, $CENTURY) = (60, 3600, 12, 59, 1900);
+  local $/; my $stamp = <STDIN> // "";
+  my ($mon, $day, $year, $h, $m, $half, $sign, $oh, $om) = $stamp =~
+    /\A\w+, (\w{3}) (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}) ([AP])M \(UTC(?:([+-])(\d{1,2})(?::(\d{2}))?)?\)\s*\z/ or exit;
+  exit unless defined $month{$mon} && $h >= 1 && $h <= $NOON && $m < $MINUTE;
+  $h = $h % $NOON + ($half eq "P" ? $NOON : 0);
+  my $at = eval { timegm($LAST_SECOND, $m, $h, $day, $month{$mon}, $year) } // exit;
+  $at -= ($sign eq "-" ? -1 : 1) * ($oh * $HOUR + ($om // 0) * $MINUTE) if defined $sign;
+  my @t = gmtime $at;
+  printf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + $CENTURY, $t[4] + 1, $t[3], $t[2], $t[1], $t[0];'
+
+# or_grok_time FILE: when the last typed message of a Grok terminal session was typed, in UTC, or nothing.
+or_grok_time() {
+  jq -nRr 'last(inputs | fromjson? | objects | select(.role == "user")) | .message.content?
+    | if type == "string" then . elif type == "array" then ([.[] | .text? // empty | strings] | join("\n")) else "" end
+    | capture("\\A<timestamp>(?<s>[^<]*)</timestamp>") | .s' "$1" 2>/dev/null | perl -e "$OR_GROK_TIME_PL" 2>/dev/null
 }
 
 # or_file TOOL SESSION TRANSCRIPT: prints the session file, exit 1 when there is none or it is another session's.
@@ -310,7 +344,7 @@ or_t3_state_rows() {   # or_t3_state_rows STATE SESSION
   [ -e "$db" ] || { printf '{"known":false,"rows":[]}\n'; return 0; }
   rows="$(sqlite3 -readonly -cmd ".timeout $LIB_T3_BUSY_MS" "$db" "
     SELECT json_object('row', m.rowid, 'by', json_extract(m.payload_json, '\$.createdBy'), 'from', json_extract(m.payload_json, '\$.creationSource'),
-        'text', json_extract(m.payload_json, '\$.text'))
+        'text', json_extract(m.payload_json, '\$.text'), 'at', m.created_at)
     FROM (SELECT DISTINCT json_extract(payload_json, '\$.appThreadId') AS thread FROM orchestration_v2_projection_provider_threads
           WHERE json_extract(payload_json, '\$.nativeThreadRef.nativeId') = '$2') s
     LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id = s.thread AND m.role = 'user'
@@ -319,7 +353,7 @@ or_t3_state_rows() {   # or_t3_state_rows STATE SESSION
 }
 
 owner_record() {   # owner_record TOOL SESSION TRANSCRIPT OUT
-  local tool="$1" id="$2" out="$4" file own t3 texts
+  local tool="$1" id="$2" out="$4" file own t3 texts at=""
   OWNER_WHY="$OR_NO_SESSION"
   case "$tool" in "$OR_CODEX"|"$OR_GROK"|"$OR_ANTIGRAVITY") ;; *) return 1 ;; esac
   [[ "$id" =~ $LIB_T3_SESSION_ID ]] || return 1
@@ -328,22 +362,26 @@ owner_record() {   # owner_record TOOL SESSION TRANSCRIPT OUT
   own="$(or_messages "$tool" "$file")" && [ -n "$own" ] || return 1
   t3="$(or_t3_rows "$id")" || { OWNER_WHY="T3 Code's database cannot be read, so nothing says who wrote its messages"; return 1; }
   if [ "$(jq -r .known <<<"$t3")" = true ]; then
-    texts="$(jq -c --argjson own "$own" '
-      def flat: gsub("\\s+"; " ") | gsub("^ | $"; "");
+    texts="$(jq -c --slurpfile all <(printf '%s' "$own") '
+      $all[0] as $own | def flat: gsub("\\s+"; " ") | gsub("^ | $"; "");
       def bare: sub("\\A\\s*<t3_code_instructions[\\s\\S]*?</t3_code_instructions>"; "") | flat;
       (.rows | last) as $r | (($own | last) // "" | bare) as $o | (($r.text // "") | flat) as $t
       | if $r == null or ($o != $t and (($o | startswith("[T3 Code: the agent in T3 thread ") and endswith($t)) | not)) then null
         else [.rows[] | select(.by != "agent") | if .by == "user" and (.from == "web" or .from == "mobile") then (.text // "") else "" end] end' <<<"$t3")" || return 1
     if [ "$texts" = null ]; then OWNER_WHY="its last message is not the last one T3 Code knows: it was written outside T3 Code, or has not arrived yet"; return 1; fi
+    at="$(jq -r '[.rows[] | select(.by != "agent")] | last | select(.by == "user" and (.from == "web" or .from == "mobile")) | .at // empty' <<<"$t3")"
   else
     or_says_typed "$tool" "$id" "$file" || { OWNER_WHY="$OR_NOT_TYPED"; return 1; }
     or_typed_here "$tool" "$file" || return 1
     [ "$tool" != "$OR_CODEX" ] || or_codex_typed "$id" "$own" || return 1
     texts="$own"
+    [ "$tool" != "$OR_CODEX" ] || at="$(or_codex_time "$id" "$file")"
+    [ "$tool" != "$OR_GROK" ] || at="$(or_grok_time "$file")"
   fi
   if [ "$texts" = "[]" ]; then OWNER_WHY="the owner typed nothing in it"; return 1; fi
   # A command typed at the start of a message ("/auto-ship 12", in Codex "$auto-ship 12") is recorded as Claude Code records one.
-  jq -c '.[] | (capture("\\A\\s*[/$](?<n>[A-Za-z0-9:_-]+)(?:\\s+(?<a>[\\s\\S]*))?\\z") // null) as $c
+  jq -c --arg at "$at" 'length as $n | to_entries[] | .key as $k | .value | (capture("\\A\\s*[/$](?<n>[A-Za-z0-9:_-]+)(?:\\s+(?<a>[\\s\\S]*))?\\z") // null) as $c
     | {type: "user", origin: {kind: "human"}, message: {role: "user", content:
-        (if $c == null then . else "<command-name>/\($c.n)</command-name>\n<command-args>\($c.a // "")</command-args>" end)}}' <<<"$texts" >"$out" || return 1
+        (if $c == null then . else "<command-name>/\($c.n)</command-name>\n<command-args>\($c.a // "")</command-args>" end)}}
+      + (if $k == $n - 1 and $at != "" then {timestamp: $at} else {} end)' <<<"$texts" >"$out" || return 1
 }

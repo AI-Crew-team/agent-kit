@@ -13,7 +13,7 @@ select(type == "object" and ((.toolName // .tool_name) | type) == "string")
    cwd: ($in | if type == "object" then own_dir else "" end | under($here)),
    session_cwd: ($here | session_dir),
    session_id: (.sessionId // .session_id // ""),
-   transcript: ((.transcriptPath // .transcript_path // "") | strings // ""),
+   transcript: ((.transcriptPath // .transcript_path // "") | strings // "" | posix_path),
    subagent: ([.agent_id, .agent_type, .subagentId, .subagentType] | any(. != null and . != "")),
    edit: $edit,
    truncated: ((.toolInputTruncated // .tool_input_truncated // false) == true and ($runs or $edit)),

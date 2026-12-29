@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# ship-roles: which model takes each role of a ship session (kit-docs/ship-workflow.md). A family is matched strictly: no
+# tier, no other family and no alias stands in for it.
+# Usage: kit-bin/models/ship-roles resolve --catalog FILE
+#        kit-bin/models/ship-roles resolve --local claude|codex|grok|antigravity
+#        kit-bin/models/ship-roles check --family FAMILY --model ID
+#        kit-bin/models/ship-roles lead --model ID
+#   Roles come from kit/ship-roles.json; ~/.config/agent-kit/ship-roles.json (AGENT_KIT_SHIP_ROLES names another file)
+#   replaces single top-level keys.
+#   resolve --catalog: FILE is the JSON T3 Code's orchestrator_capabilities returns. resolve --local: outside T3 Code.
+#   Both print {tests, code, ui, review: [...], missing: [{role, family, required}]}; each role is {family, route,
+#   provider, model, preferred}. Exit 0: tests, code, ui and every required reviewer resolved. Exit 3: one is missing;
+#   the JSON is still printed, and one line per missing role goes to stderr.
+#   check: exit 0 when the executed model ID is of FAMILY and not switched off, else exit 1. An alias such as `opus` is no executed ID.
+#   lead: exit 0 when the model ID is of a family that may lead and not switched off, else exit 1.
+#   Exit 2: a usage error or a file that cannot be read. A model on the models-off list counts as missing.
+#   AGENT_KIT_CLAUDE, AGENT_KIT_CODEX and AGENT_KIT_AGY name other commands (tests).
+set -euo pipefail
+
+readonly EXIT_NO=1 EXIT_USAGE=2 EXIT_MISSING=3
+readonly HELP_LINES='2,18p'
+readonly OPT_AND_VALUE=2
+readonly ROLES_FILE=ship-roles.json
+readonly MODELS_FILE=models.json
+readonly OVERRIDE_REL=.config/agent-kit/ship-roles.json
+readonly ROUTE_T3=t3 ROUTE_AGENT=agent ROUTE_CLAUDE_CLI=claude-cli ROUTE_CODEX_CLI=codex-cli ROUTE_AGY_CLI=agy-cli
+readonly TOOL_CLAUDE=claude TOOL_CODEX=codex TOOL_GROK=grok TOOL_ANTIGRAVITY=antigravity
+# The model-family list: the only families a role may name, what their executed IDs look like, and which T3 driver offers
+# them. `ids` is the key of the resolved-models file that holds a family's newest ID, where one does.
+readonly FAMILIES='{
+  "opus":   {"driver": "claudeAgent", "re": "^claude-opus-(?<v>[0-9][0-9a-z.\\[\\]-]*)$"},
+  "sonnet": {"driver": "claudeAgent", "re": "^claude-sonnet-(?<v>[0-9][0-9a-z.\\[\\]-]*)$"},
+  "sol":    {"driver": "codex", "re": "^gpt-(?<v>[0-9]+(\\.[0-9]+)*)-sol$", "ids": "codex"},
+  "astra":  {"driver": "codex", "re": "^gpt-(?<v>[0-9]+(\\.[0-9]+)*)-astra$", "ids": "codex"},
+  "neon":   {"driver": "antigravity", "re": "^gemini-((?<v>[0-9]+(\\.[0-9]+)*)-)?neon$", "ids": "gemini"}
+}'
+# jq: the version of an ID as a list of numbers (claude-opus-4-20250514 is 4: a date is no version part).
+# shellcheck disable=SC2016  # jq variables
+readonly VERSION_JQ='
+  def version($re): capture($re) | (.v // "0") | [splits("[.-]") | capture("^(?<n>[0-9]+)") | .n]
+    | (map(length > 2) | index(true)) as $date | .[0:($date // length)] | map(tonumber);'
+# shellcheck disable=SC2016  # jq variables
+readonly CONFIG_JQ='
+  def named($f): type == "array" and all(.[]; . as $x | ($f | has($x)));
+  .[0] + (.[1] // {})
+  | if (.lead | named($f) and length > 0) and (.tests | named($f) and length > 0) and (.code | named($f) and length > 0)
+      and (.ui | named($f) and length > 0) and (.review.required | named($f) and length > 0) and ((.review.optional // []) | named($f))
+    then . else error("unusable") end'
+# shellcheck disable=SC2016  # jq variables
+readonly PLAN_JQ='
+  def first_of($role; $list): [$list | to_entries[] | select($found[.value]) | {key, value: ($found[.value] + {family: .value, preferred: (.key == 0)})}][0].value;
+  . as $c
+  | (["tests", "code", "ui"] | map({key: ., value: first_of(.; $c[.])}) | from_entries) as $work
+  | [($c.review.required[] | {family: ., required: true}), (($c.review.optional // [])[] | {family: ., required: false})] as $rev
+  | $work
+    + {review: [$rev[] | select($found[.family]) | . + $found[.family]],
+       missing: ([("tests", "code", "ui") as $r | select($work[$r] == null) | {role: $r, family: $c[$r][0], required: true}]
+         + [$rev[] | select($found[.family] | not) | {role: "review", family, required}])}
+  | with_entries(if .value == null then empty else . end)'
+
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+kit="$here/../.."
+
+usage() { sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//' >&2; exit "$EXIT_USAGE"; }
+die() { echo "ship-roles: $*" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null || die "needs jq"
+
+config() {
+  local override="${AGENT_KIT_SHIP_ROLES:-$HOME/$OVERRIDE_REL}" files=("$kit/$ROLES_FILE")
+  [ ! -f "$override" ] || files+=("$override")
+  jq -sc --argjson f "$FAMILIES" "$CONFIG_JQ" "${files[@]}" 2>/dev/null ||
+    die "cannot use $ROLES_FILE: ${files[*]} (every role a non-empty list of: $(jq -r 'keys | join(" ")' <<<"$FAMILIES"))"
+}
+
+# The names and IDs that are switched off, as a JSON array.
+off_list() { models_off "$kit/$MODELS_FILE" | jq -Rsc 'split("\n") | map(select(length > 0))'; }
+
+# family_of ID: the family an executed model ID belongs to, nothing when it is none of them.
+family_of() {
+  jq -rn --argjson f "$FAMILIES" --arg id "$1" 'first($f | to_entries[] | .key as $k | .value.re as $re | select($id | test($re)) | $k) // empty'
+}
+
+# is_off FAMILY ID: whether the family or this very model is switched off. A suffix such as [1m] is no other model.
+is_off() {
+  jq -e --arg k "$1" --arg m "$2" 'index($k) or index($m) or index($m | sub("\\[[^\\]]*\\]$"; ""))' <<<"$(off_list)" >/dev/null
+}
+
+# The newest model of each family the T3 catalog offers: {family: {route, provider, model}}. Ties go to the inherited
+# instance, then catalog order.
+catalog_found() {   # catalog_found FILE
+  jq -c --argjson f "$FAMILIES" --argjson off "$(off_list)" --arg route "$ROUTE_T3" "$VERSION_JQ"'
+    .inheritedProviderInstanceId as $mine | [.providers | to_entries[] | .value + {order: .key}] as $all
+    | $f | with_entries(.key as $fam | .value as $spec
+        | select($off | index($fam) | not)
+        | .value = [$all[] | select(.canRunChildTask != false and .driverKind == $spec.driver) | . as $p | $p.models[]?.id
+            | select(test($spec.re)) | select(. as $m | $off | index($m) | not)
+            | {route: $route, provider: $p.providerInstanceId, model: ., rank: [version($spec.re), (if $p.providerInstanceId == $mine then 1 else 0 end), -$p.order]}]
+        | select(.value | length > 0)
+        | .value |= (max_by(.rank) | del(.rank)))' "$1"
+}
+
+has_command() { command -v "$1" >/dev/null 2>&1; }
+
+local_found() {   # local_found TOOL
+  local tool="$1" ids found='{}' family route provider model off
+  ids="$(resolved_ids)"
+  off="$(off_list)"
+  for family in $(jq -r 'keys[]' <<<"$FAMILIES"); do
+    route="" model=""
+    case "$family" in
+      opus|sonnet)
+        model="$family" provider="$TOOL_CLAUDE"
+        if [ "$tool" = "$TOOL_CLAUDE" ]; then route="$ROUTE_AGENT"
+        elif has_command "${AGENT_KIT_CLAUDE:-claude}"; then route="$ROUTE_CLAUDE_CLI"; fi ;;
+      *)
+        if [ "$family" = neon ]; then
+          provider="$TOOL_ANTIGRAVITY"
+          ! has_command "${AGENT_KIT_AGY:-agy}" || route="$ROUTE_AGY_CLI"
+        else
+          provider="$TOOL_CODEX"
+          ! has_command "${AGENT_KIT_CODEX:-codex}" || route="$ROUTE_CODEX_CLI"
+        fi
+        model="$(jq -r --argjson f "$FAMILIES" --arg k "$family" --argjson ids "$ids" -n '$ids[$f[$k].ids // ""][$k] // empty | select(test($f[$k].re))')" ;;
+    esac
+    [ -n "$route" ] && [ -n "$model" ] || continue
+    ! jq -e --arg k "$family" --arg m "$model" 'index($k) or index($m)' <<<"$off" >/dev/null || continue
+    found="$(jq -c --arg k "$family" --arg r "$route" --arg p "$provider" --arg m "$model" '.[$k] = {route: $r, provider: $p, model: $m}' <<<"$found")"
+  done
+  printf '%s\n' "$found"
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || usage
+shift
+catalog="" tool="" family="" model=""
+while [ $# -gt 0 ]; do
+  [ $# -ge "$OPT_AND_VALUE" ] || usage
+  case "$1" in
+    --catalog) catalog="$2" ;;
+    --local) tool="$2" ;;
+    --family) family="$2" ;;
+    --model) model="$2" ;;
+    *) usage ;;
+  esac
+  shift "$OPT_AND_VALUE"
+done
+
+case "$cmd" in
+  resolve)
+    [ -z "$family$model" ] || usage
+    cfg="$(config)" || exit "$EXIT_USAGE"
+    if [ -n "$catalog" ] && [ -z "$tool" ]; then
+      jq -e '.providers | type == "array"' "$catalog" >/dev/null 2>&1 || die "$catalog holds no providers list"
+      found="$(catalog_found "$catalog")" || die "cannot read $catalog"
+    elif [ -n "$tool" ] && [ -z "$catalog" ]; then
+      case "$tool" in "$TOOL_CLAUDE"|"$TOOL_CODEX"|"$TOOL_GROK"|"$TOOL_ANTIGRAVITY") ;; *) die "unknown tool $tool" ;; esac
+      found="$(local_found "$tool")"
+    else usage
+    fi
+    result="$(jq -c --argjson found "$found" "$PLAN_JQ" <<<"$cfg")"
+    printf '%s\n' "$result"
+    lines="$(jq -r '.missing[] | select(.required) | "ship-roles: missing \(.role): no \(.family) model is available"' <<<"$result")"
+    [ -z "$lines" ] || { printf '%s\n' "$lines" >&2; exit "$EXIT_MISSING"; }
+    ;;
+  check)
+    [ -n "$family" ] && [ -n "$model" ] && [ -z "$catalog$tool" ] || usage
+    jq -e --arg k "$family" 'has($k)' <<<"$FAMILIES" >/dev/null || die "unknown family $family"
+    [ "$(family_of "$model")" = "$family" ] || { echo "ship-roles: '$model' is no $family model ID"; exit "$EXIT_NO"; }
+    ! is_off "$family" "$model" || { echo "ship-roles: '$model' is on the models-off list"; exit "$EXIT_NO"; }
+    ;;
+  lead)
+    [ -n "$model" ] && [ -z "$family$catalog$tool" ] || usage
+    cfg="$(config)" || exit "$EXIT_USAGE"
+    got="$(family_of "$model")"
+    jq -e --arg k "$got" '.lead | index($k)' <<<"$cfg" >/dev/null || {
+      echo "ship-roles: '$model' may not lead; start the session with: $(jq -r '.lead | join(" or ")' <<<"$cfg")"
+      exit "$EXIT_NO"
+    }
+    ! is_off "$got" "$model" || { echo "ship-roles: '$model' is on the models-off list"; exit "$EXIT_NO"; }
+    ;;
+  *) usage ;;
+esac

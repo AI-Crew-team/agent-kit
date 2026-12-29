@@ -9,6 +9,7 @@
 #   as lines under `## Build order` in planning-handoff.md: step 5 (bring the dev branch in, write the handoff) is
 #   not done. A failing handoff is fine once the item landed: playtest.md's last `Verdict:` is `ready` or
 #   `ready (owner accepted: ...)` or `ready (autoloop accepted: ...)` and the handoff's integration branch is no longer a local branch.
+#   A folder that task-files cleaned after the landing (cleanup.md says landed) needs none of this.
 #   Exit 0 otherwise: a current handoff, a landed item, a resume file, or work still under way (a slice not reviewed,
 #   a slice not started, a tiny-change slice without a review file, a question to the owner before any review).
 #   Exit 2 on a usage error, a missing jq, outside a git worktree, no folder, or several folders matching N-*.
@@ -16,8 +17,9 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
+source "$here/../landing/task-files-lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,15p'
+readonly HELP_LINES='2,16p'
 readonly TOOL=build-ended
 readonly PLAYTEST_TOOL=playtest-handoff
 readonly SUMMARY_FILE=playtest.md
@@ -39,6 +41,8 @@ dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
 [ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
 [ "$rc" -eq 0 ] || { echo "build-ended: no folder matches $n-* under features/" >&2; exit "$EXIT_USAGE"; }
 fail() { echo "build-ended: /build $n is not finished: $*"; exit 1; }
+tf_state "$dir/$TF_STATE_FILE"
+[ "$TF_STATE" != "$TF_LANDED" ] || exit 0
 
 # landed: /playtest said ready in playtest.md and the land command deleted the integration branch. /build is over.
 landed() {

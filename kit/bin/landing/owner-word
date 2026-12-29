@@ -3,9 +3,10 @@
 # land.sh and code-host script) ask it before they change anything; COMMAND is the landing as a person would type it.
 #   Exit 0, no output: no agent tool's session is around it, by its variables or its process (Claude Code has its own hook,
 #     merge-word), or the owner's latest
-#     message in this Codex, Grok or Antigravity session approves this landing.
+#     message in this Codex, Grok or Antigravity session approves this landing and, where it is one merge-word knows, the commit
+#     it lands is the one they were shown (kit-bin/gates/reviewed).
 #   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1), a session nothing proves the owner typed in, no
-#     approval, or an approval of another item.
+#     approval, an approval of another item, or a commit the owner was not shown.
 # The guard hook (hooks/command-guard) makes the same check before the command starts. This one holds where that hook does
 # not run. A landing tool that starts another (auto-land the merge, catch-up the project's land command) does not vouch for it:
 # each asks for itself, so a word for item 6 opens no other item below it, and one the owner takes back meanwhile is gone.
@@ -21,6 +22,7 @@ source "$here/owner-record.sh"
 readonly EXIT_REFUSED=1
 readonly LOOP_ON=1
 readonly NO_ITEM=NOITEM-0
+readonly CATCH_UP_NAME=catch-up
 readonly MERGE_WORD="$here/../../hooks/merge-word/run.sh"
 readonly HOW="Ask the owner to type \"merge\" in this session, or to run it in their own terminal"
 
@@ -48,7 +50,11 @@ owner_record "$tool" "$id" "" "$record" || refuse "this $tool session does not p
 names="$(project_key '[.environments | objects | (.dev, .prod) | objects | .branch | strings] | join(" ")')"
 # shellcheck disable=SC2086  # the branch names are separate arguments
 named="$(owner_merge_items "$record" $names)"; approved=$?
-[ "$approved" -ne 0 ] || [ -n "$named" ] || exit 0
+bare=""; [ "$approved" -ne 0 ] || [ -n "$named" ] || bare=1
+# Outside a kit project there are no items, so a word that names one says nothing about what catch-up lands there.
+[ -z "$named" ] || [ "${1:-}" != "$CATCH_UP_NAME" ] || [ -n "$(project_config)" ] ||
+  refuse "the owner named item $(paste -sd ' ' - <<<"$named"), and nothing says which item this lands"
+# A bare "merge" approves whatever lands, and merge-word still holds the commit it lands against the one the owner was shown.
 # Any other message may still open this one: "merge #7" and "merge PR 12" name what they allow, and a typed /auto-ship opens the
 # merges of its run. merge-word knows those rules and which items a command lands. It says nothing about a command it does not
 # know, so it is asked first with an approval of an item that does not exist, which it has to refuse.
@@ -59,7 +65,8 @@ judge() {   # judge TRANSCRIPT: merge-word's answer to COMMAND, nothing when it 
 }
 probe="$record.probe"; trap 'rm -f "$record" "$probe"' EXIT
 jq -nc --arg t "merge $NO_ITEM" '{type: "user", origin: {kind: "human"}, message: {role: "user", content: $t}}' >"$probe"
-answer="$(judge "$probe" AGENT_KIT_MERGE_WORD_LOG=/dev/null)" && [ -n "$answer" ] ||
+if answer="$(judge "$probe" AGENT_KIT_MERGE_WORD_LOG=/dev/null)" && [ -z "$answer" ] && [ -n "$bare" ]; then exit 0; fi
+[ -n "$answer" ] ||
   refuse "$([ -z "$named" ] && echo "the owner's latest message in this $tool session does not say \"merge\"" || echo "the owner named item $(paste -sd ' ' - <<<"$named"), and nothing says which item this lands")"
 answer="$(judge "$record")" || refuse "the check of the named item failed"
 [ -z "$answer" ] || refuse "$(jq -r '.hookSpecificOutput.permissionDecisionReason // "the check of the named item failed"' <<<"$answer" 2>/dev/null)"

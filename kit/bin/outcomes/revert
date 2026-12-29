@@ -14,6 +14,7 @@
 #   One `reverted` event per item: {project, item, event, date, commit, via} plus `revert_commit` (when the kit made
 #   the commit) and, for --release, `release`. `commit` is the commit that was reverted: the item's landing commit, or
 #   the release commit. An item already recorded as reverted for that commit is skipped, so asking twice writes once.
+#   After a revert, `task-files restore` brings the task files of each item back and marks its folder reopened.
 #   --dry-run prints what it would do and changes nothing. --date sets the event date (default today).
 #   Exit 1, with no event written: a conflict (the revert stays in progress for the owner), a failing
 #   code_host.revert, an item with no landing commit, the wrong branch checked out, a dirty tree.
@@ -23,7 +24,7 @@ set -uo pipefail
 here="$(dirname "$0")"
 source "$here/../lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,22p'
+readonly HELP_LINES='2,23p'
 readonly FLAG_AND_VALUE=2
 readonly OPT_ITEM=--item
 readonly OPT_RELEASE=--release
@@ -43,6 +44,7 @@ readonly EVENT_LANDED=landed
 readonly EVENT_REVERTED=reverted
 readonly LANDED_REFS=landed-refs
 readonly RELEASE_ITEMS=release-items
+readonly TOOL_TASK_FILES=task-files
 readonly SHA_PLACEHOLDER='<sha>'
 readonly VIA_ITEM="kit-bin/outcomes/revert --item"
 readonly VIA_RELEASE="kit-bin/outcomes/revert --release"
@@ -84,6 +86,8 @@ parent_count() { git -C "$top" rev-list --parents -n 1 "$1" | wc -w | tr -d ' ' 
 add_trailer() {
   git -C "$top" log -1 --format=%B | git interpret-trailers --trailer "$1" | git -C "$top" commit -q --amend -F -
 }
+# restore_files ID: the item is open again; a failure changes nothing here.
+restore_files() { (cd "$top" && "$(kit_tool "$TOOL_TASK_FILES")" restore "$1" >/dev/null 2>&1 </dev/null) || true; }
 conflict() {
   if git -C "$top" rev-parse -q --verify "$REVERT_IN_PROGRESS" >/dev/null 2>&1; then
     echo "revert: the revert has conflicts. Resolve them and commit, or run git revert --abort. No event was written." >&2
@@ -116,6 +120,7 @@ if [ -n "$item" ]; then
   add_trailer "Reverts: #$item" || refuse "the revert commit was made but its trailer could not be added"
   new="$(git -C "$top" rev-parse HEAD)"
   outcome_record "$project" "$item" "$EVENT_REVERTED" "$date" "$sha" "$VIA_ITEM" "$(jq -nc --arg r "$new" '{revert_commit: $r}')" || die "could not write $(outcome_log)"
+  restore_files "$item"
   echo "revert: item $item reverted at ${new:0:$SHORT_SHA} (landing commit ${sha:0:$SHORT_SHA})"
   exit 0
 fi
@@ -169,5 +174,6 @@ else
 fi
 for i in "${todo[@]}"; do
   outcome_record "$project" "$i" "$EVENT_REVERTED" "$date" "$full" "$via" "$extra" || die "could not write $(outcome_log)"
+  restore_files "$i"
 done
 echo "release revert: $short (${#ids[@]} items: $list)"

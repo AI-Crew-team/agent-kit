@@ -1,0 +1,645 @@
+#!/usr/bin/env bash
+# Drafts, previews and sends a report about a fault of agent-kit itself. Nothing leaves the machine before "send" with the
+# digest of the preview. Contract and limits: kit/docs/bug-reports.md.
+# Usage:
+#   bug-report new [--provider claude|codex|grok|antigravity|other] [--surface terminal|t3] [--runtime native|wsl|remote]
+#                  <{title, steps, expected, actual, impact}.json
+#   bug-report edit ID <fields.json
+#   bug-report session-status [--provider P]     can the current session be attached?
+#   bug-report session ID                        attach the current session as session.md (exit 3: unavailable)
+#   bug-report attach ID FILE [--name N]
+#   bug-report detach ID NAME | ack ID NAME
+#   bug-report preview ID
+#   bug-report send ID --confirm DIGEST          exit 4: not confirmed, retry. exit 5: no endpoint, mail file written
+#   bug-report cancel ID | list
+# Exit 2: usage. Exit 1: refused.
+# Report text and the endpoint never go on a command line: they travel through files and stdin.
+set -euo pipefail
+readonly PRIVATE_UMASK=077 DIR_MODE=700
+umask "$PRIVATE_UMASK"
+
+# How many arguments a command takes.
+readonly ONE=1 PAIR=2 TRIPLE=3
+# Perl reads a whole input at once with this option.
+readonly SLURP=-0777
+# Characters of a subject in one encoded word; four bytes each at most keeps the header line in bounds.
+readonly SUBJECT_CHUNK=10
+readonly EXIT_OK=0 EXIT_REFUSED=1 EXIT_USAGE=2 EXIT_NO_SESSION=3 EXIT_UNCONFIRMED=4 EXIT_NOT_SENT=5
+readonly HTTP_OK=200 HTTP_ACCEPTED=202 HTTP_CONFLICT=409 HTTP_TOO_LARGE=413 HTTP_TOO_MANY=429
+readonly SEND_TIMEOUT_SECONDS=60
+readonly SCHEMA=1
+readonly ID_PREFIX=AK ID_LENGTH=10 ID_ALPHABET='A-Z2-7' ID_ENTROPY_BYTES=256
+readonly ID_RE='^AK-[0-9]{8}-[A-Z2-7]{10}$'
+readonly ENDPOINT_RE='^(https://[^[:space:]"\]+|http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[^[:space:]"\]*)?)$'
+readonly SESSION_ID_RE='^[A-Za-z0-9_-]+$'
+readonly SESSION_MAX_BYTES=1048576
+readonly SESSION_NAME=session.md
+readonly SESSION_CUT_LINE='[the oldest part of the session is cut here]'
+readonly NAME_MAX_CHARS=100
+readonly HASH_BITS=256
+readonly FIELDS='["title","steps","expected","actual","impact"]'
+readonly IMPACTS='["blocks","major","minor"]'
+readonly DEFAULT_IMPACT=minor
+readonly STATUS_DRAFT=draft STATUS_NOT_SENT='not sent' STATUS_UNCONFIRMED='not confirmed' STATUS_ACCEPTED=accepted
+readonly KIND_REDACTED=redacted KIND_MANUAL=manual
+readonly SOURCE_FILE=file SOURCE_SESSION=session
+readonly TEXT_TYPE='text/plain' SESSION_TYPE='text/markdown' BINARY_TYPE='application/octet-stream'
+
+self_dir="$(cd -P "$(dirname "$0")" && pwd)"
+readonly self_dir
+readonly kit_dir="${self_dir%/bin/report}"
+readonly script="$self_dir/bug-report"
+
+die() { echo "bug-report: $*" >&2; exit "$EXIT_REFUSED"; }
+usage() {
+  echo "usage: bug-report new|edit|session-status|session|attach|detach|ack|preview|send|cancel|list" >&2
+  echo "bug-report: $*" >&2
+  exit "$EXIT_USAGE"
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+
+# Git for Windows hands paths over in the Windows form; the shell's own tools want the other one.
+posix_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi
+}
+
+config=""
+load_config() {
+  local base="$kit_dir/report.json" over="${AGENT_KIT_REPORT_CONFIG:-$HOME/.config/agent-kit/report.json}"
+  [ -f "$base" ] || die "no config: $base"
+  if [ -f "$over" ]; then
+    config="$(jq -s '.[0] * .[1]' "$base" "$over")" || die "the config is not valid JSON: $over"
+  else
+    [ -z "${AGENT_KIT_REPORT_CONFIG:-}" ] || die "AGENT_KIT_REPORT_CONFIG names no file: $over"
+    config="$(jq . "$base")" || die "the config is not valid JSON: $base"
+  fi
+}
+cfg() { jq -r --arg k "$1" '.[$k] // ""' <<<"$config"; }
+cfg_number() {
+  local v
+  v="$(cfg "$1")"
+  [[ "$v" =~ ^[0-9]+$ ]] || die "config: $1 is not a whole number"
+  printf '%s\n' "$v"
+}
+
+redact() { # stdin to stdout; the count goes to the file $1
+  REDACT_KEEP="$(cfg address) $(cfg security_address)" perl "$self_dir/redact.pl" 2>"$1" || die "redaction failed"
+}
+redaction_count() { sed -n 's/^redactions: //p' "$1"; }
+sha256() { shasum -a "$HASH_BITS" <"$1" | cut -d' ' -f1; }
+size_of() { wc -c <"$1" | tr -d '[:space:]'; }
+# $2 is the line end of the output; none gives one long line.
+base64_of() { perl -MMIME::Base64 "$SLURP" -e 'binmode STDIN; my $t = <STDIN>; print encode_base64(defined $t ? $t : "", $ARGV[0])' -- "${2:-}" <"$1"; }
+
+reports_dir() { posix_path "${AGENT_KIT_REPORTS_DIR:-$HOME/.local/state/agent-kit/reports}"; }
+
+draft=""
+open_draft() {
+  local id="$1"
+  [[ "$id" =~ $ID_RE ]] || die "not a report ID: $id"
+  draft="$(reports_dir)/$id"
+  [ -f "$draft/report.json" ] || die "no draft $id (see: bug-report list)"
+}
+status_of() { jq -r '.status' "$1/status.json"; }
+set_status() { jq -n --arg s "$1" '{status: $s}' >"$draft/status.json"; }
+open_editable() {
+  open_draft "$1"
+  [ "$(status_of "$draft")" != "$STATUS_ACCEPTED" ] || die "$1 is already accepted; start a new report"
+}
+# Replaces report.json with what the jq filter makes of it. Arguments are jq's.
+update_report() {
+  jq "$@" "$draft/report.json" >"$work/report.json"
+  cat "$work/report.json" >"$draft/report.json"
+}
+
+# --- fields ---------------------------------------------------------------
+
+# Reads the fields from stdin into $work/fields.json: a strict object of strings. Windows shells add a BOM or CR.
+read_fields() {
+  perl "$SLURP" -pe 's/^\xEF\xBB\xBF//; s/\r\n/\n/g' >"$work/input.json"
+  jq -e -s --argjson known "$FIELDS" 'length == 1 and (.[0] | type == "object" and ((keys - $known) == []) and all(.[]; type == "string"))' \
+    "$work/input.json" >/dev/null 2>&1 ||
+    die "stdin must be one JSON object of texts with these keys only: $(jq -r 'join(", ")' <<<"$FIELDS")"
+  cp "$work/input.json" "$work/fields.json"
+  local key
+  for key in $(jq -r 'keys[]' "$work/input.json" | tr -d '\r'); do
+    jq -j --arg k "$key" '.[$k]' "$work/input.json" | redact "$work/count" >"$work/value"
+    jq --arg k "$key" --rawfile v "$work/value" '.[$k] = ($v | gsub("^\\s+|\\s+$"; ""))' \
+      "$work/fields.json" >"$work/next.json"
+    mv "$work/next.json" "$work/fields.json"
+  done
+  # A title is one line: it goes into a mail subject.
+  jq 'if has("title") then .title |= gsub("[\\r\\n\\t]+"; " ") else . end' "$work/fields.json" >"$work/next.json"
+  mv "$work/next.json" "$work/fields.json"
+  jq -e --argjson impacts "$IMPACTS" '(has("impact") | not) or .impact == "" or (.impact as $i | $impacts | index($i) != null)' \
+    "$work/fields.json" >/dev/null || die "impact is one of: $(jq -r 'join(", ")' <<<"$IMPACTS")"
+}
+report_missing() {
+  jq -r '. as $r | ("steps", "expected", "actual") | select(($r[.] // "") == "") | "missing: " + .' "$1"
+}
+
+kit_version() {
+  local release="$kit_dir/../RELEASE" tag=""
+  [ ! -f "$release" ] || tag="$(jq -r '.tag // empty' "$release" 2>/dev/null || true)"
+  printf '%s\n' "${tag:-development}"
+}
+platform() {
+  local name release
+  name="$(uname -s)"
+  release="$(uname -r)"
+  case "$name" in
+    Darwin) name=macOS ;;
+    MINGW*|MSYS*|CYGWIN*)
+      # MINGW64_NT-10.0-22631: the Windows version is in the name, "uname -r" is the version of the shell.
+      release="$(sed -n 's/^[^-]*-\([0-9][0-9.]*\)-*\([0-9]*\).*$/\1.\2/p' <<<"$name")"
+      name=Windows ;;
+  esac
+  release="$(sed 's/[^0-9.].*$//; s/\.$//' <<<"$release")"
+  printf '%s %s\n' "$name" "$release"
+}
+env_provider() {
+  local claude="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" codex="${CODEX_THREAD_ID:-}"
+  if [ -n "$claude" ] && [ -z "$codex" ]; then echo claude
+  elif [ -n "$codex" ] && [ -z "$claude" ]; then echo codex
+  elif [ -n "$codex" ]; then echo ambiguous
+  else echo other; fi
+}
+check_choice() { # value, name, allowed words
+  case " $3 " in *" $1 "*) ;; *) usage "$2 is one of: $3" ;; esac
+}
+
+cmd_new() {
+  local provider="" surface="" runtime=""
+  while [ $# -gt 0 ]; do
+    [ $# -gt "$ONE" ] || usage "$1 needs a value"
+    case "$1" in
+      --provider) provider="$2" ;;
+      --surface) surface="$2" ;;
+      --runtime) runtime="$2" ;;
+      *) usage "unknown option: $1" ;;
+    esac
+    shift; shift
+  done
+  if [ -z "$provider" ]; then
+    provider="$(env_provider)"
+    [ "$provider" != ambiguous ] || provider=other
+  fi
+  if [ -z "$surface" ]; then
+    if [ -n "${T3CODE_THREAD_ID:-}" ]; then surface=t3; else surface=terminal; fi
+  fi
+  if [ -z "$runtime" ]; then
+    if [ -n "${WSL_DISTRO_NAME:-}" ]; then runtime=wsl
+    elif [ -n "${SSH_CONNECTION:-}" ]; then runtime=remote
+    else runtime=native; fi
+  fi
+  check_choice "$provider" --provider "claude codex grok antigravity other"
+  check_choice "$surface" --surface "terminal t3"
+  check_choice "$runtime" --runtime "native wsl remote"
+
+  read_fields
+  jq -e '(.title // "") != ""' "$work/fields.json" >/dev/null || die "a title is required"
+
+  local root id random="" dir
+  root="$(reports_dir)"
+  mkdir -p "$root"
+  chmod "$DIR_MODE" "$root"
+  while [ "${#random}" -lt "$ID_LENGTH" ]; do
+    random="$random$(head -c "$ID_ENTROPY_BYTES" /dev/urandom | LC_ALL=C tr -dc "$ID_ALPHABET")"
+  done
+  id="$ID_PREFIX-$(date -u +%Y%m%d)-${random:0:$ID_LENGTH}"
+  dir="$root/$id"
+  mkdir "$dir" "$dir/attachments"
+  jq --argjson schema "$SCHEMA" --arg id "$id" --arg provider "$provider" --arg surface "$surface" \
+    --arg runtime "$runtime" --arg version "$(kit_version)" --arg platform "$(platform)" --arg impact "$DEFAULT_IMPACT" '
+    {schema: $schema, id: $id, title: .title, steps: (.steps // ""), expected: (.expected // ""), actual: (.actual // ""),
+     impact: (if (.impact // "") == "" then $impact else .impact end), provider: $provider, surface: $surface,
+     runtime: $runtime, version: $version, platform: $platform, attachments: []}' "$work/fields.json" >"$dir/report.json"
+  draft="$dir"
+  set_status "$STATUS_DRAFT"
+  echo "id: $id"
+  report_missing "$dir/report.json"
+}
+
+cmd_edit() {
+  [ $# -eq "$ONE" ] || usage "edit ID <fields.json"
+  open_editable "$1"
+  read_fields
+  jq -e '(has("title") | not) or .title != ""' "$work/fields.json" >/dev/null || die "a title is required"
+  update_report --slurpfile new "$work/fields.json" --arg impact "$DEFAULT_IMPACT" \
+    '. + $new[0] | if .impact == "" then .impact = $impact else . end'
+  set_status "$STATUS_DRAFT"
+  echo "edited: $1"
+  report_missing "$draft/report.json"
+}
+
+# --- session --------------------------------------------------------------
+
+# Writes the current session, redacted and cut, to $work/session.md. On failure sets session_reason.
+session_reason="" session_redactions=0
+prepare_session() {
+  local provider="$1" sid="" root="" file="" found=0 candidate
+  if [ -z "$provider" ]; then provider="$(env_provider)"; fi
+  case "$provider" in
+    claude)
+      sid="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+      [ -n "$sid" ] || { session_reason="Claude Code gave no session ID (CLAUDE_CODE_SESSION_ID)"; return 1; }
+      root="$(posix_path "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")/projects" ;;
+    codex)
+      sid="${CODEX_THREAD_ID:-}"
+      [ -n "$sid" ] || { session_reason="Codex gave no thread ID (CODEX_THREAD_ID)"; return 1; }
+      root="$(posix_path "${CODEX_HOME:-$HOME/.codex}")/sessions" ;;
+    ambiguous) session_reason="both a Claude Code and a Codex session ID are set; name --provider"; return 1 ;;
+    *) session_reason="this client's session cannot be exported; attach a file or an excerpt you pick"; return 1 ;;
+  esac
+  [[ "$sid" =~ $SESSION_ID_RE ]] || { session_reason="the session ID has an unexpected form"; return 1; }
+  if [ "$provider" = claude ]; then
+    for candidate in "$root"/*/"$sid".jsonl; do
+      if [ -f "$candidate" ]; then file="$candidate"; found=$((found + 1)); fi
+    done
+  elif [ -d "$root" ]; then
+    find -L "$root" -type f -name "rollout-*-$sid.jsonl" >"$work/found" 2>/dev/null || true
+    while IFS= read -r candidate; do file="$candidate"; found=$((found + 1)); done <"$work/found"
+  fi
+  [ "$found" -eq 1 ] || { session_reason="$found transcript files match this session; exactly one is needed"; return 1; }
+  "$self_dir/session-text" "$provider" "$file" >"$work/session.raw" ||
+    { session_reason="the transcript could not be read"; return 1; }
+  [ -s "$work/session.raw" ] || { session_reason="the transcript holds no text yet"; return 1; }
+  redact "$work/count" <"$work/session.raw" >"$work/session.clean"
+  session_redactions="$(redaction_count "$work/count")"
+  # Cut after redacting, so no secret is split into a form the patterns miss.
+  perl "$SLURP" -e '
+    my ($max, $line) = @ARGV; binmode STDIN; binmode STDOUT; local $/; my $t = <STDIN>;
+    if (length($t) > $max) {
+      $t = substr($t, -($max - length($line) - 1));
+      $t =~ s/^[^\n]*\n// or $t =~ s/^[\x80-\xBF]+//;
+      $t = "$line\n$t";
+    }
+    print $t' "$SESSION_MAX_BYTES" "$SESSION_CUT_LINE" <"$work/session.clean" >"$work/$SESSION_NAME"
+}
+
+cmd_session_status() {
+  local provider="" messages=0 bytes=0
+  if [ $# -gt 0 ]; then
+    if [ $# -ne "$PAIR" ] || [ "$1" != --provider ]; then usage "session-status [--provider P]"; fi
+    provider="$2"
+  fi
+  if prepare_session "$provider"; then
+    messages="$(grep -cE '^## (User|Assistant)' "$work/$SESSION_NAME" || true)"
+    bytes="$(size_of "$work/$SESSION_NAME")"
+    jq -nc --argjson m "$messages" --argjson b "$bytes" '{available: true, reason: "", messages: $m, bytes: $b}'
+  else
+    jq -nc --arg r "$session_reason" '{available: false, reason: $r, messages: 0, bytes: 0}'
+  fi
+}
+
+# --- attachments ----------------------------------------------------------
+
+has_name() { # name, any case: two files that differ only in case cannot both exist on Windows or macOS
+  jq -e --arg n "$1" 'any(.attachments[]; (.name | ascii_downcase) == ($n | ascii_downcase))' "$draft/report.json" >/dev/null
+}
+free_name() {
+  local name="$1" stem ext="" n=1 candidate="$1"
+  stem="$name"
+  case "$name" in ?*.*) stem="${name%.*}"; ext=".${name##*.}" ;; esac
+  while has_name "$candidate"; do
+    n=$((n + 1))
+    candidate="$stem-$n$ext"
+  done
+  printf '%s\n' "$candidate"
+}
+attachment_names() { jq -r '.attachments[].name' "$draft/report.json" | tr -d '\r'; }
+total_bytes() { # of every attachment except the one named $1
+  local total=0 name
+  while IFS= read -r name; do
+    [ "$name" = "$1" ] || total=$((total + $(size_of "$draft/attachments/$name")))
+  done < <(attachment_names)
+  printf '%s\n' "$total"
+}
+check_limits() { # new size, name being replaced
+  local max_files max_bytes count
+  max_files="$(cfg_number max_files)"
+  max_bytes="$(cfg_number max_total_bytes)"
+  count="$(jq --arg n "$2" '[.attachments[] | select(.name != $n)] | length' "$draft/report.json")"
+  [ "$count" -lt "$max_files" ] || die "refused: a report takes at most $max_files files (max_files)"
+  [ $(($(total_bytes "$2") + $1)) -le "$max_bytes" ] ||
+    die "refused: attachments take at most $max_bytes bytes in all (max_total_bytes)"
+}
+add_entry() { # name, type, kind, redactions, source
+  update_report --arg n "$1" --arg t "$2" --arg k "$3" --argjson r "$4" --arg s "$5" \
+    '.attachments = ([.attachments[] | select(.name != $n)]
+      + [{name: $n, type: $t, prepared: $k, redactions: $r, source: $s, acked: ""}])'
+  set_status "$STATUS_DRAFT"
+}
+
+cmd_session() {
+  [ $# -eq "$ONE" ] || usage "session ID"
+  open_editable "$1"
+  local provider name
+  provider="$(jq -r '.provider' "$draft/report.json" | tr -d '\r')"
+  prepare_session "$provider" || { echo "bug-report: session unavailable: $session_reason" >&2; exit "$EXIT_NO_SESSION"; }
+  name="$(jq -r --arg s "$SOURCE_SESSION" 'first(.attachments[] | select(.source == $s) | .name) // ""' "$draft/report.json")"
+  [ -n "$name" ] || name="$(free_name "$SESSION_NAME")"
+  check_limits "$(size_of "$work/$SESSION_NAME")" "$name"
+  cat "$work/$SESSION_NAME" >"$draft/attachments/$name"
+  add_entry "$name" "$SESSION_TYPE" "$KIND_REDACTED" "$session_redactions" "$SOURCE_SESSION"
+  echo "attached: $name, $(size_of "$draft/attachments/$name") bytes, $session_redactions redactions"
+  echo "path: $draft/attachments/$name"
+}
+
+is_text() { # valid UTF-8 without NUL
+  perl -MEncode "$SLURP" -e '
+    binmode STDIN; my $t = <STDIN>; $t = "" unless defined $t;
+    exit 1 if index($t, "\0") >= 0;
+    eval { Encode::decode("UTF-8", $t, Encode::FB_CROAK()); 1 } or exit 1' <"$1"
+}
+type_of() {
+  case "$(tr '[:upper:]' '[:lower:]' <<<"$1")" in
+    *.png) echo image/png ;;
+    *.jpg|*.jpeg) echo image/jpeg ;;
+    *.gif) echo image/gif ;;
+    *.webp) echo image/webp ;;
+    *.pdf) echo application/pdf ;;
+    *.zip) echo application/zip ;;
+    *) echo "$BINARY_TYPE" ;;
+  esac
+}
+
+cmd_attach() {
+  [ $# -ge "$PAIR" ] || usage "attach ID FILE [--name N]"
+  local id="$1" file name="" kind type count=0
+  file="$(posix_path "$2")"
+  shift; shift
+  if [ $# -gt 0 ]; then
+    if [ $# -ne "$PAIR" ] || [ "$1" != --name ]; then usage "attach ID FILE [--name N]"; fi
+    name="$2"
+  fi
+  open_editable "$id"
+  [ ! -L "$file" ] || die "refused: a link cannot be attached; name the file itself"
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then die "refused: not a readable regular file: $file"; fi
+  [ -n "$name" ] || name="${file##*/}"
+  case "$name" in */*|*\\*) die "refused: the name may not hold a path" ;; esac
+  name="$(printf '%s' "$name" | redact "$work/count" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
+  case "$name" in .*) name="-${name#.}" ;; esac
+  if [ "${#name}" -gt "$NAME_MAX_CHARS" ]; then name="${name: -$NAME_MAX_CHARS}"; fi
+  [ -n "$name" ] || die "refused: the name is empty"
+  name="$(free_name "$name")"
+  # Before the file is read: a huge one is refused without being processed.
+  check_limits "$(size_of "$file")" "$name"
+  cat <"$file" >"$work/original"
+  if is_text "$work/original"; then
+    kind="$KIND_REDACTED" type="$TEXT_TYPE"
+    redact "$work/count" <"$work/original" >"$work/prepared"
+    count="$(redaction_count "$work/count")"
+  else
+    kind="$KIND_MANUAL" type="$(type_of "$name")"
+    cp "$work/original" "$work/prepared"
+  fi
+  check_limits "$(size_of "$work/prepared")" "$name"
+  cat "$work/prepared" >"$draft/attachments/$name"
+  add_entry "$name" "$type" "$kind" "$count" "$SOURCE_FILE"
+  echo "attached: $name, $(size_of "$draft/attachments/$name") bytes, $count redactions"
+  echo "path: $draft/attachments/$name"
+  if [ "$kind" = "$KIND_MANUAL" ]; then
+    echo "manual: this file is not text and was copied unchanged. Look at it, then run: ack $id $name"
+  fi
+}
+
+need_attachment() {
+  jq -e --arg n "$1" 'any(.attachments[]; .name == $n)' "$draft/report.json" >/dev/null || die "no attachment named $1"
+}
+cmd_detach() {
+  [ $# -eq "$PAIR" ] || usage "detach ID NAME"
+  open_editable "$1"
+  need_attachment "$2"
+  update_report --arg n "$2" '.attachments |= map(select(.name != $n))'
+  rm -f "${draft:?}/attachments/${2:?}"
+  set_status "$STATUS_DRAFT"
+  echo "detached: $2"
+}
+cmd_ack() {
+  [ $# -eq "$PAIR" ] || usage "ack ID NAME"
+  open_editable "$1"
+  need_attachment "$2"
+  # The acknowledgement holds for these bytes only.
+  update_report --arg n "$2" --arg h "$(sha256 "$draft/attachments/$2")" \
+    '.attachments |= map(if .name == $n then .acked = $h else . end)'
+  echo "acknowledged: $2"
+}
+
+# --- payload --------------------------------------------------------------
+
+# Builds $work/payload.json from the draft. Text is redacted again, so a copy edited by hand gets the same treatment.
+build_payload() {
+  local key name kind type acked file hash max_files max_bytes
+  for key in title steps expected actual; do
+    jq -j --arg k "$key" '.[$k]' "$draft/report.json" | redact "$work/count" >"$work/$key"
+  done
+  : >"$work/attachments.jsonl"
+  : >"$work/attachments.list"
+  while IFS=$'\t' read -r name kind type acked; do
+    file="$draft/attachments/$name"
+    if [ ! -f "$file" ] || [ -L "$file" ]; then die "attachment $name is missing; run: detach ID $name"; fi
+    if [ "$kind" = "$KIND_REDACTED" ]; then
+      redact "$work/count" <"$file" >"$work/prepared"
+      cat "$work/prepared" >"$file"
+    fi
+    hash="$(sha256 "$file")"
+    if [ "$kind" = "$KIND_MANUAL" ] && [ "$acked" != "$hash" ]; then
+      die "attachment $name needs a look by the person first; then run: ack ID $name"
+    fi
+    base64_of "$file" >"$work/content"
+    jq -n --arg name "$name" --arg type "$type" --arg sha "$hash" --rawfile c "$work/content" \
+      '{name: $name, type: $type, sha256: $sha, content_base64: $c}' >>"$work/attachments.jsonl"
+    printf -- '- %s (%s bytes, %s, %s)\n  sha256: %s\n  prepared copy: %s\n' "$name" "$(size_of "$file")" "$type" \
+      "$([ "$kind" = "$KIND_REDACTED" ] && echo 'text, redacted' || echo 'manual, unchanged, checked by you')" \
+      "$hash" "$file" >>"$work/attachments.list"
+  done < <(jq -r '.attachments[] | [.name, .prepared, .type, (if .acked == "" then "-" else .acked end)] | @tsv' \
+    "$draft/report.json" | tr -d '\r')
+  # The limits hold at preview and send time too: a copy can be edited and the config can change.
+  max_files="$(cfg_number max_files)"
+  max_bytes="$(cfg_number max_total_bytes)"
+  [ "$(jq '.attachments | length' "$draft/report.json")" -le "$max_files" ] ||
+    die "refused: a report takes at most $max_files files (max_files)"
+  [ "$(total_bytes "")" -le "$max_bytes" ] ||
+    die "refused: attachments take at most $max_bytes bytes in all (max_total_bytes)"
+
+  jq -cS --rawfile title "$work/title" --rawfile steps "$work/steps" --rawfile expected "$work/expected" \
+    --rawfile actual "$work/actual" --slurpfile attachments "$work/attachments.jsonl" --argjson schema "$SCHEMA" '
+    def given: if . == "" then "(not given)" else . end;
+    . as $r
+    | {schema: $schema, id: $r.id, subject: ("[agent-kit] " + $title + " (" + $r.id + ")"),
+       body: ("Title: " + $title + "\nReport: " + $r.id + "\nImpact: " + $r.impact + "\nKit: " + $r.version
+         + "\nPlatform: " + $r.platform + "\nProvider: " + $r.provider + "\nSurface: " + $r.surface
+         + "\nRuntime: " + $r.runtime + "\n\nSteps to reproduce:\n" + ($steps | given)
+         + "\n\nExpected:\n" + ($expected | given) + "\n\nActual:\n" + ($actual | given) + "\n"),
+       summary: {title: $title, impact: $r.impact, version: $r.version, platform: $r.platform, provider: $r.provider},
+       attachments: $attachments}' "$draft/report.json" >"$work/payload.json"
+}
+
+# What a yes covers: the exact payload, who gets it and the way it goes. Another address or endpoint needs a new yes.
+confirm_digest() { # PAYLOAD
+  printf '%s\n%s\n%s\n' "$(sha256 "$1")" "$(cfg address)" "$(cfg endpoint)" >"$work/confirmed"
+  sha256 "$work/confirmed"
+}
+
+cmd_preview() {
+  [ $# -eq "$ONE" ] || usage "preview ID"
+  open_editable "$1"
+  build_payload
+  cat "$work/payload.json" >"$draft/payload.json"
+  local endpoint
+  endpoint="$(cfg endpoint)"
+  echo "To: $(cfg address)"
+  echo "Goes through: ${endpoint:-your own mail program, by hand}"
+  echo "Subject: $(jq -r '.subject' "$draft/payload.json")"
+  echo
+  jq -j '.body' "$draft/payload.json"
+  echo
+  if [ -s "$work/attachments.list" ]; then
+    echo "Attachments:"
+    cat "$work/attachments.list"
+  else
+    echo "Attachments: none"
+  fi
+  echo
+  echo "Discord sees:"
+  if [ -n "$endpoint" ]; then
+    jq -r '. as $p | .summary | "title: \(.title)", "impact: \(.impact)", "version: \(.version)",
+      "platform: \(.platform)", "provider: \(.provider)", "report ID: \($p.id)"' "$draft/payload.json"
+  else
+    echo "nothing from this report: for a mail sent by hand, at most the words \"Report by email\" and a number"
+  fi
+  echo
+  echo "confirm: $(confirm_digest "$draft/payload.json")"
+}
+
+# --- send -----------------------------------------------------------------
+
+write_eml() { # ID; reads $draft/payload.json
+  local eml="$draft/$1.eml" boundary="agent-kit-$1" count i name type
+  {
+    printf 'To: %s\n' "$(cfg address)"
+    # Encoded words of whole characters, each short enough for a header line.
+    printf 'Subject: '
+    jq -j '.subject' "$draft/payload.json" | perl -MEncode -MMIME::Base64 "$SLURP" -e '
+      binmode STDIN; my $s = Encode::decode("UTF-8", scalar <STDIN>);
+      $s =~ s/[\r\n]+/ /g;
+      print join("\n ", map { "=?UTF-8?B?" . encode_base64(Encode::encode("UTF-8", $_), "") . "?=" } $s =~ /.{1,$ARGV[0]}/g), "\n"' "$SUBJECT_CHUNK"
+    printf 'X-Unsent: 1\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="%s"\n\n' "$boundary"
+    printf -- '--%s\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n' "$boundary"
+    jq -j '.body' "$draft/payload.json" >"$work/body"
+    base64_of "$work/body" $'\n'
+    count="$(jq '.attachments | length' "$draft/payload.json" | tr -d '\r')"
+    for ((i = 0; i < count; i++)); do
+      name="$(jq -r --argjson i "$i" '.attachments[$i].name' "$draft/payload.json" | tr -d '\r')"
+      type="$(jq -r --argjson i "$i" '.attachments[$i].type' "$draft/payload.json" | tr -d '\r')"
+      printf -- '--%s\nContent-Type: %s\nContent-Transfer-Encoding: base64\nContent-Disposition: attachment; filename="%s"\n\n' \
+        "$boundary" "$type" "$name"
+      base64_of "$draft/attachments/$name" $'\n'
+    done
+    printf -- '--%s--\n' "$boundary"
+  } | perl -pe 'BEGIN { binmode STDIN; binmode STDOUT } s/\n/\r\n/' >"$eml"
+}
+
+unconfirmed() { # ID, digest, why
+  set_status "$STATUS_UNCONFIRMED"
+  echo "not confirmed: $3"
+  echo "The draft is kept. Retry with the same ID:"
+  echo "  \"$script\" send $1 --confirm $2"
+  exit "$EXIT_UNCONFIRMED"
+}
+
+cmd_send() {
+  if [ $# -ne "$TRIPLE" ] || [ "$2" != --confirm ]; then usage "send ID --confirm DIGEST"; fi
+  local id="$1" confirm="$3" endpoint digest code
+  open_draft "$id"
+  if [ "$(status_of "$draft")" = "$STATUS_ACCEPTED" ]; then
+    echo "already accepted: $id"
+    return "$EXIT_OK"
+  fi
+  build_payload
+  digest="$(sha256 "$work/payload.json")"
+  [ "$(confirm_digest "$work/payload.json")" = "$confirm" ] || die "changed since the preview: nothing was sent. Run preview again and confirm that one"
+  cat "$work/payload.json" >"$draft/payload.json"
+  endpoint="$(cfg endpoint)"
+
+  if [ -z "$endpoint" ]; then
+    write_eml "$id"
+    set_status "$STATUS_NOT_SENT"
+    echo "not sent: no report service is set up yet."
+    echo "Mail file: $draft/$id.eml"
+    echo "Send it by hand: open the file in your mail program and send it to $(cfg address). If the program cannot open it,"
+    echo "write a mail with the subject and text of the preview and attach the files from $draft/attachments."
+    exit "$EXIT_NOT_SENT"
+  fi
+  [[ "$endpoint" =~ $ENDPOINT_RE ]] || die "refused: the endpoint must be https (http only for 127.0.0.1 or localhost)"
+
+  # Relative file names: a native curl on Windows cannot read the shell's paths inside its config.
+  rm -f "${draft:?}/response.json"
+  code="$(cd "$draft" && {
+    printf 'url = "%s"\n' "$endpoint"
+    printf 'request = "POST"\n'
+    printf 'header = "Content-Type: application/json"\n'
+    printf 'header = "Idempotency-Key: %s"\n' "$id"
+    printf 'header = "X-Payload-Digest: %s"\n' "$digest"
+    printf 'data-binary = "@payload.json"\n'
+    printf 'output = "response.json"\n'
+    printf 'write-out = "%%{http_code}"\n'
+    printf 'max-time = %s\n' "$SEND_TIMEOUT_SECONDS"
+    printf 'noproxy = "127.0.0.1,localhost"\n'
+  } | "${AGENT_KIT_CURL:-curl}" -q -sS -K - 2>"$work/curl.err")" ||
+    unconfirmed "$id" "$confirm" "the service could not be reached ($(head -n 1 "$work/curl.err"))"
+
+  case "$code" in
+    "$HTTP_OK"|"$HTTP_ACCEPTED")
+      if jq -e --arg id "$id" '.id == $id and .status == "accepted"' "$draft/response.json" >/dev/null 2>&1; then
+        set_status "$STATUS_ACCEPTED"
+        rm -rf "${draft:?}/attachments" "${draft:?}/payload.json" "${draft:?}/response.json" "${draft:?}/${id:?}.eml"
+        echo "accepted: $id"
+        return "$EXIT_OK"
+      fi
+      unconfirmed "$id" "$confirm" "the service answered $code but did not say this report is accepted" ;;
+    "$HTTP_CONFLICT") unconfirmed "$id" "$confirm" "the service already holds $id with other content; a changed report needs a new ID" ;;
+    "$HTTP_TOO_LARGE") unconfirmed "$id" "$confirm" "the report is too large for the service; detach a file and preview again" ;;
+    "$HTTP_TOO_MANY") unconfirmed "$id" "$confirm" "too many reports for now; retry later" ;;
+    *) unconfirmed "$id" "$confirm" "the service answered $code" ;;
+  esac
+}
+
+cmd_cancel() {
+  [ $# -eq "$ONE" ] || usage "cancel ID"
+  open_draft "$1"
+  rm -rf "${draft:?}"
+  echo "cancelled: $1"
+}
+
+cmd_list() {
+  local root dir
+  root="$(reports_dir)"
+  for dir in "$root"/*/; do
+    dir="${dir%/}"
+    [ -f "$dir/report.json" ] || continue
+    printf '%s\t%s\t%s\n' "${dir##*/}" "$(status_of "$dir")" "$(jq -r '.title' "$dir/report.json")"
+  done
+}
+
+[ $# -gt 0 ] || usage "name a command"
+command="$1"
+shift
+load_config
+case "$command" in
+  new) cmd_new "$@" ;;
+  edit) cmd_edit "$@" ;;
+  session-status) cmd_session_status "$@" ;;
+  session) cmd_session "$@" ;;
+  attach) cmd_attach "$@" ;;
+  detach) cmd_detach "$@" ;;
+  ack) cmd_ack "$@" ;;
+  preview) cmd_preview "$@" ;;
+  send) cmd_send "$@" ;;
+  cancel) cmd_cancel "$@" ;;
+  list) cmd_list ;;
+  *) usage "unknown command: $command" ;;
+esac

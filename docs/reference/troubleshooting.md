@@ -63,6 +63,22 @@ The folder you add has its own `CLAUDE.md` or `AGENTS.md`, and the kit wants to 
 
 Something was changed in a file that the kit writes, most often `AGENTS.md` in an account's folder. Copy your lines to `AGENTS.own.md` in the same folder, delete the file the message names, and run the command again.
 
+### Windows: "Git for Windows is missing"
+
+The kit runs in the Bash of Git for Windows. Install it with `winget install --id Git.Git -e --source winget` and run `install.ps1` again. The Bash of WSL does not count.
+
+### Windows: "running scripts is disabled on this system"
+
+Start the installer with `powershell -ExecutionPolicy Bypass -File .\install.ps1`. That holds for this one run and changes no setting.
+
+### Windows: "a package file does not match SHA256SUMS"
+
+The package is damaged or was changed. Nothing was written. Get it again and extract it into a new, empty folder.
+
+### Windows: T3 Code doesn't know the kit's skills
+
+T3 Code uses the tool's usual folder until you tell it another. Type `agent-kit inspect NAME` and put the printed folder into the provider's `Config folder` field. Then start a new thread.
+
 ## Updating
 
 ### "could not download"
@@ -179,7 +195,9 @@ The agent removes temporary files and finished working copies of its own. What i
 
 ## Report a problem
 
-Write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). Say what you typed, what happened and what you expected. The AI Crew team reads that address, so leave out passwords, keys and private files.
+Type `/report-bug` in a session (`$report-bug` in Codex). It asks what happened, offers to add a cleaned copy of the session or files you choose, and shows you the exact mail. Nothing is sent before you say yes. While the report service is not running yet, it saves the mail as a file for you to send yourself.
+
+If the kit is not installed or the command fails, write to [reports@ai-crew.dev](mailto:reports@ai-crew.dev). Say what you typed, what happened and what you expected. The AI Crew team reads that address, so leave out passwords, keys and private files.
 
 For a security problem, read [SECURITY.md](../../SECURITY.md) first.
 

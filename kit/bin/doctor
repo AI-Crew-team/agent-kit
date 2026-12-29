@@ -9,7 +9,8 @@
 #              within budget; export-kit comes back clean (when run from the source repo).
 # --profile:   for an installed profile, its links resolve to the kit the manifest names and match the
 #              manifest's hashes, kit items added since the install are flagged, owned settings entries
-#              are still there; the installed and previous release, the release folders present, a warning
+#              are still there; on Windows the bash.exe, the jq shim, the junctions and the form of the hook commands (hook
+#              test.sh files are not run there); the installed and previous release, the release folders present, a warning
 #              for an install from a working checkout, a failure for a missing kit folder or a release copy
 #              whose files changed since it was built, and "kit is behind" when this checkout has a newer
 #              v* tag; for a Claude Code profile, also the startup proxies: total size of the
@@ -76,6 +77,7 @@ readonly MACHINE_SETTINGS=machine-settings.sh OPEN_REPOS=bin/open-repos.pl
 readonly OPEN_REPOS_SEP=$'\x1f'   # between the fields open-repos.pl prints
 readonly CHECK_SKILL=checks/check-skill.mjs PROJECT_CHECKS=checks/project-checks EXPORT_KIT=export-kit
 readonly STORE_WAIT_S=10
+readonly WINDOWS_JQ_SHIM=windows/shims/jq
 readonly -a REQUIRED_TOOLS=(jq shasum git gitleaks)
 readonly -a META_KEYS=(origin licence share)
 readonly -a PROJECT_DOCS=(AGENTS.md CLAUDE.md)
@@ -281,7 +283,7 @@ hook_reached() {   # hook_reached NAME DIR: a staged file is in the hook's folde
   staged_has "$HOOKS_FOLDER/$1/" && return 0
   [ "${#staged_args[@]}" -gt 0 ] && grep -rlqF "${staged_args[@]}" "$2" 2>/dev/null
 }
-n=0 left=0
+n=0 left=0 hook_tests_skipped=0
 for d in "$kit/$HOOKS_FOLDER"/*/; do
   [ -d "$d" ] || continue
   name="$(basename "$d")"; n=$((n + 1))
@@ -294,6 +296,7 @@ for d in "$kit/$HOOKS_FOLDER"/*/; do
     bad "hook $name: no test.sh"
   elif [ "$staged" -eq 1 ] && ! hook_reached "$name" "$d"; then
     left=$((left + 1))
+  elif is_windows; then hook_tests_skipped=1
   elif out="$(cd "$d" && for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done; bash "$HOOK_TEST" 2>&1)"; then   # a git hook (linked worktree) sets GIT_DIR, which would point a hook's fixture repo at this one
     ok "hook $name: tests pass"
   else
@@ -301,6 +304,7 @@ for d in "$kit/$HOOKS_FOLDER"/*/; do
   fi
 done
 [ "$n" -gt 0 ] || ok "hooks: none yet"
+[ "$hook_tests_skipped" -eq 0 ] || warn "hook tests: not run on Windows"
 [ "$staged" -eq 0 ] || ok "hook tests left out: $left of $n (no staged file in the hook or named by it)"
 
 evidence() {   # evidence LABEL RULES WHY: one table row in WHY per bullet in RULES
@@ -468,6 +472,31 @@ if [ "${#profiles[@]}" -gt 0 ] && command -v git >/dev/null 2>&1; then
   fi
 fi
 
+# Windows only: the bash.exe the hooks name, jq through the kit's shim, links that are junctions, and each recorded hook
+# command in the form that reaches windows/run.
+windows_checks() {   # windows_checks PROFILE MANIFEST TARGET
+  local bash out dest nj=0 broken=0 wrong forms
+  bash="$(win_bash_exe)"
+  # One named by AGENT_KIT_BASH_EXE is the owner's choice: a warning, not a failure.
+  if [ -f "$(posix_path "$bash")" ]; then ok "Windows: bash at $bash"
+  elif [ -n "${AGENT_KIT_BASH_EXE:-}" ]; then warn "Windows: AGENT_KIT_BASH_EXE names no file: $bash"
+  else bad "Windows: no bash.exe at $bash; install Git for Windows"; fi
+  if out="$("$kit/bin/$WINDOWS_JQ_SHIM" -nr '"a","b"' 2>&1)" && [ "$out" = $'a\nb' ]; then ok "Windows: the jq shim writes LF lines"
+  else bad "Windows: the jq shim does not give plain lines (set AGENT_KIT_JQ to jq.exe 1.7 or newer): $out"; fi
+  while IFS= read -r dest; do
+    [ -n "$dest" ] || continue; nj=$((nj + 1))
+    [ -L "$dest" ] || { bad "Windows: ${dest#"$1"/} is not a junction; rerun install"; broken=1; }
+  done < <(jq -r '.links[].dest' "$2")
+  [ "$broken" -eq 1 ] || ok "Windows: $nj junctions"
+  # shellcheck disable=SC2016  # jq variables
+  forms='[(.settings // [])[].item | objects | .hooks | arrays | .[] | select(.type == "command")
+    | select(if $claude then ((.args? | type) != "array") or ((.args[0] // "") | endswith($run) | not) or .command != $bash
+             else (.command | startswith("& " + ($bash | "\u0027" + gsub("\u0027"; "\u0027\u0027") + "\u0027") + " ") | not) end)] | length'
+  wrong="$(jq -r --argjson claude "$([ "$3" = "$TARGET_CLAUDE" ] && echo true || echo false)" --arg run "/$LIB_WINDOWS_RUN" --arg bash "$bash" "$forms" "$2")"
+  if [ "$wrong" = 0 ]; then ok "Windows: hook commands go through $LIB_WINDOWS_RUN"
+  else bad "Windows: $wrong hook command(s) are not in the Windows form; rerun install"; fi
+}
+
 # The owner's settings for push-guard and update-check: machine-wide, so once.
 machine_settings() {   # machine_settings FILE
   local f="$1" open=0 days=0 opens="" state entry why value
@@ -606,6 +635,7 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
       fi
     done < <(jq -r '.links[] | [.src, .dest, .hash] | @tsv' "$m")
     ok "links checked: $nlinks"
+    if is_windows; then windows_checks "$p" "$m" "$target"; fi
     while IFS="$(printf '\t')" read -r path hash; do
       [ -n "$path" ] || continue
       if [ ! -d "$path" ]; then bad "hook ${path#"$mkit"/}: gone; rerun install"
@@ -623,7 +653,7 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
       if ! command -v perl >/dev/null 2>&1; then warn "$LIB_GROK_CONFIG: not checked, perl is missing"
       else
         if [ -n "$pbrain" ]; then
-          if [ "$(perl "$kit/bin/$LIB_TOML_TOOL" get "$p/$LIB_GROK_CONFIG" "$LIB_GROK_ENV_TABLE" "$LIB_ENV_BRAIN_DIR" 2>/dev/null)" = "$pbrain" ]; then
+          if [ "$(perl "$kit/bin/$LIB_TOML_TOOL" get "$p/$LIB_GROK_CONFIG" "$LIB_GROK_ENV_TABLE" "$LIB_ENV_BRAIN_DIR" 2>/dev/null)" = "$(agent_path "$pbrain")" ]; then
             ok "$LIB_GROK_CONFIG sets $LIB_ENV_BRAIN_DIR"
           else bad "$LIB_GROK_CONFIG does not set $LIB_ENV_BRAIN_DIR to the brain, so brain skills find none; rerun install"; fi
         fi
@@ -654,6 +684,7 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
              presolved="$(resolve_model_in "$ptiers" "$pmodels" "$target" "$(fm_value "$src" "$FM_MODEL")" "$ptier")"
              render_agent "$src" "$(sed -n 1p <<<"$presolved")" "$(sed -n 2p <<<"$presolved")" ;;
           esac
+          [ "$kind" != "$KIND_RULES" ] || render_windows_rules "$p"
           case "$kind" in "$KIND_RULES"|"$KIND_ANTIGRAVITY_RULES") render_own_rules "${dest%/*}/$LIB_OWN_RULES_FILE" "$target" ;; esac
         } | cmp -s - "$dest" || bad "$rel: differs from a fresh render (kit, tiers, brain, $LIB_OWN_RULES_FILE or a hand edit changed); rerun install"
       fi

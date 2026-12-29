@@ -18,6 +18,7 @@ People start at the README and the guide in the kit's repository instead.
 | [principles/README.md](principles/README.md) | Your step names a principle. Six short files, one decision each |
 | [playwright.md](playwright.md) | You try the change in a browser or a desktop app |
 | [feature-map.md](feature-map.md) | The project has a `verify-*` skill, and you read or change its feature files |
+| [stale-docs.md](stale-docs.md) | `/release` step 11: you look for committed docs that no longer match the code, or carry out the owner's answer |
 
 ## Talk to the owner
 
@@ -27,7 +28,8 @@ People start at the README and the guide in the kit's repository instead.
 | [rounds.md](rounds.md) | You question the owner about a plan |
 | [choice-block.md](choice-block.md) | You ask the owner to pick an option |
 | [change-requests.md](change-requests.md) | You write the title or text of a change request |
-| [t3-handoff.md](t3-handoff.md) | A stage ends in a harness with threads, and the owner's rules ask for a new thread |
+| [ship-workflow.md](ship-workflow.md) | `/approve-ship` or `/auto-ship` runs, or you write the plan file one of them starts from |
+| [t3-handoff.md](t3-handoff.md) | A stage ends in T3 Code with `thread_handoff` on, and opens the next stage's thread |
 | [portable-handoff.md](portable-handoff.md) | You pass one task to another tool or a chat outside the project |
 
 ## Start other agents
@@ -50,6 +52,7 @@ People start at the README and the guide in the kit's repository instead.
 
 | Read | When |
 |---|---|
+| [bug-reports.md](bug-reports.md) | `/report-bug` runs, or someone asks what a report holds and where it goes |
 | [customizing.md](customizing.md) | Someone wants the kit to behave differently, or keeps their own copy of it |
 | [new-machine.md](new-machine.md) | You set up a machine, or must find who owns a file in a profile |
 | [skill-aliases.md](skill-aliases.md) | The owner wants a second name for a skill |

@@ -54,7 +54,7 @@
 - Per-release review: `<for example /code-review once per release, or "none">`.
 - Release tag format: `<release tag format>`.
 - How code reaches the remote: `<how code reaches the remote>`.
-- After the item's `released` moment, its handoff folder `private/features/<N>-<slug>/` shrinks to `private/shipped/<N>-<slug>/` (`kit-bin/landing/handoff-archive --apply`, run by `/release` without a question). `kit-bin/landing/catch-up` removes the worktree it landed. `kit-bin/landing/sweep`, after a landing and at the start of every stage, removes every other finished worktree in a folder where sessions make them, unless `~/.config/agent-kit/settings.json` has `"remove_finished_worktrees": "none"`, which lists them. Branches stay.
+- When an item lands, the working files of its handoff folder `private/features/<N>-<slug>/` move to the holding folder for 30 days; `kit-bin/landing/task-files restore <N>` brings them back. After its `released` moment the folder shrinks to `private/shipped/<N>-<slug>/` (`kit-bin/landing/handoff-archive --apply`, run by `/release` without a question), and that record goes 30 days after the release. `kit-bin/landing/catch-up` removes the worktree it landed. `kit-bin/landing/sweep`, after a landing and at the start of every stage, removes every other finished worktree in a folder where sessions make them, unless `~/.config/agent-kit/settings.json` has `"remove_finished_worktrees": "none"`, which lists them. Branches stay.
 
 ## Glossary
 

@@ -73,7 +73,8 @@
 # Not the project's land command
 #   A merge here is the host's squash merge. The project's `land` command never runs, so checks that only it makes do not run.
 # --now
-#   `auto-land --now CR`, run inside a project, is the owner's typed "merge" in a project with no `land` command: that request only. It skips two conditions, the
+#   `auto-land --now CR`, run inside a project, is the owner's typed "merge" in a project with no `land` command: that request only. In an agent's session the
+#   request's head must be the one the owner was shown (kit-bin/gates/reviewed). It skips two conditions, the
 #   quiet time (8) and the `wait-for-owner` label (2), because that label waits for exactly this word. Every other condition
 #   holds: a red check never merges. Exit 2 when the project takes no part (no adapter, `auto_merge` missing or false).
 # --applies
@@ -154,13 +155,13 @@
 #   Without `launchctl` on PATH (Linux) the same three commands work on kit/bin/landing/timer-linux.sh instead: a systemd user timer
 #   (label local.agent-kit.auto-land, files in ~/.config/systemd/user, or $AGENT_KIT_SYSTEMD_USER_DIR) when `systemctl --user` answers,
 #   else a crontab entry; its header says how intervals are rounded for cron and how to keep the timer running after logout. With
-#   neither systemd nor cron, `--install-job` exits 2 and says what to install.
+#   neither systemd nor cron, `--install-job` exits 2 and says what to install. On Windows it exits 2: no timer there.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../lib.sh"
 source "$here/timer-linux.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,157p'
+readonly HELP_LINES='2,158p'
 readonly OPTION_WORDS=2
 readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly DEFAULT_AFTER_MINUTES=60
@@ -201,6 +202,8 @@ readonly STATE_SUBDIR=agent-kit
 readonly PLAYTEST_FILE=playtest.md
 readonly CODE_HOST=code-host
 readonly CR_RECORD=cr-record
+readonly REVIEWED_TOOL=reviewed
+readonly REASON_NOT_SHOWN="its head is not the commit the owner was shown (kit-bin/gates/reviewed; the line above says what to do)"
 readonly RECORD_NONE=1   # cr-record's exit for no record, or one of another request
 readonly REASON_NOT_OURS="not opened by this machine's agents"
 readonly REASON_BAD_RECORD="the request record is unreadable"
@@ -613,6 +616,8 @@ after_merge() {
   [ -z "$busy_wt" ] || retire_branch_worktree "$busy_wt"
   if run_split "$here/sweep"; then collect_cleaned "$PREFIX_REMOVED_WT" "$OUT"; else note_failed "sweep: $(failure_text)"; fi
   out="$("$(kit_tool "$CR_RECORD")" forget "$branch" 2>&1)" || note_failed "cr-record forget: $(first_line <<<"$out")"
+  # What the owner was shown ends with the landing; the dev branch keeps its own, which a release reads.
+  [ "$branch" = "$DEV_BRANCH" ] || out="$("$(kit_tool "$REVIEWED_TOOL")" forget --branch "$branch" 2>&1)" || note_failed "reviewed forget: $(first_line <<<"$out")"
   return 0
 }
 
@@ -733,7 +738,13 @@ one_request() {
   run_split "$(kit_tool "$CODE_HOST")" snapshot "$1" || { emit "$1" "" "" "$R_WAITS" "cannot read the request: $(failure_text)"; return 0; }
   snap="$OUT"
   R_URL="$(jq -r '.url // empty' <<<"$snap")"; [ -n "$R_URL" ] || R_URL="$1"
-  if evaluate "$snap"; then land_request
+  if evaluate "$snap"; then
+    # --now is the owner's word, so in an agent's session it pins the commit they were shown, whatever made the request.
+    if [ -n "$NOW_CR" ] && [ "$DRY" -eq 0 ] &&
+        ! require_reviewed "$R_HEAD" --branch "$R_BRANCH" --cr "$R_URL" --base "$DEV_BRANCH"; then
+      FAILED=1; emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$REASON_NOT_SHOWN"; return 0
+    fi
+    land_request
   else emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_WAITS" "$WAIT"; fi
   [ "$DRY" -eq 1 ] || [ -n "$NOW_CR" ] || stuck_note "$R_URL" "$R_HEAD"
   return 0
@@ -836,6 +847,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
+if [ "$MODE" = install-job ] && is_windows; then die "--install-job does not work on Windows: the kit has no timer there"; fi
 case "$MODE" in
   run)
     # Without a request or a project it is the timer's pass over every listed project, which one "merge" does not mean.

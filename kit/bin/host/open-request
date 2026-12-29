@@ -54,6 +54,7 @@ readonly TOOL_LANDING_MESSAGE=landing-message
 readonly TOOL_CHECK_COMMIT=check-commit
 readonly TOOL_CR_RECORD=cr-record
 readonly TOOL_CODE_HOST=code-host
+readonly TOOL_REVIEWED=reviewed
 readonly RECORD_NAMES_IT=0   # cr-record owns: the record names this request
 readonly RECORD_NONE=1       # cr-record owns: no record, or one of another request
 readonly TOOL_AUTO_LAND=auto-land
@@ -143,7 +144,8 @@ find_failed=0
 found="$("$(kit_tool "$TOOL_CODE_HOST")" find "$branch" </dev/null 2>/dev/null)" || { found=""; find_failed=1; }
 [ -z "$found" ] || doubt_unless_recorded "$found" "$found was open before this run and no record here names it"
 
-# The adapter.
+# The adapter. The head it is handed is the one the owner is shown with the request.
+shown="$(git rev-parse HEAD)"
 sh -c "$open_cmd" <"$scratch/text.md" >"$scratch/open.out"; rc=$?
 cat "$scratch/open.out"
 [ "$rc" -eq 0 ] || fail "the adapter's open_item failed (exit $rc)"
@@ -159,6 +161,8 @@ if [ -n "$doubt" ]; then
 else
   "$(kit_tool "$TOOL_CR_RECORD")" add --branch "$branch" --origin "$origin" --item "$item" --cr "$link" ${part_opt[@]+"${part_opt[@]}"} >/dev/null \
     || fail "cr-record could not record the request"
+  "$(kit_tool "$TOOL_REVIEWED")" set --branch "$branch" --rev "$shown" --item "$item" --cr "$link" >/dev/null \
+    || echo "open-request: the head of $link could not be recorded as shown; run kit-bin/gates/reviewed set before you ask for the merge" >&2
 fi
 
 # What still blocks.

@@ -125,7 +125,7 @@ Programs read these lines. Copy the form exactly. Dates are `YYYY-MM-DD`.
    `Door: <one-way|two-way> (playtest, <date>)`, with an optional bracketed reason before `(playtest`.
    One one-way slice makes the item one-way. `/playtest` does not assess code, so for a slice with no review file it runs `kit-bin/gates/door-candidates --commit <its merge commit>`, and any path printed makes the item one-way.
 
-The fast track writes its own line, with `(fast track, <date>)` at the end (`skills/auto-ship/fast-track.md`).
+The fast track writes its own line, with `(fast track, <date>)` at the end (`ship-workflow.md`, "The record").
 
 `kit-bin/gates/playtest-verdict` then checks. It refuses missing lines, a two-way slice that lacks a needed reason, and a two-way item with a one-way slice.
 

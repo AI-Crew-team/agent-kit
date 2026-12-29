@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # The shell reader that push-guard and kill-guard share: it splits Bash text into tokens the way bash would for what
-# matters here (quotes, escapes, comments, heredocs, here-strings, redirections, ; && || | & newlines, ( ), $( ) and
+# matters here (quotes, $'...' and $"..." among them, escapes, comments, heredocs, here-strings, redirections, ; && || | & newlines, ( ), $( ) and
 # backticks). Loaded with `require` by push-guard's pushes.pl and kill-guard's kills.pl; it prints nothing and runs nothing.
 # The loader sets $home (what ~ and $HOME read as) before it calls tokens().
 use strict;
@@ -65,6 +65,44 @@ our %WRAPPERS = (
   bundle => {sub => qr/^exec$/},
   map { $_ => {} } qw(nohup builtin noglob nocorrect coproc source . setsid chronic unbuffer corepack),
 );
+# What the letter escapes of $'...' stand for.
+my %ANSI = (a => "\a", b => "\b", e => "\e", E => "\e", f => "\f", n => "\n", r => "\r", t => "\t", v => "\x0b",
+  '\\' => '\\', "'" => "'", '"' => '"', '?' => '?');
+my $OCTAL = 8;
+my $BYTE_MASK = 0xff;
+my $CONTROL_MASK = 0x1f;
+my $DELETE_BYTE = 127;   # \c? is DEL, as in bash
+my $LAST_CODE_POINT = 0x10ffff;
+
+# The text bash makes of the $'...' whose content starts at $i of $s, as bytes, and the index just past its closing quote.
+# A NUL ends the text, as in bash, and the rest of the quotes is read past.
+sub ansi_quoted {
+  my ($s, $i) = @_;
+  my ($out, $ended, $n) = ('', 0, length $s);
+  while ($i < $n) {
+    my $c = substr($s, $i, 1);
+    last if $c eq "'";
+    my ($add, $used) = ($c, 1);
+    if ($c eq '\\' && $i + 1 < $n) {
+      pos($s) = $i + 1;
+      if ($s =~ /\G([0-7]{1,3})/gc) { $add = chr(oct($1) & $BYTE_MASK) }
+      elsif ($s =~ /\Gx([0-9A-Fa-f]{1,2})/gc) { $add = chr(hex $1) }
+      elsif ($s =~ /\G(?:u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8}))/gc) {
+        my $code = hex($1 // $2);
+        $add = $code <= $LAST_CODE_POINT ? chr $code : '';
+        utf8::encode($add);
+      }
+      elsif ($s =~ /\Gc(.)/gcs) { $add = chr($1 eq '?' ? $DELETE_BYTE : ord($1) & $CONTROL_MASK) }
+      else { my $e = substr($s, $i + 1, 1); pos($s) = $i + 2; $add = exists $ANSI{$e} ? $ANSI{$e} : "\\$e" }
+      $used = pos($s) - $i;
+    }
+    $ended = 1 if $add eq "\0";
+    $out .= $add unless $ended;
+    $i += $used;
+  }
+  return ($out, $i + 1);
+}
+
 our $OPS = qr/\G(<<<|<<-|<<|>>|>&|<&|>\||<>|&>>|&>|&&|\|\||;;|;&|\|&|[<>|&;()])/;
 
 # What the words of a command say when the first one is a program that runs the command after it (%WRAPPERS), else nothing:
@@ -133,6 +171,7 @@ sub close_paren {
       next;
     }
     if ($c eq '\\') { $i += 2; next }
+    if ($c eq '$' && substr($s, $i + 1, 1) eq "'") { (undef, $i) = ansi_quoted($s, $i + 2); next }
     if ($c eq "'") { my $j = index($s, "'", $i + 1); $i = $j < 0 ? $n : $j + 1; next }
     if ($c eq '"') { $i = close_dquote($s, $i + 1); next }
     if ($c eq '(') { $depth++ }
@@ -213,6 +252,7 @@ sub body_subs {
 # {t => 'in', v => the file an input redirection reads}.
 sub tokens {
   my ($s) = @_;
+  $s =~ s/\$(?:\\\n)+(?=["'])/\$/g;   # bash joins a continued line first, so `$\<newline>'x'` is $'x'
   my (@tok, @pending);
   my ($w, $in, $x, $next, $bare) = ('', 0, 0, '', 0);
   my $quoted = 0;   # the word holds a quote or an escape: as a heredoc delimiter, it keeps the body literal
@@ -273,6 +313,9 @@ sub tokens {
     }
     if ($c eq '\\') { $quoted = 1; my $f = substr($s, $i + 1, 1); if ($f ne "\n") { $w .= $f; $in = 1 } $i += 2; next }
     if ($c eq '`') { my $e = close_backtick($s, $i + 1); push @tok, {t => 'sub', v => substr($s, $i + 1, $e - $i - 2)}; $x = 1; $in = 1; $i = $e; next }
+    # $'...' is its decoded text, and $"..." reads as "...".
+    if ($c eq '$' && substr($s, $i + 1, 1) eq "'") { my ($text, $e) = ansi_quoted($s, $i + 2); $w .= $text; $in = 1; $quoted = 1; $i = $e; next }
+    if ($c eq '$' && substr($s, $i + 1, 1) eq '"') { $i++; next }
     if ($c eq '$') {
       my ($e, $lit, $sub) = dollar($s, $i);
       push @tok, {t => 'sub', v => $sub} if defined $sub;

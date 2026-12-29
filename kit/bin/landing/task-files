@@ -1,0 +1,478 @@
+#!/usr/bin/env bash
+# The files of a task, after its work is done: cleaned when it lands, moved to shipped/ after its release, gone from
+# shipped/ 30 days later, and brought back on demand. Nothing is deleted at once: it goes to the holding folder
+# (stages/held) for 30 days, and when in doubt a folder stays.
+# Usage: kit/bin/landing/task-files landed N
+#        kit/bin/landing/task-files restore N
+#        kit/bin/landing/task-files sweep [--dry-run]
+#   Run anywhere in the project's repository; it works on <private_dir>/features/ and shipped/ of the main worktree
+#   (private_dir from the adapter, default private).
+#   landed N: cleans the folder of item N now. What later steps read stays (item.md, playtest.md, manual-check.md,
+#   unrecorded.md, a playtest-handoff.md that names slices, a planning-handoff.md with a `Parent:` line, a spec in the
+#   folder while item.md has no `Recorded:` line, the evidence of a pass row whose id also has a late row), with a
+#   cleanup.md. It needs git proof of a landing that is not reverted and is newer than a reopened mark; it does not wait
+#   and does not look at worktrees or file ages. Exit 0, nothing on stdout, when cleaned or already cleaned; exit 1
+#   with one line when refused (and nothing changed); 2 on a usage error.
+#   restore N: brings back every held file of item N's folder, from features/ and shipped/ by age alone, with the newer
+#   kept files on top, a record in shipped/ back to features/, and writes `State: reopened`. Silent. Nothing to bring back and never landed: nothing
+#   is written.
+#   When a link leads <private_dir>, features/ or shipped/ out of the main folder, it stays as it is: landed refuses,
+#   restore and sweep change nothing. A commit that is itself a revert is no landing.
+#   sweep: the scan every stage starts with (sweep --landed). Silent, exit 0. It cleans a folder whose item landed over
+#   24 hours ago, moves a folder whose item was released over 24 hours ago to shipped/ (with no ready verdict, released
+#   or not: only after 14 days, and only for a landing that changes more than Markdown), and moves a record released over 30 days ago to the
+#   holding folder. It keeps: a name with no id, two folders for one id, a link, a folder with tracked files, a linked
+#   worktree on a branch of the item, a file newer than the landing, an item of Size XL (its parent moves when every
+#   child is done or released), a record with unrecorded.md or an unrecorded spec. It starts no new folder after
+#   AGENT_KIT_TASK_FILES_SECONDS (default 5) and the next run goes on from there. `"clean_task_files": "none"` in the
+#   machine settings turns it off. --dry-run prints `would clean|would archive|would retire PATH` or `kept PATH: REASON`
+#   for every folder and changes nothing.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+source "$here/../stages/tracker-lib.sh"
+source "$here/removal-setting.sh"
+source "$here/task-files-lib.sh"
+readonly EXIT_REFUSED=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,36p'
+readonly TOOL=task-files
+readonly USAGE="usage: task-files landed N | restore N | sweep [--dry-run]"
+readonly OPT_DRY_RUN=--dry-run
+readonly DEFAULT_BUDGET_SECONDS=5
+readonly LOCK_WAIT_SECONDS=10
+readonly NO_WAIT=0
+readonly CURSOR_FILE=task-files.cursor
+readonly AFTER_LANDING_SECONDS=$TF_DAY_SECONDS
+readonly AFTER_LANDING_UNREADY_SECONDS=$((14 * TF_DAY_SECONDS))
+readonly AFTER_RELEASE_SECONDS=$TF_DAY_SECONDS
+readonly RECORD_SECONDS=$((30 * TF_DAY_SECONDS))
+readonly ARGS_FOR_ITEM=2
+readonly ACTION_CLEAN=clean ACTION_ARCHIVE=archive ACTION_RETIRE=retire ACTION_KEEP=keep
+readonly IGNORED_NAME=.DS_Store
+readonly OUTSIDE_REASON="it is behind a link that leads out of the project"
+readonly REFS_TRAILER='%(trailers:key=Refs,valueonly,separator=%x2C)'
+# The newest Verdict: line counts.
+readonly VERDICT_PROGRAM='/^Verdict:/ { v = $0; sub(/^Verdict:[ \t]*/, "", v); gsub(/[ \t\r]+$/, "", v) } END { print v }'
+# shellcheck disable=SC2016 # perl program text
+readonly AGES_PROGRAM='my $d = shift; find({no_chdir => 1, wanted => sub { my @s = lstat($_) or return; return if -d _;
+  print "$s[9]\t", substr($_, length($d) + 1), "\0" }}, $d)'
+
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+usage() { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }
+refuse() { echo "$TOOL: $*" >&2; exit "$EXIT_REFUSED"; }
+
+command="${1:-}"; dry=0; n=""
+case "$command" in
+  landed | restore)
+    [ $# -eq "$ARGS_FOR_ITEM" ] || usage
+    n="${2#\#}"; valid_item_id "$n" || usage ;;
+  sweep)
+    if [ "${2:-}" = "$OPT_DRY_RUN" ]; then dry=1; shift; fi
+    [ $# -eq 1 ] || usage ;;
+  *) usage ;;
+esac
+if [ "$command" = sweep ]; then
+  machine_setting_allows "$TASK_SETTING_KEY" "$TOOL" "task files stay" || exit 0
+  command -v jq >/dev/null 2>&1 || exit 0
+fi
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || { echo "$TOOL: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
+command -v jq >/dev/null 2>&1 || { echo "$TOOL: jq is required (the adapter is JSON)" >&2; exit "$EXIT_USAGE"; }
+main="$(dirname "$common")"
+private="$(project_key "$LIB_KEY_PRIVATE_DIR")"; private="${private:-$LIB_PRIVATE_DIR}"
+features="$main/$private/$TF_PRIVATE_FEATURES"
+shipped="$main/$private/$TF_PRIVATE_SHIPPED"
+# restore goes on without them: the holding folder may still have the item's folder.
+if [ ! -d "$features" ] && [ ! -d "$shipped" ] && [ "$command" != restore ]; then
+  [ "$command" != landed ] || refuse "there is no task folder for item $n"
+  exit 0
+fi
+outside=0
+tf_inside "$main" "$main/$private" "$features" "$shipped" || outside=1
+if [ "$outside" = 1 ]; then
+  case "$command" in
+    landed) refuse "item $n's task files stay: $private/ is behind a link that leads out of the project" ;;
+    restore) exit 0 ;;
+    sweep) [ "$dry" = 1 ] || exit 0 ;;
+  esac
+fi
+trap tf_unlock EXIT
+tf_refs
+
+# folders_of BASE: the folders <n>-* in BASE, one per line.
+folders_of() {
+  local d
+  for d in "$1/$n"-*/; do [ -d "$d" ] && printf '%s\n' "${d%/}"; done
+  return 0
+}
+count_lines() { [ -z "$1" ] && echo 0 || grep -c . <<<"$1"; }
+tracked_in() { [ -n "$(git -C "$main" ls-files -- "$1" 2>/dev/null)" ]; }
+
+# ---- landed ----------------------------------------------------------------------------------------------------------
+run_landed() {
+  local found dir
+  tf_lock "$common" "$LOCK_WAIT_SECONDS" || refuse "another run holds the lock"
+  tf_recover "$features"
+  found="$(folders_of "$features")"
+  case "$(count_lines "$found")" in
+    0) [ -n "$(folders_of "$shipped")" ] || refuse "there is no task folder for item $n"; exit 0 ;;
+    1) dir="$found" ;;
+    *) refuse "more than one folder matches $n-*" ;;
+  esac
+  [ ! -L "$dir" ] || refuse "$dir is a link"
+  tf_state "$dir/$TF_STATE_FILE"
+  [ "$TF_STATE" != "$TF_LANDED" ] || exit 0
+  ! tf_is_xl "$dir" || refuse "item $n is an XL parent: it has no landing of its own"
+  ! tracked_in "$dir" || refuse "git tracks files in $dir"
+  tf_landing "$n" || refuse "item $n: $TF_WHY"
+  [ "$TF_STATE" != "$TF_REOPENED" ] || [ "$TF_CT" -gt "$TF_STATE_EPOCH" ] || refuse "item $n was reopened and nothing landed since"
+  tf_keep "$dir" "$main" 0
+  tf_move "$dir" "$dir" "$(tf_state_text "$TF_LANDED" "$TF_SHA" "$n" "This task landed, so its working files left this folder.")" ||
+    refuse "the holding folder could not take $dir; it stays"
+}
+
+# ---- restore ---------------------------------------------------------------------------------------------------------
+# held_entries: the ids of the held entries that came from a folder <n>-* of features/ or shipped/, oldest first, with
+# the folder's name after a tab.
+held_entries() {
+  local id _ from
+  "$(kit_tool "$TF_HELD")" list 2>/dev/null | while IFS=$'\t' read -r id _ from; do
+    case "${from%/*}" in "$features" | "$shipped") ;; *) continue ;; esac
+    case "${from##*/}" in "$n"-*) printf '%s\t%s\n' "$id" "${from##*/}" ;; esac
+  done | sort -t- -k1,1n -k2,2n -k3,3n
+}
+# mark_reopened DIR
+mark_reopened() {
+  tf_state_text "$TF_REOPENED" "" "$n" "This task was opened again, so this folder counts as open." >"$1/$TF_STATE_FILE" ||
+    refuse "cannot write $1/$TF_STATE_FILE"
+}
+# overlay FROM TO: the files of folder FROM on top of TO.
+overlay() { cp -pRf "$1/." "$2/" || refuse "copying $1 failed; nothing is lost, run restore again"; }
+
+run_restore() {
+  local found record="" present="" entries="" name target live id src was brought=0
+  tf_lock "$common" "$LOCK_WAIT_SECONDS" || refuse "another run holds the lock"
+  tf_recover "$features"
+  found="$(folders_of "$features")"
+  [ "$(count_lines "$found")" -le 1 ] || refuse "more than one folder matches $n-*"
+  present="$found"
+  found="$(folders_of "$shipped")"
+  [ "$(count_lines "$found")" -le 1 ] || refuse "more than one record matches $n-* in $TF_PRIVATE_SHIPPED/"
+  record="$found"
+  for found in "$present" "$record"; do [ -z "$found" ] || [ ! -L "$found" ] || refuse "$found is a link"; done
+  entries="$(held_entries)"
+
+  if [ -n "$present" ]; then name="${present##*/}"
+  elif [ -n "$record" ]; then name="${record##*/}"
+  elif [ -n "$entries" ]; then name="${entries##*$'\t'}"
+  else return 0; fi
+  target="$features/$name"
+  live="$features/.$name$TF_LIVE_SUFFIX"
+  was=""
+  if [ -n "$present" ]; then tf_state "$present/$TF_STATE_FILE"; was="$TF_STATE"
+  elif [ -n "$record" ]; then tf_state "$record/$TF_STATE_FILE"; was="$TF_STATE"; fi
+
+  if [ -z "$entries" ]; then
+    if [ -z "$present" ]; then mkdir -p "$features" && mv -- "$record" "$target" || refuse "cannot move $record back"; brought=1; fi
+  elif [ -z "$present" ] || [ "$was" != "$TF_REOPENED" ] || [ -n "$record" ]; then
+    mkdir -p "$features"
+    [ -z "$present" ] || mv -- "$present" "$live" || refuse "cannot set $present aside"
+    mkdir "$target" || refuse "cannot make $target"
+    while IFS=$'\t' read -r id _; do
+      src="$("$(kit_tool "$TF_HELD")" path "$id" 2>/dev/null)" || refuse "cannot read the held entry $id"
+      [ ! -d "$src" ] || overlay "$src" "$target"
+    done <<<"$entries"
+    [ -z "$record" ] || overlay "$record" "$target"
+    if [ -d "$live" ]; then overlay "$live" "$target"; rm -rf -- "${live:?}"; fi
+    # Marked before the record goes: a record that cannot be held leaves a folder that already counts as open.
+    mark_reopened "$target"
+    [ -z "$record" ] || tf_hold "$record" || refuse "the holding folder could not take $record"
+    return 0
+  fi
+
+  if [ "$brought" -eq 0 ] && [ "$was" != "$TF_LANDED" ] && ! "$(kit_tool "$TF_LANDED_REFS")" "$n" >/dev/null 2>&1; then return 0; fi
+  mark_reopened "$target"
+}
+
+# ---- sweep -----------------------------------------------------------------------------------------------------------
+# trailer_ids ARGS...: the ids in the Refs trailers of `git log ARGS`, as one text with a space around each.
+trailer_ids() {
+  git log --format="$REFS_TRAILER" "$@" 2>/dev/null |
+    awk '{ k = split($0, a, ","); for (i = 1; i <= k; i++) { v = a[i]; gsub(/[[:space:]#]/, "", v); if (v != "" && !seen[v]++) printf "%s ", v } }'
+}
+has_id() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+# id_of NAME: sets ID to the item id a folder name starts with, without a fork.
+id_of() { tf_id_of "$1" || { ID=""; return 1; }; ID="$TF_ID"; }
+
+# The facts every folder needs, read once, and only when a folder gets that far.
+landed_ids="" landed_read=0 prod_ids="" prod_read=0 recent_ids="" recent_read=0 tracked="" tracked_read=0 busy="" busy_read=0
+need_landed() {
+  [ "$landed_read" = 0 ] || return 0; landed_read=1
+  [ ${#TF_REFS[@]} -eq 0 ] || landed_ids="$(trailer_ids "${TF_REFS[@]}")"
+}
+need_prod() {
+  [ "$prod_read" = 0 ] || return 0; prod_read=1
+  [ ${#TF_PROD_REFS[@]} -eq 0 ] || prod_ids="$(trailer_ids "${TF_PROD_REFS[@]}")"
+}
+# The ids that reached production within the last 30 days: their records are not due.
+need_recent() {
+  local ref before since
+  [ "$recent_read" = 0 ] || return 0; recent_read=1
+  since=$((now - RECORD_SECONDS))
+  for ref in ${TF_PROD_REFS[@]+"${TF_PROD_REFS[@]}"}; do
+    before="$(git rev-list -n 1 --first-parent --min-age="$since" "$ref")"
+    if [ -n "$before" ]; then recent_ids="$recent_ids $(trailer_ids "$ref" "^$before")"
+    else recent_ids="$recent_ids $(trailer_ids "$ref")"; fi
+  done
+}
+need_tracked() {
+  [ "$tracked_read" = 0 ] || return 0; tracked_read=1
+  local f
+  while IFS= read -r -d '' f; do
+    case "$f" in "$private/$TF_PRIVATE_FEATURES"/* | "$private/$TF_PRIVATE_SHIPPED"/*) f="${f#"$private/"}"; tracked="$tracked${f%/*}/"$'\n' ;; esac
+  done < <(git -C "$main" ls-files -z -- "$features" "$shipped" 2>/dev/null)
+}
+# is_tracked REL: git tracks a file in <private_dir>/REL.
+is_tracked() { need_tracked; case $'\n'"$tracked" in *$'\n'"$1/"*) return 0 ;; esac; return 1; }
+need_busy() {
+  [ "$busy_read" = 0 ] || return 0; busy_read=1
+  local line blocks=0 branch
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) blocks=$((blocks + 1)) ;;
+      # The first block is the main folder.
+      "branch "*)
+        branch="${line#branch "$LIB_HEADS_PREFIX"}"
+        [ "$blocks" -le 1 ] || ! tf_id_of "${branch#*/}" || busy="$busy $TF_ID" ;;
+    esac
+  done < <(git -C "$main" worktree list --porcelain 2>/dev/null)
+}
+
+# ages DIR: newest_all and newest_going, by the files' own times. cleanup.md is ours and counts for neither.
+ages() {
+  local t rel
+  newest_all=0 newest_going=0
+  while IFS=$'\t' read -r -d '' t rel; do
+    [ "$rel" != "$TF_STATE_FILE" ] && [ "${rel##*/}" != "$IGNORED_NAME" ] || continue
+    [ "$t" -le "$newest_all" ] || newest_all="$t"
+    if ! tf_is_kept "$rel"; then [ "$t" -le "$newest_going" ] || newest_going="$t"; fi
+  done < <(perl -MFile::Find -e "$AGES_PROGRAM" "$1")
+}
+ready() {
+  local v
+  v="$(awk "$VERDICT_PROGRAM" "$1/$TF_PLAYTEST_FILE" 2>/dev/null)"
+  case "$v" in ready | "ready (owner accepted:"*")" | "ready (autoloop accepted:"*")" | "ready (fast track:"*")") return 0 ;; esac
+  return 1
+}
+record_exists() { local d; for d in "$shipped/$1"-*/; do [ -d "$d" ] && return 0; done; return 1; }
+released_since() {   # released_since SHA SECONDS: sets released_at; production has had SHA for at least SECONDS
+  released_at="$(tf_release_time "$1")" && [ "$released_at" -le $((now - $2)) ]
+}
+
+keep() { action="$ACTION_KEEP"; reason="$1"; return 0; }
+
+# assess_xl DIR: an XL parent moves when every child of its build order is done in status.md or released.
+assess_xl() {
+  local dir="$1" child children done_line latest=0
+  children="$(tf_build_order "$dir/$TF_PLAN_FILE")"
+  [ -n "$children" ] || { keep "an XL parent with no build order"; return; }
+  tf_state "$dir/$TF_STATE_FILE"
+  worked=1
+  need_prod
+  while IFS= read -r child; do
+    [ -n "$child" ] || continue
+    done_line=0; ! tf_status_done "$dir" "$child" || done_line=1
+    if has_id "$prod_ids" "$child" && tf_landing "$child" && tf_more_than_markdown "$TF_SHA" &&
+      released_since "$TF_SHA" "$AFTER_RELEASE_SECONDS"; then
+      [ "$TF_CT" -le "$latest" ] || latest="$TF_CT"
+    elif [ "$done_line" = 0 ]; then keep "an XL parent: child $child is not done or released"; return; fi
+  done <<<"$children"
+  [ "$TF_STATE" != "$TF_REOPENED" ] || [ "$latest" -gt "$TF_STATE_EPOCH" ] || { keep "reopened after the landing"; return; }
+  tf_keep "$dir" "$main" 1
+  ages "$dir"
+  [ "$newest_all" -le $((now - AFTER_RELEASE_SECONDS)) ] || { keep "a file changed in the last 24 hours"; return; }
+  [ "$latest" -eq 0 ] || [ "$newest_going" -le "$latest" ] || { keep "a file that would go is newer than the landing"; return; }
+  record_exists "$ID" && { keep "a record already exists in $TF_PRIVATE_SHIPPED/"; return; }
+  action="$ACTION_ARCHIVE"; xl=1
+}
+
+# unready_may_go DIR: with no ready verdict, released or not, the landing and every file are 14 days old and the landing
+# changes more than Markdown. Else sets the reason to keep and fails.
+unready_may_go() {
+  local unready="no ready verdict"
+  [ ! -f "$1/$TF_PLAYTEST_FILE" ] || unready="verdict not ready"
+  [ "$TF_CT" -le $((now - AFTER_LANDING_UNREADY_SECONDS)) ] && [ "$newest_all" -le $((now - AFTER_LANDING_UNREADY_SECONDS)) ] ||
+    { keep "$unready and under 14 days"; return 1; }
+  tf_more_than_markdown "$sha" || { keep "$unready and the landing changes Markdown only"; return 1; }
+}
+
+# assess_feature NAME: sets action, reason and what the action needs. Cheapest checks first.
+assess_feature() {
+  local dir="$features/$1" state released=0
+  xl=0; sha=""
+  id_of "$1" || { keep "no item id in the name"; return; }
+  has_id "$duplicates" "$ID" && { keep "two folders for item $ID"; return; }
+  [ ! -L "$dir" ] || { keep "it is a link"; return; }
+  tf_state "$dir/$TF_STATE_FILE"; state="$TF_STATE"
+  if [ "$state" = "$TF_LANDED" ]; then
+    need_prod
+    has_id "$prod_ids" "$ID" || { keep "cleaned, not released yet"; return; }
+  elif tf_is_xl "$dir"; then
+    is_tracked "$TF_PRIVATE_FEATURES/$1" && { keep "git tracks files in it"; return; }
+    need_busy
+    has_id "$busy" "$ID" && { keep "a linked worktree is on a branch of item $ID"; return; }
+    assess_xl "$dir"; return
+  else
+    need_landed
+    has_id "$landed_ids" "$ID" || { keep "not landed"; return; }
+  fi
+  is_tracked "$TF_PRIVATE_FEATURES/$1" && { keep "git tracks files in it"; return; }
+  need_busy
+  has_id "$busy" "$ID" && { keep "a linked worktree is on a branch of item $ID"; return; }
+  worked=1
+  ages "$dir"
+  [ "$newest_all" -le $((now - AFTER_LANDING_SECONDS)) ] || { keep "a file changed in the last 24 hours"; return; }
+  tf_landing "$ID" || { keep "$TF_WHY"; return; }
+  sha="$TF_SHA"
+  if [ "$state" = "$TF_REOPENED" ] && [ "$TF_CT" -le "$TF_STATE_EPOCH" ]; then keep "reopened after the landing"; return; fi
+  tf_keep "$dir" "$main" 0
+  ages "$dir"
+  [ "$newest_going" -le "$TF_CT" ] || { keep "a file that would go is newer than the landing"; return; }
+  # A cleaned folder had this check when it was cleaned.
+  [ "$state" = "$TF_LANDED" ] || ready "$dir" || unready_may_go "$dir" || return 0
+  ! released_since "$sha" "$AFTER_RELEASE_SECONDS" || released=1
+  if [ "$released" = 1 ] && ! record_exists "$ID"; then action="$ACTION_ARCHIVE"; return; fi
+  [ "$state" != "$TF_LANDED" ] || { keep "cleaned, released under 24 hours ago or a record already exists"; return; }
+  [ "$TF_CT" -le $((now - AFTER_LANDING_SECONDS)) ] || { keep "landed under 24 hours ago"; return; }
+  action="$ACTION_CLEAN"
+}
+
+# unknown_file DIR: prints a file of a record that no step is known to read. Without a `Recorded:` line it may be a spec.
+unknown_file() {
+  local f rel
+  TF_KEEP=()
+  [ ! -f "$1/$TF_PLAYTEST_FILE" ] ||
+    while IFS= read -r f; do tf_keep_inside "$1" "$f" "$1/$f"; done < <(awk "$TF_EVIDENCE_PROGRAM" "$1/$TF_PLAYTEST_FILE")
+  while IFS= read -r rel; do
+    rel="${rel#./}"
+    case "$rel" in "$TF_ITEM_FILE" | "$TF_PLAYTEST_FILE" | "$TF_MANUAL_FILE" | "$TF_HANDOFF_FILE" | "$TF_PLAN_FILE" | "$TF_STATE_FILE" | "$TF_STATUS_FILE" | "$IGNORED_NAME" | */"$IGNORED_NAME") continue ;; esac
+    tf_is_kept "$rel" || { echo "$rel"; return 0; }
+  done < <(tf_files "$1")
+}
+
+# assess_record NAME: a record goes 30 days after its release.
+assess_record() {
+  local dir="$shipped/$1" children child latest=0
+  xl=0; sha=""
+  id_of "$1" || { keep "no item id in the name"; return; }
+  has_id "$duplicate_records" "$ID" && { keep "two records for item $ID"; return; }
+  [ ! -L "$dir" ] || { keep "it is a link"; return; }
+  [ ! -e "$dir/$TF_UNRECORDED_FILE" ] || { keep "it holds unrecorded.md"; return; }
+  need_prod; need_recent
+  if tf_is_xl "$dir"; then
+    children="$(tf_build_order "$dir/$TF_PLAN_FILE")"
+    while IFS= read -r child; do
+      [ -n "$child" ] && has_id "$prod_ids" "$child" || continue
+      has_id "$recent_ids" "$child" && { keep "released under 30 days ago"; return; }
+    done <<<"$children"
+  else
+    children="$ID"
+    has_id "$prod_ids" "$ID" || { keep "git shows no release"; return; }
+    has_id "$recent_ids" "$ID" && { keep "released under 30 days ago"; return; }
+  fi
+  if ! { [ -f "$dir/$TF_ITEM_FILE" ] && grep -q "$TF_RECORDED_LINE" "$dir/$TF_ITEM_FILE"; }; then
+    [ -z "$(unknown_file "$dir")" ] || { keep "it may hold a spec that is not recorded"; return; }
+  fi
+  is_tracked "$TF_PRIVATE_SHIPPED/$1" && { keep "git tracks files in it"; return; }
+  need_busy
+  has_id "$busy" "$ID" && { keep "a linked worktree is on a branch of item $ID"; return; }
+  worked=1
+  while IFS= read -r child; do
+    [ -n "$child" ] && has_id "$prod_ids" "$child" && tf_landing "$child" || continue
+    released_since "$TF_SHA" "$RECORD_SECONDS" || { keep "released under 30 days ago"; return; }
+    latest=1
+  done <<<"$children"
+  [ "$latest" = 1 ] || { keep "git shows no release"; return; }
+  action="$ACTION_RETIRE"
+}
+
+# duplicates_in BASE: the ids that two or more folders of BASE have, with a space around each.
+duplicates_in() {
+  local d seen=" " twice=" "
+  for d in "$1"/*/; do
+    d="${d%/}"
+    id_of "${d##*/}" || continue
+    case "$seen" in *" $ID "*) twice="$twice$ID " ;; *) seen="$seen$ID " ;; esac
+  done
+  echo "$twice"
+}
+
+apply_action() {   # apply_action PATH NAME
+  local dir="$1" name="$2" text=""
+  case "$action" in
+    "$ACTION_CLEAN")
+      text="$(tf_state_text "$TF_LANDED" "$sha" "$ID" "This task landed, so its working files left this folder.")"
+      tf_move "$dir" "$dir" "$text" ;;
+    "$ACTION_ARCHIVE")
+      [ -z "$sha" ] || text="$(tf_state_text "$TF_LANDED" "$sha" "$ID" "This item was released, so its folder is a record under $TF_PRIVATE_SHIPPED/.")"
+      tf_move "$dir" "$shipped/$name" "$text" ;;
+    "$ACTION_RETIRE") tf_hold "$dir" ;;
+  esac
+}
+
+run_sweep() {
+  local budget="${AGENT_KIT_TASK_FILES_SECONDS:-$DEFAULT_BUDGET_SECONDS}" cursor="" cursor_file d name entry entries=() start=0 i count=0
+  local action reason sha xl worked=0 worked_now newest_all newest_going released_at
+  now="$(date +%s)"
+  case "$budget" in '' | *[!0-9]*) budget="$DEFAULT_BUDGET_SECONDS" ;; esac
+  if [ "$dry" -eq 0 ]; then
+    tf_lock "$common" "$NO_WAIT" || return 0
+    tf_recover "$features" 2>/dev/null
+  fi
+  for d in "$features"/*/; do [ -d "$d" ] && { d="${d%/}"; entries+=("$TF_PRIVATE_FEATURES/${d##*/}"); }; done
+  for d in "$shipped"/*/; do [ -d "$d" ] && { d="${d%/}"; entries+=("$TF_PRIVATE_SHIPPED/${d##*/}"); }; done
+  count=${#entries[@]}
+  [ "$count" -gt 0 ] || return 0
+  duplicates="$(duplicates_in "$features")"
+  duplicate_records="$(duplicates_in "$shipped")"
+  cursor_file="$common/$TF_STATE_SUBDIR/$CURSOR_FILE"
+  if [ "$dry" -eq 0 ] && [ -f "$cursor_file" ]; then
+    IFS= read -r cursor <"$cursor_file" || true
+    # The run before stopped after this folder: go on behind it.
+    for ((i = 0; i < count; i++)); do
+      if [[ ${entries[$i]} > $cursor ]]; then start=$i; break; fi
+    done
+  fi
+  SECONDS=0
+  for ((i = 0; i < count; i++)); do
+    entry="${entries[$(((start + i) % count))]}"
+    [ "$dry" -eq 1 ] || [ "$worked" -eq 0 ] || [ "$SECONDS" -lt "$budget" ] || return 0
+    name="${entry#*/}"; action=""; reason=""; worked_now=$worked
+    # Only a dry run gets this far behind a link.
+    if [ "$outside" = 1 ]; then keep "$OUTSIDE_REASON"
+    else
+      case "$entry" in
+        "$TF_PRIVATE_FEATURES"/*) assess_feature "$name" ;;
+        *) assess_record "$name" ;;
+      esac
+    fi
+    if [ "$dry" -eq 1 ]; then
+      case "$action" in
+        "$ACTION_KEEP") echo "kept $private/$entry: $reason" ;;
+        *) echo "would $action $private/$entry" ;;
+      esac
+      continue
+    fi
+    [ "$action" = "$ACTION_KEEP" ] || apply_action "$main/$private/$entry" "$name" >/dev/null 2>&1
+    [ "$worked" -eq "$worked_now" ] || echo "$entry" >"$cursor_file" 2>/dev/null
+  done
+  [ "$dry" -eq 1 ] || rm -f -- "$cursor_file"
+}
+
+case "$command" in
+  landed) run_landed ;;
+  restore) run_restore ;;
+  sweep) export LC_ALL=C; run_sweep ;;
+esac
+exit 0

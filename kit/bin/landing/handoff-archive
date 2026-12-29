@@ -2,35 +2,32 @@
 # After done: shrink the handoff folder of item N to a small record in <private_dir>/shipped/, on the owner's yes.
 # Usage: kit/bin/landing/handoff-archive [--apply] N
 #   Finds <private_dir>/features/N-<slug>/ in the main worktree (private_dir from the adapter, default private). Keeps
-#   playtest.md, manual-check.md when it has an `## After release (exception)` heading (the checks left for
-#   production), a spec file inside the folder that planning-handoff.md names on a line with "spec", and
-#   playtest-handoff.md when its `Slices:` line names a slice (tracker-moment reads the slices from shipped/ once the
-#   folder is gone; with no such line, an empty one or `none` it is deleted). The flow reads
-#   no tracker status; /release step 10 runs this right after it announces `released`. An XL parent (no playtest.md, and its `## Build order` lists items) keeps status.md and
-#   planning-handoff.md. Without --apply (a dry run) it prints the kept paths, the deleted paths, and the worktrees
-#   and branches that planning-handoff.md and playtest-handoff.md name, and changes nothing. With --apply it copies
-#   the kept files to <private_dir>/shipped/N-<slug>/, then deletes the handoff folder. It never removes a worktree
-#   or a branch. Exit 0 when done. Exit 2, changing nothing, on a usage error, a missing jq, outside a git worktree,
-#   no folder or several folders matching N-*, an existing shipped/N-* folder, a symlinked folder, an XL parent with
-#   a build-order item that has no `<item> done` line in its status.md, or another item with no playtest.md (it was never merged). Exit 1 when
-#   a copy fails; the handoff folder is then left in place.
+#   what later steps read, the list task-files keeps (task-files-lib.sh): item.md, playtest.md, manual-check.md,
+#   unrecorded.md, a playtest-handoff.md whose `Slices:` line names a slice, a planning-handoff.md with a `Parent:` line,
+#   a spec inside the folder that planning-handoff.md names on a "spec" line while item.md has no `Recorded:` line, and
+#   the evidence of a pass row whose id also has a late row. In a folder that task-files cleaned, everything present is
+#   the record. /release step 10 runs it right after it announces `released`. An XL parent (no playtest.md, and its
+#   `## Build order` lists items) also keeps status.md and planning-handoff.md. Without --apply (a dry run) it prints the
+#   kept paths, the other paths, and the worktrees and branches that planning-handoff.md and playtest-handoff.md name,
+#   and changes nothing. With --apply it puts the kept files in <private_dir>/shipped/N-<slug>/ and moves the whole folder
+#   to the holding folder (kit/bin/stages/held) for 30 days; nothing is deleted, and `task-files restore N` brings it
+#   back. It never removes a worktree or a branch. Exit 0 when done. Exit 2, changing nothing, on a usage error, a missing
+#   jq, outside a git worktree, no folder (the message names a record that is already there) or several folders matching
+#   N-*, an existing shipped/N-* folder, a symlinked folder, with --apply a <private_dir> that a link leads out of the main
+#   folder, an XL parent with a build-order item that neither has a `<item> done` line in its status.md nor is released,
+#   or another item with no playtest.md that git does not show as released (it was never merged). A release counts here
+#   only for a landing that changes more than Markdown. Exit 1 when a copy fails or the holding folder cannot take it; the handoff folder is
+#   then left in place.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 source "$(dirname "$0")/../stages/tracker-lib.sh"
+source "$(dirname "$0")/task-files-lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,17p'
+readonly HELP_LINES='2,23p'
 readonly TOOL=handoff-archive
 readonly OPT_APPLY=--apply
-readonly SHIPPED_DIR=shipped
-readonly STATUS_FILE=status.md
-readonly PLAN_FILE=planning-handoff.md
-readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
-readonly SUMMARY_FILE=playtest.md
-readonly MANUAL_CHECK_FILE=manual-check.md
-readonly AFTER_RELEASE_HEADING='^##[[:space:]]+After release \(exception\)[[:space:]]*$'
-readonly SPEC_WORD=spec
-readonly STATUS_DONE="done"
+readonly LOCK_WAIT_SECONDS=10
 readonly DEV_BRANCH_KEY=.environments.dev.branch
 readonly PROD_BRANCH_KEY=.environments.prod.branch
 readonly HEADS_PREFIX=refs/heads/
@@ -46,91 +43,65 @@ if [ "${1:-}" = "$OPT_APPLY" ]; then apply=1; shift; fi
 n="$1"
 refuse() { echo "handoff-archive: $*" >&2; exit "$EXIT_USAGE"; }
 
+main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
+private="$(project_key "$LIB_KEY_PRIVATE_DIR")"
+root="$main/${private:-$LIB_PRIVATE_DIR}"           # <main>/<private_dir>
+# A link that leads out of the project: the files behind it may belong to another one.
+[ "$apply" = 0 ] || tf_inside "$main" "$root" "$root/$TF_PRIVATE_FEATURES" "$root/$TF_PRIVATE_SHIPPED" ||
+  refuse "$root is behind a link that leads out of the project; nothing is moved"
+if [ "$apply" = 1 ] && command -v jq >/dev/null 2>&1 && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+  trap tf_unlock EXIT
+  tf_lock "$common" "$LOCK_WAIT_SECONDS" || { echo "handoff-archive: another run holds the lock; try again" >&2; exit 1; }
+  tf_recover "$root/$TF_PRIVATE_FEATURES"
+fi
+
 dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
 [ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
-[ "$rc" -eq 0 ] || refuse "no folder matches $n-* under features/"
-[ ! -L "$dir" ] || refuse "$dir is a symlink; archive its target by hand"
-name="${dir##*/}"
-root="$(dirname "$(dirname "$dir")")"            # <main>/<private_dir>
-main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-for s in "$root/$SHIPPED_DIR"/*; do
+record=""
+for s in "$root/$TF_PRIVATE_SHIPPED"/*; do
   [ -e "$s" ] || [ -L "$s" ] || continue
   sn="${s##*/}"
-  [[ $sn == "$n"-* ]] && refuse "$s already exists"
+  [[ $sn == "$n"-* ]] && record="$s"
 done
-ship="$root/$SHIPPED_DIR/$name"
+[ "$rc" -eq 0 ] || refuse "no folder matches $n-* under features/${record:+ (already archived: $record)}"
+[ ! -L "$dir" ] || refuse "$dir is a symlink; archive its target by hand"
+[ -z "$record" ] || refuse "$record already exists"
+name="${dir##*/}"
+ship="$root/$TF_PRIVATE_SHIPPED/$name"
+tf_refs
+# released ID: git shows ID on production; sets TF_SHA.
+released() { tf_landing "$1" && tf_release_time "$TF_SHA" >/dev/null; }
+# released_work ID: released, with more than Markdown: what stands in for playtest.md or a done line.
+released_work() { released "$1" && tf_more_than_markdown "$TF_SHA"; }
 
-# The last status of ID in status.md: the second word of the last line whose first word is ID.
-status_of() { [ -f "$dir/$STATUS_FILE" ] && awk -v id="$1" '$1 == id { s = $2 } END { print s }' "$dir/$STATUS_FILE"; }
-
-# The planning handoff, under the name the folder has (planning-handoff.md, or the older name); empty when none.
-plan="$(handoff_file "$dir" "$PLAN_FILE")" || plan=""
-# The ids in the `## Build order` section of the planning handoff: the first word of each list line, without
-# Markdown marks, up to the next heading.
-build_order_ids() {
-  [ -n "$plan" ] || return 0
-  awk '
-    /^#/ { on = ($0 ~ /^##[ \t]+Build order[ \t]*$/); next }
-    on && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/ {
-      sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/, "")
-      gsub(/^[*_`#\[]+/, "")
-      if (match($0, /^[A-Za-z0-9._-]+/)) print substr($0, 1, RLENGTH)
-    }' "$plan"
-}
-
-keep=()
+tf_state "$dir/$TF_STATE_FILE"
+plan="$dir/$TF_PLAN_FILE"
+sha=""
 xl=0
-summary="$(handoff_file "$dir" "$SUMMARY_FILE")" || summary=""
-if [ -z "$summary" ]; then
-  children="$(build_order_ids)"
-  [ -n "$children" ] || refuse "$dir has no playtest.md and no build order of items: item $n was never merged"
+if [ "$TF_STATE" != "$TF_LANDED" ] && [ ! -f "$dir/$TF_PLAYTEST_FILE" ] && { tf_is_xl "$dir" || ! released_work "$n"; }; then
+  children="$(tf_build_order "$plan")"
+  [ -n "$children" ] || refuse "$dir has no playtest.md and no build order of items, and git shows no release: item $n was never merged"
   xl=1
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    [ "$(status_of "$c")" = "$STATUS_DONE" ] || refuse "XL parent $n: child $c has no '$c done' line in $dir/status.md"
+    tf_status_done "$dir" "$c" || released_work "$c" ||
+      refuse "XL parent $n: child $c has no '$c done' line in $dir/status.md and is not released"
   done <<<"$children"
-  [ ! -f "$dir/$STATUS_FILE" ] || keep+=("$STATUS_FILE")
-  keep+=("${plan##*/}")
-else
-  keep+=("${summary##*/}")
-  # The checks left for production after done: keep the file that lists them.
-  if [ -f "$dir/$MANUAL_CHECK_FILE" ] && grep -qE "$AFTER_RELEASE_HEADING" "$dir/$MANUAL_CHECK_FILE"; then
-    keep+=("$MANUAL_CHECK_FILE")
-  fi
-  # A spec kept in the handoff folder: a path on a "spec" line of the planning handoff that resolves inside it.
-  if [ -n "$plan" ]; then
-    real_dir="$(cd "$dir" && pwd -P)"
-    while IFS= read -r p; do
-      for cand in "$p" "$main/$p" "$dir/$p"; do
-        case "$cand" in /*) ;; *) continue ;; esac
-        [ -f "$cand" ] && [ ! -L "$cand" ] || continue
-        real="$(cd "$(dirname "$cand")" && pwd -P)/${cand##*/}"
-        case "$real" in "$real_dir"/*) ;; *) continue ;; esac
-        rel="${real#"$real_dir"/}"
-        case " ${keep[*]} ${plan##*/} " in *" $rel "*) ;; *) keep+=("$rel") ;; esac
-        break
-      done
-    done < <(grep -i "$SPEC_WORD" "$plan" | grep -o '`[^`]*`' | tr -d '`' | grep -v '[[:space:]]')
-  fi
+elif released "$n"; then sha="$TF_SHA"
 fi
+tf_keep "$dir" "$main" "$xl"
+keep=(${TF_KEEP[@]+"${TF_KEEP[@]}"})
 
-# A playtest-handoff.md that names slices stays: tracker-moment finds them there after the archive.
-ph="$dir/$PLAYTEST_HANDOFF_FILE"
-if [ -f "$ph" ] && [ ! -L "$ph" ] && [ -n "$(handoff_slices "$ph")" ]; then
-  case " ${keep[*]} " in *" $PLAYTEST_HANDOFF_FILE "*) ;; *) keep+=("$PLAYTEST_HANDOFF_FILE") ;; esac
-fi
-
-is_kept() { case " ${keep[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
 deleted=()
 while IFS= read -r f; do
-  rel="${f#"$dir"/}"
-  is_kept "$rel" || deleted+=("$rel")
-done < <(find "$dir" \( -type f -o -type l \) | LC_ALL=C sort)
+  rel="${f#./}"
+  [ "$rel" = "$TF_STATE_FILE" ] || tf_is_kept "$rel" || deleted+=("$rel")
+done < <(tf_files "$dir")
 
 # Worktrees and branches the handoffs name: backticked words and the values of "branch:" and "worktree:" lines that
 # are a local branch or a linked worktree. The main worktree and the dev, production and current branches are left out.
 named=()
-for h in "$PLAN_FILE" "$PLAYTEST_HANDOFF_FILE"; do
+for h in "$TF_PLAN_FILE" "$TF_HANDOFF_FILE"; do
   hf="$(handoff_file "$dir" "$h")" || continue
   while IFS= read -r w; do [ -z "$w" ] || named+=("$w"); done < <(
     grep -o '`[^`]*`' "$hf" | tr -d '`'
@@ -165,17 +136,15 @@ done <<<"$wt_list"
 list() { if [ $# -eq 0 ]; then echo "  none"; else printf '  %s\n' "$@"; fi; }
 echo "handoff-archive: $dir$([ "$xl" = "$XL_YES" ] && echo " (XL parent)")"
 echo "keep, in $ship/:"
-list "${keep[@]}"
-echo "delete:"
+list ${keep[@]+"${keep[@]}"}
+echo "delete from the folder (held for $TF_KEEP_DAYS days):"
 list ${deleted[@]+"${deleted[@]}"}
 echo "left in place: remove them yourself"
 list ${left[@]+"${left[@]}"}
 
 if [ "$apply" = 0 ]; then echo "dry run: nothing changed; run with --apply on the owner's yes"; exit 0; fi
-mkdir -p "$ship" || { echo "handoff-archive: cannot create $ship" >&2; exit 1; }
-for f in "${keep[@]}"; do
-  mkdir -p "$ship/$(dirname "$f")" && cp -p "$dir/$f" "$ship/$f" ||
-    { echo "handoff-archive: copying $f failed; $dir is left in place" >&2; exit 1; }
-done
-rm -rf "$dir" || { echo "handoff-archive: deleting $dir failed" >&2; exit 1; }
+text=""
+[ -z "$sha" ] || text="$(tf_state_text "$TF_LANDED" "$sha" "$n" "This item was released, so its folder is a record under $TF_PRIVATE_SHIPPED/.")"
+tf_move "$dir" "$ship" "$text" ||
+  { echo "handoff-archive: cannot copy the record or move $dir to the holding folder; it is left in place" >&2; exit 1; }
 echo "archived: $ship"

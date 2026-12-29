@@ -1,4 +1,13 @@
 {
+  "claude": {
+    "label": "Claude Code",
+    "home_env": "CLAUDE_CONFIG_DIR",
+    "home_dir": ".claude",
+    "denial": "nested",
+    "background": "Run the command plainly, without &, Start-Job or Start-Process, and set run_in_background: true on the PowerShell call, so its end wakes you.",
+    "path_keys": {},
+    "settings": ["/settings.json", "/settings.local.json", "/hooks/**", ".claude/settings.json", ".claude/settings.local.json"]
+  },
   "codex": {
     "label": "Codex",
     "home_env": "CODEX_HOME",

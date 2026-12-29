@@ -10,7 +10,8 @@ What you type in the terminal, and the files where you change how the kit behave
 | `agent-kit NAME` | Starts that account, such as `agent-kit claude-work`. Anything after the name goes to the tool |
 | `agent-kit TOOL` | Starts your only account of that tool, or lists them. `TOOL` is `antigravity`, `claude`, `codex` or `grok` |
 | `agent-kit add NAME` | Adds an account in a new settings folder. `NAME` is the tool, a hyphen and a word: small letters, digits and hyphens |
-| `agent-kit accounts` | Lists your accounts |
+| `agent-kit accounts` | Lists your accounts. Sets nothing up |
+| `agent-kit inspect NAME` | Shows one account: its folder, the version of the kit, and what to type into T3 Code. Shows no passwords and changes nothing. `--json` prints it for a script |
 | `agent-kit update` | Moves every account to the newest version |
 | `agent-kit check` | Tests every account. In Codex it fails until you trust the kit's check, see [tools](tools.md#turn-the-check-on). `agent-kit check NAME` tests one. Takes a few minutes and also needs `gitleaks` and `node` |
 | `agent-kit lanify` | Connects the kit to your task list in Lanify, see [below](#connect-lanify) |
@@ -62,10 +63,12 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 | Setting | What it does |
 |---|---|
 | `"remove_finished_worktrees": "none"` | Agents list finished working copies of your project (Git worktrees) and remove none. Without the setting they remove one when its changes are merged, it has no uncommitted files and nothing uses it |
+| `"clean_task_files": "none"` | The task files of a merged change stay where they are. Without the setting they move to a holding folder, which keeps them for 30 days |
+| `"thread_handoff": true` | In T3 Code a finished step opens a new thread for the next step, instead of telling you what to type |
 | `"push_guard_off_in": ["~/projects/notes"]` | Agents may push to every branch from these repositories, `main` and forced pushes included. See [below](#let-agents-push-in-one-repository) |
 | `"update_notice_after_days": 3` | The message about a newer version waits until that version has been known on this computer for 3 days. If another version comes out in between, the days start again, but you never wait longer than 14 days after the first one you missed. `0` shows the message at once, as without the setting. Claude Code only: the line the `agent-kit` command shows is not delayed |
 
-`agent-kit check` says what the last two settings do on your computer, and warns about an entry that has no effect.
+`agent-kit check` says what the settings `push_guard_off_in` and `update_notice_after_days` do on your computer, and warns about an entry that has no effect.
 
 ### Let agents push in one repository
 

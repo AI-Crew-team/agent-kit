@@ -84,6 +84,10 @@
 # global init.templateDir when that is unset, and leaves a template hook that is not the kit's alone (a `!` line).
 # A dry run only says what it would do. Uninstall leaves the machine hooks in place.
 #
+# Windows (Git for Windows, AGENT_KIT_OS=windows): links are junctions, hook commands name bash.exe and windows/run by
+# full path, Claude Code also gets the guard for its PowerShell tool, AGENTS.md says how to run a kit-bin tool, and
+# --target antigravity is refused (its hooks fail open).
+#
 # Needs: bash, jq, shasum and the usual text tools (it checks them first and names each missing one), and perl for
 # --target grok. Works with macOS's bash 3.2. bin/doctor also needs git and gitleaks,
 # and node for the skill lint.
@@ -263,6 +267,10 @@ fi
 
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/landing/timer-linux.sh"
+if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$uninstall" -eq 0 ] && is_windows; then
+  echo "install: --target antigravity is not supported on Windows yet, because its hooks fail open; nothing written" >&2
+  exit "$EXIT_USAGE"
+fi
 # A hook command that names one of these paths (space-separated) was registered by an older release and is dropped on install.
 readonly RETIRED_HOOK_PATHS="$LIB_RETIRED_HOOK_PATHS"
 # Where the tool looks for rules, skills and the kit folders.
@@ -562,6 +570,7 @@ if [ "$uninstall" -eq 0 ] && [ "$target" = "$TARGET_CLAUDE" ]; then
   # Fields can't be empty (tab is IFS whitespace and runs collapse), hence "-".
   if [ -f "$kit/$RULES_PATH" ]; then
     render_rules "$kit/$RULES_PATH" "$brain" "$TARGET_CLAUDE" >"$render/$RULES_RENDER"
+    render_windows_rules "$agent_dir" >>"$render/$RULES_RENDER"
     render_own_rules "$own_text" "$target" >>"$render/$RULES_RENDER"
     render_claude_md >"$render/$CLAUDE_MD_RENDER"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$profile/$PROFILE_AGENTS_MD" "$render/$RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_RULES" >>"$want_r"
@@ -571,6 +580,7 @@ fi
 if [ "$uninstall" -eq 0 ] && { [ "$target" = "$TARGET_CODEX" ] || [ "$target" = "$TARGET_GROK" ]; }; then
   if [ -f "$kit/$RULES_PATH" ]; then
     render_rules "$kit/$RULES_PATH" "$brain" "$TARGET_CLAUDE" >"$render/$RULES_RENDER"
+    render_windows_rules "$agent_dir" >>"$render/$RULES_RENDER"
     render_own_rules "$own_text" "$target" >>"$render/$RULES_RENDER"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kit/$RULES_PATH" "$profile/$PROFILE_AGENTS_MD" "$render/$RULES_RENDER" "$EMPTY_FIELD" "$EMPTY_FIELD" "$KIND_RULES" >>"$want_r"
   fi
@@ -680,7 +690,8 @@ pairs_file="$work/$PAIRS_TXT"
   while IFS= read -r f; do echo "$LIB_ANTIGRAVITY_SETTINGS_FOLDER:$f"; done <"$t3_files"; } >"$pairs_file"
 
 plans="$work/$PLANS_TSV"; : >"$plans"; n=0
-if [ "$uninstall" -eq 0 ] && [ "$target" != "$TARGET_CLAUDE" ] && [ -d "$kit/settings/$target" ]; then
+# A Windows hook command doubles a quote, so only the `bash '...'` form cannot carry one.
+if [ "$uninstall" -eq 0 ] && [ "$target" != "$TARGET_CLAUDE" ] && [ -d "$kit/settings/$target" ] && ! is_windows; then
   # The guard's command names its script inside single quotes: through the home in Codex, in the kit's folder elsewhere.
   in_command="$kit"; [ "$target" != "$TARGET_CODEX" ] || in_command="$profile"
   case "$in_command" in *"'"*) conflict "$in_command has a quote (') in it, which the guard's command cannot carry; use a folder without one" ;; esac
@@ -713,10 +724,16 @@ while IFS= read -r pair; do
       jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { echo "install: not a JSON object: $f" >&2; exit "$EXIT_USAGE"; }
       fragments="$(jq --slurpfile frag "$f" '. + $frag' <<<"$fragments")"
     done
+    if [ "$name" = "$SETTINGS_FILE" ] && [ "$target" = "$TARGET_CLAUDE" ] && is_windows; then
+      for f in "$kit/$LIB_WINDOWS_CLAUDE_SETTINGS"/*.json; do
+        [ -f "$f" ] || continue
+        fragments="$(jq --slurpfile frag "$f" '. + $frag' <<<"$fragments")"
+      done
+    fi
     kit_fragments="$fragments"
     if [ "$name" = "$SETTINGS_FILE" ] && [ -n "$brain" ]; then
       # Brain skills find the brain through $BRAIN_DIR; the kit itself never names its path.
-      fragments="$(jq --arg b "$brain" '. + [{env: {BRAIN_DIR: $b}}]' <<<"$fragments")"
+      fragments="$(jq --arg b "$(agent_path "$brain")" '. + [{env: {BRAIN_DIR: $b}}]' <<<"$fragments")"
       # The owner's own settings (e.g. denies naming their MCP servers), kept out of the shareable kit.
       for f in "$brain/$CLAUDE_SETTINGS_FOLDER"/*.json ; do
         [ -f "$f" ] || continue
@@ -741,6 +758,15 @@ while IFS= read -r pair; do
   fragments="$(jq --argjson n "$(jq length <<<"$kit_fragments")" "$SUGGESTED_JQ"'
     (.[$n:] | map(keys[])) as $theirs | [range(length) as $i | .[$i] | if $i < $n then
       with_entries(select((.key | in(suggested)) and (.key | IN($theirs[])) | not)) else . end]' <<<"$fragments")"
+  if is_windows; then
+    # Codex trusts a hook by its command, so its `run` too goes through the home's link to the kit.
+    hook_run="$kit/bin/$LIB_WINDOWS_RUN"
+    [ "$target" != "$TARGET_CODEX" ] || hook_run="$profile/$KIT_BIN/$LIB_WINDOWS_RUN"
+    exec_form=false; [ "$target" != "$TARGET_CLAUDE" ] || exec_form=true
+    fragments="$(jq --argjson exec "$exec_form" --arg bash "$(win_bash_exe)" --arg run "$(win_path "$hook_run")" \
+      --arg kit "$(win_path "$kit")" --arg profile "$(win_path "$profile")" \
+      "$LIB_WIN_HOOKS_JQ"'win_hooks($exec; $bash; $run; $kit; $profile)' <<<"$fragments")"
+  fi
   # Codex trusts a hook by its command, so the command names the home's own link to the kit, which a new release keeps.
   [ "$target" != "$TARGET_CODEX" ] ||
     fragments="$(jq --arg p "$profile" 'walk(if type == "string" then gsub("@PROFILE@"; $p) else . end)' <<<"$fragments")"
@@ -853,7 +879,7 @@ if [ "$target" = "$TARGET_GROK" ]; then
   toml_items="" toml_value=""
   if [ "$uninstall" -eq 0 ]; then
     [ ! -f "$kit/$DENY_FRAGMENT" ] || toml_items="$(render_grok_deny "$kit/$DENY_FRAGMENT")"
-    toml_value="$brain"
+    [ -z "$brain" ] || toml_value="$(agent_path "$brain")"
   fi
   toml_had() { jq -r --arg k "$1" '(.toml // [])[] | select(.k == $k) | .v' <<<"$old"; }   # toml_had item|value|created
   toml_before="$(file_hash "$toml_file")"
@@ -1043,7 +1069,7 @@ put_file() {   # put_file TEXT DEST [MODE-FROM]
   if [ -n "$like" ] && [ -f "$like" ]; then cp -p "$like" "$tmp_file"; chmod u+w "$tmp_file"; fi
   cat "$1" >"$tmp_file"
   if [ -f "$2" ] && [ ! -w "$2" ]; then chmod u-w "$tmp_file"; fi
-  mv "$tmp_file" "$2"
+  mv "$tmp_file" "$2" || { echo "install: cannot write $2 (is it open in another program?); close it, then $again" >&2; exit 1; }
 }
 # The originals are backed up, then AGENTS.own.md is made, before any of them is replaced: a run that dies in between
 # leaves every text where it was or in AGENTS.own.md.
@@ -1105,12 +1131,12 @@ done <"$to_write"
 while IFS="$(printf '\t')" read -r src dest; do
   [ -n "$src" ] || continue
   rm "$dest"
-  ln -s "$src" "$dest"
+  make_link "$src" "$dest"
 done <"$to_relink"
 while IFS="$(printf '\t')" read -r src dest; do
   [ -n "$src" ] || continue
   mkdir -p "$(dirname "$dest")"
-  ln -s "$src" "$dest"
+  make_link "$src" "$dest"
 done <"$to_make"
 
 if [ "$uninstall" -eq 1 ]; then

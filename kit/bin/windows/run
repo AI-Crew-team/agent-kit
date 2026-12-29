@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# run SCRIPT [ARGS...]: the one way into the kit from outside Bash on Windows (PowerShell, a hook command).
+#
+# Usage: & '<bash.exe>' '<kit>/bin/windows/run' SCRIPT [ARGS...]
+#   SCRIPT is an absolute path (/c/.. or C:/..), or a path under kit/bin with an optional `kit-bin/` in front.
+# Sets HOME from USERPROFILE (AGENT_KIT_KEEP_HOME=1 keeps HOME), sets AGENT_KIT_OS=windows, puts the shims beside this
+# file first on PATH and finds jq: AGENT_KIT_JQ, else %LOCALAPPDATA%/agent-kit/tools/jq.exe, else the first jq on PATH
+# that is not the shim. Then it runs SCRIPT with bash (a perl, node or python script with that program), stdin untouched.
+# Exit 2 on a bad SCRIPT or a missing program, one line on stderr. For a script under hooks/command-guard/ a missing
+# program prints the tool's own deny on stdout and exits 0 instead, so the guard is never skipped without a word.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+readonly KEEP_HOME_ON=1
+readonly JQ_LOCAL_REL=agent-kit/tools/jq.exe
+readonly KIT_BIN_PREFIX=kit-bin/
+readonly GUARD_DIR=/hooks/command-guard/
+# The tools whose deny is the nested shape of Claude Code (tools.json, "denial"); the others take the flat one.
+readonly NESTED_TOOLS=" codex claude "
+readonly -a NEEDED_PROGRAMS=(perl git)
+
+die() { echo "windows/run: $*" >&2; exit "$EXIT_USAGE"; }
+[ $# -ge 1 ] || die "usage: run SCRIPT [ARGS...]"
+
+if [ "${AGENT_KIT_KEEP_HOME:-}" != "$KEEP_HOME_ON" ] && [ -n "${USERPROFILE:-}" ]; then
+  home="$(cygpath -u "$USERPROFILE")" || die "cannot read USERPROFILE"
+  export HOME="$home"
+fi
+export AGENT_KIT_OS=windows
+own="$0"; own="${own//\\//}"
+bin="$(cd -P "${own%/*}/.." && pwd -P)"
+# shellcheck source=../lib.sh
+source "$bin/lib.sh"
+shims="$bin/windows/shims"
+
+# The link is followed first: cygpath takes `..` out by text.
+script="$(through_kit_bin "${1//\\//}")"; shift
+case "$script" in
+  [A-Za-z]:[\\/]*) script="$(cygpath -u "$script")" ;;
+  /*) ;;
+  *)
+    rel="${script#"$KIT_BIN_PREFIX"}"
+    case "/$rel/" in */../*) die "no '..' in a relative script: $script" ;; esac
+    script="$bin/$rel" ;;
+esac
+[ -f "$script" ] || die "no such script: $script"
+
+# A guard that cannot run refuses, in the tool's own shape; made with builtins, so it needs none of the missing programs.
+stop_missing() {   # stop_missing PROGRAM TOOL
+  local why="command-guard: $1 is not installed or not on the PATH, so the kit cannot check this call. Ask the owner to install it, or to run the command in their own terminal."
+  echo "windows/run: $1 is missing" >&2
+  case "$script" in
+    *"$GUARD_DIR"*) ;;
+    *) exit "$EXIT_USAGE" ;;
+  esac
+  case "$NESTED_TOOLS" in
+    *" $2 "*) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$why" ;;
+    *) printf '{"decision":"deny","reason":"%s"}\n' "$why" ;;
+  esac
+  exit 0
+}
+
+jq_found="${AGENT_KIT_JQ:-}"
+if [ -z "$jq_found" ] && [ -n "${LOCALAPPDATA:-}" ]; then
+  jq_local="$(cygpath -u "$LOCALAPPDATA")/$JQ_LOCAL_REL"
+  [ ! -f "$jq_local" ] || jq_found="$jq_local"
+fi
+if [ -z "$jq_found" ]; then
+  while IFS= read -r candidate; do
+    [ "$candidate" -ef "$shims/jq" ] && continue
+    jq_found="$candidate"; break
+  done < <(type -aP jq || true)
+fi
+[ -n "$jq_found" ] && command -v "$jq_found" >/dev/null 2>&1 || stop_missing jq "${1:-}"
+for program in "${NEEDED_PROGRAMS[@]}"; do
+  command -v "$program" >/dev/null 2>&1 || stop_missing "$program" "${1:-}"
+done
+export AGENT_KIT_JQ="$jq_found"
+export PATH="$shims:$PATH"
+
+first=""
+IFS= read -r first <"$script" || true
+case "$first" in
+  '#!'*perl*) exec perl "$script" "$@" ;;
+  '#!'*node*) exec node "$script" "$@" ;;
+  '#!'*python*) exec python3 "$script" "$@" ;;
+  *) exec "$BASH" "$script" "$@" ;;
+esac

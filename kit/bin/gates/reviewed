@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# reviewed set|show|check|forget: the record of the commit the owner was shown, per branch, and the one place that says which
+# entry is in force and what it covers. The merge-word and push-guard hooks, catch-up, code-host and auto-land all ask here.
+#   reviewed set [--branch B] [--rev REV] [--item N] [--cr LINK] [--base REF]
+#       Records that the owner was shown REV (default: the tip of B; B defaults to the current branch). Item, link and base
+#       default to what is known here. The same head again adds nothing, but fills in a link that was missing.
+#   reviewed show [--branch B | --item N | --cr REF] [--word TIME] [--head]
+#       The entry in force; --head prints only its full commit. Exit 1 with none.
+#   reviewed check --rev SHA (--branch B | --item N | --cr REF | --any) [--base REF] [--word TIME]
+#       Exit 0 when SHA is covered, else exit 1 and one line that says why and what to do. --any: any recorded branch.
+#   reviewed forget --branch B      after a landing.
+#   reviewed made-before --rev SHA [--word TIME]     exit 0 when SHA was committed no later than TIME (the rule a
+#       `code-host merge --record` is held to); without a time, when SHA is a commit here.
+# Exit 2: a usage error, or a REV that is no commit here.
+# The record: <git common dir>/agent-kit/reviewed/<branch>.jsonl, one JSON object a line: repo (origin without credentials),
+# branch, item, cr, base, head, at (UTC). Append-only until `forget`.
+# In force, for the time TIME the owner typed the word: the last entry recorded no later than TIME; with none, the first one
+# after it whose commit was made no later than TIME (so a late record needs no second word, and a late commit does).
+# Without a time: the last entry.
+# Covered: the recorded commit itself, or clean merges of the base on top of it: each commit on the first-parent path down to
+# it has two parents, the second is in the base (local or origin's), and its tree is what git itself merges. A branch is no
+# base of its own: where the base would be the branch itself, only the recorded commit is covered.
+set -uo pipefail
+here="${BASH_SOURCE[0]}"
+while [ -L "$here" ]; do t="$(readlink "$here")"; case "$t" in /*) here="$t" ;; *) here="$(dirname "$here")/$t" ;; esac; done
+here="$(cd -P "$(dirname "$here")" && pwd -P)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+
+readonly EXIT_DONE=0 EXIT_REFUSED=1 EXIT_USAGE=2
+readonly CMD_SET=set CMD_SHOW=show CMD_CHECK=check CMD_FORGET=forget CMD_MADE_BEFORE=made-before
+readonly SELECT_BRANCH=branch SELECT_ITEM=item SELECT_CR=cr SELECT_ANY=any
+readonly RECORD_SUFFIX=.jsonl
+readonly OPT_AND_VALUE=2
+readonly MERGE_PARENTS=2
+readonly MERGE_DEPTH=200        # most merges of the base walked down to the recorded commit
+readonly MS_PER_SECOND=1000
+readonly MERGE_TREE_CONFLICT=1
+readonly AFTER_WORD=after
+readonly TOOL_HINT=kit-bin/gates/reviewed
+readonly CR_NUMBER_RE='/(pull|merge_requests|pulls)/([0-9]+)/?$'
+readonly CR_NUMBER_GROUP=2
+# jq: the time of an ISO-8601 value as seconds, with its fraction and offset; null when it is none.
+# shellcheck disable=SC2016  # jq variables
+readonly JQ_EPOCH='
+  def epoch: (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<f>\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})?$") // null) as $m
+    | if $m == null then null else
+        (($m.d + "Z") | fromdate) + (("0" + ($m.f // "")) | tonumber)
+        - (($m.z // "Z") as $z | if $z == "Z" then 0 else
+             ($z | capture("^(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")) as $o
+             | (($o.h | tonumber) * 3600 + ($o.m | tonumber) * 60) * (if $o.s == "-" then -1 else 1 end) end)
+      end;'
+
+usage() { printf 'usage: reviewed set|show|check|forget, see the top of %s\n' "$TOOL_HINT" >&2; [ $# -eq 0 ] || printf 'reviewed: %s\n' "$*" >&2; exit "$EXIT_USAGE"; }
+say_no() { printf '%s\n' "$*"; exit "$EXIT_REFUSED"; }
+short() { printf '%s' "${1:0:$LIB_SHORT_SHA}"; }
+utc_jq() { TZ=UTC0 jq "$@"; }   # jq 1.6 reads a time in the local zone otherwise
+epoch_of() { utc_jq -rn --arg t "$1" "$JQ_EPOCH"'$t | epoch // empty | floor' 2>/dev/null; }
+
+cmd="${1:-}"; shift || true
+case "$cmd" in "$CMD_SET"|"$CMD_SHOW"|"$CMD_CHECK"|"$CMD_FORGET"|"$CMD_MADE_BEFORE") ;; *) usage "no command \"$cmd\"" ;; esac
+branch="" rev="" item="" cr="" base="" word="" head_only=0 selector=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --head) head_only=1; shift; continue ;;
+    --any) selector="$SELECT_ANY"; shift; continue ;;
+    --branch|--rev|--item|--cr|--base|--word) [ $# -ge "$OPT_AND_VALUE" ] || usage "$1 needs a value" ;;
+    *) usage "no option $1" ;;
+  esac
+  case "$1" in
+    --branch) branch="$2"; [ "$selector" = "$SELECT_ITEM" ] || [ "$selector" = "$SELECT_CR" ] || selector="$SELECT_BRANCH" ;;
+    --rev) rev="$2" ;;
+    --item) item="${2#\#}"; selector="$SELECT_ITEM" ;;
+    --cr) cr="$2"; selector="$SELECT_CR" ;;
+    --base) base="$2" ;;
+    --word) word="$2" ;;
+  esac
+  shift "$OPT_AND_VALUE"
+done
+
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || usage "this is no git repository"
+readonly store="$common/$LIB_REVIEWED_SUBDIR"
+
+record_of() { printf '%s/%s%s' "$store" "$1" "$RECORD_SUFFIX"; }
+full_sha() { git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null; }
+current_branch() { git symbolic-ref --quiet --short HEAD 2>/dev/null; }
+valid_branch() { git check-ref-format "$LIB_HEADS_PREFIX$1" 2>/dev/null; }
+# request_of BRANCH FIELD: a field of the branch's request record, or nothing.
+request_of() {
+  local f="$common/$LIB_REQUESTS_SUBDIR/$1.json"
+  [ -f "$f" ] || return 0
+  jq -r --arg k "$2" '.[$k] // empty' "$f" 2>/dev/null
+}
+# recorded_branches: every branch that has a record.
+recorded_branches() {
+  [ -d "$store" ] || return 0
+  find "$store" -type f -name "*$RECORD_SUFFIX" 2>/dev/null | while IFS= read -r f; do
+    f="${f#"$store/"}"; printf '%s\n' "${f%"$RECORD_SUFFIX"}"
+  done
+}
+entries() {   # entries BRANCH: its record lines that name a commit, as a JSON array
+  local f; f="$(record_of "$1")"
+  [ -f "$f" ] || { echo '[]'; return 0; }
+  jq -cnR '[inputs | fromjson? | select(type == "object" and (.head | type) == "string")]' "$f" 2>/dev/null || echo '[]'
+}
+# in_force BRANCH: the entry in force for $word as one JSON line, or nothing.
+in_force() {
+  local found line head when w
+  found="$(entries "$1" | utc_jq -r --arg word "$word" --arg after "$AFTER_WORD" "$JQ_EPOCH"'
+    . as $e | ($word | epoch) as $w
+    | if $w == null then ($e[-1] // empty | ["", tojson] | join("\t"))
+      else ([$e[] | select((.at // "" | epoch) as $a | $a != null and $a <= $w)] | last) as $before
+        | if $before != null then ["", ($before | tojson)] | join("\t")
+          else $e[] | select((.at // "" | epoch) as $a | $a != null and $a > $w) | [$after, tojson] | join("\t") end
+      end' 2>/dev/null)"
+  [ -n "$found" ] || return 1
+  if [ "${found%%$'\t'*}" != "$AFTER_WORD" ]; then printf '%s\n' "${found#*$'\t'}"; return 0; fi
+  # Recorded after the word: the first such entry whose commit is no newer than the word.
+  w="$(epoch_of "$word")"
+  while IFS= read -r line; do
+    line="${line#*$'\t'}"
+    head="$(jq -r .head <<<"$line")"
+    when="$(git log -1 --format=%ct "$head" 2>/dev/null)"
+    if [ -n "$when" ] && [ "$when" -le "$w" ]; then printf '%s\n' "$line"; return 0; fi
+  done <<<"$found"
+  return 1
+}
+
+# cr_matches LINK REF: LINK is the request REF names, as a link or a number.
+cr_matches() {
+  local link="${1%/}" ref="${2%/}"
+  [ -n "$link" ] || return 1
+  [ "$link" != "$ref" ] || return 0
+  ref="${ref#\#}"; ref="${ref#!}"
+  [[ $ref =~ ^[0-9]+$ ]] && [[ $link =~ $CR_NUMBER_RE ]] && [ "${BASH_REMATCH[$CR_NUMBER_GROUP]}" = "$ref" ]
+}
+
+# candidates: the branches the selector names, one a line. An item or a request is found in the records and in the request
+# records, so a branch with no reviewed commit yet is named too.
+candidates() {
+  local b
+  case "$selector" in
+    "$SELECT_BRANCH") printf '%s\n' "$branch" ;;
+    "$SELECT_ANY") recorded_branches ;;
+    "$SELECT_ITEM")
+      { recorded_branches; request_branches; } | sort -u | while IFS= read -r b; do
+        if [ "$(request_of "$b" item)" = "$item" ] || entries "$b" | jq -e --arg i "$item" 'any(.[]; (.item // "" | tostring) == $i)' >/dev/null 2>&1; then
+          printf '%s\n' "$b"
+        fi
+      done ;;
+    "$SELECT_CR")
+      { recorded_branches; request_branches; } | sort -u | while IFS= read -r b; do
+        if cr_matches "$(request_of "$b" cr)" "$cr"; then printf '%s\n' "$b"; continue; fi
+        entries "$b" | jq -r '.[] | .cr // empty' 2>/dev/null | while IFS= read -r link; do
+          ! cr_matches "$link" "$cr" || { printf '%s\n' "$b"; break; }
+        done
+      done ;;
+  esac
+}
+request_branches() {
+  local dir="$common/$LIB_REQUESTS_SUBDIR" f
+  [ -d "$dir" ] || return 0
+  find "$dir" -type f -name '*.json' 2>/dev/null | while IFS= read -r f; do f="${f#"$dir/"}"; printf '%s\n' "${f%.json}"; done
+}
+what() {   # the selector in words
+  case "$selector" in
+    "$SELECT_BRANCH") printf '%s' "$branch" ;;
+    "$SELECT_ITEM") printf 'item %s' "$item" ;;
+    "$SELECT_CR") printf 'request %s' "$cr" ;;
+    *) printf 'any branch' ;;
+  esac
+}
+
+default_base() {
+  local dev; dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+  printf '%s' "${dev:-$LIB_DEFAULT_BRANCH}"
+}
+# in_base SHA BASE: SHA is in the base, at its local branch or origin's.
+in_base() {
+  local ref
+  for ref in "$LIB_HEADS_PREFIX${2#"$LIB_HEADS_PREFIX"}" "$LIB_ORIGIN_REFS${2#"$LIB_ORIGIN/"}" "$2"; do
+    case "$ref" in refs/*) ;; *) continue ;; esac
+    git show-ref --verify --quiet "$ref" && git merge-base --is-ancestor "$1" "$ref" 2>/dev/null && return 0
+  done
+  return 1
+}
+# covers HEAD REV BASE: exit 0 when the record of HEAD covers REV; else NOT_WHY says why.
+NOT_WHY=""
+covers() {
+  local head="$1" cur="$2" basis="$3" n=0 parents p1 p2 tree rc
+  NOT_WHY="commits were added after it"
+  while [ "$cur" != "$head" ]; do
+    [ -n "$basis" ] || return 1
+    n=$((n + 1)); [ "$n" -le "$MERGE_DEPTH" ] || return 1
+    git merge-base --is-ancestor "$head" "$cur" 2>/dev/null || { NOT_WHY="it no longer holds that commit"; return 1; }
+    parents="$(git rev-list --parents -n 1 "$cur" 2>/dev/null)" || return 1
+    # shellcheck disable=SC2086
+    set -- $parents
+    [ $# -eq $((MERGE_PARENTS + 1)) ] || return 1
+    p1="$2"; p2="$3"
+    in_base "$p2" "$basis" || { NOT_WHY="it merges commits that are not in $basis"; return 1; }
+    tree="$(git merge-tree --write-tree "$p1" "$p2" 2>/dev/null)"; rc=$?
+    if [ "$rc" = "$MERGE_TREE_CONFLICT" ]; then NOT_WHY="a merge was resolved by hand, which is new work"; return 1
+    elif [ "$rc" != 0 ]; then NOT_WHY="this git cannot recompute the merge (it needs git 2.38), so the merge does not count"; return 1; fi
+    [ "${tree%%$'\n'*}" = "$(git rev-parse "$cur^{tree}" 2>/dev/null)" ] || { NOT_WHY="a merge holds extra edits, which are new work"; return 1; }
+    cur="$p1"
+  done
+  return 0
+}
+
+set_record() {
+  local head origin last at link
+  [ -n "$branch" ] || branch="$(current_branch)" || usage "HEAD is detached: name the branch with --branch"
+  valid_branch "$branch" || usage "$branch is no branch name"
+  if [ -n "$rev" ]; then head="$(full_sha "$rev")" || usage "$rev is no commit here"
+  else head="$(full_sha "$LIB_HEADS_PREFIX$branch")" || head="$(full_sha HEAD)" || usage "no commit here"; fi
+  [ -n "$item" ] || item="$(item_from_name "$branch")" || item="$(request_of "$branch" item)"
+  [ -n "$cr" ] || cr="$(request_of "$branch" cr)"
+  [ -n "$base" ] || base="$(default_base)"
+  [ "$base" != "$branch" ] || base=""
+  origin="$(git remote get-url "$LIB_ORIGIN" 2>/dev/null | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#')"
+  last="$(entries "$branch" | jq -c '.[-1] // empty')"
+  if [ -n "$last" ] && [ "$(jq -r .head <<<"$last")" = "$head" ]; then
+    if [ -z "$cr" ] || [ -n "$(jq -r '.cr // empty' <<<"$last")" ]; then
+      printf 'reviewed: %s at %s\n' "$branch" "$(short "$head")"; return 0
+    fi
+    link="$(jq -c --arg cr "$cr" '.cr = $cr' <<<"$last")"
+  else
+    at="$(MS_PER_S="$MS_PER_SECOND" perl -MPOSIX=strftime -MTime::HiRes=time -e 'my $t = time; my $s = int $t; printf "%s.%03dZ\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $s), ($t - $s) * $ENV{MS_PER_S}' 2>/dev/null)"
+    [ -n "$at" ] || at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    link="$(jq -cn --arg repo "$origin" --arg branch "$branch" --arg item "$item" --arg cr "$cr" --arg base "$base" --arg head "$head" --arg at "$at" \
+      'def opt: if . == "" then null else . end;
+       {repo: ($repo | opt), branch: $branch, item: ($item | opt), cr: ($cr | opt), base: ($base | opt), head: $head, at: $at}')" || return 1
+  fi
+  mkdir -p "$(dirname "$(record_of "$branch")")" && printf '%s\n' "$link" >>"$(record_of "$branch")" \
+    || { printf 'reviewed: cannot write %s\n' "$(record_of "$branch")" >&2; return 1; }
+  printf 'reviewed: %s at %s\n' "$branch" "$(short "$head")"
+}
+
+show_record() {
+  local b found any=1
+  [ -n "$selector" ] || { selector="$SELECT_BRANCH"; branch="$(current_branch)"; }
+  # Without a word time, the newest entry among the candidates.
+  found="$(candidates | while IFS= read -r b; do
+      [ -z "$b" ] || in_force "$b" || true
+    done | jq -cs 'sort_by(.at) | .[-1] // empty')"
+  [ -n "$found" ] || say_no "no reviewed commit recorded for $(what)"
+  any=0
+  if [ "$head_only" = 1 ]; then jq -r .head <<<"$found"
+  else jq -r --argjson n "$LIB_SHORT_SHA" '"\(.branch): reviewed \(.head[0:$n])\(if .item then " item \(.item)" else "" end)\(if .cr then " \(.cr)" else "" end) at \(.at)"' <<<"$found"; fi
+  return "$any"
+}
+
+check_record() {
+  local sha b entry head first_why="" line record
+  [ -n "$rev" ] && [ -n "$selector" ] || usage "check needs --rev and one of --branch, --item, --cr, --any"
+  sha="$(full_sha "$rev")" || say_no "$(short "$rev") is no commit in this repository, so nothing shows that the owner saw it: fetch it, show the owner that commit and record it with: $TOOL_HINT set --rev $rev"
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    entry="$(in_force "$b")" || entry=""
+    if [ -n "$entry" ]; then
+      head="$(jq -r .head <<<"$entry")"
+      line="${base:-$(jq -r '.base // empty' <<<"$entry")}"
+      line="${line:-$(default_base)}"
+      [ "${line#"$LIB_HEADS_PREFIX"}" != "$b" ] && [ "${line#"$LIB_ORIGIN/"}" != "$b" ] || line=""
+      ! covers "$head" "$sha" "$line" || return "$EXIT_DONE"
+      [ -n "$first_why" ] || first_why="$(differs "$b" "$head" "$sha")"
+    else
+      [ -n "$first_why" ] || first_why="$(missing "$b" "$sha")"
+    fi
+  done <<<"$(candidates)"
+  record="$TOOL_HINT set --branch <branch> --rev $sha"
+  [ "$selector" != "$SELECT_CR" ] || record="$record --cr $cr"
+  [ "$selector" != "$SELECT_ITEM" ] || record="$record --item $item"
+  say_no "${first_why:-no reviewed commit is recorded for $(what), which would land $(short "$sha"): show the owner that commit and record it with: $record}"
+}
+differs() {   # differs BRANCH HEAD SHA: the reason, one line
+  printf 'the reviewed commit of %s is %s, but it holds %s: %s. Show the owner %s, record it with: %s set --branch %s --rev %s , and ask them to type "merge" again' \
+    "$1" "$(short "$2")" "$(short "$3")" "$NOT_WHY" "$(short "$3")" "$TOOL_HINT" "$1" "$3"
+}
+# missing BRANCH SHA: nothing is in force. A record that came after the word for a commit made after it says so; else the
+# same word still holds once the commit is recorded, when the commit is older than it.
+missing() {
+  local record="$TOOL_HINT set --branch $1 --rev $2" next="" made w
+  case "$selector" in "$SELECT_CR") record="$record --cr $cr" ;; "$SELECT_ITEM") record="$record --item $item" ;; esac
+  if [ -n "$word" ] && w="$(epoch_of "$word")" && [ -n "$w" ]; then
+    made="$(git log -1 --format=%ct "$2" 2>/dev/null)"
+    if [ -n "$made" ] && [ "$made" -le "$w" ]; then next=" (the same \"merge\" still holds after that)"
+    else next=", and ask them to type \"merge\" again: $(short "$2") was made after their word"; fi
+  fi
+  if [ "$(entries "$1" | jq length)" != 0 ]; then
+    printf 'the record of %s holds no commit the owner saw before their word, and it holds %s: show them %s, record it with: %s%s' \
+      "$1" "$(short "$2")" "$(short "$2")" "$record" "$next"
+  else
+    printf 'no reviewed commit is recorded for %s, which holds %s: show the owner %s and record it with: %s%s' \
+      "$1" "$(short "$2")" "$(short "$2")" "$record" "$next"
+  fi
+}
+
+case "$cmd" in
+  "$CMD_SET") set_record ;;
+  "$CMD_SHOW") show_record ;;
+  "$CMD_CHECK") check_record ;;
+  "$CMD_MADE_BEFORE")
+    sha="$(full_sha "${rev:-}")" || say_no "${rev:0:$LIB_SHORT_SHA} is no commit in this repository: fetch it first"
+    [ -n "$word" ] && w="$(epoch_of "$word")" && [ -n "$w" ] || exit "$EXIT_DONE"
+    [ "$(git log -1 --format=%ct "$sha")" -le "$w" ] || say_no "$(short "$sha") was committed after the owner's word, so they have not seen it: show it to them and ask for \"merge\" again" ;;
+  "$CMD_FORGET")
+    [ -n "$branch" ] && valid_branch "$branch" || usage "forget needs --branch"
+    rm -f "$(record_of "$branch")" ;;
+esac

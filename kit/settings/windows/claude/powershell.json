@@ -1,0 +1,3 @@
+{"hooks": {
+  "PreToolUse": [{"matcher": "PowerShell", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/command-guard/run.sh claude", "timeout": 60}]}]
+}}

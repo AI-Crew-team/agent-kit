@@ -35,6 +35,22 @@ Text goes in and out as UTF-8. JSON goes to stdout as one object. Times are UTC,
 | `rerun CR CHECK` | reruns CHECK's failed jobs | the link |
 | `pipeline REF` | reads the newest pipeline (GitHub: workflow run) on the branch REF; no CR is needed. Exit 2 with no REF | one JSON object `{"state", "url", "sha"}`. `state` is `success`, `failed`, `running` (queued and pending too) or `none` (no run on that branch: empty `url` and `sha`). The git driver has no pipelines: it always answers `none`, exit 0. `/release` waits on it before the tag |
 
+In an agent's session the front door also compares the head with the reviewed commit (`kit-bin/gates/reviewed`): `--outside-workflow --expected-head SHA` needs a record that covers SHA, and `open` records the head of each request it opens. In the owner's own terminal nothing is asked. The hook holds `--record` to a `Head:` commit made no later than the owner's word.
+
+### Merges and releases with the host's own tool
+
+The `merge-word` hook also holds these in an agent's session. After the owner's word, each has to name the commit the owner was shown:
+
+| Command | Needs |
+|---|---|
+| `gh pr merge` | `--match-head-commit SHA`. `--auto` is refused |
+| `glab mr merge` | `--sha SHA`. Auto-merge without a commit is refused, and so is GitLab's merge option of `git push` |
+| The host's merge API | the commit in the call: a `sha` field, or `expectedHeadOid` in GraphQL |
+| `gh release create` | `--verify-tag`. Without it `gh` makes a missing tag on the host's default branch |
+| `glab release create` | the owner's word and a tag that is here and passes the tag rules. It has no flag like `--verify-tag`, and GitLab makes a tag it does not have yet on its default branch, so push the tag first |
+
+An API call that writes a tag or a release is refused. A refused merge prints the command that works, and the same "merge" still counts.
+
 ### The snapshot
 
 ```json

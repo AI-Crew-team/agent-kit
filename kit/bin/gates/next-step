@@ -4,8 +4,9 @@
 #   playtest    the item has one handoff folder, kit-bin/gates/playtest-handoff N exits 0, and the local dev branch
 #               (environments.dev.branch, default main) and, when that ref exists, origin/<dev branch> are ancestors
 #               of the handoff's Head. No fetch: it reads the refs as they are. On a miss, run /build N first;
-#               with no folder, an item that `landed-refs` finds on the dev branch is reported as landed.
-#   build    when the item has a planning-handoff.md, its first line is `Spec: approved`. Without one, it reads the
+#               with no folder, an item that `landed-refs` finds on the dev branch is reported as landed, and so is one
+#               whose folder task-files cleaned (cleanup.md says landed).
+#   build    a folder that task-files cleaned passes, since /build restores it first. Else, when the item has a planning-handoff.md, its first line is `Spec: approved`. Without one, it reads the
 #               size from the `Size:` line of the item's item.md, else asks `tracker.size` (a shell command; an
 #               `agent:` value is skipped), and refuses M, L and XL: they need /planning N first. XS, S, no size,
 #               or a tracker that fails or takes over 10 s: it passes, and /build asks the owner itself.
@@ -17,8 +18,9 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
+source "$here/../landing/task-files-lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,16p'
+readonly HELP_LINES='2,17p'
 readonly ARG_COUNT=2
 readonly TRACKER_TIMEOUT_S=10
 readonly EXIT_FORK_FAILED=125
@@ -99,6 +101,9 @@ case "$stage" in
         fail "the item has no handoff folder, and it already landed on the dev branch ($landed). Nothing is left to playtest."
       fail "the item has no handoff folder under features/: it was never built (run /build $n first), or it already landed and its folder was archived (check the tracker)."
     fi
+    tf_state "$dir/$TF_STATE_FILE"
+    [ "$TF_STATE" != "$TF_LANDED" ] ||
+      fail "the item already landed, and its task files were cleaned (cleanup.md in its folder). Nothing is left to playtest."
     out="$(env "$NOTE_SWITCH" "$here/$PLAYTEST_HANDOFF" "$n" 2>&1)" || fail "$(short "${out#"$PLAYTEST_HANDOFF": }"). Run /build $n first; it writes the handoff."
     dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_DEV_BRANCH}"
     git show-ref --verify --quiet "$HEADS_PREFIX$dev" ||
@@ -107,7 +112,12 @@ case "$stage" in
     # after Head.
     exit 0 ;;
   "$STAGE_BUILD")
-    if folder && handoff_file "$dir" "$PLAN_FILE" >/dev/null; then
+    if folder; then
+      # /build restores a cleaned folder before its own gates, which need the files that are gone from it now.
+      tf_state "$dir/$TF_STATE_FILE"
+      [ "$TF_STATE" != "$TF_LANDED" ] || exit 0
+    fi
+    if [ -n "${dir:-}" ] && handoff_file "$dir" "$PLAN_FILE" >/dev/null; then
       out="$("$here/$SPEC_APPROVED" "$n" 2>&1)" || fail "$(short "${out#"$SPEC_APPROVED": }"). Run /planning $n first."
       exit 0
     fi

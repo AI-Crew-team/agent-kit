@@ -195,7 +195,7 @@ main() {
          ! notice_held "$KIND_RELEASE" "$release" "$newest"; then
         # An account of the agent-kit command is updated by that command; another profile by the kit's own tool.
         local update_cmd="$source/kit/bin/update --profile $profile --tag $newest"
-        ! P="$profile" awk -F '\t' '$3 == ENVIRON["P"] { found = 1 } END { exit !found }' "$HOME/$ACCOUNTS_REL" 2>/dev/null ||
+        ! P="$(posix_path "$profile")" awk -F '\t' '$3 == ENVIRON["P"] { found = 1 } END { exit !found }' "$HOME/$ACCOUNTS_REL" 2>/dev/null ||
           update_cmd="agent-kit update"
         add "The profile runs kit $release; $newest is out. Run: $update_cmd"
       fi
