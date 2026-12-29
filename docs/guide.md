@@ -389,7 +389,7 @@ agent-kit update
 This moves every account to the newest version and brings in the rules you added to your brain. On Windows with the package, it can't get a newer version: download the newer package, as under [Windows](#windows). Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
 
 ```
-v0.0.5 is out (you have v0.0.4). Run: agent-kit update
+v0.0.6 is out (you have v0.0.5). Run: agent-kit update
 ```
 
 It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.

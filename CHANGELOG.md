@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.0.6
 
 - **`agent-kit accounts` shows what is connected and what is not,** with the path and tool of each folder. A bare `agent-kit` names the folders too, instead of counting them.
 - **`agent-kit ignore FOLDER`** hides a folder you leave out on purpose. `agent-kit ignore` lists the hidden ones and `agent-kit ignore --undo FOLDER` shows one again.
