@@ -58,7 +58,7 @@ hook_script() {   # hook_script COMMAND
     path="${BASH_REMATCH[$LIB_WIN_HOOK_SCRIPT_GROUP]}"
     local twice="''" once="'"
     path="${path//$twice/$once}"
-    through_kit_bin "$(posix_path "$path")"
+    posix_path "$(through_kit_bin "${path//\\//}")"
   elif [[ "$1" =~ $LIB_HOOK_SCRIPT_RE ]]; then printf '%s\n' "${BASH_REMATCH[1]}"
   else return 1; fi
 }

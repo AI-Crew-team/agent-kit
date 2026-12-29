@@ -2,51 +2,81 @@
 # jq on Windows: $AGENT_KIT_JQ (jq.exe) with -b, so lines end in LF, and MSYS2_ARG_CONV_EXCL='*', so a filter or value such
 # as /foo is not rewritten into a Windows path. Only the file operands are converted: the files after the filter, -f,
 # --slurpfile, --rawfile, --argfile and -L. A /dev/fd or /proc/N/fd operand, which jq.exe cannot open, is copied to a temp
-# file first. Without cygpath (a unix jq) paths stay as they are. The exit code is jq's.
+# file first. jq.exe cannot open what it loads (-f, --slurpfile, --rawfile, -L) by a path with a non-ASCII letter: such a
+# file is copied too, and jq runs in the temp folder, where a plain name reaches it. Windows takes 32767 characters of
+# command line, so a long --arg, --argjson or filter goes through a temp file as well. Without cygpath (a unix jq) paths
+# stay as they are. The exit code is jq's.
 set -euo pipefail
 
-readonly EXIT_USAGE=2
+readonly EXIT_USAGE=2 NAME_AND_VALUE=2
+# Quotes and backslashes double on a Windows command line, so the parts that stay on it are kept far below its limit.
+readonly VALUE_MAX=2000 FILTER_MAX=12000
+readonly DIRECTIVE_RE='^([[:space:]]*(include|import)[[:space:]][^;]*;)(.*)$'
+readonly DIRECTIVE_REST=3
+readonly BOUND_SUFFIX=__from_file
 real="${AGENT_KIT_JQ:-}"
 [ -n "$real" ] || { echo "jq shim: AGENT_KIT_JQ is not set; run kit tools through windows/run" >&2; exit "$EXIT_USAGE"; }
 windows_paths=0
 ! command -v cygpath >/dev/null 2>&1 || windows_paths=1
-tmp=""
+tmp="" copies=0 in_tmp=0
 trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
 
+# Sets `copy` to a new path in the temp folder.
+new_copy() {
+  [ -n "$tmp" ] || tmp="$(mktemp -d)"
+  copies=$((copies + 1)); copy="$tmp/$copies"
+}
+plain_ascii() { local LC_ALL=C; case "$1" in *[!\ -~]*) return 1 ;; esac; }
+
 # Sets `converted` to the operand as jq.exe can open it.
-converted="" copies=0
+converted=""
 convert() {   # convert FILE
   converted="$1"
   case "$converted" in
-    /dev/fd/* | /proc/*/fd/*)
-      [ -n "$tmp" ] || tmp="$(mktemp -d)"
-      copies=$((copies + 1))
-      cat "$converted" >"$tmp/$copies"
-      converted="$tmp/$copies" ;;
+    /dev/fd/* | /proc/*/fd/*) new_copy; cat "$converted" >"$copy"; converted="$copy" ;;
   esac
-  [ "$windows_paths" -eq 0 ] || converted="$(cygpath -m "$converted")"
+  [ "$windows_paths" -eq 0 ] || converted="$(cygpath -am "$converted")"
 }
+# The same for what jq loads by itself: a file or an -L folder.
+convert_loaded() {   # convert_loaded PATH
+  convert "$1"
+  if [ "$windows_paths" -eq 0 ] || plain_ascii "$converted"; then return 0; fi
+  if [ ! -e "$1" ] && [ "${converted#*"$tmp"}" = "$converted" ]; then return 0; fi   # jq names the missing file
+  case "$1" in
+    "${tmp:-/dev/fd}"/* | /dev/fd/* | /proc/*/fd/*) ;;
+    *) new_copy; cp -R "$1" "$copy" ;;
+  esac
+  converted="$copies" in_tmp=1
+}
+# A text as a loaded file; sets `converted`.
+text_file() { new_copy; printf '%s' "$1" >"$copy"; convert_loaded "$copy"; }
 
-args=()
-filter_seen=0 from_file=0 values=0 options=1
+args=() bound=()
+filter_seen=0 filter_at=-1 from_file=0 values=0 options=1
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   if [ "$options" -eq 1 ]; then
     case "$arg" in
       --) options=0; args+=("$arg"); continue ;;
       --arg | --argjson)
+        if [ $# -ge "$NAME_AND_VALUE" ] && [ "${#2}" -gt "$VALUE_MAX" ]; then
+          text_file "$2"
+          if [ "$arg" = --arg ]; then args+=(--rawfile "$1" "$converted")
+          else args+=(--slurpfile "$1$BOUND_SUFFIX" "$converted"); bound+=("$1"); fi
+          shift "$NAME_AND_VALUE"; continue
+        fi
         args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }
         [ $# -eq 0 ] || { args+=("$1"); shift; }
         continue ;;
       --slurpfile | --rawfile | --argfile)
         args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }
-        [ $# -eq 0 ] || { convert "$1"; args+=("$converted"); shift; }
+        [ $# -eq 0 ] || { convert_loaded "$1"; args+=("$converted"); shift; }
         continue ;;
       --indent) args+=("$arg"); [ $# -eq 0 ] || { args+=("$1"); shift; }; continue ;;
       --from-file) from_file=1; args+=("$arg"); continue ;;
       --args | --jsonargs) values=1; args+=("$arg"); continue ;;
-      -L) args+=("$arg"); [ $# -eq 0 ] || { convert "$1"; args+=("$converted"); shift; }; continue ;;
-      -L*) convert "${arg#-L}"; args+=("-L$converted"); continue ;;
+      -L) args+=("$arg"); [ $# -eq 0 ] || { convert_loaded "$1"; args+=("$converted"); shift; }; continue ;;
+      -L*) convert_loaded "${arg#-L}"; args+=("-L$converted"); continue ;;
       --*) args+=("$arg"); continue ;;
       -?*)
         case "$arg" in *f*) from_file=1 ;; esac
@@ -54,13 +84,33 @@ while [ $# -gt 0 ]; do
     esac
   fi
   if [ "$filter_seen" -eq 0 ]; then
-    filter_seen=1
-    if [ "$from_file" -eq 1 ]; then convert "$arg"; arg="$converted"; fi
+    filter_seen=1 filter_at="${#args[@]}"
   elif [ "$values" -eq 0 ]; then
     convert "$arg"; arg="$converted"
   fi
   args+=("$arg")
 done
+
+lead=()
+if [ "$filter_at" -ge 0 ]; then
+  filter="${args[$filter_at]}"
+  if [ "${#bound[@]}" -gt 0 ]; then
+    [ "$from_file" -eq 0 ] || filter="$(cat "$filter")"
+    # The names of the long --argjson values are bound in front of the filter, after its include and import lines.
+    directives=""
+    while [[ "$filter" =~ $DIRECTIVE_RE ]]; do directives+="${BASH_REMATCH[1]}"; filter="${BASH_REMATCH[$DIRECTIVE_REST]}"; done
+    for name in "${bound[@]}"; do directives+=" \$${name}${BOUND_SUFFIX}[0] as \$$name |"; done
+    filter="$directives $filter"
+  fi
+  if [ "$from_file" -eq 1 ] && [ "${#bound[@]}" -eq 0 ]; then convert_loaded "$filter"; filter="$converted"
+  elif [ "$from_file" -eq 1 ] || [ "${#filter}" -gt "$FILTER_MAX" ]; then
+    text_file "$filter"; filter="$converted"
+    [ "$from_file" -eq 1 ] || lead=(-f)
+  fi
+  args[filter_at]="$filter"
+fi
 status=0
-MSYS2_ARG_CONV_EXCL='*' "$real" -b ${args[@]+"${args[@]}"} || status=$?
+[ "$in_tmp" -eq 0 ] || cd "$tmp"
+MSYS2_ARG_CONV_EXCL='*' "$real" -b ${lead[@]+"${lead[@]}"} ${args[@]+"${args[@]}"} || status=$?
+cd /   # Windows removes no folder a process stands in
 exit "$status"

@@ -15,7 +15,7 @@ For a fault of agent-kit itself: a skill, hook, command or installer of the kit.
 
 `bug-report` below is `kit-bin/report/bug-report` in the agent config folder (`kit-bin` links there). On Windows, without a Bash tool, run it with the command in the `## Windows` section of the profile's instructions, with `report/bug-report` as the tool.
 
-Codex starts this with `$report-bug`; the config folder is `${CODEX_HOME:-$HOME/.codex}`.
+Codex starts this with `$report-bug`; the config folder is `${CODEX_HOME:-$HOME/.codex}`. In Grok it is `${GROK_HOME:-$HOME/.grok}`, and you type `/report-bug`.
 
 ## Steps
 

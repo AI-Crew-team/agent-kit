@@ -33,7 +33,8 @@ bin="$(cd -P "${own%/*}/.." && pwd -P)"
 source "$bin/lib.sh"
 shims="$bin/windows/shims"
 
-script="$1"; shift
+# The link is followed first: cygpath takes `..` out by text.
+script="$(through_kit_bin "${1//\\//}")"; shift
 case "$script" in
   [A-Za-z]:[\\/]*) script="$(cygpath -u "$script")" ;;
   /*) ;;
@@ -42,7 +43,6 @@ case "$script" in
     case "/$rel/" in */../*) die "no '..' in a relative script: $script" ;; esac
     script="$bin/$rel" ;;
 esac
-script="$(through_kit_bin "$script")"
 [ -f "$script" ] || die "no such script: $script"
 
 # A guard that cannot run refuses, in the tool's own shape; made with builtins, so it needs none of the missing programs.
