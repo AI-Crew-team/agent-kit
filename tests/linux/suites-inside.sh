@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Inside the container of the `suites` job. `prepare` (root) installs what the package depends on and what the suites
+# need; `run GITLEAKS_DIR REPORT_DIR` (the test user) runs tests/run.sh on a copy of the checkout.
+set -euo pipefail
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+readonly REPO=/repo SUITE_JOBS=4 SUITE_SECONDS=2100 LOG_LINES=25 EXIT_TIMED_OUT=137
+# The package's own dependencies first, then the tools only the suites use.
+readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs procps cron
+  python3 shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
+readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
+  python3 ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+
+case "$1" in
+prepare)
+  if command -v apt-get >/dev/null; then
+    apt-get update
+    # shellcheck disable=SC2086  # one word per package
+    DEBIAN_FRONTEND=noninteractive apt-get install -y $DEB_PACKAGES
+  else
+    # shellcheck disable=SC2086  # one word per package
+    dnf install -y $RPM_PACKAGES
+  fi
+  useradd -m -s /bin/bash "$TEST_USER"
+  # The repository pins its tools with mise; here `mise exec -- TOOL` runs the distribution's TOOL.
+  printf '#!/bin/sh\n[ "$1" = exec ] && shift\n[ "$1" = -- ] && shift\nexec "$@"\n' >/usr/local/bin/mise
+  chmod +x /usr/local/bin/mise
+  ;;
+run)
+  gitleaks_dir="$2" report="$3"
+  export PATH="$gitleaks_dir:$PATH"
+  cp -R "$REPO" "$HOME/kit"
+  cd "$HOME/kit"
+  echo "node $(node --version), $(git --version), mise is a pass-through" >"$report/notes"
+  mkdir "$HOME/tmp"
+  log="$HOME/run.log" status=0
+  TMPDIR="$HOME/tmp" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS" timeout --signal=KILL "$SUITE_SECONDS" bash tests/run.sh >"$log" 2>&1 || status=$?
+  cat "$log"
+  [ "$status" -ne 0 ] || exit 0
+  {
+    if [ "$status" -eq "$EXIT_TIMED_OUT" ]; then
+      echo "tests/run.sh was stopped after $SUITE_SECONDS seconds. Suites that had failed by then:"
+      # run.sh prints only at its end; its temp folder still holds each finished suite's exit code and log.
+      for rc_file in "$HOME"/tmp/*/*.rc; do
+        [ -f "$rc_file" ] && [ "$(cat "$rc_file")" != 0 ] || continue
+        name="${rc_file%.rc}"
+        printf '\nFAIL %s\n' "${name##*/}"
+        tail -n "$LOG_LINES" "$name.log"
+      done
+    else
+      echo "Failing suites:"
+      grep '^FAIL ' "$log" || echo "(none named; tests/run.sh ended with $status)"
+      # a FAIL line, then the suite's log indented by two spaces
+      awk -v keep="$LOG_LINES" '
+        function flush(   i) { if (name != "") { print ""; print name; for (i = (n > keep ? n - keep : 0); i < n; i++) print line[i] } name = ""; n = 0 }
+        /^FAIL / { flush(); name = $0; next }
+        /^pass / { flush(); next }
+        name != "" { line[n++] = $0 }
+        END { flush() }' "$log"
+    fi
+  } >"$report/excerpt"
+  exit "$status"
+  ;;
+esac

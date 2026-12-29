@@ -1,0 +1,135 @@
+# Builds the Linux packages and installs them in containers of each distribution. Nothing is published.
+# It runs for version tags, for branches with linux in the name, and by hand. The work is in tests/linux/.
+name: linux
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    branches: ['**linux**']
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Test packages, repositories and the package suites
+        run: tests/linux/run-job.sh build "$RUNNER_TEMP/report" tests/linux/build.sh "$RUNNER_TEMP/linux-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-sites
+          path: ${{ runner.temp }}/linux-out
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-build
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  install:
+    name: install ${{ matrix.image }} ${{ matrix.arch }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45']
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      IMAGE: ${{ matrix.image }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Name this job's report
+        run: echo "JOB=install-${IMAGE/:/-}-$ARCH" >>"$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-sites
+          path: ${{ runner.temp }}/linux-out
+      - name: Install, set up, upgrade, tamper and remove
+        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/install.sh "$IMAGE" "$ARCH" "$RUNNER_TEMP/linux-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ env.JOB }}
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  suites:
+    name: suites ${{ matrix.image }}
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[suites]')
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - name: Name this job's report
+        run: echo "JOB=suites-${IMAGE/:/-}-x86_64" >>"$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Every suite in the image, as a normal user
+        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/suites.sh "$IMAGE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ env.JOB }}
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  report:
+    needs: [build, install, suites]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: report-*
+          path: ${{ runner.temp }}/reports
+      - name: One comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          INSTALL_RESULT: ${{ needs.install.result }}
+          SUITES_RESULT: ${{ needs.suites.result }}
+        run: tests/linux/report.sh "$RUNNER_TEMP/reports" "$RUNNER_TEMP/report.md"
