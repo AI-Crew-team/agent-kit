@@ -40,7 +40,7 @@ gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/cont
 
 The names are `antigravity`, `claude`, `codex` and `grok`. For a named tool the kit adds every settings folder it uses. A tool with no folder gets a new account, such as `claude-main`.
 
-Without a terminal and without `AGENT_KIT_TOOLS`, setup changes no account. It prints the folders it found and the command that adds each. The [guide](../guide.md#install-and-start) shows both ways to install and the GitHub sign-in they need.
+Without a terminal and without `AGENT_KIT_TOOLS`, setup changes no account. It prints the folders it found and the command that adds each. The [guide](../guide.md#install-and-start) shows how to install.
 
 ### With the Linux package
 
