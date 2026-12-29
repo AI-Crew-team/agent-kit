@@ -25,6 +25,7 @@
 - On a Mac set to `en_US.UTF-8`, `playtest-verdict` accepted a row whose icon contradicts its state. It still judged the state itself.
 - **The kit works on Alpine and with the newest `cut`.** It called `grep` at a place Alpine does not have, and took an Alpine user without a crontab for an error when it set up the hourly merge. And coreutils 9.11 could make an install or the merge check read a line that is there as missing.
 - **The hourly merge finds the test pass of a change that changes the check's own settings,** such as `parts` or a file in `check_inputs`. It was reported as "no recorded local pass" however often the check ran. A change of `check`, `check_passed` or the `check_inputs` list now waits for your "merge", also with green checks on the code host.
+- **A project can now fail on hard-coded values and on logic in Vue templates.** `lint/literals/` holds an ESLint rule (oxlint loads it too) that reports values and text written in code and tests, and `lint/vue/template-check.mjs` reports conditions, text and values written in a Vue template. You copy them from `kit/templates/project/lint/`; see its README.
 
 ## v0.0.6
 
