@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# Adds deb and rpm packages to the signed apt and rpm repositories, a folder of static files. It publishes nothing.
+# Adds deb, rpm and apk packages to the signed apt, rpm and apk repositories, a folder of static files. It publishes nothing.
 #
-# Usage: packaging/build-linux-repo SITE_DIR --key FINGERPRINT PACKAGE...
+# Usage: packaging/build-linux-repo SITE_DIR --key FINGERPRINT [--apk-key FILE] PACKAGE...
 #   FINGERPRINT is the primary key's, in GNUPGHOME; a signing subkey of it is enough. A passphrase comes from the file
 #   AGENT_KIT_REPO_PASSPHRASE_FILE. The rpms must be signed already.
+#   --apk-key FILE is the RSA private key in PEM, without a passphrase, that the apks are signed with. It signs the
+#   apk index; it is needed when an apk is given, and without it the apk repository stays as it is.
 # Writes all metadata again and keeps the newest versions of each format and architecture. A refusal or a failure
 # leaves SITE_DIR as it was: the new site is built beside it, then swapped in.
 #
-# Linux only. Needs: bash, gpg, dpkg-deb, gzip, createrepo_c, and python3 or rpm.
+# Linux only. Needs: bash, gpg, dpkg-deb, gzip, createrepo_c, and python3 or rpm; for apk, python3 and openssl.
 set -euo pipefail
 export LC_ALL=C
 shopt -s nullglob
 
-readonly EXIT_USAGE=2 USAGE_LINES=2,10p MIN_ARGS=4 OPTION_ARGS=3
+readonly EXIT_USAGE=2 USAGE_LINES=2,12p MIN_ARGS=4 OPTION_ARGS=3 APK_OPTION_ARGS=2
 readonly NAME=agent-kit KEEP=5 DIGEST=SHA512
-readonly FINGERPRINT_RE='^[0-9A-Fa-f]{40}$' RC_RE='[~-]rc'
+readonly FINGERPRINT_RE='^[0-9A-Fa-f]{40}$' RC_RE='[~_-]rc'
 readonly -a PROGRAMS=(gpg dpkg-deb gzip createrepo_c) DEB_ARCHES=(amd64 arm64) RPM_ARCHES=(x86_64 aarch64)
 readonly POOL=pool/main/a/$NAME SUITE=stable COMPONENT=main
 readonly DIST=dists/$SUITE PUBLIC_KEY=$NAME.asc
 readonly BY_HASH=by-hash/SHA256
+readonly APK=apk APK_POOL=apk/$SUITE APK_PUBLIC=apk/$NAME.rsa.pub
 readonly PUBLIC_MODE=u=rwX,go=rX
+APK_TOOL="$(cd "$(dirname "$0")" && pwd)/apk.py"
+readonly APK_TOOL
 
 usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
 stop() { echo "build-linux-repo: $*" >&2; exit 1; }
@@ -84,7 +89,20 @@ inspect() {
       [[ " ${RPM_ARCHES[*]} " == *" $arch "* ]] || stop "$base: no repository for the architecture $arch"
       [ "$signed" = yes ] || stop "$base: the rpm is not signed"
       dest="rpm/$arch/$NAME-$version.$arch.rpm" ;;
-    *) stop "$base: not a .deb or .rpm package" ;;
+    *.apk)
+      [ -n "$apk_key" ] || stop "$base: an apk needs --apk-key"
+      info="$(python3 -I "$APK_TOOL" info "$file" "$checks/$APK.pub")" || stop "$base: not a readable apk"
+      { read -r package; read -r version; read -r arch; read -r signed; } <<<"$info"
+      [[ " ${RPM_ARCHES[*]} " == *" $arch "* ]] || stop "$base: no repository for the architecture $arch"
+      case "$signed" in
+        ok) ;;
+        unsigned) stop "$base: the apk is not signed" ;;
+        wrong-key) stop "$base: the apk is not signed with --apk-key" ;;
+        *) stop "$base: the files in the apk are not the signed ones" ;;
+      esac
+      # apk asks for a package by this name.
+      dest="$APK_POOL/$arch/$NAME-$version.apk" ;;
+    *) stop "$base: not a .deb, .rpm or .apk package" ;;
   esac
   [ "$package" = "$NAME" ] || stop "$base: the package is $package, not $NAME"
   [[ ! "$version" =~ $RC_RE ]] || stop "$base: $version is a test version"
@@ -154,26 +172,57 @@ write_rpm() {
   done
 }
 
+# apk has the same names for the architectures as rpm.
+write_apk() {
+  local arch dir
+  for arch in "${RPM_ARCHES[@]}"; do
+    dir="$1/$APK_POOL/$arch"
+    mkdir -p "$dir"
+    prune "$dir" "$NAME-" .apk
+    python3 -I "$APK_TOOL" index "$dir" "$apk_key" || stop "cannot write the apk index of $arch"
+  done
+  cp "$checks/$APK.pub" "$1/$APK_PUBLIC"
+}
+
 # Puts the old site back when the swap stopped half way.
 cleanup() {
   [ -e "$site" ] || [ ! -d "$work/old" ] || mv -T "$work/old" "$site"
-  rm -rf "$work"
+  rm -rf "$work" "$checks"
 }
 
 [ $# -ge "$MIN_ARGS" ] && [ "$2" = --key ] || usage
 site="$1" key="$3"
 shift "$OPTION_ARGS"
+apk_key=""
+if [ "$1" = --apk-key ]; then
+  [ $# -gt "$APK_OPTION_ARGS" ] || usage
+  apk_key="$2"
+  shift "$APK_OPTION_ARGS"
+fi
 
 for program in "${PROGRAMS[@]}"; do
   command -v "$program" >/dev/null || stop "$program is missing"
 done
 command -v python3 >/dev/null || command -v rpm >/dev/null || stop "python3 or rpm is missing"
+for package in "$@"; do
+  [[ "$package" != *.apk ]] || [ -n "$apk_key" ] || stop "${package##*/}: an apk needs --apk-key"
+done
+if [ -n "$apk_key" ]; then
+  for program in python3 openssl; do
+    command -v "$program" >/dev/null || stop "$program is missing"
+  done
+  [ -f "$apk_key" ] || stop "no such file: $apk_key"
+fi
 
 [[ "$key" =~ $FINGERPRINT_RE ]] || stop "the key must be a fingerprint of 40 hex digits: $key"
 gpg_options=(--batch --yes --pinentry-mode loopback)
 [ -z "${AGENT_KIT_REPO_PASSPHRASE_FILE:-}" ] || gpg_options+=(--passphrase-file "$AGENT_KIT_REPO_PASSPHRASE_FILE")
 sign --detach-sign --output /dev/null </dev/null || stop "cannot sign with the key $key"
 
+checks="$(mktemp -d)"
+trap 'rm -rf "$checks"' EXIT
+[ -z "$apk_key" ] || openssl pkey -in "$apk_key" -passin pass: -pubout -out "$checks/$APK.pub" 2>/dev/null ||
+  stop "$apk_key is not a private key without a passphrase"
 sources=() dests=()
 for package in "$@"; do
   inspect "$package"
@@ -204,8 +253,10 @@ done
 
 write_apt "$new"
 write_rpm "$new"
+[ -z "$apk_key" ] || write_apk "$new"
 gpg "${gpg_options[@]}" --armor --output "$new/$PUBLIC_KEY" --export "$key"
 chmod -R "$PUBLIC_MODE" "$new/apt" "$new/rpm" "$new/$PUBLIC_KEY"
+[ ! -d "$new/$APK" ] || chmod -R "$PUBLIC_MODE" "$new/$APK"
 
 [ ! -d "$site" ] || mv -T "$site" "$work/old"
 mv -T "$new" "$site"

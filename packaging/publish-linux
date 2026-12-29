@@ -5,33 +5,34 @@
 # Usage: packaging/publish-linux VERSION WORK_DIR
 #        packaging/publish-linux --undo WORK_DIR
 #   VERSION is vX.Y.Z of the current commit. WORK_DIR/release gets the files for the GitHub release.
-# Environment: PACKAGES_SIGNING_KEY (the armoured secret subkey), PACKAGES_SIGNING_PASSPHRASE, R2_ACCESS_KEY_ID,
-# R2_SECRET_ACCESS_KEY, R2_ENDPOINT and R2_BUCKET. --undo needs only the four R2 ones.
+# Environment: PACKAGES_SIGNING_KEY (the armoured secret subkey), PACKAGES_SIGNING_PASSPHRASE, PACKAGES_ALPINE_KEY
+# (the RSA private key of the apks, in PEM), R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT and R2_BUCKET.
+# --undo needs only the four R2 ones.
 # A run that stops half way leaves repositories that work, and the same command finishes it.
 #
-# Linux only. Needs: bash, git, gpg, gpgv, python3, tar, aws, and what the package and repository builders need.
+# Linux only. Needs: bash, git, gpg, gpgv, openssl, python3, tar, aws, and what the package and repository builders need.
 set -euo pipefail
 export LC_ALL=C
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 shopt -s nullglob
 
-readonly PROGRAM=publish-linux USAGE_LINES=2,13p ARGS=2
+readonly PROGRAM=publish-linux USAGE_LINES=2,14p ARGS=2
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
 readonly RELEASE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly -a STORE_VARS=(R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT R2_BUCKET)
-readonly -a SIGNING_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE)
-readonly REPO_KEY=packaging/linux/agent-kit-packages.asc
+readonly -a SIGNING_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY)
+readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/linux/agent-kit.rsa.pub
 readonly MIN_SUBKEY_DAYS=90 SECONDS_PER_DAY=86400
 readonly REGION=auto CHECKSUMS=when_required
 readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
 # MANIFEST names the package files of the repositories. ARCHIVE holds the metadata of the publish before, in one
 # object, so it is never half written. MARKER is there while the metadata in the store may be half replaced.
 readonly MANIFEST=agent-kit.packages ARCHIVE=undo/metadata.tar MARKER=undo/publishing
-readonly DIST=apt/dists/stable DEB_POOL=apt/pool/main/a/agent-kit
+readonly DIST=apt/dists/stable DEB_POOL=apt/pool/main/a/agent-kit APK_POOL=apk/stable
 
-readonly RANK_PACKAGE=1 RANK_HASHED=2 RANK_LIST=3 RANK_RELEASE=4 RANK_SIGNATURE=5 RANK_ENTRY=6
+readonly RANK_PACKAGE=1 RANK_HASHED=2 RANK_LIST=3 RANK_RELEASE=4 RANK_SIGNATURE=5 RANK_ENTRY=6 RANK_APK_INDEX=7
 
 # The store: every call to it goes through these functions.
 store() {
@@ -52,7 +53,7 @@ store_get() {   # store_get KEY FILE
 }
 store_put() {   # store_put FILE KEY
   local cache="$REVALIDATE"
-  case "$2" in *.deb|*.rpm) cache="$IMMUTABLE" ;; esac
+  case "$2" in *.deb|*.rpm|*.apk) cache="$IMMUTABLE" ;; esac
   store put-object --key "$2" --body "$1" --cache-control "$cache" >/dev/null || stop "cannot upload $2"
 }
 store_delete() { store delete-object --key "$1" >/dev/null || stop "cannot delete $1"; }
@@ -62,7 +63,8 @@ files_in() { (cd "$1" && find . -type f -printf '%P\n' | sort); }
 # The order that never lets a reader see a list that names a missing file.
 upload_rank() {
   case "$1" in
-    *.deb|*.rpm) echo "$RANK_PACKAGE" ;;
+    *.deb|*.rpm|*.apk) echo "$RANK_PACKAGE" ;;
+    */APKINDEX.tar.gz) echo "$RANK_APK_INDEX" ;;
     */by-hash/*) echo "$RANK_HASHED" ;;
     */Release) echo "$RANK_RELEASE" ;;
     */InRelease) echo "$RANK_ENTRY" ;;
@@ -76,7 +78,7 @@ upload() {
   local path paths
   paths="$(files_in "$1" | while read -r path; do echo "$(upload_rank "$path") $path"; done | sort | cut -d' ' -f2-)"
   for path in $paths; do
-    case "$path" in *.deb|*.rpm) ! store_has "$path" || continue ;; esac
+    case "$path" in *.deb|*.rpm|*.apk) ! store_has "$path" || continue ;; esac
     store_put "$1/$path" "$path"
     echo "uploaded $path"
   done
@@ -121,10 +123,13 @@ PYTHON
 # verify SIGNATURE [DATA]: against the public key of the repository.
 verify() { gpgv --keyring "$temp/ring.gpg" "$@" >/dev/null 2>&1; }
 
-# A rebuilt rpm carries a new signature, so only what follows the signature header has to be the same.
+apk_tool() { python3 -I "$root/packaging/apk.py" "$@"; }
+
+# A rebuilt rpm or apk carries a new signature, so only what follows the signature has to be the same.
 same_package() {
   case "$1" in
     *.deb) cmp -s "$1" "$2" ;;
+    *.apk) apk_tool same "$1" "$2" 2>/dev/null ;;
     *)
       read_rpm "$1" "$temp/built.body" "$temp/header" "$temp/signature" &&
         read_rpm "$2" "$temp/stored.body" "$temp/header" "$temp/signature" &&
@@ -167,12 +172,22 @@ prepare_keys() {
   gpg_batch --passphrase "" --armor --output "$temp/sign.asc" --export-secret-subkeys "$fingerprint"
 }
 
+# Leaves the key of the apks in $temp/apk.pem, and the public key of the commit in $temp/apk.pub.
+prepare_apk_key() {
+  git -C "$root" show "HEAD:$APK_REPO_KEY" >"$temp/apk.pub" 2>/dev/null || stop "the commit holds no $APK_REPO_KEY"
+  printf '%s\n' "$apk_key" >"$temp/apk.pem"
+  openssl pkey -in "$temp/apk.pem" -passin pass: -pubout -out "$temp/apk.derived" 2>/dev/null ||
+    stop "PACKAGES_ALPINE_KEY is not a private key without a passphrase"
+  [ "$(openssl pkey -pubin -in "$temp/apk.pub" -pubout 2>/dev/null)" = "$(cat "$temp/apk.derived")" ] ||
+    stop "PACKAGES_ALPINE_KEY does not belong to the public key in $APK_REPO_KEY"
+}
+
 # Downloads the metadata in the store to $temp/before, and the packages its manifest names to $temp/site.
 fetch_site() {
   local path
   mkdir -p "$temp/before" "$temp/site"
   store_list
-  grep -E "^(apt|rpm)/|^($MANIFEST|agent-kit\.asc)\$" "$temp/listing" | grep -vE '\.(deb|rpm)$' >"$temp/metadata" || true
+  grep -E "^(apt|rpm|apk)/|^($MANIFEST|agent-kit\.asc)\$" "$temp/listing" | grep -vE '\.(deb|rpm|apk)$' >"$temp/metadata" || true
   while read -r path; do store_get "$path" "$temp/before/$path" </dev/null; done <"$temp/metadata"
   [ -f "$temp/before/$MANIFEST" ] || return 0
   while read -r path; do store_get "$path" "$temp/site/$path" </dev/null; done <"$temp/before/$MANIFEST"
@@ -182,11 +197,13 @@ fetch_site() {
 settle_packages() {
   local file name path
   packages=()
-  for file in "$temp/built/"*.deb "$temp/built/"*.rpm; do
+  for file in "$temp/built/"*.deb "$temp/built/"*.rpm "$temp/built/"*.apk; do
     name="${file##*/}"
     case "$name" in
       *.deb) path="$DEB_POOL/$name" ;;
-      *) path="${name%.rpm}" path="rpm/${path##*.}/$name" ;;
+      *.rpm) path="${name%.rpm}" path="rpm/${path##*.}/$name" ;;
+      # The file for the GitHub release names the architecture, the one in the repository has it as its folder.
+      *) path="${name%.apk}" path="$APK_POOL/${path##*.}/${path%.*}.apk" ;;
     esac
     if store_has "$path"; then
       store_get "$path" "$temp/stored/$name"
@@ -203,7 +220,10 @@ settle_packages() {
 }
 
 verify_site() {
-  local repomd
+  local repomd index
+  for index in "$temp/site/$APK_POOL/"*/APKINDEX.tar.gz; do
+    apk_tool verify "$index" "$temp/apk.pub" || stop "${index#"$temp/site/"} does not verify with $APK_REPO_KEY"
+  done
   verify "$temp/site/$DIST/InRelease" || stop "InRelease does not verify with $REPO_KEY"
   verify "$temp/site/$DIST/Release.gpg" "$temp/site/$DIST/Release" || stop "Release.gpg does not verify with $REPO_KEY"
   for repomd in "$temp/site/rpm/"*/repodata/repomd.xml; do
@@ -242,7 +262,7 @@ prune() {
     tar -C "$temp/archive" -xf "$temp/metadata.tar"
     named_by "$temp/archive" >>"$temp/keep"
   fi
-  { grep -E '^(apt|rpm)/' "$temp/listing" || true; } | { grep -vxF -f "$temp/keep" || true; } >"$temp/old"
+  { grep -E '^(apt|rpm|apk)/' "$temp/listing" || true; } | { grep -vxF -f "$temp/keep" || true; } >"$temp/old"
   while read -r path; do
     store_delete "$path" </dev/null
     echo "deleted $path"
@@ -251,13 +271,15 @@ prune() {
 
 publish() {
   local file name
+  prepare_apk_key
   prepare_keys
   "$root/packaging/fetch-linux-tools"
-  "$root/packaging/build-linux-packages" "$version" "$temp/built" --repo-key "$temp/public.asc" --sign-key "$temp/sign.asc"
+  "$root/packaging/build-linux-packages" "$version" "$temp/built" --repo-key "$temp/public.asc" --sign-key "$temp/sign.asc" \
+    --apk-sign-key "$temp/apk.pem"
   fetch_site
   settle_packages
-  "$root/packaging/build-linux-repo" "$temp/site" --key "$fingerprint" "${packages[@]}"
-  (cd "$temp/site" && find apt rpm -type f \( -name '*.deb' -o -name '*.rpm' \) | sort) >"$temp/site/$MANIFEST"
+  "$root/packaging/build-linux-repo" "$temp/site" --key "$fingerprint" --apk-key "$temp/apk.pem" "${packages[@]}"
+  (cd "$temp/site" && find apt rpm apk -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.apk' \) | sort) >"$temp/site/$MANIFEST"
   verify_site
 
   keep_for_undo
@@ -274,7 +296,8 @@ publish() {
     # The builder's copy without the version: agent-kit_amd64.deb or agent-kit.x86_64.rpm.
     case "$name" in
       *.deb) name="agent-kit_${name##*_}" ;;
-      *) name="${name%.rpm}" name="agent-kit.${name##*.}.rpm" ;;
+      *.rpm) name="${name%.rpm}" name="agent-kit.${name##*.}.rpm" ;;
+      *) name="${name%.apk}" name="agent-kit.${name##*.}.apk" ;;
     esac
     cp "$file" "$work/release/$name"
   done
@@ -311,7 +334,8 @@ done
 # The secrets stay in this shell: no program that is started inherits them.
 key_id="$R2_ACCESS_KEY_ID" key_secret="$R2_SECRET_ACCESS_KEY"
 signing_key="${PACKAGES_SIGNING_KEY:-}" signing_passphrase="${PACKAGES_SIGNING_PASSPHRASE:-}"
-unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE
+apk_key="${PACKAGES_ALPINE_KEY:-}"
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$work"
