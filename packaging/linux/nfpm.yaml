@@ -1,4 +1,4 @@
-# The deb and rpm packages. packaging/build-linux-packages runs nfpm in a folder that holds the files named here, and
+# The deb, rpm and apk packages. packaging/build-linux-packages runs nfpm in a folder that holds the files named here, and
 # adds the repository files at the end of `contents`, which therefore stays the last key.
 name: agent-kit
 arch: ${PACKAGE_ARCH}
@@ -19,6 +19,11 @@ rpm:
   buildhost: localhost
   signature:
     key_file: ${PACKAGE_SIGN_KEY}
+apk:
+  signature:
+    key_file: ${PACKAGE_APK_KEY}
+    # apk looks the public key up by this name in /etc/apk/keys.
+    key_name: agent-kit.rsa.pub
 overrides:
   deb:
     depends:
@@ -39,6 +44,9 @@ overrides:
       - wl-clipboard | xclip
       - libnotify-bin
   rpm:
+    scripts:
+      postremove: postremove.sh
+    # A file where Fedora, RHEL and openSUSE name the package differently.
     depends:
       - bash
       - git
@@ -48,14 +56,36 @@ overrides:
       - curl
       - ca-certificates
       - lsof
-      - sqlite
-      - procps-ng
+      - /usr/bin/sqlite3
+      - /usr/bin/ps
       - nodejs >= 18
     recommends:
       - cronie
       - libsecret
       - wl-clipboard
       - libnotify
+  apk:
+    depends:
+      - bash
+      - git
+      - jq
+      - perl
+      # shasum
+      - perl-utils
+      - curl
+      - ca-certificates
+      - lsof
+      - sqlite
+      - nodejs>=18
+      - procps-ng
+      # Alpine has only the busybox versions of these.
+      - coreutils
+      - findutils
+      - grep
+      - sed
+      - gawk
+      - diffutils
+      - tar
 contents:
   - {src: agent-kit, dst: /usr/bin/agent-kit, file_info: {mode: 0755}}
   - {src: gitleaks, dst: /usr/lib/agent-kit/bin/gitleaks, file_info: {mode: 0755}}

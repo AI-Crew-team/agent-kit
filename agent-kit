@@ -69,8 +69,9 @@ readonly PACKAGE_REMOVALS="apt-get|sudo apt remove agent-kit
 dnf|sudo dnf remove agent-kit
 zypper|sudo zypper remove agent-kit
 apk|apk del agent-kit"
-# Where a Linux package puts its repository; without one of them the system's updates bring no newer kit.
-readonly PACKAGE_REPOSITORIES="/etc/apt/sources.list.d/agent-kit.sources /etc/yum.repos.d/agent-kit.repo"
+# A Linux package's repository file, or on Alpine the key the person added with the repository; without one of them
+# the system's updates bring no newer kit.
+readonly PACKAGE_REPOSITORIES="/etc/apt/sources.list.d/agent-kit.sources /etc/yum.repos.d/agent-kit.repo /etc/apk/keys/agent-kit.rsa.pub"
 readonly RELEASE_PAGE=https://github.com/AI-Crew-team/agent-kit/releases/latest
 readonly NUMBER_RE='^[1-9][0-9]*$' NO_ACCOUNTS="no accounts yet" UNKNOWN=unknown T3_FIELD="Config folder"
 # Claude Code's guard is push-guard and its neighbours; the other tools run command-guard.

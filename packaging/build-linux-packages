@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Makes the deb and rpm packages of both architectures from the current commit of this repository.
+# Makes the deb, rpm and apk packages of both architectures from the current commit of this repository.
 #
 # Usage: packaging/build-linux-packages VERSION OUT_DIR [--tools DIR] [--repo-key FILE] [--repo-url URL] [--sign-key FILE]
+#                                             [--apk-sign-key FILE]
 #   VERSION is vX.Y.Z, or vX.Y.Z-rcN for a test run. The tag is made in a throwaway clone, never here.
 #   --tools DIR      the folder packaging/fetch-linux-tools filled; default: its default folder
 #   --repo-key FILE  the armoured PUBLIC key of the package repository. With it the packages add the repository;
@@ -9,7 +10,9 @@
 #   --repo-url URL   the repository's address; default https://packages.ai-crew.dev
 #   --sign-key FILE  the armoured private key, or only its signing subkey, that signs the rpms. Its passphrase comes
 #                    from NFPM_RPM_PASSPHRASE.
-# Writes four packages to OUT_DIR, and copies without the version to OUT_DIR/latest, and prints their SHA-256.
+#   --apk-sign-key FILE  the RSA private key in PEM, without a passphrase, that signs the apks. Without it they are
+#                    unsigned.
+# Writes six packages to OUT_DIR, and copies without the version to OUT_DIR/latest, and prints their SHA-256.
 # Refuses uncommitted changes, a shallow clone and a file that exists.
 #
 # Needs: bash, git, tar, and sha256sum or shasum. The pinned nfpm is a Linux program.
@@ -17,17 +20,18 @@ set -euo pipefail
 # The repository is found from this script's own path; a GIT_DIR from a calling hook must not redirect git.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
-readonly PROGRAM=build-linux-packages USAGE_LINES=2,14p MIN_ARGS=2 OPTION_PAIR=2
+readonly PROGRAM=build-linux-packages USAGE_LINES=2,19p MIN_ARGS=2 OPTION_PAIR=2
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
 readonly DEFAULT_REPO_URL=https://packages.ai-crew.dev
 readonly RELEASE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly PUBLIC_HEADER='BEGIN PGP PUBLIC KEY BLOCK' PRIVATE_MARK='PRIVATE KEY'
-readonly LATEST=latest PACKAGE_RELEASE=1 CONFIG=nfpm.yaml POSTINSTALL=postinstall.sh
+readonly LATEST=latest PACKAGE_RELEASE=1 CONFIG=nfpm.yaml POSTINSTALL=postinstall.sh POSTREMOVE=postremove.sh
 # The files of the commit that the package holds or is made with, as "path name-in-the-staging-folder".
 readonly -a COMMITTED=("packaging/linux/agent-kit.sh agent-kit" "LICENSE LICENSE"
-  "packaging/linux/$CONFIG $CONFIG" "packaging/linux/$POSTINSTALL $POSTINSTALL")
+  "packaging/linux/$CONFIG $CONFIG" "packaging/linux/$POSTINSTALL $POSTINSTALL"
+  "packaging/linux/$POSTREMOVE $POSTREMOVE")
 readonly APT_SOURCES=agent-kit.sources YUM_REPO=agent-kit.repo RPM_KEY=RPM-GPG-KEY-agent-kit
 
 # older_releases DIR VERSION: the release tags of that clone's history that are older than VERSION. A test version
@@ -78,18 +82,21 @@ REPO
 YAML
 }
 
-# build_packages ARCH GITLEAKS-PIN RPM-ARCH: the deb and the rpm of one architecture, in $built.
+# build_packages ARCH GITLEAKS-PIN RPM-ARCH: the deb, the rpm and the apk of one architecture, in $built.
+# apk calls the architectures as rpm does.
 build_packages() {
   local arch="$1" archive="${2% *}" rpm_arch="$3" kind file latest
   tar -xzf "$tools/$archive" -C "$stage" gitleaks
   tar -xzf "$tools/$archive" -O LICENSE >"$stage/gitleaks-LICENSE"
-  for kind in deb rpm; do
+  for kind in deb rpm apk; do
     if [ "$kind" = deb ]; then
       file="agent-kit_$full-${PACKAGE_RELEASE}_$arch.deb" latest="agent-kit_$arch.deb"
-    else
+    elif [ "$kind" = rpm ]; then
       file="agent-kit-$full-$PACKAGE_RELEASE.$rpm_arch.rpm" latest="agent-kit.$rpm_arch.rpm"
+    else
+      file="agent-kit-$apk_full-r$PACKAGE_RELEASE.$rpm_arch.apk" latest="agent-kit.$rpm_arch.apk"
     fi
-    (cd "$stage" && PACKAGE_ARCH="$arch" PACKAGE_VERSION="$version" PACKAGE_SIGN_KEY="$sign_key" \
+    (cd "$stage" && PACKAGE_ARCH="$arch" PACKAGE_VERSION="$version" PACKAGE_SIGN_KEY="$sign_key" PACKAGE_APK_KEY="$apk_key" \
       "$work/nfpm/nfpm" package --config "$CONFIG" --packager "$kind" --target "$built/$file") >"$work/nfpm.log" 2>&1 ||
       { cat "$work/nfpm.log" >&2; stop "nfpm could not make $file"; }
     cp "$built/$file" "$built/$LATEST/$latest"
@@ -97,7 +104,7 @@ build_packages() {
 }
 
 [ $# -ge "$MIN_ARGS" ] || usage
-version="$1" out="$2" tools="" repo_key="" repo_url="$DEFAULT_REPO_URL" sign_key=""
+version="$1" out="$2" tools="" repo_key="" repo_url="$DEFAULT_REPO_URL" sign_key="" apk_key=""
 shift "$MIN_ARGS"
 while [ $# -gt 0 ]; do
   [ $# -ge "$OPTION_PAIR" ] || usage
@@ -106,6 +113,7 @@ while [ $# -gt 0 ]; do
     --repo-key) repo_key="$2" ;;
     --repo-url) repo_url="${2%/}" ;;
     --sign-key) sign_key="$2" ;;
+    --apk-sign-key) apk_key="$2" ;;
     *) usage ;;
   esac
   shift "$OPTION_PAIR"
@@ -125,6 +133,10 @@ if [ -n "$sign_key" ]; then
   sign_key="$(cd "$(dirname "$sign_key")" && pwd)/$(basename "$sign_key")"
   check_sign_key "$sign_key"
 fi
+if [ -n "$apk_key" ]; then
+  [ -f "$apk_key" ] || stop "no such file: $apk_key"
+  apk_key="$(cd "$(dirname "$apk_key")" && pwd)/$(basename "$apk_key")"
+fi
 for tool in "${LINUX_TOOLS[@]}"; do
   file="$tools/${tool% *}"
   [ -f "$file" ] || stop "no such file: $file (run packaging/fetch-linux-tools)"
@@ -139,8 +151,11 @@ esac
 # nFPM writes the version -rcN as ~rcN, which sorts before the release.
 full="${version#v}"
 full="${full/-rc/~rc}"
+apk_full="${full/\~rc/_rc}"
 files=("agent-kit_$full-${PACKAGE_RELEASE}_amd64.deb" "agent-kit_$full-${PACKAGE_RELEASE}_arm64.deb"
   "agent-kit-$full-$PACKAGE_RELEASE.x86_64.rpm" "agent-kit-$full-$PACKAGE_RELEASE.aarch64.rpm"
+  "agent-kit-$apk_full-r$PACKAGE_RELEASE.x86_64.apk" "agent-kit-$apk_full-r$PACKAGE_RELEASE.aarch64.apk"
+  "$LATEST/agent-kit.x86_64.apk" "$LATEST/agent-kit.aarch64.apk"
   "$LATEST/agent-kit_amd64.deb" "$LATEST/agent-kit_arm64.deb"
   "$LATEST/agent-kit.x86_64.rpm" "$LATEST/agent-kit.aarch64.rpm")
 mkdir -p "$out"
@@ -184,3 +199,4 @@ done
 complete=yes
 for file in "${files[@]}"; do echo "$(sha256 "$out/$file")  $out/$file"; done
 [ -n "$sign_key" ] || echo "$PROGRAM: the rpms are unsigned (no --sign-key)"
+[ -n "$apk_key" ] || echo "$PROGRAM: the apks are unsigned (no --apk-sign-key)"
