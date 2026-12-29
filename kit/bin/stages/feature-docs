@@ -275,7 +275,7 @@ if [ "$action" = stage ]; then
   changes="$(git diff --cached --no-renames --name-only)"
   [ -n "$changes" ] || fail "nothing is staged"
   check_documents "" "$spec" "$path" <<<"$changes"
-  gitleaks git --staged --redact --no-banner >&2 || fail "gitleaks refused the staged files"
+  gitleaks_scan_staged || fail "gitleaks refused the staged files"
   printf '%s: %s\nSpec: %s\nPlan: %s\n' "$LIB_LINE_FEATURE" "$id" "$spec" "$path"
   exit 0
 fi

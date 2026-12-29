@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Stand-ins for old gitleaks releases, which a suite cannot download. They refuse what the real ones refuse (an unknown
 # command: exit 1, an unknown flag: exit 126), hide a finding behind `gitleaks:allow` unless told not to, really read the
-# --source file, and write a JSON report in gitleaks' shape.
+# --source file, and write a JSON report in gitleaks' shape. `protect --staged` reads the staged lines and, like the real
+# one, ends with 0 and an ERR line when git fails.
 # Flavours: 8.16.0 (no --ignore-gitleaks-allow, no --gitleaks-ignore-path), 8.18.4 (has both, and applies a
 # .gitleaksignore of the current folder; the stand-in takes any such file as ignoring everything), 8.10.0 (no --no-banner).
 
@@ -9,7 +10,7 @@
 old_gitleaks_make() {
   mkdir -p "$1"
   cat >"$1/standin.py" <<'PY'
-import json, os, re, sys
+import json, os, re, subprocess, sys
 
 folder, flavour, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 with open(os.path.join(folder, "log"), "a") as log:
@@ -22,6 +23,19 @@ def stop(code, text):
 if args[:1] == ["version"]:
     # Debian's build of 8.16.0 knows no version number, so nothing may rest on it.
     print("version is set by build process" if flavour == "8.16.0" else flavour)
+    sys.exit(0)
+if args[:1] == ["protect"] and flavour != "8.10.0":
+    for word in args[1:]:
+        if word not in ("--staged", "--redact", "--no-banner", "--help"):
+            stop(126, "Error: unknown flag: %s" % word)
+    if "--help" in args:
+        sys.exit(0)
+    diff = subprocess.run(["git", "diff", "--cached", "-U0"], capture_output=True, text=True, errors="replace")
+    if diff.returncode:
+        stop(0, "ERR " + diff.stderr)
+    for line in diff.stdout.split("\n"):
+        if line.startswith("+") and "gitleaks:allow" not in line and re.search(r"ghp_[0-9A-Za-z]{36}", line):
+            stop(1, "WRN leaks found: 1")
     sys.exit(0)
 if args[:1] != ["detect"]:
     stop(1, 'Error: unknown command "%s" for "gitleaks"' % (args[0] if args else ""))

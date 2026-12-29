@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The kit's gitleaks: where it is found (kit/bin/lib.sh) and kit/bin/checks/scan-text on releases without `gitleaks stdin`,
 # which Ubuntu and Debian ship (8.16.0). Stand-ins play the old releases; AGENT_KIT_TEST_OLD_GITLEAKS=PATH adds a real one.
-# reads: kit/bin/lib.sh kit/bin/checks/scan-text
+# The last part: the scan of staged files that feature-docs runs.
+# reads: kit/bin/lib.sh kit/bin/checks/scan-text kit/bin/stages/feature-docs
 source "$(dirname "$0")/../lib/lib.sh"
 # shellcheck source=../lib/old-gitleaks.sh
 source "$src/tests/lib/old-gitleaks.sh"
@@ -94,6 +95,36 @@ if [ -n "${AGENT_KIT_TEST_OLD_GITLEAKS:-}" ]; then
   mkdir -p "$tmp/real"; ln -s "$AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real/gitleaks"
   old_release "real $AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real"
 fi
+
+# --- the scan of staged files (kit/bin/stages/feature-docs) ------------------------------------------------------------------
+grep -q 'gitleaks_scan_staged' "$src/kit/bin/stages/feature-docs" || fail "feature-docs does not use the kit's staged scan"
+repo="$tmp/repo"; git init -q "$repo"
+staged() {   # staged CONTENT
+  printf '%s\n' "$1" >"$repo/file"; git -C "$repo" add file
+}
+staged_scan() {   # staged_scan PATH: sets rc, err
+  (cd "$repo" && PATH="$1" "$BASH" -c 'source "$1"; gitleaks_scan_staged' _ "$lib") >"$tmp/out" 2>"$tmp/err"; rc=$?; err="$(cat "$tmp/err")"
+  lacks "no matched text in the staged scan" "$fake_secret" "$(cat "$tmp/out")$err"
+}
+staged_release() {   # staged_release LABEL PATH
+  local label="$1" path="$2" index
+  staged clean; staged_scan "$path"; check "$label, staged clean" "$EXIT_OK" "$rc"
+  staged "$fake_secret"; staged_scan "$path"; check "$label, a staged secret" "$EXIT_HIT" "$rc"
+  staged "$fake_secret gitleaks:allow"; staged_scan "$path"; check "$label, a staged allow comment" "$EXIT_OK" "$rc"
+  staged "$fake_secret"
+  index="$tmp/index"; cp "$repo/.git/index" "$index"; echo junk >"$repo/.git/index"
+  staged_scan "$path"; check "$label, git fails" "$EXIT_HIT" "$rc"
+  cp "$index" "$repo/.git/index"
+}
+: >"$tmp/8.16.0/log"
+staged_release "stand-in 8.16.0" "$tmp/8.16.0:$tmp/nogl"
+grep -q 'protect --staged' "$tmp/8.16.0/log" || fail "8.16 is not asked through protect"
+[ -z "${AGENT_KIT_TEST_OLD_GITLEAKS:-}" ] || staged_release "real $AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real:$tmp/nogl"
+: >"$tmp/pkg/log"
+AGENT_KIT_PACKAGE_LIB="$tmp/pkg" staged_release "packaged" "$tmp/nogl"
+grep -q '^git --staged' "$tmp/pkg/log" || fail "a new gitleaks is not asked through git"
+staged clean; staged_scan "$tmp/nogl"; [ "$rc" -ne 0 ] || fail "staged scan without gitleaks: success"
+contains "staged scan without gitleaks" "gitleaks: command not found" "$err"
 
 # too old for both ways
 for name in clean first; do

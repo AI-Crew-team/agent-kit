@@ -21,6 +21,19 @@ gitleaks_has_command() { "$1" "$2" --help </dev/null >/dev/null 2>&1; }   # gitl
 # that came by 8.16.
 gitleaks_can_scan() { gitleaks_has_command "$1" stdin || "$1" detect --no-banner --help </dev/null >/dev/null 2>&1; }
 
+# Scans the staged changes of the repository in the current folder, and prints what gitleaks says to stderr. Releases
+# before 8.19 have no `git` command and do this as `protect`. Gitleaks ends with 0 when the git it runs fails, so an
+# error in its log refuses too.
+readonly LIB_GITLEAKS_ERROR_MARK=ERR
+gitleaks_scan_staged() {
+  local program command=protect out rc=0
+  program="$(gitleaks_program)" || program=gitleaks
+  ! gitleaks_has_command "$program" git || command=git
+  out="$("$program" "$command" --staged --redact --no-banner 2>&1)" || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" >&2
+  [ "$rc" -eq 0 ] && [[ "$out" != *"$LIB_GITLEAKS_ERROR_MARK"* ]]
+}
+
 # --- native Windows (Git for Windows' bash) ------------------------------------------------------------------------
 # AGENT_KIT_OS=windows says so, any other non-empty value says not, else uname does. All Windows path work goes through
 # cygpath here, so a test on Linux drives it with a stub.
