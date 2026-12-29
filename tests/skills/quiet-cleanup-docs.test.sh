@@ -40,7 +40,8 @@ hasnt "rule: no more 'running it is my yes' for a removal" 'end with one `!` com
 hasnt "rule: leftovers no longer go the way the next rule says" 'Leftovers go the way the next rule' "$R"
 has "rule: still routes temp paths through scratch-clean" 'kit-bin/stages/scratch-clean' "$R"
 has "rule: still routes finished worktrees through sweep --landed" 'kit-bin/landing/sweep --landed' "$R"
-has "rule: still keeps branches" 'keep branches|branches (stay|are kept)' "$R"
+has "rule: merged branches are deleted" 'merged[^.]{0,'"$GAP_SENTENCE"'}branch(es)?[^.]{0,'"$GAP_SENTENCE"'}(delet|remov|go)|(delet|remov)[^.]{0,'"$GAP_SENTENCE"'}merged[^.]{0,'"$GAP_CLOSE"'}branch' "$R"
+hasnt "rule: no more 'Keep branches'" 'keep branches' "$R"
 [ "$(wc -c <"$rules" | tr -d ' ')" -le "$RULE_BYTES_CAP" ] || { echo "  $rules: $(wc -c <"$rules" | tr -d ' ') bytes; the rule must get no longer than it is (cap $RULE_BYTES_CAP)"; fails=$((fails+1)); }
 [ "$(wc -l <"$rules" | tr -d ' ')" -le "$RULE_LINES_CAP" ] || { echo "  $rules: more than $RULE_LINES_CAP lines"; fails=$((fails+1)); }
 # The why file's row: the evidence in general words (no counts), the new reason named.

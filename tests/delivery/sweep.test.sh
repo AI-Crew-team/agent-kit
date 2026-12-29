@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kit/bin/landing/sweep: removes the worktrees and recorded processes of items that are already released (landed through a
-# merge with a `Refs:` trailer that a production ref reaches). Never a handoff folder, a branch, the main folder or the
-# worktree it runs in. Fixture repos, items and processes are made up; the processes are `sleep 4242`, started here and
+# merge with a `Refs:` trailer that a production ref reaches). Never a handoff folder, the main folder or the worktree
+# it runs in, and no branch in this mode (tests/delivery/branch-cleanup.test.sh has the branch pass). Fixture repos, items and processes are made up; the processes are `sleep 4242`, started here and
 # stopped here by PID.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly HASH='#'
@@ -343,7 +343,7 @@ for when in AFTER BEFORE; do
   exists "$when: worktree 91 (dev tip)" "$(wt $ITEM_DEV_TIP)"; exists "$when: worktree 92 (older dev commit)" "$(wt $ITEM_DEV_OLD)"; exists "$when: the integration worktree" "$iw"
   out="$(run --merged-into integ)"; rc=$?; check "--merged-into again, $when" 0 "$rc"; same "$when: nothing left to do prints nothing" "" "$out"
   exists "$when, again: worktree $ITEM_DEV_TIP" "$(wt $ITEM_DEV_TIP)"; exists "$when, again: worktree $ITEM_DEV_OLD" "$(wt $ITEM_DEV_OLD)"
-  same "$when: branches are never deleted" "$before_branches" "$(branches)"
+  same "$when: on a first run, slices merged before it keep their branches" "$before_branches" "$(branches)"
 done
 
 # no adapter: the dev branch is main

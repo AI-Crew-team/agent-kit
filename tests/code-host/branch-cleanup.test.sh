@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# The drivers' part of branch cleanup: `branch NAME` (github, gitlab, git), GitLab's source branch removal on `open`, and
+# the GitHub driver deleting a request's head after its merge. `gh` and `glab` are fakes over a made-up repository state.
+# origin keeps a github.com or gitlab URL, and git reaches the local bare repository through a fake ssh.
+#
+# Interface fixed here (the brief leaves the calls open): the GitHub driver reads with `gh pr list`, `gh pr view` and REST
+# `gh api` (not GraphQL), the GitLab driver with REST `glab api`.
+source "$(dirname "$0")/../lib/lib.sh"
+readonly EXIT_NONE=3 ONE_LINE=1 PR=7
+readonly ISO=2026-01-10T10:00:00Z
+readonly GL_ISO=2026-01-10T12:00:00.000+02:00   # the same moment as ISO, as GitLab may write it
+readonly REPO_PATH=o/r GL_PATH=g/p
+readonly SETTING_NONE='{"remove_merged_branches": "none"}' SETTING_WORKTREES_NONE='{"remove_finished_worktrees": "none"}'
+readonly REMOVE_FIELD="remove_source_branch=true" QUEUED=queued TEXT_WRITTEN="text: written"
+readonly LONG_SOURCES="develop main qa release/1.2 release staging prod production dev"
+readonly H1=1111111111111111111111111111111111111111 H2=2222222222222222222222222222222222222222 H3=3333333333333333333333333333333333333333
+readonly MERGED_LINE="merged $H1"
+readonly PR_A=1 PR_B=2 PR_FORK=3 PR_CLOSED=4 PR_ELSE=5 PR_STACKED=8 PR_OPEN=9
+tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"; mkdir -p "$HOME/.config/agent-kit"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset AGENT_KIT_PROJECT AGENT_KIT_SETTINGS
+settings="$HOME/.config/agent-kit/settings.json"
+ch="$src/kit/bin/host/code-host"; gh_drv="$src/kit/bin/host/code-host-github"; gl_drv="$src/kit/bin/host/code-host-gitlab"
+same() { [ "$2" = "$3" ] || { echo "  $1: want [$2], got [$3]"; fails=$((fails+1)); }; }
+
+# ssh: `ssh [options] git@host 'git-upload-pack 'path''` runs against $BARE.
+cat >"$tmp/ssh" <<'SSH'
+#!/usr/bin/env bash
+last="${!#}"
+case "$last" in git-upload-pack*|git-receive-pack*) exec "${last%% *}" "$BARE" ;; esac
+exit 1
+SSH
+chmod +x "$tmp/ssh"; export GIT_SSH_COMMAND="$tmp/ssh" GIT_SSH_VARIANT=simple
+
+# The fake host state, $STATE: prs.json (GitHub's shape, as `gh pr list --json` names the fields), protected (names, one per
+# line), branches (names the host has), fail (every call fails), queue (a merge is queued).
+export STATE="$tmp/state"
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+{ printf '%s\037' "$@"; printf '\n'; } >>"$STATE/calls"
+[ ! -e "$STATE/fail" ] || { echo "gh: could not connect" >&2; exit 1; }
+jqx=""; head=""; base=""; state=""; path=""; q=()
+cmd="${1:-} ${2:-}"
+if [ "${1:-}" = api ]; then
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --jq|-q) jqx="$2"; shift 2 ;;
+      --hostname|-X|--method|-H) shift 2 ;;
+      -f|-F) q+=("$2"); shift 2 ;;
+      --paginate|--slurp) shift ;;
+      *) path="$1"; shift ;;
+    esac
+  done
+  path="${path#/}"; path="${path//\{owner\}/o}"; path="${path//\{repo\}/r}"
+  case "$path" in *\?*) IFS='&' read -r -a more <<<"${path#*\?}"; q+=(${more[@]+"${more[@]}"}); path="${path%%\?*}" ;; esac
+  for kv in ${q[@]+"${q[@]}"}; do
+    v="${kv#*=}"; v="${v//%2F//}"; v="${v//%3A/:}"
+    case "${kv%%=*}" in head) head="${v#*:}" ;; base) base="$v" ;; state) state="$v" ;; esac
+  done
+  path="${path//%2F//}"
+  out() { if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$1"; else printf '%s\n' "$1"; fi; }
+  protected() { grep -qxF -- "$1" "$STATE/protected" 2>/dev/null; }
+  missing() { echo '{"message":"Branch not found","status":"404"}'; echo "gh: Branch not found (HTTP 404)" >&2; exit 1; }
+  rest='[.[] | {number, html_url: .url, state: (if .state == "OPEN" then "open" else "closed" end), draft: .isDraft, merged_at: .mergedAt,
+    head: {ref: .headRefName, sha: .headRefOid, repo: {full_name: (if .isCrossRepository then "fork/r" else "o/r" end)}},
+    base: {ref: .baseRefName, repo: {full_name: "o/r"}}, merge_commit_sha: (.mergeCommit.oid // null)}]'
+  case "$path" in
+    repos/o/r) out '{"default_branch":"main","full_name":"o/r","owner":{"login":"o"}}' ;;
+    repos/o/r/branches/*/protection) n="${path#repos/o/r/branches/}"; n="${n%/protection}"; protected "$n" || missing; out '{}' ;;
+    repos/o/r/rules/branches/*) n="${path#repos/o/r/rules/branches/}"; if protected "$n"; then out '[{"type":"deletion"}]'; else out '[]'; fi ;;
+    repos/o/r/branches/*) n="${path#repos/o/r/branches/}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
+      if protected "$n"; then p=true; else p=false; fi; out "$(jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}')" ;;
+    repos/o/r/pulls)
+      out "$(jq -c --arg h "$head" --arg b "$base" --arg s "${state:-open}" \
+        "[.[] | select((\$h == \"\" or .headRefName == \$h) and (\$b == \"\" or .baseRefName == \$b) and (\$s == \"all\" or ((.state == \"OPEN\") == (\$s == \"open\"))))] | $rest" "$STATE/prs.json")" ;;
+    *) echo "fake gh: unsupported api path '$path'" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --jq|-q) jqx="${args[i+1]:-}" ;;
+    --head|-H) head="${args[i+1]:-}" ;;
+    --base|-B) base="${args[i+1]:-}" ;;
+    --state|-s) state="${args[i+1]:-}" ;;
+  esac
+done
+out() { if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$1"; else printf '%s\n' "$1"; fi; }
+one() { jq -c --arg n "${1##*/}" '.[] | select((.number | tostring) == $n)' "$STATE/prs.json"; }
+case "$cmd" in
+  "pr list")
+    out "$(jq -c --arg h "$head" --arg b "$base" --arg s "${state:-open}" '[.[] | select(($h == "" or .headRefName == $h) and ($b == "" or .baseRefName == $b) and ($s == "all" or (.state | ascii_downcase) == $s))]' "$STATE/prs.json")" ;;
+  "pr view") out "$(one "$3")" ;;
+  "pr merge")
+    if [ -e "$STATE/queue" ]; then filter='.isInMergeQueue = true'; else filter='.state = "MERGED" | .mergedAt = "2026-01-10T10:00:00Z" | .mergeCommit = {oid: "1111111111111111111111111111111111111111"}'; fi
+    jq -c --arg n "${3##*/}" "map(if (.number | tostring) == \$n then $filter else . end)" "$STATE/prs.json" >"$STATE/prs.t" && mv "$STATE/prs.t" "$STATE/prs.json" ;;
+  *) echo "fake gh: unsupported $cmd" >&2; exit 1 ;;
+esac
+GH
+cat >"$tmp/bin/glab" <<'GLAB'
+#!/usr/bin/env bash
+{ printf '%s\037' "$@"; printf '\n'; } >>"$STATE/calls"
+[ ! -e "$STATE/fail" ] || { echo "glab: could not connect" >&2; exit 1; }
+method=""; path=""; q=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    api|--paginate) shift ;;
+    --hostname) shift 2 ;;
+    -X|--method) method="$2"; shift 2 ;;
+    -f|-F) q+=("$2"); shift 2 ;;
+    *) path="$1"; shift ;;
+  esac
+done
+case "$path" in *\?*) IFS='&' read -r -a more <<<"${path#*\?}"; q+=(${more[@]+"${more[@]}"}); path="${path%%\?*}" ;; esac
+source_b=""; target_b=""; state=""
+for kv in ${q[@]+"${q[@]}"}; do
+  v="${kv#*=}"; v="${v//%2F//}"
+  case "${kv%%=*}" in source_branch) source_b="$v" ;; target_branch) target_b="$v" ;; state) state="$v" ;; esac
+done
+missing() { echo '{"message":"404 Not found"}'; echo "glab: 404 Not found (HTTP 404)" >&2; exit 1; }
+protected() { grep -qxF -- "$1" "$STATE/protected" 2>/dev/null; }
+mrs() { jq -c '[.[] | {iid: .number, web_url: .url, state: ({OPEN: "opened", MERGED: "merged", CLOSED: "closed"}[.state]), draft: .isDraft,
+  source_branch: .headRefName, target_branch: .baseRefName, sha: .headRefOid, merged_at: .mergedAt, created_at: "2026-01-09T10:00:00Z",
+  project_id: 1, target_project_id: 1, source_project_id: (if .isCrossRepository then 2 else 1 end)}]' "$STATE/prs.json"; }
+case "$path" in
+  user) echo '{"username":"me"}' ;;
+  projects/g%2Fp) echo '{"id":1,"default_branch":"main","merge_method":"merge"}' ;;
+  projects/g%2Fp/protected_branches) if [ -s "$STATE/protected" ]; then jq -Rsc 'split("\n") | map(select(length > 0) | {name: .})' "$STATE/protected"; else echo '[]'; fi ;;
+  projects/g%2Fp/protected_branches/*) n="${path##*/}"; n="${n//%2F//}"; protected "$n" || missing; jq -nc --arg n "$n" '{name: $n}' ;;
+  projects/g%2Fp/repository/branches/*) n="${path##*/}"; n="${n//%2F//}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
+    if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}' ;;
+  projects/g%2Fp/merge_requests)
+    if [ "$method" = POST ]; then echo '{"iid":9,"web_url":"https://gitlab.example.com/g/p/-/merge_requests/9"}'
+    else mrs | jq -c --arg s "$source_b" --arg t "$target_b" --arg st "$state" '[.[] | select(($s == "" or .source_branch == $s) and ($t == "" or .target_branch == $t) and ($st == "" or $st == "all" or .state == $st))]'; fi ;;
+  projects/g%2Fp/merge_requests/*) if [ "$method" = PUT ]; then echo '{}'; else mrs | jq -c --arg n "${path##*/}" '.[] | select((.iid | tostring) == $n)'; fi ;;
+  *) echo "fake glab: unexpected $method $path" >&2; exit 1 ;;
+esac
+GLAB
+chmod +x "$tmp/bin/gh" "$tmp/bin/glab"
+export PATH="$tmp/bin:$PATH"
+
+reset() { rm -rf "$STATE"; mkdir -p "$STATE"; echo '[]' >"$STATE/prs.json"; : >"$STATE/calls"; : >"$STATE/protected"; : >"$STATE/branches"; rm -f "$settings"; }
+# pr NUMBER STATE HEAD_BRANCH HEAD_SHA BASE [FORK] [DRAFT] [MERGED_AT]
+pr() {
+  jq -c --argjson n "$1" --arg s "$2" --arg h "$3" --arg o "$4" --arg b "$5" --argjson f "${6:-false}" --argjson d "${7:-false}" --arg m "${8:-}" --arg u "$URL_BASE$1" \
+    '. += [{number: $n, url: $u, state: $s, headRefName: $h, headRefOid: $o, baseRefName: $b, isDraft: $d, isCrossRepository: $f,
+      headRepositoryOwner: {login: (if $f then "fork" else "o" end)}, mergedAt: (if $m == "" then null else $m end), isInMergeQueue: false, autoMergeRequest: null, mergeCommit: null, title: "Add x"}]' \
+    "$STATE/prs.json" >"$STATE/prs.t" && mv "$STATE/prs.t" "$STATE/prs.json"
+}
+newrepo() {   # newrepo NAME URL: clone-like repository with a bare origin behind the URL; main and develop pushed
+  R="$tmp/$1"; BARE="$tmp/$1.git"; export BARE
+  git init -q --bare -b main "$BARE"; git init -q -b main "$R"
+  git -C "$R" config user.email t@example.com; git -C "$R" config user.name t; git -C "$R" config commit.gpgsign false
+  printf '{"environments": {"dev": {"branch": "develop"}, "test": {"branch": "qa"}, "prod": {"branch": "main"}}}\n' >"$R/agent-kit.json"
+  git -C "$R" add -A; git -C "$R" commit -q -m base; git -C "$R" branch develop
+  git -C "$R" remote add origin "$2"; git -C "$R" push -q origin main develop
+}
+feature() {   # feature NAME: branch NAME with one commit, pushed; HEAD_SHA is its tip
+  git -C "$R" checkout -q -b "$1" develop; git -C "$R" commit -q --allow-empty -m "work on $1"; HEAD_SHA="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" push -q origin "$1"; git -C "$R" checkout -q develop; echo "$1" >>"$STATE/branches"
+}
+remote_sha() { git -C "$BARE" rev-parse --verify --quiet "refs/heads/$1" 2>/dev/null; }
+branch_info() { ( cd "$R" && "$ch" branch "$1" 2>"$tmp/err" ); }
+q() { jq -c "$1" <<<"$out" 2>/dev/null; }
+
+URL_BASE="https://github.com/$REPO_PATH/pull/"
+reset; newrepo gh "git@github.com:$REPO_PATH.git"
+# --- the git driver: the host has no requests ----------------------------------------------------------------------------------------
+git init -q "$tmp/plain"; (cd "$tmp/plain" && "$ch" branch feat/x >/dev/null 2>&1); check "git: branch" "$EXIT_NONE" "$?"
+
+# --- `branch NAME`, both hosts --------------------------------------------------------------------------------------------------------
+branch_cases() {   # branch_cases HOST
+  local h="$1"
+  reset; echo feat/x >"$STATE/branches"
+  pr "$PR_A" MERGED feat/x "$H1" develop false false "$ISO"
+  pr "$PR_B" MERGED feat/x "$H2" develop false false "$ISO"
+  pr "$PR_FORK" MERGED feat/x "$H3" develop true false "$ISO"      # a fork's
+  pr "$PR_CLOSED" CLOSED feat/x "$H3" develop
+  pr "$PR_ELSE" MERGED feat/elsewhere "$H3" develop false false "$ISO"
+  out="$(branch_info feat/x)"; check "$h: branch" 0 "$?"
+  same "$h: protected" false "$(q .protected)"; same "$h: open" false "$(q .open)"
+  same "$h: merged heads: this repository's merged requests of this branch" "[\"$H1\",\"$H2\"]" "$(q '[.merged[].head] | sort')"
+  same "$h: base and merge time in UTC" "[\"develop\",\"$ISO\"]" "$(q '.merged[0] | [.base, .merged_at]')"
+  same "$h: the link" "\"$URL_BASE$PR_A\"" "$(q '[.merged[] | select(.head == "'"$H1"'")][0].url')"
+  # open: the branch is the source
+  reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop
+  out="$(branch_info feat/x)"; same "$h: open as source" true "$(q .open)"
+  reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop false true
+  out="$(branch_info feat/x)"; same "$h: a draft counts" true "$(q .open)"
+  # open: a request stacked on the branch
+  reset; echo feat/x >"$STATE/branches"; pr "$PR_A" MERGED feat/x "$H1" develop false false "$ISO"; pr "$PR_B" OPEN feat/child "$H2" feat/x
+  out="$(branch_info feat/x)"; same "$h: open as target (stacked)" true "$(q .open)"
+  # a fork's request from a branch of the same name is not this repository's
+  reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop true
+  out="$(branch_info feat/x)"; same "$h: a fork's open request" false "$(q .open)"
+  reset; echo feat/x >"$STATE/branches"; echo feat/x >"$STATE/protected"
+  out="$(branch_info feat/x)"; same "$h: protected" true "$(q .protected)"; same "$h: no merged request" "[]" "$(q .merged)"
+  # a branch the host no longer has (deleted after the merge) still has its merged requests
+  reset; pr "$PR_A" MERGED feat/gone "$H1" develop false false "$ISO"
+  out="$(branch_info feat/gone)"; check "$h: a branch gone from the host" 0 "$?"; same "$h: gone: not protected" false "$(q .protected)"
+  same "$h: gone: merged" "[\"$H1\"]" "$(q '[.merged[].head]')"
+  reset; : >"$STATE/fail"
+  out="$(branch_info feat/x)"; rc=$?
+  { [ "$rc" != 0 ] && [ "$rc" != "$EXIT_NONE" ]; } || { echo "  $h: unreachable host: exit $rc (want a failure other than 3)"; fails=$((fails+1)); }
+  same "$h: unreachable host prints no JSON" "" "$out"
+}
+branch_cases github
+URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"
+reset; newrepo gl "git@gitlab.example.com:$GL_PATH.git"
+branch_cases gitlab
+# GitLab writes offsets and fractions; the contract is UTC
+reset; echo feat/x >"$STATE/branches"; pr "$PR_A" MERGED feat/x "$H1" develop false false "$GL_ISO"
+out="$(branch_info feat/x)"; same "gitlab: merged_at normalised" "\"$ISO\"" "$(q '.merged[0].merged_at')"
+
+# --- GitLab: a new request asks for source branch removal (Done when 9) ------------------------------------------------------------------
+opened() {   # opened BRANCH BASE: push BRANCH (made from develop) through `open`; OUT and the calls
+  git -C "$R" checkout -q -B "$1" develop; git -C "$R" commit -q --allow-empty -m "c $1 $RANDOM"
+  out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open "$2" 2>"$tmp/err")"; rc=$?
+  git -C "$R" checkout -q develop 2>/dev/null
+}
+asks_removal() { tr '\037' '\n' <"$STATE/calls" | grep -qxF -- "$REMOVE_FIELD"; }
+reset; opened feat/gl develop; check "gitlab open" 0 "$rc"
+asks_removal || { echo "  gitlab open: no $REMOVE_FIELD"; fails=$((fails+1)); }
+contains "gitlab open: output as before" "$TEXT_WRITTEN" "$out"
+reset; echo "$SETTING_NONE" >"$settings"; opened feat/gl2 develop; check "gitlab open, none" 0 "$rc"
+! asks_removal || { echo "  gitlab open with none: asks for removal"; fails=$((fails+1)); }
+reset; echo "$SETTING_WORKTREES_NONE" >"$settings"; opened feat/gl3 develop
+asks_removal || { echo "  gitlab open: the worktree setting must not turn removal off"; fails=$((fails+1)); }
+git -C "$R" push -q origin develop:refs/heads/qa
+i=0
+for n in $LONG_SOURCES; do   # a fresh repository each: `release` and `release/1.2` cannot both be refs
+  i=$((i + 1)); reset; newrepo "gl-long$i" "git@gitlab.example.com:$GL_PATH.git"; git -C "$R" push -q origin develop:refs/heads/other
+  if [ "$n" = develop ]; then
+    git -C "$R" checkout -q develop; git -C "$R" commit -q --allow-empty -m "release $n"
+    out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open main 2>"$tmp/err")"; rc=$?
+  else opened "$n" other; fi
+  check "gitlab open from $n" 0 "$rc"
+  contains "gitlab open from $n: a request was made" "source_branch=$n" "$(tr '\037' '\n' <"$STATE/calls")"
+  ! asks_removal || { echo "  gitlab open from $n: a long-lived source must not be removed"; fails=$((fails+1)); }
+done
+reset; pr "$PR_OPEN" OPEN feat/gl4 "$H1" develop; opened feat/gl4 develop; check "gitlab open, one already open" 0 "$rc"
+! grep -q "remove_source_branch" "$STATE/calls" || { echo "  gitlab open: an existing request is changed"; fails=$((fails+1)); }
+
+# --- GitHub: the kit's merge deletes the head branch (Done when 9, 5) ----------------------------------------------------------------------
+URL_BASE="https://github.com/$REPO_PATH/pull/"
+m=0
+prepare() {   # prepare [HEAD_BRANCH] [FORK]: a fresh repository with an open request PR from HEAD_BRANCH into develop
+  m=$((m + 1)); reset; newrepo "m$m" "git@github.com:$REPO_PATH.git"
+  B="${1:-feat/x}"
+  if git -C "$R" show-ref -q --verify "refs/heads/$B"; then
+    HEAD_SHA="$(git -C "$R" rev-parse "$B")"; echo "$B" >>"$STATE/branches"
+  else feature "$B"; fi
+  pr "$PR" OPEN "$B" "$HEAD_SHA" "${BASE:-develop}" "${2:-false}"
+}
+merge_pr() { out="$(cd "$R" && "$gh_drv" merge "$PR" --method merge --expected-head "$HEAD_SHA" 2>"$tmp/err")"; rc=$?; err="$(cat "$tmp/err")"; }
+kept_remote() { [ "$(remote_sha "$B")" = "$1" ] || { echo "  $2: the remote branch $B is gone or moved"; fails=$((fails+1)); }; }
+prepare; merge_pr; check "merge" 0 "$rc"; same "merge: stdout as before" "$MERGED_LINE" "$out"
+same "merge deletes the head branch on the remote" "" "$(remote_sha "$B")"
+log="$R/.git/agent-kit/deleted-branches.tsv"
+grep -q "$(printf '\t')remote$(printf '\t')$B$(printf '\t')$HEAD_SHA\$" "$log" 2>/dev/null || { echo "  merge: no remote line in the log"; fails=$((fails+1)); }
+contains "merge: the local branch is not the driver's to delete" "$B" "$(git -C "$R" branch --list "$B")"
+prepare; : >"$STATE/queue"; merge_pr; check "queued" 0 "$rc"; same "queued: stdout" "$QUEUED" "$out"; kept_remote "$HEAD_SHA" queued
+prepare feat/x true; merge_pr; check "fork request" 0 "$rc"; kept_remote "$HEAD_SHA" "a fork's request must not delete our branch of that name"
+prepare; echo "$SETTING_NONE" >"$settings"; merge_pr; check "none" 0 "$rc"; kept_remote "$HEAD_SHA" "setting none"
+prepare; echo "$B" >"$STATE/protected"; merge_pr; check "protected" 0 "$rc"; kept_remote "$HEAD_SHA" protected
+prepare; pr "$PR_STACKED" OPEN feat/child "$H2" "$B"; merge_pr; check "stacked" 0 "$rc"; kept_remote "$HEAD_SHA" "a request stacked on the head"
+prepare; pr "$PR_STACKED" OPEN "$B" "$HEAD_SHA" main; merge_pr; check "second request" 0 "$rc"; kept_remote "$HEAD_SHA" "another open request from the head"
+for n in develop qa; do
+  BASE=main; prepare "$n"; unset BASE
+  [ "$n" = develop ] || git -C "$R" push -q origin "$HEAD_SHA:refs/heads/$n" 2>/dev/null
+  git -C "$R" push -q origin "$n" 2>/dev/null
+  merge_pr; check "long-lived $n" 0 "$rc"; [ -n "$(remote_sha "$n")" ] || { echo "  merge deleted the long-lived $n"; fails=$((fails+1)); }
+done
+prepare release/2.0; merge_pr; kept_remote "$HEAD_SHA" "a release branch"
+prepare; git -C "$R" checkout -q "$B"; git -C "$R" commit -q --allow-empty -m "pushed after the check"; moved="$(git -C "$R" rev-parse HEAD)"
+git -C "$R" push -q origin "$B"; git -C "$R" checkout -q develop
+merge_pr; check "tip moved" 0 "$rc"; same "tip moved: merge still succeeds" "$MERGED_LINE" "$out"; kept_remote "$moved" "the lease on the expected head"
+prepare; git -C "$BARE" config receive.denyDeletes true; merge_pr; check "refused deletion" 0 "$rc"
+same "refused deletion: stdout" "$MERGED_LINE" "$out"; kept_remote "$HEAD_SHA" "refused"
+contains "refused deletion: one line naming the branch" "$B" "$err"
+same "control: a merge deletes again after all these" "" "$(prepare >/dev/null; merge_pr; remote_sha "$B")"
+
+exit "$fails"
