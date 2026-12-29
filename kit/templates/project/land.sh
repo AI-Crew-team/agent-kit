@@ -33,7 +33,7 @@ ITEM_BRANCH_PATTERN='^[a-z]+/([0-9]+|[A-Z][A-Z0-9]*-[0-9]+)-'
 #      catch-up merges the dev branch into the branch (a conflict stays in that merge, in the work worktree, and land.sh
 #      exits with catch-up's code, 3), takes the land lock, runs only the checks the check ledger has no pass for, lands
 #      ONE commit on the dev branch (one parent, the checked tree, the composed message), and then removes the work
-#      worktree (the branch stays). A main folder with uncommitted files follows file by file and keeps them. The project's
+#      worktree (the next `sweep` takes the merged branch). A main folder with uncommitted files follows file by file and keeps them. The project's
 #      `commit-msg` hook runs on the landing message first, as for any commit (a hook that refuses stops the landing, and
 #      what it leaves in a copy of the message is landed); `pre-commit` and `pre-merge-commit` do not run on this path,
 #      because catch-up already ran the project's check on exactly the tree it lands.
@@ -65,7 +65,7 @@ ITEM_BRANCH_PATTERN='^[a-z]+/([0-9]+|[A-Z][A-Z0-9]*-[0-9]+)-'
 #
 # Never
 #   Forces anything (no `--force`, no force push). Pushes without `--push`. Runs checkout, reset, stash or clean in the main
-#   folder. Deletes a branch, a ref or a remote branch (catch-up removes only the landed work worktree). Uses
+#   folder. Deletes a branch, a ref or a remote branch (catch-up removes the landed work worktree, and its `sweep --branches` the merged branch). Uses
 #   `--no-verify`. Hooks: see step 4 for which run on each path.
 set -eu
 export LC_COLLATE=C

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# session-sweep: at session start, remove finished worktrees in the background, so no session hands the owner a removal.
+# session-sweep: at session start, remove finished worktrees and merged branches in the background, so no session hands the owner a removal.
 # Registered on SessionStart. Does nothing unless the machine settings ($AGENT_KIT_SETTINGS, else
-# ~/.config/agent-kit/settings.json) leave removal on, as sweep reads them (bin/landing/removal-setting.sh, which sweep sources too: no file, no key
-# or "all"; "none", a file it cannot read or another value is off), and the session's folder is in a git repository with a main
+# ~/.config/agent-kit/settings.json) leave `remove_finished_worktrees` or `remove_merged_branches` on, as sweep reads them
+# (bin/landing/removal-setting.sh, which sweep sources too: no file, no key or "all"; "none", a file it cannot read or
+# another value is off), and the session's folder is in a git repository with a main
 # work tree. Then it starts `kit-bin/landing/sweep --landed` from the main folder, detached so that it outlives
 # the session, with its output in ~/.local/state/agent-kit/session-sweep.log (one run's output, overwritten), and after it
 # `kit-bin/stages/held purge` when that script exists. At most once an hour for each repository: the stamp is a file in
@@ -83,7 +84,8 @@ main() {
   [ -x "$sweep" ] && [ -f "$here/../../$SETTING_REL" ] || return 0
   # shellcheck source=../../bin/landing/removal-setting.sh
   source "$here/../../$SETTING_REL" || return 0
-  wt_removal_allowed "$HOOK_NAME" || return 0
+  # Either setting leaves sweep something to do.
+  wt_removal_allowed "$HOOK_NAME" || machine_setting_allows "$BRANCH_SETTING_KEY" "$HOOK_NAME" "merged branches stay" || return 0
   main="$(main_folder "$cwd")" && [ -n "$main" ] || return 0
   common="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
   take_stamp "$common" || return 0

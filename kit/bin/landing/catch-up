@@ -58,8 +58,9 @@
 #   (it prints `catch-up: BRANCH is up to date with TARGET and checked; not landed`, exit 0); /playtest uses it before the
 #   owner's "merge". --no-land excludes --land.
 #   Then it releases the lock and prints `catch-up: landed BRANCH into TARGET at SHA`. It removes the work worktree
-#   (through `retire-worktree`: a linked worktree without uncommitted files, its ignored files that exist only there moved to the holding folder `stages/held`; the branch stays; not with --keep-worktree; one that stays is not named), stops what `started`
-#   recorded for the item, runs `sweep`, and prints one `Cleaned:` line.
+#   (through `retire-worktree`: a linked worktree without uncommitted files, its ignored files that exist only there moved to the holding folder `stages/held`; not with --keep-worktree; one that stays is not named), stops what `started`
+#   recorded for the item, runs `sweep --branches` (the landed branch and other merged ones go; sweep's header says which),
+#   runs `sweep`, and prints one `Cleaned:` line.
 #   Exit 0 landed. 1 red check, a commit-msg hook that refused, a land command that failed, or a merge that waits for another
 #   item. 2 refusal or usage error (dirty work worktree, no branch, on
 #   TARGET, an After line may-merge cannot use, TARGET not a local branch, no item or message file for squash, a refused message, --land noff). 3 conflict. 4 lock timeout or three attempts used.
@@ -109,6 +110,7 @@ readonly TOOL_CHECK_LEDGER=check-ledger
 readonly TOOL_CHECK_COMMIT=check-commit
 readonly TOOL_STARTED=started
 readonly TOOL_SWEEP=sweep
+readonly SWEEP_BRANCHES=--branches
 readonly TOOL_RETIRE=retire-worktree
 readonly TOOL_REVIEWED=reviewed
 readonly TOOL_MAY_MERGE=may-merge
@@ -651,6 +653,9 @@ if [ -n "$item" ]; then
   [ -z "$out" ] || echo "$out"
   nproc=$((nproc + $(grep -c '^stopped ' <<<"$out")))
 fi
+# The landed branch goes at once; what this pass says never changes the landing's exit code.
+branches="$("$(kit_tool "$TOOL_SWEEP" "$tools")" "$SWEEP_BRANCHES" 2>&1)" || true
+[ -z "$branches" ] || grep -v '^Cleaned: ' <<<"$branches"
 out="$("$(kit_tool "$TOOL_SWEEP" "$tools")" 2>&1)"
 if [ -n "$out" ]; then
   grep -v '^Cleaned: ' <<<"$out"

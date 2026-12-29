@@ -207,7 +207,7 @@
     },
     "session-sweep": {
       "kind": "background",
-      "summary": "Removes finished working copies of your project (Git worktrees) whose changes are already merged. Branches stay.",
+      "summary": "Removes finished working copies of your project (Git worktrees) and branches whose changes are already merged.",
       "off": "AGENT_KIT_SESSION_SWEEP"
     },
     "watch": {

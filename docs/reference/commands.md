@@ -61,6 +61,7 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 ```json
 {
   "remove_finished_worktrees": "none",
+  "remove_merged_branches": "none",
   "push_guard_off_in": ["~/projects/notes"],
   "update_notice_after_days": 3
 }
@@ -69,6 +70,7 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 | Setting | What it does |
 |---|---|
 | `"remove_finished_worktrees": "none"` | Agents list finished working copies of your project (Git worktrees) and remove none. Without the setting they remove one when its changes are merged, it has no uncommitted files and nothing uses it |
+| `"remove_merged_branches": "none"` | Agents delete no branch. Without the setting they delete a short-lived branch once it is merged, locally and on GitHub or GitLab, and never a long-lived, protected or unmerged one. `git branch <name> <sha>` brings one back |
 | `"clean_task_files": "none"` | The task files of a merged change stay where they are. Without the setting they move to a holding folder, which keeps them for 30 days |
 | `"thread_handoff": true` | In T3 Code a finished step opens a new thread for the next step, instead of telling you what to type |
 | `"push_guard_off_in": ["~/projects/notes"]` | Agents may push to every branch from these repositories, `main` and forced pushes included. See [below](#let-agents-push-in-one-repository) |

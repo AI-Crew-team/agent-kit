@@ -7,7 +7,11 @@
 # `list BASE` prints the open pull requests into BASE, oldest first, drafts included.
 # `label CR add|remove NAME` adds or removes a label; it creates the label in the repository first when it is not defined.
 # `pipeline REF` prints {state, url, sha} for the newest workflow run on the branch REF.
-# Never forces a push, deletes a branch, closes a pull request or merges with --admin.
+# `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
+# After `merge` reports merged, the request's head branch is deleted on origin, unless the machine setting
+# `remove_merged_branches` is "none" or the branch must stay: another repository's, long-lived, protected, with an open request
+# into or from it, or not at the merged commit. The push has a lease on that commit; a failure is one line on stderr.
+# Never forces a push, closes a pull request or merges with --admin, and deletes no other branch.
 set -euo pipefail
 
 readonly FULL_COMMIT_SHA='^([0-9a-f]{40}|[0-9a-f]{64})$'
@@ -29,6 +33,10 @@ readonly URL_REPO_GROUP=2
 readonly URL_NUMBER_GROUP=3
 readonly NOT_FOUND_RE='Could not resolve to a (PullRequest|Repository)'
 readonly STATUS_BOTS='^(github-actions|vercel|netlify)(\[bot\])?$'
+readonly HOST_NOT_FOUND='HTTP 404'
+readonly RULE_NO_DELETE=deletion
+readonly DRIVER_NAME=code-host-github
+readonly MERGED_PREFIX='merged '
 
 die() { echo "code-host-github: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
@@ -127,6 +135,85 @@ def who: .author.login // "ghost";
                ($p.reviews.nodes[] | select(.author.login != null) | {who: .author.login, on_head: ((.commit.oid // "") == $head)})],
   unresolved: [$p.reviewThreads.nodes[] | select(.isResolved | not) | {thread: .id, url: (.comments.nodes[0].url // "")}]
 }'
+
+load_cleanup() {   # the shared rules of branch cleanup
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  source "$here/../lib.sh"
+  source "$here/../landing/removal-setting.sh"
+  source "$here/../landing/branch-cleanup.sh"
+}
+
+# api_or_missing PATH: the REST answer; nothing when the host has no such thing.
+api_or_missing() {
+  local out err rc=0
+  err="$(mktemp)"
+  out="$(gh api --hostname "$HOST" "$1" 2>"$err")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -qF "$HOST_NOT_FOUND" "$err"; then rm -f "$err"; return 0; fi
+    echo "$DRIVER_NAME: gh failed: $(tail -n 1 "$err")" >&2; rm -f "$err"; exit "$EXIT_FAILED"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+# host_protected NAME: true or false. A branch the host no longer has is not protected. Every host call here ends the
+# function on its own when it fails: bash does not pass set -e into $(...), and a failure must never read as "no".
+host_protected() {
+  local enc branch rules
+  enc="$(jq -rn --arg b "$1" '$b | @uri')"
+  branch="$(api_or_missing "repos/$REPO/branches/$enc")" || exit "$EXIT_FAILED"
+  [ -n "$branch" ] || { echo false; return 0; }
+  if [ "$(jq -r '.protected == true' <<<"$branch")" = true ]; then echo true; return 0; fi
+  rules="$(api_or_missing "repos/$REPO/rules/branches/$enc")" || exit "$EXIT_FAILED"
+  [ -n "$rules" ] || { echo false; return 0; }
+  jq -r --arg t "$RULE_NO_DELETE" 'any(.[]; .type == $t)' <<<"$rules"
+}
+
+# host_open NAME: true when an open request (a draft too) of this repository has NAME as its head, or any has it as its base.
+host_open() {
+  local from into
+  from="$(gh pr list -R "$HOST/$REPO" --head "$1" --state open --limit "$LIST_LIMIT" --json isCrossRepository)" || die "gh pr list failed" "$EXIT_FAILED"
+  into="$(gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url)" || die "gh pr list failed" "$EXIT_FAILED"
+  jq -rn --argjson f "$from" --argjson i "$into" '([$f[] | select(.isCrossRepository != true)] | length) + ($i | length) > 0'
+}
+
+cmd_branch() {
+  local merged protected open
+  [ -n "${1:-}" ] || die "usage: branch NAME"
+  origin
+  merged="$(gh pr list -R "$HOST/$REPO" --head "$1" --state merged --limit "$LIST_LIMIT" --json headRefOid,baseRefName,mergedAt,url,isCrossRepository)" ||
+    die "gh pr list failed" "$EXIT_FAILED"
+  protected="$(host_protected "$1")" || exit "$EXIT_FAILED"
+  open="$(host_open "$1")" || exit "$EXIT_FAILED"
+  jq -c --argjson p "$protected" --argjson o "$open" \
+    '{protected: $p, open: $o, merged: [.[] | select(.isCrossRepository != true) | {head: .headRefOid, base: .baseRefName, merged_at: .mergedAt, url: .url}]}' <<<"$merged"
+}
+
+# delete_head SHA: the merged request's head branch on origin, while it is still at SHA. Run in a subshell: a failure ends
+# only this step.
+delete_head() {
+  local expected="$1" facts name of_repo default tip err
+  load_cleanup
+  bc_allowed "$DRIVER_NAME" || return 0
+  of_repo="$HOST/$REPO"
+  facts="$(gh pr view "$NUMBER" -R "$R" --json headRefName,isCrossRepository)" || die "cannot read the merged request; its branch stays" "$EXIT_FAILED"
+  [ "$(jq -r '.isCrossRepository == true' <<<"$facts")" = false ] || return 0
+  name="$(jq -r '.headRefName // empty' <<<"$facts")"
+  [ -n "$name" ] || return 0
+  origin
+  # A link to another repository's request says nothing about the branches of origin.
+  [ "$(tr '[:upper:]' '[:lower:]' <<<"$HOST/$REPO")" = "$(tr '[:upper:]' '[:lower:]' <<<"$of_repo")" ] || return 0
+  default="$(api_or_missing "repos/$REPO" | jq -r '.default_branch // empty')" || return 0
+  ! bc_long_lived "$name" "$default" || return 0
+  [ "$(host_protected "$name")" = false ] && [ "$(host_open "$name")" = false ] || return 0
+  tip="$(bc_remote_sha "$name")" || die "cannot reach origin; the remote branch $name stays" "$EXIT_FAILED"
+  [ -n "$tip" ] || return 0
+  [ "$tip" = "$expected" ] || die "the remote branch $name moved after the merged commit; it stays" "$EXIT_FAILED"
+  bc_log_ready || die "cannot write $(bc_log_file); the remote branch $name stays" "$EXIT_FAILED"
+  err="$(bc_delete_remote "$name" "$expected")" || die "could not delete the remote branch $name ($err)" "$EXIT_FAILED"
+  echo "deleted remote branch $name (${expected:0:$SHORT_SHA})" >&2
+}
 
 cmd_snapshot() {
   local raw
@@ -247,6 +334,7 @@ cmd_merge() {
   state="$(jq -r 'if .state == "MERGED" then "merged " + .mergeCommit.oid elif (.isInMergeQueue or .autoMergeRequest != null) then "queued" else "" end' <<<"$facts")"
   [ -n "$state" ] || die "gh pr merge returned, but the pull request is neither merged nor queued" "$EXIT_FAILED"
   echo "$state"
+  case "$state" in "$MERGED_PREFIX"*) (delete_head "$expected") || true ;; esac
 }
 
 cmd_hold() {
@@ -325,9 +413,9 @@ cmd_pipeline() {   # pipeline REF: the newest workflow run on the branch REF as 
             url: ($r.url // ""), sha: ($r.headSha // "")} end' <<<"$runs"
 }
 
-[ $# -ge 1 ] || die "usage: code-host-github info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline ..."
+[ $# -ge 1 ] || die "usage: code-host-github info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch ..."
 c="$1"; shift
 case "$c" in
-  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline) "cmd_$c" "$@" ;;
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch) "cmd_$c" "$@" ;;
   *) die "unknown command '$c'" ;;
 esac

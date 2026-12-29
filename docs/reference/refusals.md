@@ -88,7 +88,7 @@ The lists are made from the kit's own files.
 
 | Name | What it does | Turn it off |
 | --- | --- | --- |
-| `session-sweep` | Removes finished working copies of your project (Git worktrees) whose changes are already merged. Branches stay. | `AGENT_KIT_SESSION_SWEEP=off` |
+| `session-sweep` | Removes finished working copies of your project (Git worktrees) and branches whose changes are already merged. | `AGENT_KIT_SESSION_SWEEP=off` |
 | `watch` | Writes risky commands and reads of private files to a log on your computer. Blocks nothing. | - |
 
 <!-- end generated -->

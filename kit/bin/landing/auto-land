@@ -113,7 +113,8 @@
 #   5. The request's branch worktree is removed with `retire-worktree` (never forced; its ignored files that exist only there go
 #      to the holding folder, `stages/held`) unless it has uncommitted files or another reason in that tool's `kept` line; then it
 #      stays, said in `left`; one that a process uses is tried again after `started stop`
-#      and then stays without a word (a later `sweep` takes it); the branch stays. Then `started stop --item N`, `sweep`,
+#      and then stays without a word (a later `sweep` takes it). Then `started stop --item N`, `sweep`, `sweep --branches`
+#      (the merged branch and others with proof of merge go; not part of the `cleaned` list),
 #      `cr-record forget BRANCH`. The handoff folder
 #      stays: /release archives it.
 # A part of an item
@@ -231,6 +232,7 @@ readonly WORD_CLEANED='cleaned:'
 readonly PREFIX_STOPPED='stopped '
 readonly PREFIX_REMOVED_WT='removed worktree '
 readonly TOOL_RETIRE=retire-worktree
+readonly SWEEP_BRANCHES=--branches
 readonly FLAG_UNUSED=--unused
 readonly WHY_IN_USE_START='in use by process '
 readonly WORKTREE_PREFIX_LEN=10   # the length of `worktree ` plus one, where the path starts
@@ -630,6 +632,9 @@ after_merge() {
   # What used it may be a recorded server that is stopped now.
   [ -z "$busy_wt" ] || retire_branch_worktree "$busy_wt"
   if run_split "$here/sweep"; then collect_cleaned "$PREFIX_REMOVED_WT" "$OUT"; else note_failed "sweep: $(failure_text)"; fi
+  # The merged branch goes at once. A failure of this pass is a line here, never of the landing.
+  run_split "$here/sweep" "$SWEEP_BRANCHES" || echo "auto-land: sweep $SWEEP_BRANCHES failed" >&2
+  [ -z "$ERR" ] || printf '%s\n' "$ERR" >&2
   out="$("$(kit_tool "$CR_RECORD")" forget "$branch" 2>&1)" || note_failed "cr-record forget: $(first_line <<<"$out")"
   # What the owner was shown ends with the landing; the dev branch keeps its own, which a release reads.
   [ "$branch" = "$DEV_BRANCH" ] || out="$("$(kit_tool "$REVIEWED_TOOL")" forget --branch "$branch" 2>&1)" || note_failed "reviewed forget: $(first_line <<<"$out")"

@@ -24,6 +24,8 @@
 #   resolve CR THREAD      the thread's id
 #   log CR CHECK           the failed part of the check's log
 #   rerun CR CHECK         the link
+#   branch NAME            JSON: protected, open, merged (head, base, merged_at, url); exit 3 without requests. Until it
+#                          answers, sweep keeps every branch
 #
 # Exit codes
 #   0  done.  1  the host refused or failed.  2  bad arguments, or a CR, item or repository the host cannot find.
@@ -86,7 +88,7 @@ if [ "${1:-}" = merge ] && ! why="$(owner_word code-host "$@" 2>&1)"; then
 fi
 
 case "${1:-}" in
-  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label) die "$1 is not set up: fill it in in $0" ;;
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch) die "$1 is not set up: fill it in in $0" ;;
   '') die "usage: driver-template.sh COMMAND [ARGS...] (kit-docs/code-host-driver.md)" ;;
   *) die "unknown command '$1'" ;;
 esac
