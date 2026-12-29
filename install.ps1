@@ -6,7 +6,7 @@
 #                 The package is agent-kit-VERSION-windows.zip, under Assets of
 #                 https://github.com/AI-Crew-team/agent-kit/releases/latest
 #   -Repo URL     download from GitHub instead, when there is no package
-#   -Tools LIST   set these tools up without asking which
+#   -Tools LIST   set these tools up without asking: every settings folder each one uses, or a new account
 #   -DryRun       print the plan and write nothing
 #   -Yes          do not ask before writing
 #   -NoSetup      install the command only
@@ -546,7 +546,7 @@ function Show-Plan {
     Write-Host "  $($script:RecordFile)  (what to undo)"
     if (-not $script:SkipSetup) {
         Write-Host "Setup then writes $($script:ReleasesFolder), $($script:ConfigFolder), $($script:StateFolder),"
-        Write-Host "  $($script:BrainFolder) when you have none, and the settings folder of each tool you choose."
+        Write-Host "  $($script:BrainFolder) when you have none, and the settings folder of each account you choose."
     }
     if (Test-PathEntry -Value (Read-UserPath).Value -Folder $script:BinFolder) {
         Write-Host "PATH: $($script:BinFolder) is in your user PATH already."

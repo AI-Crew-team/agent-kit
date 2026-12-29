@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The kit finds the accounts you already have.** The first start lists every settings folder your tools use, such as `~/.claude`, `~/.claude-work` and `~/.codex`. It no longer makes empty folders next to them. A folder you add stays where it is, with your login, sessions, settings and rules.
+- **`agent-kit add` without a name** shows the folders that are no account yet. `agent-kit` and `agent-kit accounts` say how many there are.
+- `AGENT_KIT_TOOLS` now adds every folder a named tool uses. A tool with no folder gets a new account, as before.
+- Without a terminal, setup prints the folders it found and the command that adds each.
+- One account that can't be added no longer stops the others.
 - The tests, checks and tools the kit is developed with are in this repository now. `AGENTS.md` says how to work on it.
 - Connecting Lanify on a Mac no longer refuses the token you type.
 - `scratch-clean` removes temp folders that hold read-only folders, such as a copy of an installed kit. It left them for good before.

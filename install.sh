@@ -2,7 +2,7 @@
 # Installs agent-kit: curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
 # While the repository is private that address answers 404: use the line under "Install" in README.md.
 # It downloads the kit, makes ~/brain when you have none, and adds one command: agent-kit.
-# It asks which of your coding tools to set up. To undo: agent-kit remove
+# It lists the settings folders your coding tools use and asks which ones to set up. To undo: agent-kit remove
 set -euo pipefail
 
 readonly REPO="${AGENT_KIT_REPO:-https://github.com/AI-Crew-team/agent-kit.git}"

@@ -9,8 +9,9 @@ What you type in the terminal, and the files where you change how the kit behave
 | `agent-kit` | Lists your accounts to [choose from](../guide.md#the-list). Enter starts the one you last used in this project |
 | `agent-kit NAME` | Starts that account, such as `agent-kit claude-work`. Anything after the name goes to the tool |
 | `agent-kit TOOL` | Starts your only account of that tool, or lists them. `TOOL` is `antigravity`, `claude`, `codex` or `grok` |
-| `agent-kit add NAME` | Adds an account in a new settings folder. `NAME` is the tool, a hyphen and a word: small letters, digits and hyphens |
-| `agent-kit accounts` | Lists your accounts. Sets nothing up |
+| `agent-kit add` | Lists the settings folders you have that are no account yet, and adds the ones you choose. See [folders you already have](../guide.md#folders-you-already-have) |
+| `agent-kit add NAME` | Adds an account in the folder `~/.NAME`, new or existing. `NAME` is the tool, a hyphen and a word: small letters, digits and hyphens |
+| `agent-kit accounts` | Lists your accounts, and says how many folders are not added yet. Sets nothing up |
 | `agent-kit inspect NAME` | Shows one account: its folder, the version of the kit, and what to type into T3 Code. Shows no passwords and changes nothing. `--json` prints it for a script |
 | `agent-kit update` | Moves every account to the newest version |
 | `agent-kit check` | Tests every account. In Codex it fails until you trust the kit's check, see [tools](tools.md#turn-the-check-on). `agent-kit check NAME` tests one. Takes a few minutes and also needs `gitleaks` and `node` |
@@ -34,7 +35,9 @@ To install with the script and without questions, name the tools first:
 gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | AGENT_KIT_TOOLS="claude codex" bash
 ```
 
-The names are `antigravity`, `claude`, `codex` and `grok`. The [guide](../guide.md#install-and-start) shows both ways to install and the GitHub sign-in they need.
+The names are `antigravity`, `claude`, `codex` and `grok`. For a named tool the kit adds every settings folder it uses. A tool with no folder gets a new account, such as `claude-main`.
+
+Without a terminal and without `AGENT_KIT_TOOLS`, setup changes no account. It prints the folders it found and the command that adds each. The [guide](../guide.md#install-and-start) shows both ways to install and the GitHub sign-in they need.
 
 ## Your own rules
 
