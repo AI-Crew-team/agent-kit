@@ -130,7 +130,11 @@ need-crontab)
     dnf install -y cronie
     note "cronie installed by the test: this image turns weak dependencies off"
   else
-    fail "no crontab after the install, though the package recommends cron"
+    dpkg-query -W -f '${Status}' systemd-sysv 2>/dev/null | grep -q ' installed$' ||
+      fail "neither systemd nor cron after the install, though the package recommends one of them"
+    # No systemd runs in a container, so the timer needs cron. The kit's message names this command.
+    apt-get install -y --no-install-recommends cron
+    note "cron installed by the test: the package brought systemd, which does not run in a container"
   fi
   ;;
 

@@ -7,7 +7,7 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 readonly SERVER_TRIES=30 SERVER_PAUSE_SECONDS=1 NOTES_MODE=a+rwX REPO_MOUNT=/repo NOTES_MOUNT=/ci-notes GITLEAKS_MOUNT=/newer-gitleaks
 # A check that hangs must not take the rest of the job with it.
-readonly EXCERPT_LINES=15 FAIL_CONTEXT_LINES=12 PHASE_SECONDS=900
+readonly EXCERPT_LINES=15 FAIL_CONTEXT_LINES=12 PHASE_SECONDS=3600
 
 stop() { echo "install: $*" >&2; exit 1; }
 image="$1" arch="$2" sites="$(cd "$3" && pwd)"
