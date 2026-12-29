@@ -44,7 +44,7 @@ No setting changes a limit. The first six rules can be in the baseline. The othe
 
 Not counted for size: numbered files in a folder named `migrations` or below it, route files under `src/pages` of `astro-worker`, and HTML in `assets`. Below `testdata` or `fixtures`, any language and any build file is accepted, and sizes still count.
 
-A family folder with one source file in it is a warning, never a finding.
+A family folder with one source file in it is a warning, never a finding. `go-server` and `go-command` (every profile with `goCounts`) give no such warning, because a Go folder is a package.
 
 ## Choose a profile
 
@@ -140,7 +140,7 @@ It covers that exact folder, under a Go profile only. Each ceiling equals the nu
 | `routes` | `{path, extensions, privatePrefix}` for folders whose route files are not counted |
 | `fixed` | `{path, packageChain}` for folders whose name a framework fixes |
 | `tests` | `{files, below, rootBelow, belowEndsWith, outside}`: a file name expression and the places it may be |
-| `goCounts` | Count `_test.go` files apart |
+| `goCounts` | Count `_test.go` files apart, and give no one-file family warning |
 | `uncounted` | Languages left out of the size rule |
 
 2. Add the name to `tests/structure/profiles.test.sh`: a tree that passes, with a folder of 12 files, and the same folder failing with 13.

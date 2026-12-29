@@ -146,7 +146,8 @@ function family(folder, tree, profiles) {
   }
   if (!start) return null;
   const levels = inner.slice(start).filter((segment) => !UNCOUNTED_LEVELS.has(segment));
-  return { levels: levels.length, data: inner.slice(start).some((segment) => UNCOUNTED_LEVELS.has(segment)) };
+  // a Go folder is a package, so one file in it is normal
+  return { levels: levels.length, pack: profile.goCounts, data: inner.slice(start).some((segment) => UNCOUNTED_LEVELS.has(segment)) };
 }
 
 export function depthCases(folders, tree, profiles, cases) {
@@ -161,7 +162,7 @@ export function depthCases(folders, tree, profiles, cases) {
       addCase(cases, Rule.FAMILY_DEPTH, path, all, `${found.levels} family levels below the family root`,
         `at most ${FAMILY_LEVELS}`, "Move the files up, or make the family its own area.");
     }
-    if (all.length === 1 && !found.data && !single.some((above) => within(path, above))) {
+    if (all.length === 1 && !found.data && !found.pack && !single.some((above) => within(path, above))) {
       single.push(path);
       warnings.push(`warning: one-file-family ${join(path)}: only ${nameOf(all[0].path)}; a family starts at two files.`);
     }
