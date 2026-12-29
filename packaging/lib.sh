@@ -6,8 +6,10 @@
 readonly EXIT_USAGE=2 SHA_BITS=256 SOURCE_ARGS=3
 readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
 readonly MAIN_BRANCH=main BUNDLE=agent-kit.bundle
-# git packs with several threads by default, and then two bundles of one commit can differ.
+# git packs with several threads by default, and then two bundles of one commit can differ. A local clone drops
+# `git -c` settings before it starts upload-pack, so that command gets the setting itself.
 readonly ONE_THREAD=pack.threads=1
+readonly ONE_THREAD_UPLOAD="git -c $ONE_THREAD upload-pack"
 
 # The pinned releases the Linux packages are made with. Each entry is "file sha256".
 readonly NFPM_RELEASE_URL=https://github.com/goreleaser/nfpm/releases/download/v2.49.2
@@ -44,7 +46,7 @@ open_repository() {
 # clone_source DIR VERSION: a throwaway clone of root, with main at commit and the tag VERSION on it.
 clone_source() {
   local tagged
-  git -c "$ONE_THREAD" clone --quiet --no-local --no-checkout "$root" "$1"
+  git clone --quiet --no-local --no-checkout --upload-pack "$ONE_THREAD_UPLOAD" "$root" "$1"
   git -C "$1" checkout --quiet --force -B "$MAIN_BRANCH" "$commit"
   tagged="$(git -C "$1" rev-parse -q --verify "refs/tags/$2^{commit}")" || tagged=""
   if [ -z "$tagged" ]; then git -C "$1" tag "$2" "$commit"
