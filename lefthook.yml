@@ -5,6 +5,8 @@ pre-commit:
       run: gitleaks git --staged --redact --no-banner --log-level warn
     changelog-and-names:
       run: bin/check-staged
+    structure:
+      run: bin/check-structure
     literals:
       run: bin/lint-literals
     shellcheck:

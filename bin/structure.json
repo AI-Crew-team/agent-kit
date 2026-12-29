@@ -1,0 +1,9 @@
+{
+  "layout": {
+    "profile": "scripts",
+    "roots": [
+      { "path": "services/bug-report", "profile": "js-service" },
+      { "path": "kit/templates/analytics/web", "profile": "vue" }
+    ]
+  }
+}

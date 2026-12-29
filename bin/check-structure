@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The folder structure check of this repository, with its settings and baseline in bin/. Rules: kit/docs/structure.md.
+#   bin/check-structure [--list] [--update-baseline] [--base REF]
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+readonly root
+exec bash "$root/kit/templates/project/structure/check-structure.sh" "$root" --config "$root/bin/structure.json" "$@"
