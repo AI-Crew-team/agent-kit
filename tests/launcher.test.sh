@@ -152,7 +152,8 @@ jsonq '.version == $v' "$V2"
 
 # --- remove ----------------------------------------------------------------------------------------------------------
 out="$(kit remove claude-work)"; ok_exit "remove one" 0 $?
-out="$(kit accounts)"
+# The rows are on standard output; the removed folder may be named on standard error as not connected.
+out="$(cd "$tmp/proj" && run_bounded bash "$source_dir/agent-kit" accounts </dev/null 2>/dev/null)"
 lacks "remove one" claude-work "$out"
 contains "remove one keeps the others" codex-main "$out"
 [ ! -e "$home/.claude-work/.agent-kit/manifest.json" ] || fail "remove one: the manifest stays"
