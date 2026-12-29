@@ -1580,8 +1580,8 @@ load_fields() {
   read -r ended load_end cpus <<<"$LIB_SAMPLE_END"
   if [[ $began =~ $LIB_EPOCH_RE && $ended =~ $LIB_EPOCH_RE ]] && [ "$ended" -ge "$began" ]; then ran=$((ended - began)); fi
   case "$cpus" in ''|"$LIB_LOAD_UNKNOWN") cpus="$cpus_start" ;; esac
-  jq -nc --arg ran "$ran" --arg start "$load_start" --arg end "$load_end" --arg cpus "$cpus" \
-    'def num: (tonumber? // null); {ran_s: ($ran | num), load_start: ($start | num), load_end: ($end | num), cpus: ($cpus | num)}'
+  jq -nc --arg ran "$ran" --arg load_start "$load_start" --arg load_end "$load_end" --arg cpus "$cpus" \
+    'def num: (tonumber? // null); {ran_s: ($ran | num), load_start: ($load_start | num), load_end: ($load_end | num), cpus: ($cpus | num)}'
 }
 lock_dir() { echo "${AGENT_KIT_CHECK_LOCK_DIR:-$HOME/$LIB_LOCK_DEFAULT_SUBDIR}"; }
 lock_perl() {
