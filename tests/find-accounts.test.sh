@@ -485,4 +485,163 @@ grep -q 'Antigravity.*support' <<<"$out" || fail "10 Windows: Antigravity is not
 lacks "10 Windows: Antigravity is not offered" "$HINT antigravity" "$out"
 find_command "$out" claude "$home/.claude-work" || fail "10 Windows: the Claude folder is not listed: $out"
 
+# --- more marks of a folder in use -----------------------------------------------------------------------------------
+new_home marks home codex grok agy
+mkdir -p "$home/.codex-archived/archived_sessions" "$home/.grok-host/agent-host"
+put_file "$home/.codex-hooked/hooks.json" '{}'
+put_file "$home/.gemini/config/hooks.json" '{}'
+out="$(kit setup)"
+for item in codex:.codex-archived codex:.codex-hooked grok:.grok-host antigravity:.gemini; do
+  tool="${item%%:*}" folder="${item#*:}"
+  find_command "$out" "$tool" "$home/$folder" || fail "marks: $folder is not found as in use: $out"
+done
+
+# --- install.sh with a download that exists already ------------------------------------------------------------------
+readonly REL_OLD=v9.1.0 REL_NEXT=v9.1.9 REL_NEW=v9.1.10 REL_TEST=v9.1.11-rc1 RAN=LAUNCHER-RAN
+readonly SIGN_IN_ADVICE=("gh auth login" "gh auth setup-git")
+
+# release REPO TEXT [TAG]: a commit on main whose launcher only says which one it is.
+release() {
+  printf '#!/usr/bin/env bash\necho "%s %s $*"\n' "$RAN" "$2" >"$1/agent-kit"
+  git -C "$1" add -A; gitc -C "$1" commit -qm "$2"
+  [ $# -lt 3 ] || gitc -C "$1" tag "$3"
+}
+# old_download LABEL ORIGIN-NAME [TAG]: a HOME whose download is on the one release its origin had. Sets work and origin.
+old_download() {
+  new_home "$1" home claude
+  work="$tmp/$1/work" origin="$tmp/$1/$2"
+  git init -q "$work"; git -C "$work" symbolic-ref HEAD refs/heads/main
+  release "$work" old ${3:+"$3"}
+  git clone -q --bare "$work" "$origin"
+  git -C "$work" remote add origin "$origin"
+  rm -rf "$source_dir"
+  git clone -q "$origin" "$source_dir"
+  [ -z "${3:-}" ] || git -C "$source_dir" checkout -q "$3"
+}
+publish_newer() {
+  release "$work" next "$REL_NEXT"; release "$work" new "$REL_NEW"; release "$work" test "$REL_TEST"
+  release "$work" unreleased
+  git -C "$work" push -q origin main --tags
+}
+run_installer() { (cd "$tmp/proj" && detached env "AGENT_KIT_REPO=$origin" bash "$src/install.sh" </dev/null 2>&1); }
+# runs_release LABEL TEXT TAG: the installer ran the launcher of that release, and the download is on it.
+runs_release() {
+  local out code
+  out="$(run_installer)"; code=$?
+  ok_exit "$1" 0 "$code"
+  contains "$1: setup runs the newest launcher" "$RAN $2 setup" "$out"
+  [ "$(git -C "$source_dir" rev-parse HEAD)" = "$(git -C "$work" rev-parse "$3^{commit}")" ] ||
+    fail "$1: the download is not on $3"
+}
+
+old_download update releases.git "$REL_OLD"; publish_newer
+runs_release "install.sh updates the download first" new "$REL_NEW"
+
+old_download package releases.bundle "$REL_OLD"; publish_newer
+runs_release "install.sh takes a test version from a .bundle origin" test "$REL_TEST"
+
+old_download offline releases.git "$REL_OLD"
+git -C "$source_dir" remote set-url origin "$tmp/offline/gone.git"
+out="$(run_installer)"; code=$?
+[ "$code" -ne 0 ] || fail "install.sh, failed fetch: exit 0"
+for advice in "${SIGN_IN_ADVICE[@]}"; do contains "install.sh, failed fetch" "$advice" "$out"; done
+lacks "install.sh, failed fetch: no setup" "$RAN" "$out"
+
+old_download untagged releases.git
+before="$(git -C "$source_dir" rev-parse HEAD)"
+release "$work" unreleased; git -C "$work" push -q origin main
+out="$(run_installer)"; code=$?
+ok_exit "install.sh, no release tag" 0 "$code"
+contains "install.sh, no release tag: goes on" "$RAN old setup" "$out"
+[ "$before" = "$(git -C "$source_dir" rev-parse HEAD)" ] || fail "install.sh, no release tag: the download moved"
+
+# --- one folder that two tools see as theirs -------------------------------------------------------------------------
+# shared_folder LABEL: ~/.codex-work and ~/.grok-work are links to one folder with a login.
+shared_folder() {
+  new_home "$1" home claude codex grok
+  login "$tmp/$1/shared/auth.json"
+  ln -s "$tmp/$1/shared" "$home/.codex-work"; ln -s "$tmp/$1/shared" "$home/.grok-work"
+}
+
+shared_folder shared
+out="$(kit accounts)"
+grep -qw 1 <<<"$(waiting_line "$out")" || fail "shared folder, accounts: it does not count once: $out"
+out="$(kit setup)"
+find_command "$out" codex "$home/.codex-work" || fail "shared folder, no terminal: no codex command: $out"
+lacks "shared folder, no terminal: listed once" grok-work "$out"
+if [ -n "$interactive" ]; then
+  PICK_END_TENTHS=$PICK_WAIT_TENTHS
+  list_and_leave bash "$source_dir/agent-kit" setup
+  expect_row "shared folder, picker" codex-work Codex "$TILDE/.codex-work"
+  no_row "shared folder, picker: listed once" grok-work
+  rows_named grok-main | grep -qF "$NEW_ACCOUNT" ||
+    fail "shared folder, picker: Grok lost its only folder but gets no new account: $rows"
+fi
+out="$(AGENT_KIT_TOOLS="codex grok" kit setup)"; code=$?
+ok_exit "shared folder, AGENT_KIT_TOOLS ($out)" 0 "$code"
+[ "$(account_names)" = "codex-work grok-main " ] || fail "shared folder, AGENT_KIT_TOOLS: accounts are '$(account_names)'"
+
+shared_folder sharedbare
+out="$(kit add claude-first --no-brain)"; ok_exit "fixture: shared folder, first account ($out)" 0 $?
+out="$(kit)"
+grep -qw 1 <<<"$(waiting_line "$out")" || fail "shared folder, bare agent-kit: it does not count once: $out"
+
+# --- add without a name tells Lanify only when it added something ----------------------------------------------------
+# lanify_stub: in place of the program that tells Lanify; each run leaves a line. told empties the record when read.
+lanify_stub() {
+  lanify_log="${home%/*}/lanify.log"
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$lanify_log" >"$source_dir/kit/bin/host/lanify-folders"
+  chmod +x "$source_dir/kit/bin/host/lanify-folders"
+}
+told() { [ -e "$lanify_log" ] || return 1; rm "$lanify_log"; }
+
+new_home lanify home claude
+lanify_stub
+out="$(kit add claude-first --no-brain)"; ok_exit "lanify: add by name ($out)" 0 $?
+told || fail "lanify: add by name did not tell Lanify"
+out="$(kit add)"; ok_exit "lanify: nothing to add" 0 $?
+! told || fail "lanify: nothing to add, but Lanify was told"
+login "$home/.claude-My_Work/.credentials.json"
+out="$(kit add)"; ok_exit "lanify: only a folder that needs a name" 0 $?
+! told || fail "lanify: nothing to add but a folder that needs a name, and Lanify was told"
+login "$home/.claude-late/.credentials.json"
+if [ -n "$interactive" ]; then
+  PICK_END_TENTHS=$PICK_WAIT_TENTHS
+  list_and_leave bash "$source_dir/agent-kit" add
+  ! told || fail "lanify: the person left the list, but Lanify was told"
+  pick_open bash "$source_dir/agent-kit" add
+  tick; pick_keys '\r'; sleep "$KEY_PAUSE"; pick_keys '\033'; pick_close
+  ! told || fail "lanify: the person ticked nothing, but Lanify was told"
+  PICK_END_TENTHS=$ADD_END_TENTHS
+  pick_open bash "$source_dir/agent-kit" add
+  tick claude-late; pick_keys '\r'; pick_close
+  has_account "lanify: add from the list" claude-late claude "$home/.claude-late"
+  told || fail "lanify: an account was added from the list, but Lanify was not told"
+fi
+
+# --- add without a name and no tool installed ------------------------------------------------------------------------
+readonly NOTHING_RE='nothing|none|no [a-z ]*(tool|folder)'
+new_home notools home
+login "$home/.claude/.credentials.json"
+before="$(home_state)"
+out="$(kit add)"; ok_exit "no tool installed: add ($out)" 0 $?
+grep -qiE "$NOTHING_RE" <<<"$out" || fail "no tool installed: add does not say that nothing can be added: $out"
+contains "no tool installed: add says how to add by name" "$HINT claude-NAME" "$out"
+[ "$before" = "$(home_state)" ] || fail "no tool installed: add changed HOME"
+out="$(kit setup)"; ok_exit "no tool installed: setup still fails" 1 $?
+
+# --- a folder that needs a name is printed with --folder -------------------------------------------------------------
+new_home literal home claude
+login "$home/.claude-NAME/.credentials.json"
+out="$(kit setup)"
+if find_command "$out" claude "$home/.claude-NAME"; then
+  case " ${cmd_args[*]} " in
+    *" --folder "*)
+      cmd_args[0]="claude-$HINT_NAME"
+      added="$(kit add "${cmd_args[@]}")"; ok_exit "literal NAME: the printed command works ($added)" 0 $?
+      has_account "literal NAME" "claude-$HINT_NAME" claude "$home/.claude-NAME" ;;
+    *) fail "literal NAME: the command for ~/.claude-NAME has no --folder: $(waiting_line "$out")" ;;
+  esac
+else fail "literal NAME: no command for ~/.claude-NAME: $out"; fi
+
 finish
