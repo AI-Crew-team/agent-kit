@@ -7,7 +7,7 @@ How `scaffold.sh` lays out a project with several parts. A product with one part
 Fixed top-level names, so every project reads the same:
 
 - `server/`, `web/`, `site/`: one folder for each part. Several servers go under `services/<name>/`.
-- `clients/apple/`, `clients/android/`, `clients/windows/`, `clients/linux/`: the native apps. Mac and iOS share `clients/apple/`.
+- `clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`. The part names are `macos`, `iphone`, `ipad`, `android`, `windows` and `linux`. In [stacks.md](stacks.md), `macos` takes the SwiftUI Mac row, and `iphone` and `ipad` take the SwiftUI iOS row.
 - `contracts/`: the API schema (`api/`), the design tokens (`tokens/`) and the event names (`events.json`).
 - `docs/`, `scripts/` and `private/` as in every project, and a root `Taskfile.yml`.
 
@@ -37,7 +37,7 @@ Imports go inward only. The Go row of [stacks.md](stacks.md) writes a `.golangci
 
 ## Checks
 
-- `check-layout.sh` fails on a top-level folder outside the fixed names, a `clients/` folder outside the four platforms, and a module named differently between parts. It reads folder names only.
+- `check-layout.sh` fails on a top-level folder outside the fixed names, a `clients/` folder with a vague name (`apple`, `mobile`, `desktop`, `native`) or a name with anything but lowercase letters, digits and hyphens, and a module named differently between parts. It reads folder names only.
 - `check-parts.sh` runs the check of each part a change touches (`--all` runs every part).
 - `scripts/audit.sh layout DIR` reports the same shape for an existing project, without changing it.
 - The linter of each part enforces the import rule: `golangci-lint run ./...` in `server/` and `pnpm lint` in `web/`.

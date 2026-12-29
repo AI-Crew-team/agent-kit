@@ -2,7 +2,8 @@
 # kit/templates/project/check-layout.sh and `scaffold/scripts/audit.sh layout DIR`.
 # check-layout.sh [DIR] (default the git toplevel) exits 1 with one line per problem, in a project whose agent-kit.json has `parts`:
 #   (a) a top-level folder outside server web site clients contracts services docs scripts private node_modules and dot-folders;
-#   (b) a clients/ subfolder outside apple android windows linux;
+#   (b) a clients/ subfolder that is no plain lowercase name (letters, digits, hyphens), or a vague one: apple mobile desktop native.
+#       The line says which names to use, and for apple the git mv and the files to change;
 #   (c) a module named differently between parts (equal after lowercasing, removing - and _, and one trailing s, but not equal);
 #       module sets: server/internal/*, web/src/modules/*, site/src/modules/*, services/*/internal/*. The line names both folders.
 # A flat project (no `parts` key) is not checked for (a). Exit 0 and no output when clean.
@@ -30,7 +31,7 @@ mk() {
 run() { out="$(bash "$CL" "$R" 2>&1)"; rc=$?; lines="$(grep -c . <<<"$out")"; }
 GOOD="server/internal/tasks web/src/modules/tasks contracts docs scripts private node_modules .github .claude"
 
-mk clean $GOOD site/src/modules/tasks clients/apple clients/android clients/windows clients/linux services/billing/internal/invoices
+mk clean $GOOD site/src/modules/tasks clients/macos clients/iphone clients/ipad clients/android clients/windows clients/linux clients/ios clients/web clients/apple-tv clients/tizen9 services/billing/internal/invoices
 run
 is "clean project: exit" 0 "$rc"
 is "clean project: no output" "" "$out"
@@ -50,8 +51,24 @@ echo '{"check":"true"}' >"$R/agent-kit.json"
 run; is "flat project: exit" 0 "$rc"; is "flat project: no output" "" "$out"
 
 # (b) clients subfolders
-mk b1 $GOOD clients/apple clients/ios
-run; is "(b) clients/ios: exit" 1 "$rc"; contains "(b) names clients/ios" "clients/ios" "$out"; lacks "(b) does not name clients/apple" "clients/apple" "$out"; is "(b) one line" 1 "$lines"
+vague_no=0   # numbers the projects: on a disk that ignores letter case b-apple and b-Apple are one folder
+vague() {   # vague NAME WANTED...: clients/NAME is refused in one line that names the folder and each wanted name
+  local n="$1" w; shift
+  vague_no=$((vague_no+1)); mk "b-$vague_no" $GOOD "clients/$n" clients/linux
+  run
+  is "(b) clients/$n: exit" 1 "$rc"; is "(b) clients/$n: one line" 1 "$lines"
+  for w in "clients/$n" "$@"; do contains "(b) clients/$n: names $w" "$w" "$out"; done
+}
+vague apple macos iphone ipad 'git mv clients/apple clients/macos' agent-kit.json 'CI files' 'native project' 'other files that name it'
+vague mobile iphone ipad android
+vague desktop macos windows linux
+vague native macos iphone ipad android windows linux
+vague Apple macos 'git mv clients/Apple clients/macos'
+for n in macOS my_app 'smart tv' -tv tv- a--b; do
+  mk "b-odd" $GOOD "clients/$n"
+  run; is "(b) clients/$n: exit" 1 "$rc"; contains "(b) names clients/$n" "clients/$n" "$out"; contains "(b) clients/$n: says what a name holds" "lowercase letters, digits and hyphens" "$out"; is "(b) clients/$n: one line" 1 "$lines"
+  rm -rf "$R"
+done
 
 # (c) module names
 check_pair() {   # check_pair LABEL FOLDER_A FOLDER_B: the two module folders are named differently, so the check fails and names both
@@ -79,7 +96,7 @@ is "default DIR: exit from a subfolder" 1 "$rc"; contains "default DIR: names ba
 
 # --- audit.sh layout ----------------------------------------------------------------------------------------------------------
 aud() { aout="$(bash "$AUDIT" layout "$R" 2>&1)"; arc=$?; }
-mk au1 $GOOD site/src/modules/tasks clients/apple
+mk au1 $GOOD site/src/modules/tasks clients/macos
 mkdir -p "$R/server/internal/tasks/domain" "$R/server/internal/tasks/app" "$R/server/internal/tasks/adapters"
 aud
 is "audit layout, clean: exit" 0 "$arc"

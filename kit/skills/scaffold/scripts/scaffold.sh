@@ -17,8 +17,9 @@ ARR_FIELDS="needs test_paths runtime_paths lookups"
 # With `parts` the stack fields come from part_stacks, so the top-level ones are not asked for.
 STR_FIELDS_PARTS="name target goal platform package_manager tracker writes code_host account visibility design tag_format tag_format_text mutation"
 ARR_FIELDS_PARTS="lookups"
-PARTS_ALLOWED="server web site apple android windows linux"
-CLIENT_PARTS="apple android windows linux"
+CLIENT_PARTS="macos iphone ipad android windows linux"
+PARTS_ALLOWED="server web site $CLIENT_PARTS"
+OLD_PART="apple"   # an older answers file may still hold it; the refusal names the parts that replace it
 PART_STR_REQUIRED="generator check test_file"
 PART_STR_OPTIONAL="package_manager preview preview_stop lint format up test"
 PART_ARR_REQUIRED="needs test_paths runtime_paths"
@@ -274,11 +275,11 @@ Answers file, new mode: one JSON object. Every field must be present, except the
   posthog_key        optional, only with analytics on: one non-empty line. Goes into .env, which git ignores, and nowhere else. No
                      key: .env has an empty key, the hand-over says "analytics is off: no PostHog key" and the skill files an item.
   repo_layout        optional, new mode only, needs parts: one-repo or per-part. No answer: one-repo for 2 or more parts. one-repo
-                     puts each part in its own folder of this repo (server/, web/, site/, clients/<os>/, and contracts/).
+                     puts each part in its own folder of this repo (server/, web/, site/, clients/<platform>/, and contracts/).
                      per-part makes only the first part, flat as with no parts, records repo_layout in agent-kit.json, and the
                      hand-over names the other parts as to be scaffolded in their own repo.
-  parts              optional, new mode only: a non-empty list of names from server, web, site, apple, android, windows, linux,
-                     no repeats. Refused in adapt mode. No answer: a flat single-part project. With parts the top-level
+  parts              optional, new mode only: a non-empty list of names from server, web, site, macos, iphone, ipad, android,
+                     windows, linux, no repeats. Refused in adapt mode. No answer: a flat single-part project. With parts the top-level
                      generator, needs, check, test_file, test_paths, runtime_paths, preview and preview_stop are not needed
                      (platform and package_manager stay). One part, or per-part: the flat path, with that part's stack. Several
                      parts in one repo: each part's generator runs in its folder, each part gets an AGENTS.md, and the root gets
@@ -493,10 +494,12 @@ validate_parts() {
     return 0
   fi
   msg="$(jq -r --arg ok "$PARTS_ALLOWED" --arg sreq "$PART_STR_REQUIRED" --arg sopt "$PART_STR_OPTIONAL" --arg areq "$PART_ARR_REQUIRED" \
-    --arg l1 "$LAYOUT_ONE_REPO" --arg l2 "$LAYOUT_PER_PART" '
+    --arg old "$OLD_PART" --arg l1 "$LAYOUT_ONE_REPO" --arg l2 "$LAYOUT_PER_PART" '
     . as $root | ($ok | split(" ")) as $okl | .parts as $p | .part_stacks as $ps | ($sreq | split(" ")) as $sr | ($sopt | split(" ")) as $so | ($areq | split(" ")) as $ar |
     ( if ($p | type) != "array" or ($p | all(type == "string") | not) then "the field `parts` must be a list of part names: \($ok)"
       elif ($p | length) == 0 then "the field `parts` is empty. Name at least one of: \($ok)"
+      elif ($p | index($old)) != null then "the field `parts` has the old part name `\($old)`. Name the platform the app runs on: `macos`, `iphone` or `ipad`"
+      elif ($ps | type) == "object" and ($ps | has($old)) then "the field `part_stacks` has the old part name `\($old)`. Name the platform the app runs on: `macos`, `iphone` or `ipad`"
       elif ($p - $okl | length) > 0 then "the field `parts` has `\(($p - $okl)[0])`, which is not a part. The parts are: \($ok)"
       elif ($p | unique | length) != ($p | length) then "the field `parts` names a part twice"
       elif ($ps | type) != "object" then "the field `part_stacks` must be an object with one entry for each part"
@@ -2325,7 +2328,9 @@ part_blurb() {
     server) echo "the API and the business logic" ;;
     web) echo "the web app" ;;
     site) echo "the public site" ;;
-    apple) echo "the Mac and iOS apps" ;;
+    macos) echo "the Mac app" ;;
+    iphone) echo "the iPhone app" ;;
+    ipad) echo "the iPad app" ;;
     android) echo "the Android app" ;;
     windows) echo "the Windows app" ;;
     linux) echo "the Linux app" ;;
@@ -2438,7 +2443,7 @@ ADR
     for p in $part_list; do printf -- '- `%s/`: %s\n' "$(part_path "$p")" "$(part_blurb "$p")"; done
     cat <<'ADR'
 - `contracts/`: the API schema, the design tokens and the event names. Clients regenerate their API code from it in the pipeline and fail on a difference.
-- `clients/<os>/`: the native apps, one folder for each of apple, android, windows and linux.
+- `clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`.
 - `services/<name>/`: any further server, when one is needed.
 
 Each part keeps its own build tool. A task runner (`Taskfile.yml` at the root) starts each part's commands under the same names in every project: `up`, `check`, `test`, `lint`, `format`. One `agent-kit.json` at the root lists the parts, and its check runs the check of every part a change touches.
