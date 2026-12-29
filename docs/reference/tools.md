@@ -41,7 +41,7 @@ Windows support is new and experimental. The kit runs in the Bash that comes wit
 
 | Part | On Windows |
 |---|---|
-| Codex, Claude Code, Grok | Can be set up. We have tested the kit's check for Codex and Claude Code on a Windows test computer with made-up calls, not in a real session. Grok's was not tried there |
+| Codex, Claude Code, Grok | Can be set up. On a Windows test computer the kit's check refused and allowed the right commands in all three, with made-up calls. Nobody has tried a real session there yet |
 | Antigravity | Not offered. It ignores a check that fails, so the refusals would not be safe |
 | The refusals | Read PowerShell as well as Bash. A command they can't read for certain, such as an encoded one, is refused |
 | Merging after your "merge", also with `/auto-ship` | Refused, because the kit can't yet prove there that you typed it. Merge on the website of your code host |

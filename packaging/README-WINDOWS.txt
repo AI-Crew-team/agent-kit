@@ -58,7 +58,7 @@ Choose an account and sign in to your tool when it asks. Codex and Grok need one
 (trusting the kit's guard hook).
 
     agent-kit accounts          list your accounts
-    agent-kit check             test that every part works
+    agent-kit check             test that every part works (needs gitleaks and node)
     agent-kit add claude-work   add another account
 
 
