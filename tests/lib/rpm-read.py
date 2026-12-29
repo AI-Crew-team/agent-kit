@@ -1,6 +1,7 @@
 """Reads an rpm without rpm, for tests/linux-package.test.sh. Run with python3 -I.
 
-header FILE           JSON: name, version, release, arch, buildhost, requires, recommends, signed, files, postinstall
+header FILE           JSON: name, version, release, arch, buildhost, requires, recommends, signed, files, postinstall,
+                      postremove
 extract FILE DIR      unpacks the payload (gzip or xz) into DIR
 signature FILE DIR    writes the header signature to DIR/sig and the signed bytes to DIR/data
 """
@@ -22,6 +23,7 @@ INT16, INT32, STRING, BINARY, STRING_ARRAY, I18N_STRING = 3, 4, 6, 7, 8, 9
 INT_FORMATS = {INT16: "H", INT32: "I"}
 
 TAG_NAME, TAG_VERSION, TAG_RELEASE, TAG_BUILDHOST, TAG_ARCH = 1000, 1001, 1002, 1007, 1022
+TAG_POSTUN = 1026
 TAG_POSTIN, TAG_FILEMODES, TAG_FILEMTIMES, TAG_FILEFLAGS = 1024, 1030, 1034, 1037
 TAG_FILEUSER, TAG_FILEGROUP = 1039, 1040
 TAG_DIRINDEXES, TAG_BASENAMES, TAG_DIRNAMES = 1116, 1117, 1118
@@ -33,7 +35,7 @@ SENSE_LESS, SENSE_GREATER, SENSE_EQUAL = 2, 4, 8
 
 # The keys of the JSON that `header` prints, and of each entry of its files.
 HEADER_KEYS = ("name", "version", "release", "arch", "buildhost", "requires", "recommends", "signed", "files",
-               "postinstall")
+               "postinstall", "postremove")
 FILE_KEYS = ("path", "dir", "mode", "flags", "owner", "mtime")
 COMMANDS = ("header", "extract", "signature")
 SIGNATURE_FILES = ("sig", "data")
@@ -119,7 +121,7 @@ def describe(path):
     signature, main, _, _ = read_package(path)
     values = (main.get(TAG_NAME), main.get(TAG_VERSION), main.get(TAG_RELEASE), main.get(TAG_ARCH),
               main.get(TAG_BUILDHOST, ""), relations(main, REQUIRE_TAGS), relations(main, RECOMMEND_TAGS),
-              SIG_RSA_HEADER in signature, files(main), main.get(TAG_POSTIN, ""))
+              SIG_RSA_HEADER in signature, files(main), main.get(TAG_POSTIN, ""), main.get(TAG_POSTUN, ""))
     return dict(zip(HEADER_KEYS, values))
 
 

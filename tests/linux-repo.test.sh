@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packaging/build-linux-repo: the signed apt and rpm repositories as static files, with throwaway keys and small packages.
 # Signatures are checked with gpgv against the published key, and the apt half with apt itself when it is there.
-# The rpm half needs the pinned nFPM archive to make its packages: AGENT_KIT_TEST_LINUX_TOOLS, else the cache folder.
+# The rpm and apk halves need the pinned nFPM archive for their packages: AGENT_KIT_TEST_LINUX_TOOLS, else the cache.
 # createrepo_c is a stand-in that records its calls.
 # Usage: bash tests/linux-repo.test.sh
 # reads: packaging/build-linux-repo
@@ -16,7 +16,9 @@ done
 readonly BUILDER="$src/packaging/build-linux-repo"
 readonly TOOLS_DIR="${AGENT_KIT_TEST_LINUX_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit/linux-tools}"
 readonly NFPM_VERSION=2.49.2
-readonly KEY_BITS=rsa3072
+readonly KEY_BITS=rsa3072 APK_KEY_BITS=2048
+readonly APK_DIR=apk/stable APK_PUBLIC=apk/agent-kit.rsa.pub APK_KEY_NAME=agent-kit.rsa.pub
+readonly APK_SIGN_RE='^\.SIGN\.RSA(256)?\.agent-kit\.rsa\.pub$' INDEX_SEGMENTS=2 APK_MIN_NODE=18
 readonly KEY_UID="Test repository <repo@example.invalid>" LOCKED_UID="Locked repository <locked@example.invalid>"
 readonly PASSPHRASE=plumbus-kettle-zorblax
 readonly UNKNOWN_KEY=0000000000000000000000000000000000000000
@@ -130,7 +132,7 @@ if [ -n "$nfpm_arch" ] && [ -f "$nfpm_archive" ]; then
   mkdir -p "$tmp/nfpm"
   if tar -xzf "$nfpm_archive" -C "$tmp/nfpm" nfpm; then nfpm="$tmp/nfpm/nfpm"; else fail "fixture: cannot unpack $nfpm_archive"; fi
 else
-  echo "skip: the rpm half, no nFPM $NFPM_VERSION archive in $TOOLS_DIR (packaging/fetch-linux-tools gets it)"
+  echo "skip: the rpm and apk halves, no nFPM $NFPM_VERSION archive in $TOOLS_DIR (packaging/fetch-linux-tools gets it)"
 fi
 
 # make_rpm VERSION ARCH SIGNED(yes|no) [NAME] [MARK] [FILE]: ARCH is nFPM's name; sets $rpm.
@@ -437,6 +439,134 @@ lacks "the passphrase is not printed" "$PASSPHRASE" "$out"
 lacks "the passphrase is not an argument of gpg" "$PASSPHRASE" "$(cat "$gpg_log")"
 [ ! -d "$locked_site" ] || ! grep -rqF -- "$PASSPHRASE" "$locked_site" || fail "the passphrase is in the site"
 [ -f "$locked_site/$DIST/InRelease" ] || fail "passphrase file: no InRelease"
+
+# --- the Alpine repository -------------------------------------------------------------------------------------------
+apk_reader="$src/tests/lib/apk.py"
+read_apk() { python3 -I "$apk_reader" "$@"; }
+# make_apk VERSION ARCH KEY [NAME] [MARK] [FILE]: ARCH is nFPM's name; an empty KEY leaves it unsigned. Sets $apk.
+make_apk() {
+  local version="$1" arch="$2" signer="$3" name="${4:-agent-kit}" mark="${5:-first}" file_arch
+  case "$arch" in amd64) file_arch=x86_64 ;; arm64) file_arch=aarch64 ;; *) file_arch="$arch" ;; esac
+  apk="${6:-$tmp/apks/agent-kit-${version}-r1.$file_arch.apk}"
+  echo "$mark $name $version $arch" >"$tmp/apk-mark"
+  {
+    printf 'name: %s\narch: %s\nversion: "%s"\nrelease: "1"\n' "$name" "$arch" "$version"
+    printf 'maintainer: Test <test@example.invalid>\ndescription: test package\nlicense: MIT\n'
+    printf 'homepage: https://example.invalid\ndepends:\n  - bash\n  - nodejs>=%s\n' "$APK_MIN_NODE"
+    printf 'contents:\n  - src: %s\n    dst: /usr/share/doc/agent-kit/mark\n' "$tmp/apk-mark"
+    [ -z "$signer" ] || printf 'apk:\n  signature:\n    key_file: %s\n    key_name: agent-kit\n' "$signer"
+  } >"$tmp/nfpm-apk.yaml"
+  "$nfpm" package -f "$tmp/nfpm-apk.yaml" -p apk -t "$apk" >"$tmp/nfpm.out" 2>&1 ||
+    fail "fixture: nFPM made no apk: $(cat "$tmp/nfpm.out")"
+}
+# apk_verifies INDEX PUBLIC-KEY [EXTRA]: the index's signature fits its signed part, or that part with a byte added.
+apk_verifies() {
+  local digest dir="$tmp/apk-sig"
+  rm -rf "${tmp:?}/apk-sig"; mkdir -p "$dir"
+  digest="$(read_apk signature "$1" "$dir" 2>/dev/null)" || return 1
+  [ -z "${3:-}" ] || printf x >>"$dir/data"
+  openssl dgst "-$digest" -verify "$2" -signature "$dir/sig" "$dir/data" >/dev/null 2>&1
+}
+# check_apk_repo SITE: the key, and for each architecture an index that describes exactly the files beside it.
+check_apk_repo() {
+  local site="$1" arch dir index info count file record entry name version
+  [ -f "$site/$APK_PUBLIC" ] || { fail "no $APK_PUBLIC"; return; }
+  [ "$(openssl pkey -pubin -in "$site/$APK_PUBLIC" -pubout 2>/dev/null)" = "$(cat "$tmp/apk.pub")" ] ||
+    fail "$APK_PUBLIC is not the public half of --apk-key"
+  ! grep -rqa -- "PRIVATE KEY" "$site/apk" || fail "the apk repository holds a private key"
+  for arch in $RPM_ARCHES; do
+    dir="$site/$APK_DIR/$arch" index="$site/$APK_DIR/$arch/APKINDEX.tar.gz"
+    [ -f "$index" ] || { fail "no $APK_DIR/$arch/APKINDEX.tar.gz"; continue; }
+    info="$(read_apk index "$index")" || { fail "$arch APKINDEX: cannot be read"; continue; }
+    [ "$(jq '.segments' <<<"$info")" = "$INDEX_SEGMENTS" ] || fail "$arch APKINDEX: not a signature segment and an index segment"
+    grep -qE -- "$APK_SIGN_RE" <<<"$(jq -r '.signatures[]' <<<"$info")" ||
+      fail "$arch APKINDEX: the signature does not name $APK_KEY_NAME: $(jq -c .signatures <<<"$info")"
+    contains "$arch APKINDEX: one tar stream holds the signature and the list" '"APKINDEX"' "$(jq -c .members <<<"$info")"
+    apk_verifies "$index" "$tmp/apk.pub" || fail "$arch APKINDEX: the signature does not verify with the published key"
+    ! apk_verifies "$index" "$tmp/apk.pub" changed || fail "$arch APKINDEX: still verifies after a byte was added"
+    count=0
+    for file in "$dir"/*.apk; do
+      [ -f "$file" ] || continue
+      count=$((count + 1))
+      entry="$(read_apk info "$file")"
+      name="$(jq -r '.pkginfo.pkgname[0]' <<<"$entry")" version="$(jq -r '.pkginfo.pkgver[0]' <<<"$entry")"
+      # apk asks for a package by this name, built from the index.
+      [ "${file##*/}" = "$name-$version.apk" ] || fail "$arch: apk asks for $name-$version.apk, the file is ${file##*/}"
+      record="$(jq -cS --arg v "$version" '[.records[] | select(.V == $v)] | if length == 1 then .[0] else {} end
+        | {P, V, A, S, I, T, U, L, D, C}' <<<"$info")"
+      [ "$record" = "$(jq -cS '{P: .pkginfo.pkgname[0], V: .pkginfo.pkgver[0], A: .pkginfo.arch[0],
+        S: (.size | tostring), I: .pkginfo.size[0], T: .pkginfo.pkgdesc[0], U: .pkginfo.url[0],
+        L: .pkginfo.license[0], D: (.pkginfo.depend | join(" ")), C: .checksum}' <<<"$entry")" ] ||
+        fail "$arch APKINDEX: wrong entry for ${file##*/}: $record"
+    done
+    [ "$(jq '.records | length' <<<"$info")" = "$count" ] || fail "$arch APKINDEX lists other than the $count files"
+  done
+}
+
+if [ -n "$nfpm" ] && command -v openssl >/dev/null 2>&1; then
+  mkdir -p "$tmp/apks"
+  openssl genrsa -out "$tmp/apk.pem" "$APK_KEY_BITS" 2>/dev/null &&
+    openssl genrsa -out "$tmp/apk-other.pem" "$APK_KEY_BITS" 2>/dev/null &&
+    openssl pkey -in "$tmp/apk.pem" -pubout -out "$tmp/apk.pub" 2>/dev/null || fail "fixture: no apk key"
+  signed=(--apk-key "$tmp/apk.pem")
+  declare -A apks=()
+  for version in 0.0.1 "$OLDEST" "$SIXTH" "${KEPT[@]}"; do
+    make_apk "$version" amd64 "$tmp/apk.pem"; apks[$version]="$apk"
+  done
+  make_apk 0.0.1 arm64 "$tmp/apk.pem"; apk_arm="$apk"
+
+  apk_site="$tmp/www6/site"; mkdir -p "$tmp/www6"
+  must_build "new site with all three formats" "$apk_site" "${signed[@]}" \
+    "${debs[0.0.10]}" "${rpms[0.0.10]}" "${apks[0.0.10]}" "$apk_arm"
+  if [ -d "$apk_site" ]; then
+    holds "$apk_site" "$DEB_DIR" .deb "${debs[0.0.10]}"
+    holds "$apk_site" rpm/x86_64 .rpm "${rpms[0.0.10]}"
+    holds "$apk_site" "$APK_DIR/x86_64" .apk "${apks[0.0.10]}"
+    holds "$apk_site" "$APK_DIR/aarch64" .apk "$apk_arm"
+    check_apk_repo "$apk_site"
+    check_apt "$apk_site"
+    check_rpm "$apk_site"
+    check_public "$apk_site"
+
+    must_build "an apk beside the others" "$apk_site" "${signed[@]}" "${apks[0.0.9]}"
+    must_build "the same apk again" "$apk_site" "${signed[@]}" "${apks[0.0.9]}"
+    holds "$apk_site" "$APK_DIR/x86_64" .apk "${apks[0.0.10]}" "${apks[0.0.9]}"
+    check_apk_repo "$apk_site"
+
+    must_build "six apk versions" "$apk_site" "${signed[@]}" \
+      "${apks[0.0.7]}" "${apks[0.0.8]}" "${apks[0.0.11]}" "${apks[$SIXTH]}"
+    kept_apks=()
+    for version in "${KEPT[@]}"; do kept_apks+=("${apks[$version]}"); done
+    holds "$apk_site" "$APK_DIR/x86_64" .apk "${kept_apks[@]}"
+    holds "$apk_site" "$APK_DIR/aarch64" .apk "$apk_arm"
+    must_build "an apk older than the five" "$apk_site" "${signed[@]}" "${apks[$OLDEST]}"
+    holds "$apk_site" "$APK_DIR/x86_64" .apk "${kept_apks[@]}"
+    check_apk_repo "$apk_site"
+
+    # Refusals: the needle is the file that is wrong.
+    make_apk "$new" amd64 "$tmp/apk.pem"; good_apk="$apk"
+    refused "an apk without --apk-key" "$apk_site" apk-key "$key" "$good_apk"
+    refused "an --apk-key that is not there" "$apk_site" no-such.pem "$key" --apk-key "$tmp/no-such.pem" "$good_apk"
+    make_apk "$new" arm64 ""
+    refused "an unsigned apk" "$apk_site" "${apk##*/}" "$key" "${signed[@]}" "$good_apk" "$apk"
+    make_apk "$new" arm64 "$tmp/apk-other.pem"
+    refused "an apk signed with another key" "$apk_site" "${apk##*/}" "$key" "${signed[@]}" "$good_apk" "$apk"
+    rc_apk="$tmp/apks/agent-kit-0.0.13-r1.x86_64.apk"
+    make_apk "0.0.13-rc1" amd64 "$tmp/apk.pem" agent-kit first "$rc_apk"
+    refused "an rc apk" "$apk_site" "${rc_apk##*/}" "$key" "${signed[@]}" "$rc_apk"
+    refused "an rc apk on a site that is not there" "$tmp/www7/site" "${rc_apk##*/}" "$key" "${signed[@]}" "$rc_apk"
+    make_apk "$new" amd64 "$tmp/apk.pem" other-tool first "$tmp/apks/agent-kit-0.0.14-r1.x86_64.apk"
+    refused "an apk of another name" "$apk_site" "${apk##*/}" "$key" "${signed[@]}" "$apk"
+    make_apk "$new" arm7 "$tmp/apk.pem"
+    refused "an apk for another architecture" "$apk_site" "${apk##*/}" "$key" "${signed[@]}" "$apk"
+    make_apk 0.0.9 amd64 "$tmp/apk.pem" agent-kit second "$tmp/other/agent-kit-0.0.9-r1.x86_64.apk"
+    refused "an apk version that is there with other contents" "$apk_site" "${apk##*/}" "$key" "${signed[@]}" "$apk"
+    base_path="$PATH"
+    PATH="$(without openssl)"
+    refused "no openssl" "$apk_site" openssl "$key" "${signed[@]}" "$good_apk"
+    PATH="$base_path"
+  fi
+fi
 
 # --- apt itself ------------------------------------------------------------------------------------------------------
 if command -v apt-get >/dev/null 2>&1 && command -v apt-cache >/dev/null 2>&1; then

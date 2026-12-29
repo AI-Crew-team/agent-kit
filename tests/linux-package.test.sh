@@ -26,7 +26,15 @@ readonly DEB_SOURCES=etc/apt/sources.list.d/agent-kit.sources
 readonly RPM_REPO=etc/yum.repos.d/agent-kit.repo RPM_KEY=etc/pki/rpm-gpg/RPM-GPG-KEY-agent-kit
 readonly DEB_DEPENDS=(bash ca-certificates curl git jq lsof 'nodejs (>= 18)' perl procps sqlite3)
 readonly DEB_RECOMMENDS=(libnotify-bin libsecret-tools 'systemd-sysv | cron' 'wl-clipboard | xclip')
-readonly RPM_REQUIRES=(/usr/bin/shasum bash ca-certificates curl git jq lsof 'nodejs >= 18' perl procps-ng sqlite)
+readonly RPM_REQUIRES=(bash git jq perl /usr/bin/shasum curl ca-certificates lsof /usr/bin/sqlite3 /usr/bin/ps "nodejs >= 18")
+readonly APK_DEPENDS=(bash git jq perl perl-utils curl ca-certificates lsof sqlite "nodejs>=18" procps-ng coreutils
+  findutils grep sed gawk diffutils tar)
+readonly APK_RELEASE=r1 APK_KEY_NAME=agent-kit.rsa.pub APK_KEY_BITS=2048
+readonly APK_SIGN_RE='^\.SIGN\.RSA(256)?\.agent-kit\.rsa\.pub$'
+readonly APK_REPOSITORIES=etc/apk/repositories APK_KEY_FILE=etc/apk/keys/agent-kit.rsa.pub
+readonly APK_LINE=https://packages.ai-crew.dev/apk/stable APK_UPDATE="apk -U upgrade"
+readonly ZYPP_DIR=etc/zypp/repos.d ZYPP_REPO=etc/zypp/repos.d/agent-kit.repo
+readonly REMOVED=0 UPGRADED=1
 readonly RPM_RECOMMENDS=(cronie libnotify libsecret wl-clipboard)
 readonly FLAG_CONFIG=1 FLAG_NOREPLACE=16
 readonly MODE_RUN=0755 MODE_PLAIN=0644 EXIT_USAGE=2 NOTE_LINES=3 DOC_FILES=2 BUILD_GAP=1
@@ -44,7 +52,7 @@ setup_home
 # A caller's own values would reach the builds.
 unset AGENT_KIT_BUNDLE NFPM_PASSPHRASE NFPM_RPM_PASSPHRASE XDG_CACHE_HOME
 export GIT_ALLOW_PROTOCOL=file http_proxy="$DEAD_PROXY" https_proxy="$DEAD_PROXY" ALL_PROXY="$DEAD_PROXY"
-reader="$src/tests/lib/rpm-read.py"
+reader="$src/tests/lib/rpm-read.py" apk_reader="$src/tests/lib/apk.py"
 dist="$tmp/dist"
 copy_checkout "$dist"
 builder=packaging/build-linux-packages fetcher=packaging/fetch-linux-tools
@@ -228,6 +236,12 @@ refused "a private key as the repository key" "$dist" private "$VERSION" "${args
 refused "a file with a private key behind a public one" "$dist" private "$VERSION" "${args[@]}" \
   --repo-key "$tmp/both.asc"
 refused "a repository key that is not there" "$dist" none.asc "$VERSION" "${args[@]}" --repo-key "$tmp/none.asc"
+refused "an apk key that is not there" "$dist" none.pem "$VERSION" "${args[@]}" --apk-sign-key "$tmp/none.pem"
+rm -rf "$got" "$tmp/refused"; mkdir -p "$got" "$tmp/refused"
+echo mine >"$tmp/refused/agent-kit-$PLAIN-$APK_RELEASE.aarch64.apk"
+out="$(standin_build "$VERSION" "${args[@]}")" && fail "an existing apk is not refused"
+contains "an existing apk" exists "$out"
+same "the existing apk" mine "$(cat "$tmp/refused/agent-kit-$PLAIN-$APK_RELEASE.aarch64.apk")"
 
 # An archive that is not the pinned one. The real hash tools refuse every stand-in.
 rm -rf "$got" "$tmp/refused"; mkdir -p "$got" "$tmp/refused"
@@ -241,7 +255,8 @@ out="$(standin_build "$VERSION" "$tmp/refused" --tools "$tmp/empty")" && fail "a
 # --- the config -------------------------------------------------------------------------------------------------------
 config="$dist/packaging/linux/nfpm.yaml"
 if [ -f "$config" ]; then
-  for name in jq lsof procps procps-ng sqlite3 sqlite ca-certificates nodejs /usr/bin/shasum cron cronie libsecret-tools libsecret \
+  for name in jq lsof procps procps-ng sqlite3 sqlite ca-certificates nodejs /usr/bin/shasum /usr/bin/sqlite3 \
+    /usr/bin/ps perl-utils coreutils findutils gawk diffutils cron cronie libsecret-tools libsecret \
     wl-clipboard xclip libnotify-bin libnotify; do
     grep -q -- "$name" "$config" || fail "nfpm.yaml does not name $name"
   done
@@ -250,15 +265,23 @@ else
 fi
 
 # check_note LABEL SCRIPT [REPO-FILE]: three short lines, and the home folder stays as it was. The script runs with /etc
-# moved into an empty folder, which holds REPO-FILE when one is named: the package's repository file at install time.
+# moved into an empty folder, which holds REPO-FILE when one is named: the package's repository file at install time,
+# or for Alpine the repository line and key that the user added before the install.
 check_note() {
   local label="$1" script="$2" repo_file="${3:-}" root="$tmp/note-root" before said
   rm -rf "$root"; mkdir -p "$root/etc" "$tmp/note-home/.local/bin"
+  local path="$PATH"
   [ -z "$repo_file" ] || { mkdir -p "$(dirname "$root/$repo_file")"; echo repository >"$root/$repo_file"; }
+  if [ "$repo_file" = "$APK_REPOSITORIES" ]; then
+    mkdir -p "$(dirname "$root/$APK_KEY_FILE")" "$tmp/apk-bin"
+    echo "$APK_LINE" >"$root/$repo_file"; echo key >"$root/$APK_KEY_FILE"; echo 3.22.0 >"$root/etc/alpine-release"
+    printf '#!/bin/sh\nexit 0\n' >"$tmp/apk-bin/apk"; chmod +x "$tmp/apk-bin/apk"
+    path="$tmp/apk-bin:$PATH"
+  fi
   sed "s|/etc/|$root/etc/|g" "$script" >"$tmp/note.sh"
   echo old >"$tmp/note-home/.local/bin/agent-kit"
   before="$(snapshot "$tmp/note-home")"
-  said="$(cd "$tmp/note-home" && HOME="$tmp/note-home" run_bounded sh "$tmp/note.sh" configure </dev/null 2>&1)"
+  said="$(cd "$tmp/note-home" && PATH="$path" HOME="$tmp/note-home" run_bounded sh "$tmp/note.sh" configure </dev/null 2>&1)"
   ok_exit "$label" 0 $?
   same "$label: lines" "$NOTE_LINES" "$(grep -c . <<<"$said")"
   contains "$label" "/usr/bin/agent-kit" "$said"
@@ -267,6 +290,7 @@ check_note() {
     lacks "$label: a repository brings the updates" "$RELEASES_URL" "$said"
     grep -qi update <<<"$said" || fail "$label: nothing about updates: $said"
   fi
+  [ "$repo_file" != "$APK_REPOSITORIES" ] || contains "$label: how to update" "$APK_UPDATE" "$said"
   [ "$before" = "$(snapshot "$tmp/note-home")" ] || fail "$label changed the home folder"
 }
 note="$dist/packaging/linux/postinstall.sh"
@@ -274,7 +298,79 @@ if [ -f "$note" ]; then
   check_note "postinstall without a repository" "$note"
   check_note "postinstall with the apt repository" "$note" "$DEB_SOURCES"
   check_note "postinstall with the rpm repository" "$note" "$RPM_REPO"
+  check_note "postinstall on Alpine with the repository" "$note" "$APK_REPOSITORIES"
 else fail "there is no packaging/linux/postinstall.sh"; fi
+
+# --- the repository file for zypper -----------------------------------------------------------------------------------
+# zypp_root [folder] [repo]: an empty /etc, with zypper's folder and the package's repository file when asked for.
+zypp="$tmp/zypp-root"
+zypp_root() {
+  local part
+  rm -rf "$zypp"; mkdir -p "$zypp/etc"
+  for part; do
+    case "$part" in
+      folder) mkdir -p "$zypp/$ZYPP_DIR" ;;
+      repo) mkdir -p "$(dirname "$zypp/$RPM_REPO")"; printf '[agent-kit]\n' >"$zypp/$RPM_REPO" ;;
+    esac
+  done
+}
+# scriptlet SCRIPT ARG: runs a package script with /etc moved into $zypp. Sets said.
+scriptlet() {
+  sed "s|/etc/|$zypp/etc/|g" "$1" >"$tmp/scriptlet.sh"
+  said="$(run_bounded sh "$tmp/scriptlet.sh" "$2" </dev/null 2>&1)"
+  ok_exit "$(basename "$1") $2: $said" 0 $?
+}
+linked() { [ -L "$zypp/$ZYPP_REPO" ] && [ "$zypp/$ZYPP_REPO" -ef "$zypp/$RPM_REPO" ]; }
+# check_zypp LABEL POSTINSTALL POSTREMOVE
+check_zypp() {
+  local label="$1" install="$2" remove="$3" before arg
+  zypp_root folder repo
+  scriptlet "$install" "$UPGRADED"
+  linked || fail "$label: no link to the repository file in $ZYPP_DIR"
+  scriptlet "$install" "$((UPGRADED + 1))"
+  linked || fail "$label: the link is gone after an upgrade's postinstall"
+  scriptlet "$remove" "$UPGRADED"
+  linked || fail "$label: an upgrade's postremove took the link away"
+  echo other >"$zypp/$ZYPP_DIR/other.repo"
+  rm "$zypp/$RPM_REPO"      # rpm has removed the package's own files by then
+  scriptlet "$remove" "$REMOVED"
+  [ ! -L "$zypp/$ZYPP_REPO" ] && [ ! -e "$zypp/$ZYPP_REPO" ] || fail "$label: a removal leaves the link"
+  [ -f "$zypp/$ZYPP_DIR/other.repo" ] || fail "$label: a removal took another repository file"
+
+  zypp_root repo
+  scriptlet "$install" "$UPGRADED"
+  [ ! -e "$zypp/etc/zypp" ] || fail "$label: made a zypper folder where there was none"
+  scriptlet "$remove" "$REMOVED"
+  zypp_root folder
+  scriptlet "$install" "$UPGRADED"
+  [ ! -L "$zypp/$ZYPP_REPO" ] && [ ! -e "$zypp/$ZYPP_REPO" ] || fail "$label: a link without a repository file"
+
+  # What the user has at that name stays, at install and at removal.
+  zypp_root folder repo
+  echo mine >"$zypp/$ZYPP_REPO"
+  scriptlet "$install" "$UPGRADED"
+  [ ! -L "$zypp/$ZYPP_REPO" ] && [ "$(cat "$zypp/$ZYPP_REPO")" = mine ] || fail "$label: replaced the user's file"
+  scriptlet "$remove" "$REMOVED"
+  [ -f "$zypp/$ZYPP_REPO" ] || fail "$label: removed the user's file"
+  zypp_root folder repo
+  ln -s "$zypp/etc/elsewhere.repo" "$zypp/$ZYPP_REPO"
+  before="$(readlink "$zypp/$ZYPP_REPO")"
+  scriptlet "$install" "$UPGRADED"
+  same "$label: the user's link at install" "$before" "$(readlink "$zypp/$ZYPP_REPO")"
+  scriptlet "$remove" "$REMOVED"
+  same "$label: the user's link at removal" "$before" "$(readlink "$zypp/$ZYPP_REPO")"
+
+  zypp_root
+  for arg in remove upgrade purge; do scriptlet "$remove" "$arg"; done
+}
+unnote="$dist/packaging/linux/postremove.sh"
+if [ -f "$unnote" ] && [ -f "$note" ]; then check_zypp "the scripts" "$note" "$unnote"
+else
+  fail "there is no packaging/linux/postremove.sh"
+  zypp_root folder repo
+  [ ! -f "$note" ] || scriptlet "$note" "$UPGRADED"
+  linked || fail "postinstall: no link to the repository file in $ZYPP_DIR"
+fi
 
 # --- packaging/fetch-linux-tools --------------------------------------------------------------------------------------
 serve="$tmp/serve" netstub="$tmp/netstub" asked="$tmp/urls.log"
@@ -418,6 +514,35 @@ check_deb() {
   else fail "$label: no postinst"; fi
 }
 
+read_apk() { python3 -I "$apk_reader" "$@"; }
+# check_apk FILE ARCH LEAKS VERSION_TEXT TAG: an apk never carries a repository file or a key.
+check_apk() {
+  local file="$1" arch="$2" leaks="$3" full="${4/\~/_}" tag="$5" dir="$tmp/apk-$2" label info files
+  label="$(basename "$file")"
+  [ -f "$file" ] || { fail "there is no $label"; return; }
+  info="$(read_apk info "$file")" || { fail "$label: cannot be read"; return; }
+  same "$label: pkgname" agent-kit "$(jq -r '.pkginfo.pkgname[]' <<<"$info")"
+  same "$label: pkgver" "$full-$APK_RELEASE" "$(jq -r '.pkginfo.pkgver[]' <<<"$info")"
+  same "$label: arch" "$arch" "$(jq -r '.pkginfo.arch[]' <<<"$info")"
+  same "$label: depends" "$(names "${APK_DEPENDS[@]}")" "$(jq -r '.pkginfo.depend[]' <<<"$info" | lines_sorted)"
+  same "$label: datahash" "$(jq -r .datahash <<<"$info")" "$(jq -r '.pkginfo.datahash[]' <<<"$info")"
+  files="$(jq -r '.files[] | select(.dir | not) | .path' <<<"$info")"
+  expected_files "$label" "$files"
+  same "$label: owners" "0 0" "$(jq -r '.files[] | "\(.uid) \(.gid)"' <<<"$info" | LC_ALL=C sort -u)"
+  same "$label: file times" "$commit_time" "$(jq -r '.files[] | select(.dir | not) | .mtime' <<<"$info" | LC_ALL=C sort -u)"
+  same "$label: mode of the command" "$MODE_RUN" "$(jq -r '.files[] | select(.path == "usr/bin/agent-kit") | .mode' <<<"$info")"
+  same "$label: mode of gitleaks" "$MODE_RUN" \
+    "$(jq -r '.files[] | select(.path == "usr/lib/agent-kit/bin/gitleaks") | .mode' <<<"$info")"
+  rm -rf "$dir"; mkdir -p "$dir"
+  read_apk extract "$file" "$dir" || { fail "$label: cannot be unpacked"; return; }
+  check_tree "$label" "$dir" "$leaks" "$tag"
+  jq -r '.scripts[".post-install"] // empty' <<<"$info" >"$tmp/apk-post-install"
+  if [ -s "$tmp/apk-post-install" ]; then
+    same "$label: the postinstall's shell" "#!/bin/sh" "$(head -n 1 "$tmp/apk-post-install")"
+    check_note "$label: post-install" "$tmp/apk-post-install" "$APK_REPOSITORIES"
+  else fail "$label: no post-install script"; fi
+}
+
 # check_rpm FILE ARCH LEAKS VERSION_TEXT TAG REPO-PATHS...
 check_rpm() {
   local file="$1" arch="$2" leaks="$3" full="$4" tag="$5" dir="$tmp/rpm-$2" label info host; shift "$PACKAGE_FIXED"
@@ -443,26 +568,32 @@ check_rpm() {
   same "$label: mode of gitleaks" "$MODE_RUN" \
     "$(jq -r '.files[] | select(.path == "/usr/lib/agent-kit/bin/gitleaks") | .mode' <<<"$info")"
   contains "$label: postinstall" "/usr/bin/agent-kit" "$(jq -r .postinstall <<<"$info")"
+  jq -r .postinstall <<<"$info" >"$tmp/rpm-postinstall"
+  jq -r .postremove <<<"$info" >"$tmp/rpm-postremove"
+  if [ -n "$(jq -r .postremove <<<"$info")" ]; then check_zypp "$label" "$tmp/rpm-postinstall" "$tmp/rpm-postremove"
+  else fail "$label: no postremove script"; fi
   rm -rf "$dir"; mkdir -p "$dir"
   read_rpm extract "$file" "$dir" || { fail "$label: cannot be unpacked"; return; }
   check_tree "$label" "$dir" "$leaks" "$tag"
 }
 
-# outputs PLAIN_VERSION: the four names of a build.
+# outputs PLAIN_VERSION: the six names of a build. apk writes a test version with _ where deb and rpm have ~.
 outputs() {
   printf '%s\n' "agent-kit_$1-1_amd64.deb" "agent-kit_$1-1_arm64.deb" \
-    "agent-kit-$1-1.x86_64.rpm" "agent-kit-$1-1.aarch64.rpm"
+    "agent-kit-$1-1.x86_64.rpm" "agent-kit-$1-1.aarch64.rpm" \
+    "agent-kit-${1/\~/_}-$APK_RELEASE.x86_64.apk" "agent-kit-${1/\~/_}-$APK_RELEASE.aarch64.apk"
 }
-# check_outputs DIR VERSION_TEXT SAID: the four files, their copies in latest/, and a SHA-256 line for each.
+# check_outputs DIR VERSION_TEXT SAID: the six files, their copies in latest/, and a SHA-256 line for each.
 check_outputs() {
   local dir="$1" full="$2" said="$3" name copy
-  # shellcheck disable=SC2046  # four names without spaces
+  # shellcheck disable=SC2046  # six names without spaces
   same "$full: output files" \
-    "$(names $(outputs "$full") latest/agent-kit_{amd64,arm64}.deb latest/agent-kit.{x86_64,aarch64}.rpm)" \
+    "$(names $(outputs "$full") latest/agent-kit_{amd64,arm64}.deb latest/agent-kit.{x86_64,aarch64}.{rpm,apk})" \
     "$(cd "$dir" && find . -type f | sed 's|^\./||' | lines_sorted)"
   for name in $(outputs "$full"); do
     case "$name" in
       *.deb) copy="latest/agent-kit_${name##*_}" ;;
+      *.apk) name="${name%.apk}" copy="latest/agent-kit.${name##*.}.apk" name="$name.apk" ;;
       *) copy="latest/agent-kit.${name#*-1.}" ;;
     esac
     [ -f "$dir/$name" ] || continue
@@ -471,7 +602,7 @@ check_outputs() {
   done
 }
 real_build() { local version="$1" dir="$2"; shift "$BUILD_FIXED"; build_in "$dist" "$version" "$dir" --tools "$tools" "$@"; }
-# check_all DIR VERSION_TEXT TAG REPO?: the four packages. With REPO, they carry the repository files.
+# check_all DIR VERSION_TEXT TAG REPO?: the six packages. With REPO, the deb and rpm carry the repository files.
 check_all() {
   local dir="$1" full="$2" tag="$3" deb_extra=() rpm_extra=()
   [ -z "${4:-}" ] || { deb_extra=("$DEB_SOURCES"); rpm_extra=("$RPM_REPO" "$RPM_KEY"); }
@@ -479,6 +610,8 @@ check_all() {
   check_deb "$dir/agent-kit_$full-1_arm64.deb" arm64 "$LEAKS_ARM" "$full" "$tag" ${deb_extra[@]+"${deb_extra[@]}"}
   check_rpm "$dir/agent-kit-$full-1.x86_64.rpm" x86_64 "$LEAKS_X86" "$full" "$tag" ${rpm_extra[@]+"${rpm_extra[@]}"}
   check_rpm "$dir/agent-kit-$full-1.aarch64.rpm" aarch64 "$LEAKS_ARM" "$full" "$tag" ${rpm_extra[@]+"${rpm_extra[@]}"}
+  check_apk "$dir/agent-kit-${full/\~/_}-$APK_RELEASE.x86_64.apk" x86_64 "$LEAKS_X86" "$full" "$tag"
+  check_apk "$dir/agent-kit-${full/\~/_}-$APK_RELEASE.aarch64.apk" aarch64 "$LEAKS_ARM" "$full" "$tag"
 }
 
 # --- the packages -----------------------------------------------------------------------------------------------------
@@ -490,6 +623,11 @@ done
 refs_before="$(git -C "$dist" for-each-ref)"
 said="$(real_build "$VERSION" "$tmp/out")"; ok_exit "build" 0 $?
 grep -qiE -- "$UNSIGNED_RE" <<<"$said" || fail "the build does not say that the rpms are unsigned: $said"
+grep -iE -- "$UNSIGNED_RE" <<<"$said" | grep -qi apk || fail "the build does not say that the apks are unsigned: $said"
+for arch in x86_64 aarch64; do
+  file="$tmp/out/agent-kit-$PLAIN-$APK_RELEASE.$arch.apk"
+  [ ! -f "$file" ] || same "$arch apk without a key: signatures" 0 "$(read_apk info "$file" | jq '.signatures | length')"
+done
 check_outputs "$tmp/out" "$PLAIN" "$said"
 [ "$refs_before" = "$(git -C "$dist" for-each-ref)" ] || fail "the build changed the refs of the repository (a tag?)"
 [ -z "$(git -C "$dist" status --porcelain)" ] || fail "the build left the tree dirty"
@@ -580,13 +718,32 @@ if command -v gpg >/dev/null 2>&1 && command -v gpgv >/dev/null 2>&1; then
   quiet_gpg "" --armor --export-secret-subkeys "$alone" >"$tmp/sign-sub.asc"
   gpg --batch --export "$whole" "$alone" >"$tmp/sign-public.gpg" 2>/dev/null
   [ -s "$tmp/sign-all.asc" ] && [ -s "$tmp/sign-sub.asc" ] || fail "fixture: no test key"
+  openssl genrsa -out "$tmp/apk.pem" "$APK_KEY_BITS" 2>/dev/null &&
+    openssl pkey -in "$tmp/apk.pem" -pubout -out "$tmp/apk.pub" 2>/dev/null || fail "fixture: no apk key"
   for key in "$tmp/sign-all.asc" "$tmp/sign-sub.asc"; do
     rm -rf "$tmp/out-sign"
-    said="$(NFPM_RPM_PASSPHRASE="$PASSPHRASE" real_build "$VERSION" "$tmp/out-sign" --sign-key "$key")"
+    said="$(NFPM_RPM_PASSPHRASE="$PASSPHRASE" real_build "$VERSION" "$tmp/out-sign" --sign-key "$key" \
+      --apk-sign-key "$tmp/apk.pem")"
     ok_exit "build signed with $(basename "$key")" 0 $?
     lacks "the signed build's output (passphrase)" "$PASSPHRASE" "$said"
     lacks "the signed build's output (key)" "PRIVATE KEY" "$said"
-    ! grep -qiE -- "$UNSIGNED_RE" <<<"$said" || fail "a signed build calls the rpms unsigned: $said"
+    ! grep -qiE -- "$UNSIGNED_RE" <<<"$said" || fail "a signed build calls a package unsigned: $said"
+    for arch in x86_64 aarch64; do
+      file="$tmp/out-sign/agent-kit-$PLAIN-$APK_RELEASE.$arch.apk"
+      [ -f "$file" ] || { fail "no signed $arch apk"; continue; }
+      info="$(read_apk info "$file")"
+      # The name apk looks the key up by: the file the user puts in /etc/apk/keys.
+      grep -qE -- "$APK_SIGN_RE" <<<"$(jq -r '.signatures[]' <<<"$info")" ||
+        fail "$arch apk: the signature does not name $APK_KEY_NAME: $(jq -c .signatures <<<"$info")"
+      contains "$arch apk: one tar stream holds the signature and the package" ".PKGINFO" "$(jq -c .members <<<"$info")"
+      rm -rf "$tmp/sig"; mkdir -p "$tmp/sig"
+      digest="$(read_apk signature "$file" "$tmp/sig" 2>/dev/null)" &&
+        openssl dgst "-$digest" -verify "$tmp/apk.pub" -signature "$tmp/sig/sig" "$tmp/sig/data" >/dev/null 2>&1 ||
+        fail "$arch apk: the signature does not fit the key"
+      rm -rf "$tmp/sig"; mkdir -p "$tmp/sig"
+      read_apk extract "$file" "$tmp/sig"
+      ! grep -rqa -- "PRIVATE KEY" "$tmp/sig" || fail "$arch apk carries a private key"
+    done
     for arch in x86_64 aarch64; do
       file="$tmp/out-sign/agent-kit-$PLAIN-1.$arch.rpm"
       [ -f "$file" ] || { fail "no signed $arch rpm"; continue; }

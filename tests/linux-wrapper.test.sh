@@ -110,6 +110,18 @@ if [ ! -f /etc/apt/sources.list.d/agent-kit.sources ] && [ ! -f /etc/yum.repos.d
 fi
 lacks "update without a package" "releases/latest" "$(kit update)"
 
+# On Alpine the repository is a line the user added, and it brings the updates. /etc is moved for this copy only.
+alpine="$tmp/alpine"; mkdir -p "$alpine/etc/apk/keys" "$tmp/apk-bin"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/apk-bin/apk"; chmod +x "$tmp/apk-bin/apk"
+sed "s|/etc/|$alpine/etc/|g" "$source_dir/agent-kit" >"$tmp/agent-kit-alpine"
+alpine_update() { PATH="$tmp/apk-bin:$PATH" AGENT_KIT_FROM_PACKAGE=1 run bash "$tmp/agent-kit-alpine" update; }
+echo "https://dl-cdn.alpinelinux.org/alpine/v3.22/main" >"$alpine/etc/apk/repositories"
+contains "Alpine without the repository says where a newer package is" "releases/latest" "$(alpine_update)"
+echo "https://packages.ai-crew.dev/apk/stable" >>"$alpine/etc/apk/repositories"
+echo key >"$alpine/etc/apk/keys/agent-kit.rsa.pub"
+out="$(alpine_update)"; ok_exit "update on Alpine" 0 $?
+lacks "Alpine with the repository" "releases/latest" "$out"
+
 rm -f "$home/.local/state/agent-kit/version-asked"
 spy_on; out="$(packaged claude-main)"; ok_exit "package start" 0 $?; spy_off
 contains "package start keeps the variable from the tool" "STUB claude FROM_PACKAGE=unset" "$out"

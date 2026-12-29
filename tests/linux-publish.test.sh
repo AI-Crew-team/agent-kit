@@ -2,7 +2,8 @@
 # packaging/publish-linux: sign, build, upload and undo, with throwaway keys and a stand-in store. Nothing reaches the
 # network. It runs from a committed clone of this checkout, where the package builder and the tool download are
 # stand-ins. The rpms are made with nFPM when its pinned archive is at hand (AGENT_KIT_TEST_LINUX_TOOLS, else the
-# cache folder), otherwise written by hand with real gpg signatures. aws and createrepo_c are always stand-ins.
+# cache folder), otherwise written by hand with real gpg signatures; the apks likewise, signed with openssl. aws and
+# createrepo_c are always stand-ins.
 # The stand-in aws checks after every write that no list in the store names a file that is not there.
 # Usage: bash tests/linux-publish.test.sh
 # reads: packaging .github/workflows/linux.yml
@@ -10,12 +11,14 @@
 source "$(dirname "$0")/lib/dist.sh"
 
 [ "$(uname -s)" = Linux ] || { echo "skip: the packages are published from Linux only"; exit 0; }
-for need in dpkg-deb gpg gpgv python3; do
+for need in dpkg-deb gpg gpgv python3 openssl jq; do
   command -v "$need" >/dev/null 2>&1 || { echo "skip: no $need on this computer"; exit 0; }
 done
 
 readonly PUBLISHER=packaging/publish-linux WORKFLOW="$src/.github/workflows/linux.yml"
-readonly REPO_KEY=packaging/linux/agent-kit-packages.asc
+readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/linux/agent-kit.rsa.pub
+readonly APK_DIR=apk/stable APK_PUBLIC=apk/agent-kit.rsa.pub APK_KEY_BITS=2048
+readonly APK_LIB="$src/tests/lib/apk.py"
 readonly TOOLS_DIR="${AGENT_KIT_TEST_LINUX_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit/linux-tools}"
 readonly NFPM_VERSION=2.49.2
 readonly KEY_BITS=rsa2048 KEY_UID="Test packages <packages@example.invalid>" OTHER_UID="Other key <other@example.invalid>"
@@ -25,7 +28,8 @@ readonly PASSPHRASE=plumbus-kettle-zorblax WRONG_PASSPHRASE=not-the-passphrase-0
 readonly KEY_ID=r2keyid-zorblax-4711 SECRET=r2secret-plumbus-0815
 readonly ENDPOINT=https://account.r2.example.invalid BUCKET=test-packages
 readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
-readonly SECRET_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY)
+readonly SECRET_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY R2_ACCESS_KEY_ID
+  R2_SECRET_ACCESS_KEY)
 readonly PLAIN_VARS=(R2_ENDPOINT R2_BUCKET)
 readonly POOL=apt/pool/main/a/agent-kit DIST=apt/dists/stable
 readonly PUBLIC_KEY=agent-kit.asc
@@ -95,6 +99,11 @@ new_home "$keys/verify"
 gpg_in "$keys/verify" --import "$keys/main.public.asc" 2>/dev/null
 gpg_in "$keys/verify" --output "$keys/ring.gpg" --export "$main_fpr"
 
+openssl genrsa -out "$keys/apk.pem" "$APK_KEY_BITS" 2>/dev/null &&
+  openssl genrsa -out "$keys/apk-other.pem" "$APK_KEY_BITS" 2>/dev/null &&
+  openssl pkey -in "$keys/apk.pem" -pubout -out "$keys/apk.pub" 2>/dev/null || { fail "fixture: no apk key"; finish; }
+echo "not a key" >"$keys/apk-garbage.pem"
+
 nfpm=""
 case "$(uname -m)" in x86_64) nfpm_arch=x86_64 ;; *) nfpm_arch=arm64 ;; esac
 nfpm_archive="$TOOLS_DIR/nfpm_${NFPM_VERSION}_Linux_${nfpm_arch}.tar.gz"
@@ -110,16 +119,19 @@ cat >"$dist/packaging/build-linux-packages" <<'STUB'
 set -euo pipefail
 die() { echo "stand-in builder: $*" >&2; exit 1; }
 version="$1" out="$2"; shift 2
-repo_key="" sign_key=""
+repo_key="" sign_key="" apk_key=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo-key) repo_key="$2"; shift 2 ;;
     --sign-key) sign_key="$2"; shift 2 ;;
+    --apk-sign-key) apk_key="$2"; shift 2 ;;
     --tools|--repo-url) shift 2 ;;
     *) die "unknown option $1" ;;
   esac
 done
 echo "build $version" >>"$STUB_LOGS/builder"
+[ -z "${PACKAGES_ALPINE_KEY:-}" ] || echo "PACKAGES_ALPINE_KEY" >>"$STUB_LOGS/inherited"
+[ -z "$apk_key" ] || echo "apk-key-dir-mode $(stat -c %a "$(dirname "$apk_key")")" >>"$STUB_LOGS/builder"
 [ -z "${BUILD_FAIL:-}" ] || die "stand-in failure"
 [ ! -e "$out" ] || die "$out exists"
 [ -f "$repo_key" ] && grep -q 'BEGIN PGP PUBLIC KEY' "$repo_key" || die "--repo-key is no public key"
@@ -193,12 +205,29 @@ with open(path, "wb") as handle:
 PYTHON
   fi
   cp "$rpm" "$out/latest/agent-kit.$rpm_arch.rpm"
+  # Unsigned without --apk-sign-key, as the real builder does it.
+  apk="$out/agent-kit-$plain-r1.$rpm_arch.apk"
+  echo "${MARK_APK:-first} $version $rpm_arch" >"$box/apk-mark"
+  touch -d "@$SOURCE_DATE_EPOCH" "$box/apk-mark"
+  if [ -n "$NFPM" ]; then
+    {
+      printf 'name: agent-kit\narch: %s\nversion: "%s"\nrelease: "1"\n' "$deb_arch" "$plain"
+      printf 'maintainer: Test <test@example.invalid>\ndescription: test\nlicense: MIT\ndepends:\n  - bash\n'
+      printf 'contents:\n  - src: %s\n    dst: /usr/share/doc/agent-kit/mark\n' "$box/apk-mark"
+      [ -z "$apk_key" ] || printf 'apk:\n  signature:\n    key_file: %s\n    key_name: agent-kit\n' "$apk_key"
+    } >"$box/nfpm-apk.yaml"
+    "$NFPM" package -f "$box/nfpm-apk.yaml" -p apk -t "$apk" >"$box/nfpm.out" 2>&1 || die "nFPM: $(cat "$box/nfpm.out")"
+  else
+    python3 -I "$APK_LIB" make "$apk" "$plain" "$rpm_arch" "$box/apk-mark" ${apk_key:+"$apk_key"}
+  fi
+  cp "$apk" "$out/latest/agent-kit.$rpm_arch.apk"
 done
 STUB
 printf '#!/bin/sh\necho "stand-in: no download"\n' >"$dist/packaging/fetch-linux-tools"
 chmod +x "$dist/packaging/build-linux-packages" "$dist/packaging/fetch-linux-tools"
 mkdir -p "$dist/packaging/linux"
 cp "$keys/main.public.asc" "$dist/$REPO_KEY"
+cp "$keys/apk.pub" "$dist/$APK_REPO_KEY"
 git -C "$dist" add -A; gitc -C "$dist" commit -qm "stand-ins and the public key" || fail "fixture: no commit"
 
 # --- stand-ins on PATH -------------------------------------------------------------------------------------------------
@@ -230,9 +259,16 @@ cat >"$tmp/check.py" <<'PYTHON'
 import glob
 import gzip
 import hashlib
+import json
 import os
 import re
+import subprocess
 import sys
+
+
+def apk_read(command, path):
+    return json.loads(subprocess.run([sys.executable, "-I", os.environ["APK_LIB"], command, path],
+                                     capture_output=True, check=True).stdout)
 
 
 def read(path):
@@ -278,6 +314,15 @@ def problems(store, full):
             if os.path.isfile(os.path.join(base, href)):
                 for rpm in re.findall(r'href="([^"]+)"', read(os.path.join(base, href))):
                     named(repomd, base, rpm)
+    for listing in glob.glob(os.path.join(store, "apk/stable/*/APKINDEX.tar.gz")):
+        for record in apk_read("index", listing)["records"]:
+            name = "%s-%s.apk" % (record["P"], record["V"])
+            path = os.path.join(os.path.dirname(listing), name)
+            named(listing, os.path.dirname(listing), name)
+            if full and os.path.isfile(path):
+                info = apk_read("info", path)
+                if (record["C"], record["S"]) != (info["checksum"], str(info["size"])):
+                    found.append("%s has a wrong checksum or size for %s" % (os.path.relpath(listing, store), name))
     return found
 
 
@@ -580,13 +625,13 @@ else:
     die("the stand-in aws does not know %s %s" % (service, operation))
 PYTHON
 chmod +x "$tmp/stubs/aws" "$tmp/stubs/createrepo_c" "$tmp/stubs/gpg"
-export STORE="$store" STUB_LOGS="$logs" REAL_GPG="$real_gpg" NFPM="$nfpm"
+export STORE="$store" STUB_LOGS="$logs" REAL_GPG="$real_gpg" NFPM="$nfpm" APK_LIB
 export FAKE_BUCKET="$BUCKET" FAKE_ENDPOINT="$ENDPOINT" FAKE_KEY_ID="$KEY_ID" FAKE_SECRET="$SECRET"
 
 # --- running the publisher ---------------------------------------------------------------------------------------------
 : >"$logs/output"
 # publish ARGS...: with the environment of the GitHub environment; sets $out and $status. The logs are of this run.
-# Words in $without name variables to leave out; SIGNING_KEY and SIGNING_PASS replace the good ones.
+# Words in $without name variables to leave out; SIGNING_KEY, SIGNING_PASS and ALPINE_KEY replace the good ones.
 publish() {
   local var settings=()
   rm -f "${logs:?}/writes" "${logs:?}/count" "${logs:?}/broken" "${logs:?}/violations" "${logs:?}/builder"
@@ -594,6 +639,7 @@ publish() {
   settings=(
     "PACKAGES_SIGNING_KEY=$(cat "${SIGNING_KEY:-$keys/main.secret.asc}")"
     "PACKAGES_SIGNING_PASSPHRASE=${SIGNING_PASS:-$PASSPHRASE}"
+    "PACKAGES_ALPINE_KEY=$(cat "${ALPINE_KEY:-$keys/apk.pem}")"
     "R2_ACCESS_KEY_ID=$KEY_ID" "R2_SECRET_ACCESS_KEY=$SECRET" "R2_ENDPOINT=$ENDPOINT" "R2_BUCKET=$BUCKET"
   )
   for var in "${!settings[@]}"; do
@@ -609,7 +655,7 @@ must_publish() { publish "$@"; [ "$status" -eq 0 ] || fail "$*: expected exit 0,
 release() { git -C "$dist" tag -f "$1" >/dev/null 2>&1; must_publish "$1" "$tmp/work/$1"; }
 # tree DIR: each file under DIR with its hash. metadata: without the packages and the undo copy.
 tree() { [ ! -d "$1" ] || (cd "$1" && find . -type f -exec sha256sum {} + | sed 's| \./| |' | LC_ALL=C sort -k2); }
-metadata() { tree "$1" | grep -vE '\.(deb|rpm)$| undo/'; }
+metadata() { tree "$1" | grep -vE '\.(deb|rpm|apk)$| undo/'; }
 # restored LABEL SNAPSHOT: every list and signature of that snapshot is back as it was.
 restored() {
   local now lost
@@ -622,6 +668,25 @@ back_to() { rm -rf "${store:?}" "${store:?}.meta"; cp -a "$tmp/$1" "$store"; cp 
 has_version() { [ -f "$store/$POOL/agent-kit_$1-1_amd64.deb" ] && [ -f "$store/$POOL/agent-kit_$1-1_arm64.deb" ] &&
   [ -f "$store/rpm/x86_64/agent-kit-$1-1.x86_64.rpm" ] && [ -f "$store/rpm/aarch64/agent-kit-$1-1.aarch64.rpm" ]; }
 lists_version() { grep -qxF "Version: $1-1" "$store/$DIST/main/binary-amd64/Packages" 2>/dev/null; }
+has_apk() { [ -f "$store/$APK_DIR/x86_64/agent-kit-$1-r1.apk" ] && [ -f "$store/$APK_DIR/aarch64/agent-kit-$1-r1.apk" ]; }
+lists_apk() {
+  local arch
+  for arch in x86_64 aarch64; do
+    python3 -I "$APK_LIB" index "$store/$APK_DIR/$arch/APKINDEX.tar.gz" 2>/dev/null |
+      jq -e --arg v "$1-r1" 'any(.records[]; .V == $v)' >/dev/null || return 1
+  done
+}
+# apk_site LABEL: the published key is the committed one, and each index verifies with it.
+apk_site() {
+  local arch digest dir="$tmp/apk-sig"
+  cmp -s "$store/$APK_PUBLIC" "$dist/$APK_REPO_KEY" || fail "$1: $APK_PUBLIC is not the key of the commit"
+  for arch in x86_64 aarch64; do
+    rm -rf "${tmp:?}/apk-sig"; mkdir -p "$dir"
+    digest="$(python3 -I "$APK_LIB" signature "$store/$APK_DIR/$arch/APKINDEX.tar.gz" "$dir" 2>/dev/null)" &&
+      openssl dgst "-$digest" -verify "$keys/apk.pub" -signature "$dir/sig" "$dir/data" >/dev/null 2>&1 ||
+      fail "$1: APKINDEX of $arch does not verify"
+  done
+}
 
 # signed_site LABEL: every list is right, and every signature verifies with the key of the repository.
 signed_site() {
@@ -635,6 +700,7 @@ signed_site() {
     data="$store/rpm/$arch/repodata/repomd.xml" sig="$store/rpm/$arch/repodata/repomd.xml.asc"
     gpgv --keyring "$keys/ring.gpg" "$sig" "$data" >/dev/null 2>&1 || fail "$1: repomd.xml.asc of $arch does not verify"
   done
+  apk_site "$1"
 }
 # upload_order LABEL: packages, then the lists, then the signatures and InRelease; package files go away last.
 upload_order() {
@@ -642,7 +708,8 @@ upload_order() {
   bad="$(awk -F'\t' '
     { key = $2; kind = "" }
     key ~ /^undo\// { if ($1 == "put") { undo = NR }; next }
-    key ~ /\.(deb|rpm)$/ { if ($1 == "delete") { if (!drop) drop = NR; next }; kind = "package" }
+    key ~ /\.(deb|rpm|apk)$/ { if ($1 == "delete") { if (!drop) drop = NR; next }; kind = "package" }
+    key ~ /(^|\/)APKINDEX\.tar\.gz$/ { if ($1 == "put") { if (!apkindex) apkindex = NR; lastapk = NR }; next }
     key ~ /(^|\/)(InRelease|Release\.gpg|repomd\.xml|repomd\.xml\.asc)$/ { kind = "entry" }
     key ~ /(^|\/)(Release|Packages|Packages\.gz)$/ || (key ~ /\/repodata\// && kind == "") { kind = "list" }
     $1 != "put" || kind == "" { next }
@@ -656,6 +723,9 @@ upload_order() {
       if (inrelease != lastentry) print "InRelease was not the last of them"
       if (undo > list) print "the undo copy was written after a list was replaced"
       if (drop && drop < lastentry) print "a package file was deleted before the new metadata was up"
+      if (!apkindex) print "no APKINDEX was uploaded"
+      else if (package > apkindex) print "a package file was uploaded after an APKINDEX"
+      if (drop && drop < lastapk) print "a package file was deleted before the new APKINDEX was up"
     }' "$logs/writes")"
   [ -z "$bad" ] || fail "$1: $(tr '\n' ';' <<<"$bad") writes: $(tr '\n\t' '; ' <"$logs/writes")"
 }
@@ -681,6 +751,14 @@ for var in "${SECRET_VARS[@]}" "${PLAIN_VARS[@]}"; do
 done
 SIGNING_KEY="$keys/other.secret.asc" refused "a signing key of another public key" 'key' v0.0.1 "$tmp/work/refused"
 SIGNING_PASS="$WRONG_PASSPHRASE" refused "a wrong passphrase" 'passphrase|key' v0.0.1 "$tmp/work/refused"
+ALPINE_KEY="$keys/apk-other.pem" refused "an apk key of another public key" 'PACKAGES_ALPINE_KEY|agent-kit\.rsa' \
+  v0.0.1 "$tmp/work/refused"
+[ ! -s "$logs/builder" ] || fail "an apk key of another public key: the builder was started"
+ALPINE_KEY="$keys/apk-garbage.pem" refused "an apk key that is none" 'PACKAGES_ALPINE_KEY' v0.0.1 "$tmp/work/refused"
+git -C "$dist" rm -q "$APK_REPO_KEY"; gitc -C "$dist" commit -qm "no apk public key"
+refused "no apk public key in the commit" 'agent-kit\.rsa\.pub' v0.0.1 "$tmp/work/refused"
+cp "$keys/apk.pub" "$dist/$APK_REPO_KEY"
+git -C "$dist" add "$APK_REPO_KEY"; gitc -C "$dist" commit -qm "the apk public key again"
 good_commit="$(git -C "$dist" rev-parse HEAD)"
 cp "$keys/short.public.asc" "$dist/$REPO_KEY"
 gitc -C "$dist" commit -qam "a key that ends soon"
@@ -698,6 +776,10 @@ release v0.0.1
 has_version 0.0.1 || fail "first publish: not all four packages are in the store: $(tree "$store")"
 signed_site "first publish"
 upload_order "first publish"
+has_apk 0.0.1 || fail "first publish: the apks are not in the store: $(tree "$store")"
+lists_apk 0.0.1 || fail "first publish: APKINDEX does not list the version"
+contains "the apk key's folder is private" "apk-key-dir-mode $PRIVATE_DIR_MODE" "$(cat "$logs/builder")"
+[ ! -s "$logs/inherited" ] || fail "the package builder inherits $(head -n 1 "$logs/inherited")"
 contains "first publish: the builder got the version" "build v0.0.1" "$(cat "$logs/builder")"
 contains "the signing key's folder is private" "sign-key-dir-mode $PRIVATE_DIR_MODE" "$(cat "$logs/builder")"
 [ -f "$store/$PUBLIC_KEY" ] || fail "first publish: no $PUBLIC_KEY in the store"
@@ -706,7 +788,9 @@ while IFS=$'\t' read -r kind key_name; do
   case "$key_name" in undo/*) ;; *) contains "a line for each uploaded path" "$key_name" "$out" ;; esac
 done <"$logs/writes"
 want_files="$(printf '%s\n' agent-kit-0.0.1-1.aarch64.rpm agent-kit-0.0.1-1.x86_64.rpm agent-kit.aarch64.rpm agent-kit.x86_64.rpm \
-  agent-kit_0.0.1-1_amd64.deb agent-kit_0.0.1-1_arm64.deb agent-kit_amd64.deb agent-kit_arm64.deb | LC_ALL=C sort)"
+  agent-kit_0.0.1-1_amd64.deb agent-kit_0.0.1-1_arm64.deb agent-kit_amd64.deb agent-kit_arm64.deb \
+  agent-kit-0.0.1-r1.aarch64.apk agent-kit-0.0.1-r1.x86_64.apk agent-kit.aarch64.apk agent-kit.x86_64.apk |
+  LC_ALL=C sort)"
 have_files="$(cd "$tmp/work/v0.0.1/release" 2>/dev/null && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
 [ "$want_files" = "$have_files" ] || fail "WORK_DIR/release holds: $(tr '\n' ' ' <<<"$have_files")"
 # released DIR VERSION: the files for the GitHub release are the published ones, byte for byte.
@@ -717,6 +801,12 @@ released() {
     IFS=: read -r named plain dir <<<"$pair"
     cmp -s "$1/release/$named" "$store/$dir/$named" || fail "release/$named differs from the published file"
     cmp -s "$1/release/$plain" "$store/$dir/$named" || fail "release/$plain differs from the published file"
+  done
+  for dir in x86_64 aarch64; do
+    for named in "agent-kit-$2-r1.$dir.apk" "agent-kit.$dir.apk"; do
+      cmp -s "$1/release/$named" "$store/$APK_DIR/$dir/agent-kit-$2-r1.apk" ||
+        fail "release/$named differs from the published file"
+    done
   done
 }
 released "$tmp/work/v0.0.1" 0.0.1
@@ -737,6 +827,10 @@ FAIL_GET=1 refused "the store's files cannot be fetched" . v0.0.2 "$tmp/work/bad
 # --- a package file that is there with other contents -------------------------------------------------------------------
 MARK_DEB=second refused "a published deb with other contents" 'agent-kit_0\.0\.1-1_|contents' v0.0.1 "$tmp/work/other-deb"
 MARK_RPM=second refused "a published rpm with other contents" 'agent-kit-0\.0\.1-1|contents' v0.0.1 "$tmp/work/other-rpm"
+MARK_APK=second refused "a published apk with other contents" 'agent-kit-0\.0\.1-r1|contents' v0.0.1 "$tmp/work/other-apk"
+mkdir -p "$store/$APK_DIR/aarch64"; echo "something else" >"$store/$APK_DIR/aarch64/agent-kit-0.0.2-r1.apk"
+refused "a file at a new apk's path that no list names" 'agent-kit-0\.0\.2-r1|contents' v0.0.2 "$tmp/work/planted-apk"
+back_to first
 echo "something else" >"$store/$POOL/agent-kit_0.0.2-1_arm64.deb"
 refused "a file at a new version's path that no list names" 'agent-kit_0\.0\.2-1_arm64|contents' v0.0.2 "$tmp/work/planted"
 back_to first
@@ -745,17 +839,19 @@ back_to first
 release v0.0.2
 has_version 0.0.1 && has_version 0.0.2 || fail "second publish: a version is missing: $(tree "$store")"
 lists_version 0.0.2 && lists_version 0.0.1 || fail "second publish: Packages does not list both versions"
+has_apk 0.0.1 && has_apk 0.0.2 || fail "second publish: an apk version is missing"
+lists_apk 0.0.2 && lists_apk 0.0.1 || fail "second publish: APKINDEX does not list both versions"
 signed_site "second publish"
 upload_order "second publish"
 cp "$logs/writes" "$tmp/second.writes"
 while read -r hash name; do
-  case "$name" in *.deb|*.rpm) [ "$(sha256sum <"$store/$name" 2>/dev/null)" = "$hash  -" ] || fail "second publish: $name changed" ;; esac
+  case "$name" in *.deb|*.rpm|*.apk) [ "$(sha256sum <"$store/$name" 2>/dev/null)" = "$hash  -" ] || fail "second publish: $name changed" ;; esac
 done < <(tree "$tmp/first")
 # cache LABEL: packages are kept for good, everything else is asked for again.
 cache() {
   local name want have
   while read -r _ name; do
-    case "$name" in *.deb|*.rpm) want="$IMMUTABLE" ;; *) want="$REVALIDATE" ;; esac
+    case "$name" in *.deb|*.rpm|*.apk) want="$IMMUTABLE" ;; *) want="$REVALIDATE" ;; esac
     have="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("CacheControl",""))' "$store.meta/$name" 2>/dev/null)"
     [ "$have" = "$want" ] || fail "$1: $name has Cache-Control '$have', expected '$want'"
   done < <(tree "$store")
@@ -764,6 +860,7 @@ cache "second publish"
 grep -qE ' undo/' <<<"$(tree "$store")" || fail "second publish: no copy under undo/"
 lacks "undo/ holds no deb" ".deb" "$(tree "$store" | grep ' undo/')"
 lacks "undo/ holds no rpm" ".rpm" "$(tree "$store" | grep ' undo/')"
+lacks "undo/ holds no apk" ".apk" "$(tree "$store" | grep ' undo/')"
 keep second
 
 must_publish --undo "$tmp/work/undo2"
@@ -790,7 +887,9 @@ at() { grep -nE -- "$1" "$tmp/second.writes" | sed -n "$2p" | cut -d: -f1; }
 entry_pattern='(InRelease|Release\.gpg|repomd\.xml(\.asc)?)$'
 # In the undo copy, between the packages, between the lists, and at the last signature.
 points="$(printf '%s\n' "$(at $'\tundo/' "$SECOND")" "$(at '\.(deb|rpm)$' "$SECOND")" "$(at '/(Release|Packages(\.gz)?)$|primary' "$THIRD")" \
-  "$(at $'\t'"$DIST/InRelease\$" "$FIRST")" | grep . | sort -un)"
+  "$(at $'\t'"$DIST/InRelease\$" "$FIRST")" "$(at '\.apk$' "$FIRST")" "$(at APKINDEX "$FIRST")" \
+  "$(at APKINDEX "$SECOND")" | grep . | sort -un)"
+[ -n "$(at APKINDEX "$SECOND")" ] || fail "no failure between the two APKINDEX uploads was tried"
 for n in $points; do
   back_to first
   FAIL_AT_WRITE="$n" publish v0.0.2 "$tmp/work/fail$n"
@@ -825,6 +924,8 @@ back_to second
 for patch in $(seq "$FIRST_LATER_PUBLISH" "$SIXTH_PUBLISH"); do release "v0.0.$patch"; done
 lists_version 0.0.1 && fail "six versions: Packages still lists the oldest"
 has_version 0.0.1 || fail "six versions: the oldest was deleted although the metadata in undo/ names it"
+lists_apk 0.0.1 && fail "six versions: APKINDEX still lists the oldest"
+has_apk 0.0.1 || fail "six versions: the oldest apk was deleted although the APKINDEX in undo/ names it"
 upload_order "sixth publish"
 keep sixth
 release "v0.0.$SEVENTH_PUBLISH"
@@ -835,9 +936,13 @@ while read -r _ file; do
   case "$file" in */by-hash/*) [ ! -f "$store/$file" ] || fail "seven versions: $file is named by nothing and still there" ;; esac
 done < <(tree "$tmp/first")
 has_version 0.0.2 || fail "seven versions: a version that undo/ names was deleted"
+for arch in x86_64 aarch64; do
+  [ ! -f "$store/$APK_DIR/$arch/agent-kit-0.0.1-r1.apk" ] || fail "seven versions: the oldest apk of $arch was not deleted"
+done
+has_apk 0.0.2 || fail "seven versions: an apk that undo/ names was deleted"
 signed_site "seventh publish"
 upload_order "seventh publish"
-first_delete="$(grep -nE $'^delete\t.*\\.(deb|rpm)$' "$logs/writes" | sed -n 1p | cut -d: -f1)"
+first_delete="$(grep -nE $'^delete\t.*\\.(deb|rpm|apk)$'"$logs/writes" | sed -n 1p | cut -d: -f1)"
 must_publish --undo "$tmp/work/undo7"
 restored "undo after pruning" "$tmp/sixth"
 signed_site "undo after pruning"
@@ -853,7 +958,7 @@ if [ -n "$first_delete" ]; then
 fi
 
 # --- no secret shows ---------------------------------------------------------------------------------------------------
-for secret in "$PASSPHRASE" "$KEY_ID" "$SECRET" "PRIVATE KEY BLOCK"; do
+for secret in "$PASSPHRASE" "$KEY_ID" "$SECRET" "PRIVATE KEY BLOCK" "$(sed -n 2p "$keys/apk.pem")"; do
   # The logs hold the output and the arguments of aws and gpg. The stand-in builder's own text names a key.
   found="$(grep -rlF --exclude-dir=.git --exclude=build-linux-packages -- "$secret" "$logs" "$tmp/work" "$scratch" "$home" "$store" "$dist" 2>/dev/null |
     grep -v '/dist/tests/')"
