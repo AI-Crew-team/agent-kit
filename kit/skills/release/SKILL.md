@@ -12,6 +12,8 @@ metadata:
 
 # Release
 
+When `agent-kit.json` says `feature_docs: shared`, read `kit-docs/feature-docs.md` first. Read each item's plan and landing summary with `kit-bin/stages/feature-docs release`, also when this machine has no handoff folder for it. A docs request is no release item.
+
 ## Codex
 
 Start with `$release` and the same arguments. The agent config folder is `${CODEX_HOME:-$HOME/.codex}`; resolve its `kit-bin` and `kit-docs` links from there. Paths in this skill are relative to the folder that holds its `SKILL.md`. In handoffs, give the next skill as `$name`, and use a fresh session when a step calls for a fresh context.

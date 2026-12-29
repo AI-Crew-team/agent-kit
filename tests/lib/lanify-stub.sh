@@ -5,7 +5,10 @@
 # The workspace `demo`, the projects `DEM` and `OTH`, the lanes, the labels and the token are made up.
 # Modes (file $state/mode, read on every request). For every request: down (HTTP 502), oddshape (lanes is not a list).
 # The file $state/access holds what the token may do (READ; READ_WRITE when it is missing).
-# For mutations only: ok, http502, http400, gqlerror, forbidden, stale, tokencode, oddcode, drop (applied, then no answer).
+# For mutations only: ok, http502, http400, gqlerror, forbidden, stale, tokencode, oddcode, drop (applied, then no answer),
+# race (a person edits the task just before the update lands), mangle (the update is stored with other text).
+# The file $state/seed, when there, becomes the description of DEM-1 before the next request, and is removed.
+readonly STUB_HUMAN_EDIT="edited by a person"
 readonly STUB_WAIT_TRIES=100
 readonly STUB_WAIT_SLEEP=0.1
 token="lan_FAKEtoken0123456789SECRETvalue"      # gitleaks:allow, a fake value for the tests
@@ -17,7 +20,7 @@ lanify_stub_start() {
 import json, os, re, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-state_dir, expected_token = sys.argv[1], sys.argv[2]
+state_dir, expected_token, human_edit = sys.argv[1], sys.argv[2], sys.argv[3]
 OP_RE = re.compile(r"^\s*(query|mutation)\s+(\w+)", re.MULTILINE)
 LANES = [("Backlog", "BACKLOG"), ("Todo", "TODO"), ("Doing", "DOING"), ("Review", "REVIEW"), ("Done", "DONE")]
 LABELS = ["Bug", "Critical"]
@@ -31,7 +34,7 @@ def add_task(title, description, size, lane_name, parent_id=None, project_id="pr
     n = counters[project_id]; counters[project_id] += 1
     prefix = "task" if project_id == "project-1" else project_id + "-task"
     t = {"id": "%s-%d" % (prefix, n), "identifier": "%s-%d" % (PROJECTS[project_id], n), "project_id": project_id, "title": title, "description": description, "size": size,
-         "lane_id": lane["id"], "label_ids": [], "parent_id": parent_id}
+         "lane_id": lane["id"], "label_ids": [], "parent_id": parent_id, "revision": 0}
     tasks.append(t)
     return t
 
@@ -51,6 +54,7 @@ def view(t):
     lane = next(l for l in lanes if l["id"] == t["lane_id"])
     return {"id": t["id"], "identifier": t["identifier"], "title": t["title"], "description": t["description"],
             "size": t["size"], "done": lane["status"] == "DONE", "parentId": t["parent_id"],
+            "revision": t.get("revision", 0),
             "lane": {"id": lane["id"], "name": lane["name"], "status": lane["status"]},
             "labelIds": list(t["label_ids"])}
 
@@ -102,6 +106,22 @@ def mutate(name, v):
             t["lane_id"] = lane["id"]
             moved.append(view(t))
         return {"data": {"moveTasks": moved}}
+    if name == "UpdateTask":
+        tid = v.get("id")
+        revision = v.get("revision")
+        t = next((x for x in tasks if x["id"] == tid), None)
+        if t is None:
+            return err("task not found", "NOT_FOUND")
+        if mode() == "race":
+            t["description"] = human_edit
+            t["revision"] = t.get("revision", 0) + 1
+        if t.get("revision", 0) != revision:
+            return err("the task changed", "STALE_REVISION")
+        inp = v.get("input") or {}
+        if "description" in inp:
+            t["description"] = inp["description"] + (" mangled" if mode() == "mangle" else "")
+        t["revision"] = t.get("revision", 0) + 1
+        return {"data": {"updateTask": view(t)}}
     return err("unknown operation %s" % name, "INVALID")
 
 class H(BaseHTTPRequestHandler):
@@ -124,6 +144,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, {"error": "not found"})
         if self.headers.get("Authorization", "") != "Bearer " + expected_token:
             return self.send(200, err("sign in first", "UNAUTHENTICATED"))
+        seed = os.path.join(state_dir, "seed")
+        if os.path.exists(seed):
+            with open(seed, newline="") as f:
+                tasks[0]["description"] = f.read()
+            tasks[0]["revision"] += 1
+            os.remove(seed)
         q = body.get("query", "") if isinstance(body, dict) else ""
         v = (body.get("variables") if isinstance(body, dict) else None) or {}
         f = OP_RE.search(q)
@@ -162,7 +188,7 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 open(os.path.join(state_dir, "port"), "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 STUB_EOF
-  python3 -I "$tmp/stub.py" "$state" "$token" >"$tmp/stub.out" 2>&1 &
+  python3 -I "$tmp/stub.py" "$state" "$token" "$STUB_HUMAN_EDIT" >"$tmp/stub.out" 2>&1 &
   stubpid=$!
   for ((i = 0; i < STUB_WAIT_TRIES; i++)); do [ -s "$state/port" ] && break; sleep "$STUB_WAIT_SLEEP"; done
   [ -s "$state/port" ] || { echo "  the stub server did not start: $(cat "$tmp/stub.out")"; exit 1; }

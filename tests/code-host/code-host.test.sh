@@ -631,4 +631,26 @@ record_merge
 check "After, landed, --record from another folder: merges" 0 "$RC"
 contains "After, landed, --record from another folder: the driver merged" "merge $PR" "$(cat "$tmp/driver.log")"
 
+# --- shared feature docs: a published item with no verified publication here merges by neither route -------------------------
+git init -q --bare -b main "$tmp/shared-origin.git"; git -C "$PM" remote add origin "$tmp/shared-origin.git"
+published="docs/features/$AFTER_OWN-x/spec.md"
+blob="$(git -C "$PM" hash-object -w --stdin <<<"Spec")"
+tree="$(GIT_INDEX_FILE="$tmp/shared-index" bash -c 'git -C "$1" read-tree main && git -C "$1" update-index --add --cacheinfo "100644,$2,$3" && git -C "$1" write-tree' _ "$PM" "$blob" "$published")"
+git -C "$PM" push -q origin "$(git -C "$PM" commit-tree "$tree" -p main -m "docs: publish"):refs/heads/main" 2>/dev/null
+shared='{"code_host": {"driver": "sh scripts/drv.sh"}, "feature_docs": "shared"}'
+plain="$(cat "$PM/agent-kit.json")"
+printf '%s\n' "$shared" >"$tmp/shared.json"
+export AGENT_KIT_PROJECT="$tmp/shared.json"
+for route in after_merge record_merge; do
+  "$route"
+  check "shared docs, $route: refused" "$EXIT_ACT" "$RC"
+  contains "shared docs, $route: the reason" "no verified publication of $AFTER_OWN" "$OUT"
+  lacks "shared docs, $route: never reaches the driver's merge" "merge $PR" "$(cat "$tmp/driver.log")"
+done
+export SNAP_BRANCH="feat/$AFTER_OWN.1-x"; after_merge; unset SNAP_BRANCH
+check "shared docs, a local child: refused" "$EXIT_ACT" "$RC"; contains "shared docs, a local child: the reason" "local child" "$OUT"
+printf '%s\n' "$plain" >"$tmp/shared.json"
+after_merge; check "shared docs off: merges" 0 "$RC"
+unset AGENT_KIT_PROJECT
+
 exit "$((fails > 0))"

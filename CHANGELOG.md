@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
+- An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
+- In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it.
+- The Lanify and file trackers can put a spec link on a card without touching the rest of its text. `/idea` no longer writes private paths on a card.
+- Work landed with an older kit skips these checks. By hand: in a shared project, copy `project-checks/feature-landing.sh` to `scripts/` and run it in CI with the full history.
+
 ## v0.0.6
 
 - **`agent-kit accounts` shows what is connected and what is not,** with the path and tool of each folder. A bare `agent-kit` names the folders too, instead of counting them.

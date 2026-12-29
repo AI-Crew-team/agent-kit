@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""feature-files: validate the shared spec and plan of one item, rebuild local stage files from them, stage their removal.
+
+Usage: feature-files validate ID REV       REV is a commit, or : for the index. Prints JSON:
+                                           {dir, spec, plan, integration, slices, order, parent, size}
+       feature-files hydrate ID REV        write item.md and planning-handoff.md in the item's local folder
+       feature-files check-local ID REV    do those local files still hold the published scope and order?
+       feature-files cleanup ID REV        stage the removal of the two files; a repeat changes nothing
+Exit 0 done, 1 refused with one line on stderr, 2 usage. The format is in docs/feature-format.md.
+"""
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import tempfile
+
+TOOL = "feature-files"
+EXIT_REFUSED = 1
+EXIT_USAGE = 2
+COMMAND_WORDS = 3
+HELP_FLAGS = {"-h", "--help"}
+INDEX = ":"
+ROOT = "docs/features"
+SPEC = "spec.md"
+PLAN = "plan.md"
+ITEM_FILE = "item.md"
+HANDOFF_FILE = "planning-handoff.md"
+BACKUP_SUFFIX = ".before-rebuild"
+FILE_MODE = "100644"
+NONE = "none"
+NOTHING = "nothing"
+DEFAULT = "default"
+LIST_INDEX = ("ls-files", "-s", "-z", "--")
+LIST_TREE, SEP = ("ls-tree", "-r", "-z", "--full-tree"), "--"
+READ_BLOB = ("cat-file", "blob")
+CHECK_BRANCH = ("check-ref-format", "--branch")
+IGNORED = ("check-ignore", "-q")
+IN_FOLDER = "-C"
+COMMIT_DAY = ("show", "-s", "--format=%cs")
+REMOVE = ("rm", "-q", "--")
+RESOLVE = ("rev-parse", "--verify", "--quiet", "--end-of-options")
+TOP = ("rev-parse", "--show-toplevel")
+BASH, PLAN_ONLY = "bash", "--plan"
+BASH_SCRIPT = (BASH, "-c")
+COMMANDS = {"validate", "hydrate", "check-local", "cleanup"}
+UTF8, REPLACE = "utf-8", "replace"
+SECOND = 2
+DEFAULT_PRIVATE = "private"
+MAX_BYTES = 256 * 1024
+FIELDS = ("Item", "Size", "Parent", "Integration branch", "Door", "Mutation", "After")
+CHOICES = {
+    "Size": {"XS", "S", "M", "L", "XL"},
+    "Door": {"one-way", "two-way"},
+    "Mutation": {DEFAULT, "on", "off"},
+}
+SPEC_SECTIONS = ("Goal", "Scope", "Decisions", "Acceptance criteria", "Exclusions", "Manual checks")
+PLAN_SECTIONS = ("Slices", "Build order", "Proof", "Must not break", "Release exceptions")
+DONE_HEADING = "Done when"
+SCOPE_SECTIONS = (DONE_HEADING, "Must not break")
+LOCAL_FIELDS = ("Size", "Mutation", "After")
+
+ID = r"[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.))*"
+ID_RE = re.compile(ID)
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+AFTER_RE = re.compile(rf"nothing|#?{ID}(?:, #?{ID})* \([^)]+\)(?:, #?{ID}(?:, #?{ID})* \([^)]+\))*")
+FIELD_RE = re.compile(r"([A-Z][A-Za-z ]*):[ \t]*(.*)")
+SLICE_RE = re.compile(rf"- #?({ID}?)(?=\s)[ \t]+(\S.*)")
+SLICE_AFTER_RE = re.compile(rf"\bAfter: (nothing|{ID}(?:, {ID})*)(?= \(|[ .,;]*$)", re.MULTILINE)
+ORDER_RE = re.compile(rf"(?:[0-9]+\.|-) #?({ID})")
+NUMBER_RE = re.compile(r"([0-9]+)\. \S")
+LINK_RE = re.compile(r"\]\(<?([^)\s>]+)")
+OUTSIDE_LINK_RE = re.compile(r"[a-z][a-z0-9+.-]*:|#", re.IGNORECASE)
+LOCAL_PATH_RE = re.compile(r"(?:^|[^\w.-])(?:private[/\\]|/Users/|/home/)|[A-Za-z]:[/\\]Users[/\\]", re.MULTILINE)
+SECRET_RE = re.compile(
+    r"^\W*(?:password|passwd|api[_-]?key|secret|client[_-]?secret|(?:access[_-]?)?token)\s*[:=]\s*\S+\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+CRLF = "\r\n"
+FENCE = "```"
+FIELD_AFTER = "After"
+FIELD_DOOR = "Door"
+FIELD_ITEM = "Item"
+FIELD_MUTATION = "Mutation"
+FIELD_PARENT = "Parent"
+FIELD_PROOF = "Proof"
+FIELD_SIZE = "Size"
+FIELD_SLICES = "Slices"
+HASH = "#"
+KEY_BRIEFS = "briefs"
+KEY_CLEANUP = "cleanup"
+KEY_DIR = "dir"
+KEY_FEATURES = "features"
+KEY_FIELDS = "fields"
+KEY_FILES = "files"
+KEY_GIT = "git"
+KEY_HYDRATE = "hydrate"
+KEY_INTEGRATION = "integration"
+KEY_ORDER = "order"
+KEY_PARENT = "parent"
+KEY_PLAN = "plan"
+KEY_PLAN_SECTIONS = "plan_sections"
+KEY_SIZE = "size"
+KEY_SLICES = "slices"
+KEY_SPEC = "spec"
+KEY_SPEC_SECTIONS = "spec_sections"
+KEY_TITLE = "title"
+KEY_VALIDATE = "validate"
+NL = "\n"
+NO_CONFLICT = "0"
+NUL = "\x00"
+SLASH = "/"
+SPACE = " "
+TAB = "\t"
+UP = "../"
+WRITE = "w"
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = os.path.join(HERE, "..", "lib.sh")
+VERDICT_GATE = os.path.join(HERE, "..", "gates", "playtest-verdict")
+
+
+class Refused(Exception):
+    pass
+
+
+def refuse(message):
+    raise Refused(message)
+
+
+def git(*args, check=True):
+    done = subprocess.run((KEY_GIT, *args), capture_output=True)
+    if check and done.returncode:
+        refuse(done.stderr.decode(errors=REPLACE).strip() or f"git {args[0]} failed")
+    return done
+
+
+def git_text(*args):
+    return git(*args).stdout.decode()
+
+
+def tree(rev, path):
+    """{path: (mode, blob)} of the entries under path at rev."""
+    if rev == INDEX:
+        raw = git(*LIST_INDEX, path).stdout.decode()
+    else:
+        raw = git(*LIST_TREE, rev, SEP, path).stdout.decode()
+    entries = {}
+    for record in filter(None, raw.split(NUL)):
+        meta, name = record.split(TAB, 1)
+        words = meta.split()
+        # ls-files prints "mode blob stage", ls-tree prints "mode type blob".
+        blob = words[1] if rev == INDEX else words[-1]
+        if rev == INDEX and words[-1] != NO_CONFLICT:
+            refuse(f"{name} has an unresolved merge conflict")
+        entries[name] = (words[0], blob)
+    return entries
+
+
+def read_blob(name, blob):
+    data = git(*READ_BLOB, blob).stdout
+    if len(data) > MAX_BYTES:
+        refuse(f"{name} is larger than {MAX_BYTES} bytes")
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        refuse(f"{name} is not UTF-8 text")
+    if NUL in text:
+        refuse(f"{name} holds a null byte")
+    return text.replace(CRLF, NL)
+
+
+def split_sections(name, text):
+    """The text before the first ## heading, and {heading: body}."""
+    head, sections, current, fenced = [], {}, None, False
+    for line in text.split(NL):
+        if line.lstrip().startswith(FENCE):
+            fenced = not fenced
+        if line.startswith("## ") and not fenced:
+            current = line[len("## "):].strip()
+            if current in sections:
+                refuse(f"{name} has two '## {current}' sections")
+            sections[current] = []
+            continue
+        (head if current is None else sections[current]).append(line)
+    return NL.join(head), {title: NL.join(body).strip() for title, body in sections.items()}
+
+
+def fields_of(name, head):
+    found = {}
+    for line in head.split(NL):
+        match = FIELD_RE.fullmatch(line.strip())
+        if not match or match[1] not in FIELDS:
+            continue
+        if match[1] in found:
+            refuse(f"{name} has two '{match[1]}:' lines")
+        found[match[1]] = match[SECOND].strip()
+    return found
+
+
+def title_of(text):
+    for line in text.split(NL):
+        if line.startswith("# "):
+            return line[len("# "):].strip()
+    return ""
+
+
+def require_sections(name, sections, wanted):
+    for title in wanted:
+        if title not in sections:
+            refuse(f"{name} has no '## {title}' section")
+        if not sections[title]:
+            refuse(f"{name}: '## {title}' is empty. Write {NONE} when there is nothing to say")
+
+
+def check_content(name, text, entries_at):
+    if LOCAL_PATH_RE.search(text):
+        refuse(f"{name} names a path on someone's machine")
+    if SECRET_RE.search(text):
+        refuse(f"{name} seems to hold a credential")
+    for target in LINK_RE.findall(text):
+        if OUTSIDE_LINK_RE.match(target):
+            continue
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(name), target.split(HASH)[0]))
+        if path.startswith((UP, SLASH)) or not entries_at(path):
+            refuse(f"{name} links to {target}, which is not in this revision")
+
+
+def parse_slices(name, body):
+    if body == NONE:
+        return [], {}
+    slices, briefs = [], {}
+    for line in body.split(NL):
+        match = SLICE_RE.fullmatch(line)
+        if match:
+            if match[1] in briefs:
+                refuse(f"{name} lists slice {match[1]} twice")
+            slices.append(match[1])
+            briefs[match[1]] = [match[SECOND]]
+        elif slices and (not line.strip() or line[0].isspace()):
+            briefs[slices[-1]].append(line)
+        else:
+            refuse(f"{name}: '{line}' under '## Slices' is not '- <id> <brief>' or an indented line of a brief")
+    return slices, briefs
+
+
+def parse_order(name, body):
+    if body == NONE:
+        return []
+    order = []
+    for line in filter(str.strip, body.split(NL)):
+        match = ORDER_RE.match(line)
+        if not match:
+            refuse(f"{name}: '{line}' under '## Build order' does not start with a slice ID")
+        order.append(match[1])
+    return order
+
+
+def check_order(name, item, slices, briefs, order):
+    if len(order) != len(set(order)) or set(order) != set(slices):
+        refuse(f"{name}: '## Build order' must list each slice once")
+    if item in slices:
+        refuse(f"{name} lists the item itself as a slice")
+    for position, slice_id in enumerate(order):
+        waits = SLICE_AFTER_RE.findall(NL.join(briefs[slice_id]))
+        if len(waits) != 1:
+            refuse(f"{name}: slice {slice_id} needs one 'After: <slice>' or 'After: {NOTHING}'")
+        if waits[0] == NOTHING:
+            continue
+        for wanted in waits[0].split(", "):
+            if wanted not in order[:position]:
+                refuse(f"{name}: slice {slice_id} comes after {wanted}, which is not before it in the build order")
+
+
+def check_fields(name, item, fields):
+    for key in FIELDS:
+        if not fields.get(key):
+            refuse(f"{name} has no '{key}:' value")
+    if fields[FIELD_ITEM] != item:
+        refuse(f"{name} says 'Item: {fields[FIELD_ITEM]}', not {item}")
+    for key, allowed in CHOICES.items():
+        if fields[key] not in allowed:
+            refuse(f"{name}: '{key}: {fields[key]}' must be one of {', '.join(sorted(allowed))}")
+    if fields[FIELD_PARENT] != NONE and not ID_RE.fullmatch(fields[FIELD_PARENT]):
+        refuse(f"{name}: '{fields[FIELD_PARENT]}' is not a parent ID or {NONE}")
+    if fields[FIELD_PARENT] == item:
+        refuse(f"{name}: the item is its own parent")
+    if not AFTER_RE.fullmatch(fields[FIELD_AFTER]):
+        refuse(f"{name}: 'After:' must be {NOTHING} or '<id>[, <id>] (<reason>)'")
+    branch = fields["Integration branch"]
+    if not re.fullmatch(rf"[a-z]+/{re.escape(item)}-\S+", branch) or git(*CHECK_BRANCH, branch, check=False).returncode:
+        refuse(f"{name}: the integration branch must be <type>/{item}-<slug>, not '{branch}'")
+
+
+def numbers(body):
+    return [match[1] for match in map(NUMBER_RE.match, body.split(NL)) if match]
+
+
+def render_item(doc, date):
+    fields, plan = doc[KEY_FIELDS], doc[KEY_PLAN_SECTIONS]
+    lines = [f"Title: {doc[KEY_TITLE]}", f"Size: {fields[FIELD_SIZE]} (owner, {date})",
+             f"Door: {fields[FIELD_DOOR]} (guess: approved plan, {date})"]
+    if fields[FIELD_MUTATION] != DEFAULT:
+        lines.append(f"Mutation: {fields[FIELD_MUTATION]} (owner, /planning, {date})")
+    lines += [f"After: {fields[FIELD_AFTER]}", "", f"## {DONE_HEADING}", "", plan[FIELD_PROOF], "",
+              "## Must not break", "", plan["Must not break"], ""]
+    return NL.join(lines)
+
+
+def order_lines(doc):
+    return NL.join(f"- {slice_id} {doc[KEY_BRIEFS][slice_id][0]}" for slice_id in doc[KEY_ORDER]) or NONE
+
+
+def render_handoff(doc, rev):
+    fields, plan, spec = doc[KEY_FIELDS], doc[KEY_PLAN_SECTIONS], doc[KEY_SPEC_SECTIONS]
+    lines = ["Spec: approved", f"Item: {fields[FIELD_ITEM]}"]
+    if fields[FIELD_PARENT] != NONE:
+        lines.append(f"Parent: {fields[FIELD_PARENT]}")
+    lines += [f"Integration branch: {fields['Integration branch']}",
+              f"Published plan: {rev}:{doc[KEY_PLAN]}", "", "## Build order", "", order_lines(doc), ""]
+    for title, body in (("Slice briefs", plan[FIELD_SLICES]), ("Release exceptions", plan["Release exceptions"]),
+                        ("Manual checks", spec["Manual checks"])):
+        lines += [f"## {title}", "", body, ""]
+    return NL.join(lines)
+
+
+def check_proof(name, doc):
+    """The stage gate reads this format, so its own parser decides."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, ITEM_FILE)
+        with open(path, WRITE, encoding=UTF8) as out:
+            out.write(render_item(doc, NONE))
+        done = subprocess.run([BASH, VERDICT_GATE, PLAN_ONLY, path], capture_output=True, text=True)
+    if done.returncode:
+        reason = (done.stderr.strip() or done.stdout.strip() or "no reason given").replace(path, name)
+        refuse(f"{name}: the proof lines cannot be used: {reason}")
+    if not numbers(doc[KEY_PLAN_SECTIONS][FIELD_PROOF]):
+        refuse(f"{name}: '## Proof' has no numbered lines")
+    if numbers(doc[KEY_PLAN_SECTIONS][FIELD_PROOF]) != numbers(doc[KEY_SPEC_SECTIONS]["Acceptance criteria"]):
+        refuse(f"{name}: '## Proof' must number the same lines as the acceptance criteria in {SPEC}")
+
+
+def find_folder(item, rev):
+    entries = tree(rev, ROOT)
+    folders = {}
+    for name, entry in entries.items():
+        parts = name.split(SLASH)
+        folder = SLASH.join(parts[:len(ROOT.split(SLASH)) + 1])
+        folders.setdefault(folder, {})[name] = entry
+    prefix, matches = f"{item}-", []
+    for folder, files in folders.items():
+        base = posixpath.basename(folder)
+        if not base.lower().startswith(prefix.lower()):
+            continue
+        plan = files.get(f"{folder}/{PLAN}")
+        owner = ""
+        if plan and plan[0] == FILE_MODE:
+            head, _ = split_sections(PLAN, read_blob(PLAN, plan[1]))
+            owner = fields_of(PLAN, head).get(FIELD_ITEM, "")
+        # LAN-106-login also starts with "LAN-", so a folder that names its longer ID belongs to that item.
+        if owner and owner.lower() != item.lower() and base.startswith(f"{owner}-") and len(owner) > len(item):
+            continue
+        matches.append((folder, files))
+    if not matches:
+        refuse(f"no folder {ROOT}/{item}-<slug> at {rev}")
+    if len(matches) > 1:
+        refuse(f"more than one folder for {item}: {', '.join(sorted(folder for folder, _ in matches))}")
+    folder, files = matches[0]
+    base = posixpath.basename(folder)
+    if not base.startswith(prefix) or not SLUG_RE.fullmatch(base[len(prefix):]):
+        refuse(f"{folder} must be named {item}-<slug>, the slug in lowercase letters, digits and dashes")
+    return folder, files
+
+
+def load(item, rev):
+    folder, files = find_folder(item, rev)
+    spec, plan = f"{folder}/{SPEC}", f"{folder}/{PLAN}"
+    for name in (spec, plan):
+        if name not in files:
+            refuse(f"{name} is missing at {rev}")
+    for name, (mode, _) in files.items():
+        if name not in (spec, plan):
+            refuse(f"unexpected file {name}. Only {SPEC} and {PLAN} are published there")
+        if mode != FILE_MODE:
+            refuse(f"{name} is not a regular file")
+    spec_text, plan_text = read_blob(spec, files[spec][1]), read_blob(plan, files[plan][1])
+    for name, text in ((spec, spec_text), (plan, plan_text)):
+        check_content(name, text, lambda path: tree(rev, path))
+    _, spec_sections = split_sections(spec, spec_text)
+    plan_head, plan_sections = split_sections(plan, plan_text)
+    require_sections(spec, spec_sections, SPEC_SECTIONS)
+    require_sections(plan, plan_sections, PLAN_SECTIONS)
+    if PLAN not in LINK_RE.findall(spec_text):
+        refuse(f"{spec} has no link to {PLAN}")
+    fields = fields_of(plan, plan_head)
+    check_fields(plan, item, fields)
+    slices, briefs = parse_slices(plan, plan_sections[FIELD_SLICES])
+    order = parse_order(plan, plan_sections["Build order"])
+    check_order(plan, item, slices, briefs, order)
+    doc = {KEY_DIR: folder, KEY_SPEC: spec, KEY_PLAN: plan, KEY_FIELDS: fields, KEY_SLICES: slices, KEY_BRIEFS: briefs, KEY_ORDER: order,
+           KEY_TITLE: title_of(spec_text) or posixpath.basename(folder), KEY_FILES: files,
+           KEY_SPEC_SECTIONS: spec_sections, KEY_PLAN_SECTIONS: plan_sections}
+    check_proof(plan, doc)
+    return doc
+
+
+def summary(doc):
+    fields = doc[KEY_FIELDS]
+    parent = None if fields[FIELD_PARENT] == NONE else fields[FIELD_PARENT]
+    return {KEY_DIR: doc[KEY_DIR], KEY_SPEC: doc[KEY_SPEC], KEY_PLAN: doc[KEY_PLAN], KEY_INTEGRATION: fields["Integration branch"],
+            KEY_SLICES: doc[KEY_SLICES], KEY_ORDER: doc[KEY_ORDER], KEY_PARENT: parent, KEY_SIZE: fields[FIELD_SIZE]}
+
+
+def local_folder(doc):
+    """The item's local folder, under the slug it already has here when the title changed since."""
+    script = 'source "$1"; project_key "$LIB_KEY_PRIVATE_DIR"; echo; main_worktree'
+    done = subprocess.run([*BASH_SCRIPT, script, TOOL, LIB], capture_output=True, text=True)
+    lines = [line for line in done.stdout.split(NL) if line]
+    if done.returncode or not lines:
+        refuse(done.stderr.strip() or "cannot find the main checkout")
+    main = lines[-1]
+    private = lines[0] if len(lines) > 1 else DEFAULT_PRIVATE
+    features = os.path.join(main, private, KEY_FEATURES)
+    prefix = f"{doc[KEY_FIELDS][FIELD_ITEM]}-"
+    present = sorted(name for name in (os.listdir(features) if os.path.isdir(features) else ()) if name.startswith(prefix))
+    if len(present) > 1:
+        refuse(f"more than one local folder matches {prefix}*: {', '.join(present)}")
+    folder = os.path.join(features, present[0] if present else posixpath.basename(doc[KEY_DIR]))
+    for path in (folder, os.path.join(folder, ITEM_FILE), os.path.join(folder, HANDOFF_FILE)):
+        if os.path.islink(path):
+            refuse(f"{path} is a link")
+    if os.path.isdir(main) and git(IN_FOLDER, main, *IGNORED, os.path.join(folder, ITEM_FILE), check=False).returncode:
+        refuse(f"{private}/ is not ignored by Git, so local stage files would be tracked")
+    return folder
+
+
+def read_local(path):
+    try:
+        with open(path, encoding=UTF8) as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        refuse(f"cannot read {path}")
+
+
+def scope_of(text):
+    head, sections = split_sections(ITEM_FILE, text)
+    values = {}
+    for line in head.split(NL):
+        match = FIELD_RE.fullmatch(line.strip())
+        if match and match[1] in LOCAL_FIELDS:
+            if match[1] in values:
+                refuse(f"{ITEM_FILE} has two '{match[1]}:' lines")
+            values[match[1]] = match[SECOND] if match[1] == FIELD_AFTER else match[SECOND].split(SPACE)[0]
+    return values, [sections.get(title) for title in SCOPE_SECTIONS]
+
+
+def order_of(text):
+    head, sections = split_sections(HANDOFF_FILE, text)
+    branch = [line for line in head.split(NL) if line.startswith("Integration branch:")]
+    return head.split(NL)[0], branch, sections.get("Build order")
+
+
+def check_local(doc, rev, folder):
+    pairs = ((ITEM_FILE, render_item(doc, NONE), scope_of), (HANDOFF_FILE, render_handoff(doc, rev), order_of))
+    for name, published, view in pairs:
+        if view(read_local(os.path.join(folder, name))) != view(published):
+            refuse(f"the local {name} no longer matches the published plan. Publish the change, or rebuild it with feature-docs start")
+
+
+def hydrate(doc, rev):
+    folder = local_folder(doc)
+    try:
+        check_local(doc, rev, folder)
+        return folder
+    except Refused:
+        pass
+    os.makedirs(folder, exist_ok=True)
+    date = git_text(*COMMIT_DAY, rev).strip()
+    for name, text in ((ITEM_FILE, render_item(doc, date)), (HANDOFF_FILE, render_handoff(doc, rev))):
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            os.replace(path, path + BACKUP_SUFFIX)
+        with open(path, WRITE, encoding=UTF8) as out:
+            out.write(text)
+    return folder
+
+
+def cleanup(item, rev):
+    doc = load(item, rev)
+    staged = tree(INDEX, doc[KEY_DIR])
+    if not staged:
+        return
+    if staged != doc[KEY_FILES]:
+        refuse(f"{doc[KEY_DIR]} differs from the published revision. Publish the change before cleanup")
+    git(*REMOVE, doc[KEY_SPEC], doc[KEY_PLAN])
+
+
+def main(words):
+    if words and words[0] in HELP_FLAGS:
+        print(__doc__.strip())
+        return 0
+    if len(words) != COMMAND_WORDS or words[0] not in COMMANDS:
+        print(f"{TOOL}: usage: validate|hydrate|check-local|cleanup ID REV", file=sys.stderr)
+        return EXIT_USAGE
+    command, item, rev = words
+    if not ID_RE.fullmatch(item):
+        refuse(f"'{item}' is not an item ID")
+    os.chdir(git_text(*TOP).strip())
+    if rev != INDEX:
+        # A name that starts with a dash would be read as an option.
+        found = git(*RESOLVE, f"{rev}^{{commit}}", check=False)
+        if found.returncode:
+            refuse(f"'{rev}' is not a commit here")
+        rev = found.stdout.decode().strip()
+    elif command != KEY_VALIDATE:
+        refuse(f"{command} needs a commit")
+    if command == KEY_CLEANUP:
+        cleanup(item, rev)
+        return 0
+    doc = load(item, rev)
+    if command == KEY_VALIDATE:
+        print(json.dumps(summary(doc)))
+    elif command == KEY_HYDRATE:
+        print(hydrate(doc, rev))
+    else:
+        check_local(doc, rev, local_folder(doc))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Refused as why:
+        print(f"{TOOL}: {why}", file=sys.stderr)
+        sys.exit(EXIT_REFUSED)

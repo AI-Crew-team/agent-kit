@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Put the link to an item's published spec on its tracker card, or check that it is there.
+#
+# Usage: kit-bin/host/feature-link ID URL [--approved]   write `Spec: URL`, then confirm it
+#        kit-bin/host/feature-link ID URL --check        read only
+#   URL is https, at a full commit: .../blob/<sha>/docs/features/... (GitHub) or .../-/blob/<sha>/docs/features/... (GitLab).
+#
+# The commands: `tracker.link_spec` and `tracker.check_spec_link` of agent-kit.json, run with `sh -c` in the repo root, ID and
+# URL appended. Unset, for the file and Lanify trackers: `scripts/tracker.sh set-spec-link|check-spec-link ID URL`. Otherwise
+# the owner puts the line on the card. What a tracker prints is shown and never read.
+#
+# A card that already holds the link is left alone. Else `tracker.writes` decides: `auto` writes, `ask` writes only with
+# --approved (after the owner's yes), `never` does not write.
+#
+# Exit codes
+#   0  the card holds exactly that link.
+#   1  it does not, or that could not be confirmed: publication is pending.
+#   2  bad arguments or configuration; nothing was run.
+#   3  only with --check: no command here can read the card, so somebody has to look at it.
+set -euo pipefail
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+
+readonly EXIT_PENDING=1
+readonly EXIT_USAGE=2
+readonly EXIT_NO_CHECK=3
+readonly MIN_ARGS=2
+readonly MAX_ARGS=3
+readonly FLAG_CHECK=--check
+readonly FLAG_APPROVED=--approved
+readonly KEY_WRITES=.tracker.writes
+readonly KEY_NAME=.tracker.name
+readonly KEY_LINK=.tracker.link_spec
+readonly KEY_CHECK=.tracker.check_spec_link
+readonly MODE_AUTO=auto
+readonly MODE_ASK=ask
+readonly MODE_NEVER=never
+readonly ACTION_LINK=link
+readonly ACTION_CHECK=check
+readonly ADAPTER=scripts/tracker.sh
+readonly ADAPTER_LINK=set-spec-link
+readonly ADAPTER_CHECK=check-spec-link
+readonly AGENT_PREFIX=agent:
+readonly URL_PATTERN='^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^/?#\\]+)+/blob/([0-9a-f]{40}|[0-9a-f]{64})/docs/features/[^?#\\]+$'
+# after docs/features/: no way up or out, and nothing from a private folder
+readonly PATH_MARKER=/docs/features/
+readonly UNSAFE_PATH_PATTERN='(^|/)(\.\.?|private)(/|$)|//|%(2[EeFf]|5[Cc])'
+
+die() { echo "feature-link: $*" >&2; exit "$EXIT_USAGE"; }
+
+[ "$#" -ge "$MIN_ARGS" ] && [ "$#" -le "$MAX_ARGS" ] || die "usage: feature-link ID URL [$FLAG_CHECK|$FLAG_APPROVED]"
+id="$1" url="$2" flag="${3:-}"
+case "$flag" in '' | "$FLAG_CHECK" | "$FLAG_APPROVED") ;; *) die "unknown option '$flag'" ;; esac
+valid_item_id "$id" || die "unsafe item ID"
+check_url() {
+  local LC_ALL=C   # the ranges mean ASCII only, and the caller's locale stays
+  case "$url" in *[[:space:][:cntrl:]]*) die "unsafe URL: whitespace or a control character" ;; esac
+  [[ "$url" =~ $URL_PATTERN ]] || die "unsafe URL: expected https, a full commit and a $PATH_MARKER path"
+  [[ ! "${url#*"$PATH_MARKER"}" =~ $UNSAFE_PATH_PATTERN ]] || die "unsafe URL path"
+}
+check_url
+
+command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
+case "${AGENT_KIT_PROJECT:-}" in '' | /*) ;; *) export AGENT_KIT_PROJECT="$PWD/$AGENT_KIT_PROJECT" ;; esac
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
+cd "$top"
+[ -n "$(project_config)" ] || die "no agent-kit.json: this project has no adapter"
+writes="$(project_key "$KEY_WRITES")"
+case "$writes" in "$MODE_AUTO" | "$MODE_ASK" | "$MODE_NEVER") ;; *) die "tracker.writes is '${writes:-missing}': use auto, ask or never" ;; esac
+name="$(project_key "$KEY_NAME" | tr '[:upper:]' '[:lower:]')"
+
+# runner ACTION: how the action runs here: the configured command, the project's adapter, or nothing (by hand)
+runner() {
+  local key="$KEY_LINK" command
+  [ "$1" = "$ACTION_LINK" ] || key="$KEY_CHECK"
+  command="$(project_key "$key")"
+  case "$command" in
+    "$AGENT_PREFIX"*) ;;
+    '')
+      case "$name" in
+        file | 'the file tracker' | *lanify*) [ ! -f "$ADAPTER" ] || echo "$ADAPTER" ;;
+      esac ;;
+    *) printf '%s\n' "$command" ;;
+  esac
+}
+
+run() {   # run ACTION: the tracker command of the action; stdin closed, output shown as it is
+  local how verb="$ADAPTER_LINK"
+  [ "$1" = "$ACTION_LINK" ] || verb="$ADAPTER_CHECK"
+  how="$(runner "$1")"
+  if [ "$how" = "$ADAPTER" ]; then
+    bash "$ADAPTER" "$verb" "$id" "$url" </dev/null
+  else
+    sh -c "$how \"\$@\"" feature-link "$id" "$url" </dev/null
+  fi
+}
+
+pending() {   # pending LINE...: say what is left to do, then stop
+  printf '%s\n' "$@"
+  exit "$EXIT_PENDING"
+}
+readonly BY_HAND="Tracker: put \`Spec: $url\` on the card of item $id by hand"
+
+if [ "$flag" = "$FLAG_CHECK" ]; then
+  if [ -z "$(runner "$ACTION_CHECK")" ]; then
+    printf '%s\n' "$BY_HAND" "feature-link: no command can check this tracker"
+    exit "$EXIT_NO_CHECK"
+  fi
+  rc=0; run "$ACTION_CHECK" || rc=$?
+  case "$rc" in 0 | "$EXIT_NO_CHECK") exit "$rc" ;; *) exit "$EXIT_PENDING" ;; esac
+fi
+
+if [ -n "$(runner "$ACTION_CHECK")" ] && run "$ACTION_CHECK"; then exit 0; fi
+[ "$writes" != "$MODE_NEVER" ] || pending "$BY_HAND"
+if [ "$writes" = "$MODE_ASK" ] && [ "$flag" != "$FLAG_APPROVED" ]; then
+  pending "$BY_HAND" "feature-link: tracker.writes is ask: after the owner's yes, run it again with $FLAG_APPROVED"
+fi
+[ -n "$(runner "$ACTION_LINK")" ] && [ -n "$(runner "$ACTION_CHECK")" ] \
+  || pending "$BY_HAND" "feature-link: no command can write and check this tracker; publication is pending"
+# the write mode above is the permission the Lanify adapter's own guard asks for
+(export AGENT_KIT_LANIFY_WRITE=1; run "$ACTION_LINK") \
+  || pending "feature-link: publication is pending. The verified link is $url"
+run "$ACTION_CHECK" || pending "feature-link: the card does not show the link; publication is pending. The verified link is $url"

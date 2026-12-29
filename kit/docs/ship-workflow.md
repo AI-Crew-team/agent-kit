@@ -1,5 +1,7 @@
 # Ship workflow
 
+In a project with `feature_docs: shared`, a published item goes through [feature docs](feature-docs.md) here too: `start` before the work, `cleanup` before the last proof and review. A local ship plan approves nothing.
+
 The procedure behind `/auto-ship` and `/approve-ship` (in Codex `$auto-ship` and `$approve-ship`). It takes one change from where the session stands to a change request (CR) that is ready to merge. There are no stages, and a question only at a blocker. Both commands run everything here; each skill names its own ending. `/auto-ship` then merges the CR; `/approve-ship` leaves it to the owner. Plan text never says which of the two runs.
 
 ## Permissions

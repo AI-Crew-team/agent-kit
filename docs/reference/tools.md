@@ -16,6 +16,10 @@
 
 Claude Code has all of the kit. This page lists what is different or missing in the other tools.
 
+## Shared specs and plans
+
+Sharing specs and plans through Git (`feature_docs: shared`) works the same in every tool, because the checks are scripts. It needs GitHub or GitLab, `python3` and `gitleaks`. On GitLab, and for a request the approver opened, the owner also says yes in the chat, because the host can't name the commit that was approved. It has not been tried on Windows.
+
 ## Systems
 
 <!-- generated: systems -->
