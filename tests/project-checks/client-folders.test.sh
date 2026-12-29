@@ -48,7 +48,17 @@ check "old script and clients/apple: missing" 1 "$rc"
 contains "both: the rename" "$MV_APPLE" "$out"; contains "both: the copy step" "$COPY_SCRIPT" "$out"
 lacks "another layout problem is not this check's" "misc" "$out"
 
-before="$(find "$p" -type f -exec shasum -a "$CHECKSUM_BITS" {} + | sort)"
+# the folder is renamed, but agent-kit.json still names the old one somewhere
+half='{"parts":{"macos":{"path":"clients/macos","check":"cd clients/macos && true"}},"test_paths":["clients/apple/Tests/**"]}'
+fresh "$half" clients/macos; cp "$TPL" "$p/scripts/"; run
+check "a path left behind: missing" 1 "$rc"; contains "a path left behind: names it" "still names clients/apple" "$out"
+lacks "a path left behind: the new path is fine" "still names clients/macos" "$out"
+fresh "${half/clients\/apple/clients\/macos}" clients/macos; cp "$TPL" "$p/scripts/"; run
+check "every path changed: done" 0 "$rc"
+fresh '{"parts":{"server":{"path":"server"}},"test_paths":["server/internal/clients/api/**","clients/*/Tests/**"]}' server clients/macos; run
+check "a module named clients and a glob are no client folder: done" 0 "$rc"
+
+fresh "$PARTS" clients/apple; before="$(find "$p" -type f -exec shasum -a "$CHECKSUM_BITS" {} + | sort)"
 rout="$(AGENT_KIT_LOCAL_PROJECT_CHECKS="$tmp/none" "$RUNNER" "$p" --only "$CHECK_NAME" 2>&1)"; rrc=$?
 check "through the runner: exit" 1 "$rrc"; contains "through the runner: names the check" "FAIL $CHECK_NAME: " "$rout"
 check "the check changes no file" "$before" "$(find "$p" -type f -exec shasum -a "$CHECKSUM_BITS" {} + | sort)"

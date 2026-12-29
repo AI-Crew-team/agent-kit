@@ -293,6 +293,7 @@ if [ -f "$ref" ]; then
   rt="$(cat "$ref")"
   contains "layout.md holds the sentence about clients/" "$CLIENT_SENTENCE" "$rt"
   lacks "layout.md: no clients/apple" "clients/apple" "$rt"
+  contains "the architecture digest holds the sentence about clients/" "$CLIENT_SENTENCE" "$(cat "$src/kit/docs/digests/architecture.md")"
   for h in '## Folders' '## Layers' '## Import rule' '## Checks'; do grep -qxF "$h" "$ref" || bad "layout.md has no heading '$h'"; done
   for w in server web site clients contracts services check-layout.sh check-parts.sh depguard no-restricted-imports domain adapters; do contains "layout.md names $w" "$w" "$rt"; done
   matches "layout.md: a port only when a use case reaches something outside" 'port.*only when.*(outside)|only when a use case reaches something outside' "$rt"

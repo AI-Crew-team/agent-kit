@@ -31,7 +31,7 @@ mk() {
 run() { out="$(bash "$CL" "$R" 2>&1)"; rc=$?; lines="$(grep -c . <<<"$out")"; }
 GOOD="server/internal/tasks web/src/modules/tasks contracts docs scripts private node_modules .github .claude"
 
-mk clean $GOOD site/src/modules/tasks clients/macos clients/iphone clients/ipad clients/android clients/windows clients/linux clients/web clients/apple-tv clients/tizen9 services/billing/internal/invoices
+mk clean $GOOD site/src/modules/tasks clients/macos clients/iphone clients/ipad clients/android clients/windows clients/linux clients/ios clients/web clients/apple-tv clients/tizen9 services/billing/internal/invoices
 run
 is "clean project: exit" 0 "$rc"
 is "clean project: no output" "" "$out"
