@@ -8,9 +8,13 @@ source "$(dirname "$0")/common.sh"
 readonly REPO=/repo SUITE_JOBS=4 SUITE_SECONDS=2100 LOG_LINES=25 EXIT_TIMED_OUT=137
 # The package's own dependencies first, then the tools only the suites use.
 readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs procps cron
-  python3 shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
+  python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
 readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
-  python3 ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+  python3 python3-pyyaml ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+# Drives a project made by pnpm in Chromium: about the scaffolded project, not about the distribution.
+readonly NEEDS_BROWSER='^tests/scaffold/analytics\.test\.sh$'
+# The bug-report service runs on our server, with a newer node than some distributions have.
+readonly NEEDS_NODE_SQLITE='^tests/report/(service|e2e)\.test\.sh$'
 
 case "$1" in
 prepare)
@@ -32,11 +36,15 @@ run)
   export PATH="$gitleaks_dir:$PATH"
   cp -R "$REPO" "$HOME/kit"
   cd "$HOME/kit"
-  echo "node $(node --version), $(git --version), mise is a pass-through" >"$report/notes"
+  left_out="$NEEDS_BROWSER"
+  node -e 'require("node:sqlite")' 2>/dev/null || left_out="$left_out|$NEEDS_NODE_SQLITE"
   mkdir "$HOME/tmp"
   log="$HOME/run.log" status=0
   # Every SUITE_PARTS-th suite, so that a slow area is spread over the parts. tests/live/ calls real services.
-  suites="$(git ls-files 'tests/*.test.sh' | grep -v '^tests/live/' | awk -v parts="$SUITE_PARTS" -v part="$part" 'NR % parts == part % parts')"
+  all="$(git ls-files 'tests/*.test.sh' | grep -v '^tests/live/' | awk -v parts="$SUITE_PARTS" -v part="$part" 'NR % parts == part % parts')"
+  suites="$(grep -vE "$left_out" <<<"$all")"
+  skipped="$(grep -E "$left_out" <<<"$all" | tr '\n' ' ' || true)"
+  echo "node $(node --version), $(git --version), mise is a pass-through; not run here: ${skipped:-nothing}" >"$report/notes"
   # shellcheck disable=SC2086  # one word per suite
   TMPDIR="$HOME/tmp" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS" timeout --signal=KILL "$SUITE_SECONDS" bash tests/run.sh $suites >"$log" 2>&1 || status=$?
   cat "$log"
