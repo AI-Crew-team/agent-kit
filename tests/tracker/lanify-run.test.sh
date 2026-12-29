@@ -181,6 +181,12 @@ r "$runner" AGENT_KIT_LANIFY_WRITE=1 -- new; check "failed read: the write exits
 contains "failed read: the text is saved" "Text kept" "$(cat "$failed"/* 2>/dev/null)"; rm -f "$tmp/locked"; IN=""
 machine_file
 
+# --- the connector stores `<token> <server>`: the token goes to that server only, without the server ----------------------------------
+r "$runner" "LANIFY_TOKEN=$token $url" -- show DEM-1; check "token with its server" 0 "$rc"
+r "$runner" "LANIFY_TOKEN=$token $url/graphql" -- show DEM-1; check "token with its server and a path" 0 "$rc"
+before="$(nreq)"; r "$runner" "LANIFY_TOKEN=$token https://other.example.test" -- show DEM-1
+check "token of another server" "$EXIT_USAGE" "$rc"; is "token of another server: no request" "$before" "$(nreq)"; contains "token of another server: says so" "another server" "$err"
+
 # --- the claude-starter copy: no with-secret, the token from the environment ----------------------------------------------------------------------
 starter="$tmp/starter"; mkdir -p "$starter"; cp -R "$src/kit" "$starter/kit"; rm -f "$starter/kit/bin/with-secret"
 mkdir -p "$tmp/sp"; ln -s "$starter/kit/bin" "$tmp/sp/kit-bin"

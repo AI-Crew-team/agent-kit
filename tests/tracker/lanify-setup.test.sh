@@ -174,6 +174,19 @@ for kind in mac linux; do
   rm -f "${STORE:?}/${SHARED_FILE:?}" "${shared:?}/token" "${shared:?}/setup.json"
   call statuses; check "$kind, shared: gone" "$EXIT_FAILED" "$rc"; contains "$kind, shared: gone, what to do" "No Lanify token. Run the connect command from Lanify" "$out"
 done
+# --- the connector keeps the token and its server in one value: "TOKEN SERVER" ---------------------------------------------------------------
+readonly FOR_ANOTHER="the token is for another server"
+for kind in mac linux; do
+  fresh "bound-$kind" "$kind"; connector "$token $url" "$url"; before="$(cat "$shared"/*)"; bare
+  check "$kind, bound" 0 "$rc"; contains "$kind, bound: connected" "Connected to Demo Team." "$out"; eq "$kind, bound: the machine file" "connection=connector" "$(cat "$machine")"
+  eq "$kind, bound: the connector's files stay" "$before" "$(cat "$shared"/*)"; call statuses; check "$kind, bound: statuses" 0 "$rc"; contains "$kind, bound: statuses" Doing "$out"
+  connector "$token $url/" "$url"; call statuses; check "$kind, bound: a slash after the address" 0 "$rc"
+  # a token bound to another server is never sent
+  n="$(nreq)"; connector "$token https://other.example" "$url"; call statuses
+  check "$kind, bound elsewhere: statuses" "$EXIT_USAGE" "$rc"; contains "$kind, bound elsewhere: says so" "$FOR_ANOTHER" "$out"; eq "$kind, bound elsewhere: nothing was sent" "$n" "$(nreq)"
+  fresh "elsewhere-$kind" "$kind"; connector "$token https://other.example" "$url"; n="$(nreq)"; bare
+  check "$kind, bound elsewhere: setup" "$EXIT_FAILED" "$rc"; contains "$kind, bound elsewhere: setup says so" "$FOR_ANOTHER" "$out"; eq "$kind, bound elsewhere: setup sends nothing" "$n" "$(nreq)"; [ ! -s "$machine" ] || fail "$kind, bound elsewhere: the machine file was written"
+done
 fresh open linux; connector "$token" "$url"; chmod "$PUBLIC" "$shared/token"; bare; check "a token file others can read" "$EXIT_FAILED" "$rc"; contains "a token file others can read: says so" "only you can read" "$out"; nothing_saved "a token file others can read"
 mv "$shared/token" "$shared/real"; chmod "$PRIVATE" "$shared/real"; ln -s real "$shared/token"; bare; check "a token file that is a link" "$EXIT_FAILED" "$rc"
 fresh broken linux; connector "$token" "$url"; echo '{' >"$shared/config.json"; bare; check "a broken config.json" "$EXIT_FAILED" "$rc"; nothing_saved "a broken config.json"
