@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.0.5
 
 - **The kit finds the accounts you already have.** The first start lists every settings folder your tools use, such as `~/.claude`, `~/.claude-work` and `~/.codex`. It no longer makes empty folders next to them. A folder you add stays where it is, with your login, sessions, settings and rules.
 - **`agent-kit add` without a name** shows the folders that are no account yet. `agent-kit` and `agent-kit accounts` say how many there are.
