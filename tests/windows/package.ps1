@@ -473,7 +473,8 @@ function Main {
             $result = Invoke-Kit @('remove', 'codex-main')
             Check 'agent-kit remove codex-main exits 0' ($result.Code -eq 0) $result.Text
             $list = Invoke-Kit @('accounts')
-            Check 'only codex-main is removed' ($list.Text -notmatch 'codex-main' -and $list.Text -match 'claude-work') $list.Text
+            $connected = ($list.Text -split 'Not connected:')[0]   # its folder stays, so the second list names it
+            Check 'only codex-main is removed' ($connected -notmatch 'codex-main' -and $connected -match 'claude-work') $list.Text
             $result = Invoke-Kit @('remove')
             Check 'remove all exits 0' ($result.Code -eq 0) $result.Text
             $list = Invoke-Kit @('accounts')

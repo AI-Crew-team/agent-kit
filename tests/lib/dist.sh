@@ -39,6 +39,10 @@ setup_home() {
   stub_tool claude CLAUDE_CONFIG_DIR
   stub_tool codex CODEX_HOME
   export HOME="$home"
+  # git may pack a fixture repository in the background while the kit clones it, and the clone then lacks objects.
+  # Not --global: with XDG_CONFIG_HOME set, that can be the person's own file.
+  export GIT_CONFIG_GLOBAL="$home/.gitconfig"
+  git config --file "$GIT_CONFIG_GLOBAL" gc.auto 0; git config --file "$GIT_CONFIG_GLOBAL" maintenance.auto false
   # Nothing of the person's own session may reach the launcher or the installer.
   unset CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME CLAUDECODE CODEX_THREAD_ID AGENT_KIT_RELEASES AGENT_KIT_OS AGENT_KIT_FROM_BREW
   export GIT_AUTHOR_NAME="$GIT_ID_NAME" GIT_AUTHOR_EMAIL="$GIT_ID_MAIL" GIT_COMMITTER_NAME="$GIT_ID_NAME" GIT_COMMITTER_EMAIL="$GIT_ID_MAIL"
@@ -76,7 +80,9 @@ has_pty() {
 pick_open() {
   { printf 'cd %q\n' "$tmp/proj"; printf '%q ' "$@"; printf '\necho %s$?\n' "$PICK_ENDED"; } >"$tmp/pick.sh"
   rm -f "$tmp/keys"; mkfifo "$tmp/keys"; : >"$tmp/pick.out"
-  pty "$tmp/pick.sh" <"$tmp/keys" >"$tmp/pick.out" 2>&1 &
+  # script(1) of macOS refuses a named pipe as its input.
+  # shellcheck disable=SC2002
+  cat "$tmp/keys" | pty "$tmp/pick.sh" >"$tmp/pick.out" 2>&1 &
   pick_pid=$!
   exec 3>"$tmp/keys"
 }
