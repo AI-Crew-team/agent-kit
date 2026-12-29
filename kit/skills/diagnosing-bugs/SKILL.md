@@ -4,8 +4,8 @@ description: "Finds the proven cause of a bug or slowdown, then fixes it where t
 metadata:
   tools: [claude, codex, antigravity, grok]
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Diagnosing bugs

@@ -373,7 +373,7 @@ if need_file "$skill"; then
   fm="$(awk 'NR == 1 && $0 == "---" {f=1; next} f && $0 == "---" {exit} f' "$skill")"
   grep -qx 'name: scaffold' <<<"$fm" || bad "SKILL.md front matter: name is not scaffold"
   grep -qx 'disable-model-invocation: true' <<<"$fm" || bad "SKILL.md front matter: disable-model-invocation is not true"
-  grep -Eq '^[[:space:]]+share: no$' <<<"$fm" || bad "SKILL.md front matter: share is not no"
+  grep -Eq '^[[:space:]]+share: yes$' <<<"$fm" || bad "SKILL.md front matter: share is not yes"
   if command -v node >/dev/null 2>&1; then lint="$(AGENT_KIT_CHECK_LOG="${AGENT_KIT_CHECK_LOG:-/dev/null}" node "$src/kit/bin/checks/check-skill.mjs" "$sk" 2>&1)"; lrc=$?
   else lint="$(mise exec -- node "$src/kit/bin/checks/check-skill.mjs" "$sk" 2>&1)"; lrc=$?; fi
   { [ "$lrc" = 0 ] && ! grep -q '^FAIL' <<<"$lint"; } || { bad "check-skill.mjs reports a failure (exit $lrc)"; grep -E '^FAIL' <<<"$lint" | sed 's/^/    /'; }

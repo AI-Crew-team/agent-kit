@@ -28,6 +28,7 @@ readonly PRIVATE_FILE=600 UMASK_PRIVATE=077
 readonly TOKEN_RE='^[A-Za-z0-9._~+/=-]{8,}$'   # no upper count: macOS takes at most 255, and a higher one refuses every token
 readonly ADDRESS_RE='^(https://[^[:space:]@?#]+|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[^[:space:]@?#]*)?)$'
 readonly REFUSED_RE='UNAUTHENTICATED|HTTP 401'
+readonly ELSEWHERE="the token is for another server"   # as the adapter says it
 readonly ACCESS_READ=READ
 readonly KEYCHAIN_SECONDS=90   # time to answer the Keychain's question, and for the call after it
 readonly STORE_SECONDS=20   # a locked store may wait for a window nobody sees
@@ -80,7 +81,8 @@ slug="" name="" access="" problem=""
 ask_lanify() {
   local url="$1" answer; shift
   answer="$("$@" env AGENT_KIT_LANIFY_URL="$url" AGENT_KIT_LANIFY_CONFIG=/dev/null bash "$ADAPTER" workspace 2>"$work/err" </dev/null)" || {
-    if grep -qE "$REFUSED_RE" "$work/err"; then problem="Lanify refused the token. Get a new one in $WHERE_TOKEN, and run this again."
+    if grep -qF "$ELSEWHERE" "$work/err"; then problem="$ELSEWHERE than $url. Get a new one in $WHERE_TOKEN, and run this again."
+    elif grep -qE "$REFUSED_RE" "$work/err"; then problem="Lanify refused the token. Get a new one in $WHERE_TOKEN, and run this again."
     else problem="$url did not answer as Lanify does ($(sed -n '$s/^[^:]*: //p' "$work/err")). Check the address and your connection, and run this again."; fi
     return 1
   }

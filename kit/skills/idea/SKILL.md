@@ -4,8 +4,8 @@ description: "Files one idea in the project's tracker and nothing more. Use when
 metadata:
   tools: [claude, codex, antigravity, grok]
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   reviewed: 2026-12-13
 ---
 

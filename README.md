@@ -1,6 +1,6 @@
 # agent-kit
 
-> **v0.0.5 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
+> **agent-kit is new.** Things can still change between versions. The [changelog](CHANGELOG.md) says what each version brings and what has been tried.
 
 agent-kit is a free set of plain files for working with coding agents. It adds three things:
 
@@ -36,13 +36,6 @@ Mac and Linux are supported. Windows is experimental.
 
 ## Install
 
-The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
-
-```sh
-gh auth login
-gh auth setup-git
-```
-
 ### Mac
 
 With [Homebrew](https://brew.sh):
@@ -63,21 +56,21 @@ Without Homebrew, use the [install script](#linux) from step 2 of the Linux part
 Ubuntu or Debian:
 
 ```sh
-sudo apt install git jq perl
+sudo apt install curl git jq perl
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install git jq perl perl-Digest-SHA
+sudo dnf install curl git jq perl perl-Digest-SHA
 ```
 
-Any other Linux: use its package manager to install `git`, `jq`, `perl` and `shasum`.
+Any other Linux: use its package manager to install `curl`, `git`, `jq`, `perl` and `shasum`.
 
 **Step 2.** Install agent-kit. This command is the same on every Linux:
 
 ```sh
-gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
 ```
 
 If a program is missing, the script says so and changes nothing.
@@ -90,7 +83,7 @@ Windows support is experimental. It runs in PowerShell, without WSL, and needs [
 winget install --id Git.Git -e --source winget
 ```
 
-Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. While the repository is private, sign in to GitHub in your browser first, or the page shows 404. Extract it into a new folder, open PowerShell there and look at the plan first. Then install:
+Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. Extract it into a new folder, open PowerShell there and look at the plan first. Then install:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
@@ -114,7 +107,7 @@ The kit lists the settings folders your coding tools already use, such as `~/.cl
 
 - `~/brain` holds your notes. It is made if you have none.
 - `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder, and Windows in `%LOCALAPPDATA%\Programs\agent-kit\bin`. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
-- Each tool you set up gets a new settings folder, such as `~/.claude-main`, where you log in once more. Your current settings stay as they are. Antigravity is the exception: it has only one folder, `~/.gemini`, so the kit goes into that one.
+- The kit goes into the settings folders you pick, such as `~/.claude`. They stay where they are, with your login, sessions and settings. A new account gets a folder of its own, such as `~/.claude-work`, where you log in once. Antigravity has only one folder, `~/.gemini`.
 - A project stays as it is until you type `/scaffold` in it.
 
 `agent-kit remove` takes the kit out. Your brain and your settings folders stay. The guide lists [everything that is left](docs/guide.md#remove-it).

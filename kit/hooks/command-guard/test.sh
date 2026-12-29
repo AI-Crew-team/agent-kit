@@ -29,6 +29,8 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../reviewed-fixture.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/user"; mkdir -p "$HOME"
+# A temp folder of its own: another run of the guard at the same moment leaves its files elsewhere.
+export TMPDIR="$tmp/temp"; mkdir -p "$TMPDIR"
 : >"$tmp/fails"
 export CODEX_HOME="$HOME/.codex" GROK_HOME="$HOME/.grok"
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/mw.jsonl" AGENT_KIT_PUSH_GUARD_LOG="$tmp/pg.jsonl"

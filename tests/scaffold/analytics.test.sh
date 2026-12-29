@@ -298,6 +298,8 @@ else
   jq '[.generator_paths | . as $p | range(0; length) | {key: $p[.], value: "Generated line"}] | from_entries' "$pt/private/scaffold-state.json" >"$proof/files.json" 2>/dev/null || echo '{}' >"$proof/files.json"
   (cd "$proof" && penv bash "$sc" --answers "$proof/answers.json" --generator-files "$proof/files.json" --yes >"$proof/out2" 2>&1); rc=$?
   [ "$rc" = 0 ] || bad "proof: the create call exited $rc: $(tail -n "$TAIL_LINES" "$proof/out2" | tr '\n' ' ')"
+  # Nobody decides about the install script of core-js otherwise, and pnpm 11 then refuses every later command.
+  contains "proof: the committed pnpm settings keep core-js's script off" "  core-js: false" "$(git -C "$pt" show HEAD:pnpm-workspace.yaml 2>&1)"
   spec="$pt/e2e/analytics.spec.ts"
   if [ ! -f "$spec" ]; then bad "proof: the project has no e2e/analytics.spec.ts"
   else

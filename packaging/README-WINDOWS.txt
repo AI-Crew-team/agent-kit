@@ -77,7 +77,7 @@ folder you can leave the field empty. Then start a new thread and check that a k
 ---------
 
 Download the newer agent-kit-VERSION-windows.zip, under Assets of
-https://github.com/AI-Crew-team/agent-kit/releases/latest (sign in to GitHub first).
+https://github.com/AI-Crew-team/agent-kit/releases/latest.
 Extract it into a new folder and run its install.ps1 the same way. It updates the kit and every account, and
 keeps your settings.
 

@@ -6,8 +6,8 @@ model: haiku
 tools: Read, Grep, Glob, WebFetch, WebSearch, mcp__context7__*
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Researcher

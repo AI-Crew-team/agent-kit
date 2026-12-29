@@ -51,6 +51,13 @@ const TRACKERS = ["Trello", "Jira", "Linear", "Asana", "ClickUp", "YouTrack", "B
 // Everyday English words in lower case, so only the capitalised form names the product.
 const NEEDS_CAPITAL = new Set(["Linear", "Shortcut"]);
 const CODE_HOSTS = ["GitHub", "GitLab", "Bitbucket"];
+const CODE_HOST_LABEL = "the code host";
+// Skills that ask a person which code host to use, so they have to name them.
+const HOST_CHOICE_SKILLS = new Set(["scaffold"]);
+// Where a person gets the kit: an address, not a choice of code host.
+const KIT_ADDRESS = /https:\/\/github\.com\/AI-Crew-team\/agent-kit(?![\w-])[^\s)]*/g;
+// One line per file may explain "change request" by these examples, as in tests/delivery/host-neutral.test.sh.
+const EXAMPLE_WORDS = ["pull request", "merge request", "github", "gitlab"];
 // Instructions that name no action or measure, so an agent cannot tell whether it followed them.
 const EMPTY_PHRASES = [
   "make sure", "best practice", "be careful", "pay attention", "as appropriate", "as needed", "handle errors properly",
@@ -299,15 +306,18 @@ function checkBody(body, prose, report) {
   }
 }
 
-function checkNeutral(lines, projects, denied, report) {
+function checkNeutral(skill, lines, projects, denied, report) {
   const groups = [
     { label: TRACKER_LABEL, names: TRACKERS },
-    { label: "the code host", names: CODE_HOSTS },
+    { label: CODE_HOST_LABEL, names: HOST_CHOICE_SKILLS.has(skill) ? [] : CODE_HOSTS },
     { label: "the owner project", names: projects },
   ].flatMap(({ label, names }) => names.map((name) => ({ label, name, pattern: wordPattern(name, label === TRACKER_LABEL && NEEDS_CAPITAL.has(name) ? EXACT_CASE : IGNORE_CASE) })));
+  const example = lines.findIndex((line) => EXAMPLE_WORDS.every((word) => line.toLowerCase().includes(word)));
   lines.forEach((line, i) => {
+    const text = line.replace(KIT_ADDRESS, "");
     for (const { label, name, pattern } of groups) {
-      if (pattern.test(line)) report.fail(`SKILL.md:${i + 1}: names ${label} "${name}", but the skill is shared: use a neutral word`);
+      if (label === CODE_HOST_LABEL && i === example) continue;
+      if (pattern.test(text)) report.fail(`SKILL.md:${i + 1}: names ${label} "${name}", but the skill is shared: use a neutral word`);
     }
     if (denied.some((pattern) => line.search(pattern) !== -1)) {
       report.fail(`SKILL.md:${i + 1}: names a word from the name denylist, but the skill is shared`);
@@ -412,7 +422,7 @@ function runChecks(folder, projectNames, denied, report) {
   report.fact({ descriptionLength: characters(description), firstSentence: sentence, firstSentenceLength: characters(sentence), bodyLines: body.length });
   checkBody(body, prose, report);
   if (fm.share !== undefined) report.warn("share stands outside metadata, where it has no effect: indent it under metadata");
-  if (maps.metadata?.share === SHARED) checkNeutral(lines, readNames(projectNames), denied, report);
+  if (maps.metadata?.share === SHARED) checkNeutral(fm.name, lines, readNames(projectNames), denied, report);
   checkLinks(folder, report);
   checkScripts(folder, prose, report);
 }

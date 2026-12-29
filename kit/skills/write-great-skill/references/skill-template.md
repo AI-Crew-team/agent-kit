@@ -45,7 +45,7 @@ description: "<Job>. Use when <situations, in the words people type>. Not for <n
 Add to the frontmatter only what applies:
 
 - Person-only: `disable-model-invocation: true`, and a description of one plain line.
-- A skill in the kit repo: `metadata:` with `origin: own`, `licence: own` and `share: no`.
+- A skill in the kit repo: `metadata:` with `origin: own`, `licence: MIT` and `share: yes`.
 
 If the skill depends on the version of a tool, write that version beside the command, with the command that prints the installed one. Other skills need no such line.
 

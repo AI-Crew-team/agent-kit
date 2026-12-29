@@ -5,8 +5,8 @@ tier: standard
 model: sonnet
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Builder

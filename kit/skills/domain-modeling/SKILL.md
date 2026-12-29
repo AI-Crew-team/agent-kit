@@ -3,8 +3,8 @@ name: domain-modeling
 description: Settle what a project's words mean and keep its glossary and decision records true. Use when the talk turns to what a term means, when one concept goes by several names or one word covers several concepts, when writing or changing GLOSSARY.md, or when recording, changing or replacing an ADR (architecture decision record). Not for database migrations or plain code renames.
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
 ---
 

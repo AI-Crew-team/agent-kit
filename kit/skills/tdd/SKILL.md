@@ -3,8 +3,8 @@ name: tdd
 description: "Build features and fix bugs with the failing test written first. Use when the user names TDD, red-green-refactor or test-first, asks to start from a failing test, or wants integration tests written. Not for only running a suite, or for judging existing tests (mutation-testing)."
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
 ---
 

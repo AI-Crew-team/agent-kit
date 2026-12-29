@@ -4,8 +4,8 @@ description: "Measure whether a test suite notices wrong code, with a real mutat
 metadata:
   tools: [claude, codex, antigravity, grok]
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Mutation testing

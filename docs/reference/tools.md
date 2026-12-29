@@ -65,7 +65,7 @@ The docs write `/planning`. That is what you type in Antigravity, Claude Code an
 
 <!-- end generated -->
 
-The kit makes a new folder for each account, such as `~/.claude-work`, and leaves the usual folder alone unless you add it yourself. Antigravity can't use another folder. The kit goes into the usual one, so plain `agy` has the kit too.
+The kit works in the folders you already have, and a new account gets a folder of its own, such as `~/.claude-work`. Antigravity can't use another folder. The kit goes into the usual one, so plain `agy` has the kit too.
 
 Claude Code, Codex and Grok ask you to log in once in each new folder. Antigravity keeps your login.
 

@@ -19,15 +19,6 @@ Commands are written `/planning` here. That is what you type in Antigravity, Cla
 
 You need a Mac or a Linux computer and at least one of the supported tools: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download). [Windows](#windows) is experimental.
 
-The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
-
-```sh
-gh auth login
-gh auth setup-git
-```
-
-Then install the kit on your [Mac](#mac) or [Linux](#linux) computer. On Windows you need no `gh` when you have the package.
-
 ### Mac
 
 Use [Homebrew](https://brew.sh). It also installs the programs the kit uses, `jq`, `gitleaks` and `node`:
@@ -46,21 +37,21 @@ Without Homebrew, use the [install script](#linux) from step 2 of the Linux part
 Ubuntu or Debian:
 
 ```sh
-sudo apt install git jq perl
+sudo apt install curl git jq perl
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install git jq perl perl-Digest-SHA
+sudo dnf install curl git jq perl perl-Digest-SHA
 ```
 
-Any other Linux: use its package manager to install `git`, `jq`, `perl` and `shasum`.
+Any other Linux: use its package manager to install `curl`, `git`, `jq`, `perl` and `shasum`.
 
 **Step 2.** Install agent-kit. This command is the same on every Linux:
 
 ```sh
-gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
 ```
 
 The script does not install `gitleaks` and `node`, which `agent-kit check` needs. [Troubleshooting](reference/troubleshooting.md#agent-kit-check-says-that-a-program-is-missing) has the commands for each system.
@@ -75,7 +66,7 @@ Windows support is experimental. It uses PowerShell and Git for Windows. You nee
 winget install --id Git.Git -e --source winget
 ```
 
-**Step 2.** Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. While the repository is private, sign in to GitHub in your browser first, or the page shows 404. Extract it into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
+**Step 2.** Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. Extract it into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
@@ -329,7 +320,8 @@ An account is one coding tool plus one settings folder, under one name: the tool
 | `agent-kit add claude-work` | Adds an account in the folder `~/.claude-work`, new or existing |
 | `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
 | `agent-kit add claude-client --brain ~/client-brain` | Adds an account connected to the brain in that folder, new or existing. `--no-brain` gives it none. See [Choose a brain](#choose-a-brain) |
-| `agent-kit accounts` | Lists your accounts and starts nothing |
+| `agent-kit accounts` | Lists your accounts and the folders that are not connected. Starts nothing |
+| `agent-kit ignore ~/.grok` | Hides a folder you leave out on purpose. See [Folders you already have](#folders-you-already-have) |
 
 ### Folders you already have
 
@@ -345,7 +337,26 @@ agent-kit add claude-NAME --folder ~/.claude-My_Work
 
 A tool that is not installed is left out, and the kit says so. If one account can't be added, the others still are, and the failed names are listed at the end.
 
-When folders are still waiting, `agent-kit` and `agent-kit accounts` say how many. Type `agent-kit add` to choose from them.
+`agent-kit accounts` shows what is connected and what is not, and `agent-kit` names the folders that are not before its list:
+
+```
+Connected:
+claude-work            Claude Code
+codex-main             Codex
+
+Not connected:
+~/.claude              Claude Code
+~/.grok                Grok
+To connect one: agent-kit add. To hide one: agent-kit ignore FOLDER
+```
+
+To leave a folder out on purpose, hide it. It is then neither named nor offered, and nothing in it changes:
+
+```sh
+agent-kit ignore ~/.grok
+```
+
+`agent-kit ignore` lists the hidden folders, and `agent-kit ignore --undo ~/.grok` shows one again. Adding a hidden folder with `agent-kit add NAME --folder FOLDER` also takes it off the list.
 
 ### The list
 
@@ -378,7 +389,7 @@ agent-kit update
 This moves every account to the newest version and brings in the rules you added to your brain. On Windows with the package, it can't get a newer version: download the newer package, as under [Windows](#windows). Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
 
 ```
-v0.0.5 is out (you have v0.0.4). Run: agent-kit update
+v0.0.6 is out (you have v0.0.5). Run: agent-kit update
 ```
 
 It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.

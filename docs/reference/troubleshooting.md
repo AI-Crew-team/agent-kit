@@ -35,7 +35,7 @@ Install one of the supported tools first ([Claude Code](https://code.claude.com/
 
 ### "the download failed"
 
-The kit could not be downloaded from GitHub. Nothing was set up. Most often the GitHub sign-in is missing or your account has no access to the kit's repository. Sign in with `gh auth login`, then type `gh auth setup-git`. Otherwise check your connection. After Homebrew, type `agent-kit` again. With the script, paste the install line again.
+The kit could not be downloaded from GitHub. Nothing was set up. Check your connection and that you can open [the kit's page](https://github.com/AI-Crew-team/agent-kit) in a browser. After Homebrew, type `agent-kit` again. With the script, paste the install line again.
 
 ### "command not found: agent-kit"
 
@@ -83,7 +83,7 @@ T3 Code uses the tool's usual folder until you tell it another. Type `agent-kit 
 
 ### "could not download"
 
-You are offline, GitHub is not reachable, or your GitHub sign-in is gone. Nothing was changed. If GitHub asked for a sign-in, type `gh auth login` and `gh auth setup-git`, then try again.
+You are offline or GitHub is not reachable. Nothing was changed. Check your connection, then try again.
 
 ### "kit/ has changed since it was built"
 

@@ -3,7 +3,7 @@
 set -euo pipefail
 readonly REPO="${AGENT_KIT_REPO:-https://github.com/AI-Crew-team/agent-kit.git}"
 readonly SOURCE="$HOME/.local/share/agent-kit/source"
-# Without a saved sign-in git would ask for a password, which GitHub refuses: fail and say what to do instead.
+# git must never stop to ask for a password: fail and say what to do instead.
 export GIT_TERMINAL_PROMPT=0
 if [ ! -d "$SOURCE/.git" ]; then
   echo "Downloading agent-kit"
@@ -12,7 +12,7 @@ if [ ! -d "$SOURCE/.git" ]; then
   part="$(mktemp -d "$SOURCE.XXXXXX")"
   git clone --quiet "$REPO" "$part" || {
     rm -rf "$part"
-    echo "agent-kit: the download failed. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again." >&2
+    echo "agent-kit: the download failed. Check your connection and try again." >&2
     exit 1
   }
   mv "$part" "$SOURCE"

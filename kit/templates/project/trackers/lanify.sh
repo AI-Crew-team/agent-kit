@@ -232,6 +232,11 @@ need_project() {   # sets PKEY
   fi
 }
 
+origin_of() {   # origin_of URL: its scheme, host and port in lower case
+  local rest="${1#*://}"
+  printf '%s://%s\n' "${1%%://*}" "${rest%%[/?#]*}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
 need_settings() {
   [ -n "$auth_token" ] || die "LANIFY_TOKEN is not set: provide the agent token through your secret store" "$EXIT_FAILED"
   case "$auth_token" in *[[:cntrl:]]*) die "LANIFY_TOKEN has a control character" ;; esac
@@ -246,6 +251,12 @@ need_settings() {
   elif [[ ! "$URL" =~ $LANIFY_LOOPBACK_URL ]]; then
     die "AGENT_KIT_LANIFY_URL must use HTTPS except on loopback"
   fi
+  # The Lanify connector stores its token as `<token> <server>`: it goes to that server only.
+  case "$auth_token" in
+    *' '*)
+      [ "$(origin_of "${auth_token#* }")" = "$(origin_of "$URL")" ] || die "the token is for another server than $URL: run the connect command from Lanify again"
+      auth_token="${auth_token%% *}" ;;
+  esac
   [ "$cmd" = "$CMD_WORKSPACE" ] || need_project
   SLUG="${AGENT_KIT_LANIFY_WORKSPACE:-$(cfg_value "$KEY_WORKSPACE")}"
 }

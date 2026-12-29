@@ -3,8 +3,8 @@ name: writing-for-agents
 description: "Write or repair text agents act on: AGENTS.md, CLAUDE.md, a README agents use, or a file these link to. Use when creating, reorganising or rewording one, or when an agent ignores or misreads part of it. Not for skills, including one that never triggers (write-great-skill), or text for customers."
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
 ---
 

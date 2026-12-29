@@ -313,7 +313,8 @@ reset; runch open-pr; check "open-pr is not a command here" "$EXIT_USAGE" "$RC"
 
 # --- gh missing --------------------------------------------------------------------------------------------------------------------------
 nogh="$tmp/nogh"; nojq_bin "$nogh"
-for t in jq xargs date printf test ps; do p="$(command -v "$t" 2>/dev/null)"; case "$p" in /*) ln -sf "$p" "$nogh/$t" ;; esac; done
+# A kit installed on this computer is asked about the merge too, and needs perl.
+for t in jq xargs date printf test ps perl; do p="$(command -v "$t" 2>/dev/null)"; case "$p" in /*) ln -sf "$p" "$nogh/$t" ;; esac; done
 for c in open "merge $PR_NUMBER --expected-head $release_head"; do
   # shellcheck disable=SC2086
   out="$(cd "$proj" && PATH="$nogh" "$(command -v bash)" "$ch" $c 2>&1)"; rc=$?; check "$c: gh missing" "$EXIT_USAGE" "$rc"
