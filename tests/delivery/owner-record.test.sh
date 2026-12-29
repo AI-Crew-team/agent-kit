@@ -26,7 +26,7 @@ readonly REFUSED=1 DONE=0 ITEM=7 OTHER=8 CODEX_META_ARGS=3 LABEL_WORDS=2 TEMPLAT
 export UP_PID
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" T3CODE_HOME="$tmp/t3" CODEX_HOME="$tmp/home/.codex" GROK_HOME="$tmp/home/.grok"
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID AGENT_KIT_MERGE_WORD AGENT_KIT_PROJECT
+unset CLAUDE_CONFIG_DIR CLAUDECODE CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID AGENT_KIT_MERGE_WORD AGENT_KIT_PROJECT
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/mw.jsonl"
 mkdir -p "$HOME" "$tmp/bin" "$T3CODE_HOME/userdata"
 bad() { echo "  $*"; fails=$((fails + 1)); }
