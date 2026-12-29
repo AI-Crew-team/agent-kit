@@ -105,6 +105,11 @@ same "package setup installs" "$V1" "$(release_of claude-main)"
 [ ! -e "$link" ] && [ ! -L "$link" ] || fail "package setup made a link in ~/.local/bin"
 lacks "package setup" "Start it with: $link" "$out"
 
+if [ ! -f /etc/apt/sources.list.d/agent-kit.sources ] && [ ! -f /etc/yum.repos.d/agent-kit.repo ]; then
+  contains "package update without a repository says where a newer package is" "releases/latest" "$(packaged update)"
+fi
+lacks "update without a package" "releases/latest" "$(kit update)"
+
 rm -f "$home/.local/state/agent-kit/version-asked"
 spy_on; out="$(packaged claude-main)"; ok_exit "package start" 0 $?; spy_off
 contains "package start keeps the variable from the tool" "STUB claude FROM_PACKAGE=unset" "$out"

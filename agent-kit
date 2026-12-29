@@ -69,6 +69,9 @@ readonly PACKAGE_REMOVALS="apt-get|sudo apt remove agent-kit
 dnf|sudo dnf remove agent-kit
 zypper|sudo zypper remove agent-kit
 apk|apk del agent-kit"
+# Where a Linux package puts its repository; without one of them the system's updates bring no newer kit.
+readonly PACKAGE_REPOSITORIES="/etc/apt/sources.list.d/agent-kit.sources /etc/yum.repos.d/agent-kit.repo"
+readonly RELEASE_PAGE=https://github.com/AI-Crew-team/agent-kit/releases/latest
 readonly NUMBER_RE='^[1-9][0-9]*$' NO_ACCOUNTS="no accounts yet" UNKNOWN=unknown T3_FIELD="Config folder"
 # Claude Code's guard is push-guard and its neighbours; the other tools run command-guard.
 readonly GUARD_PATH_RE='hooks/(command-guard|push-guard)/run[.]sh'
@@ -735,6 +738,14 @@ update() {
   newest
   for name in $(names); do account_row "$name"; install_into "$a_tool" "$a_folder" ""; echo "$name: $version"; done
   tell_lanify
+  [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || say_package_updates
+}
+
+# For a package with no repository: how newer versions get here.
+say_package_updates() {
+  local file
+  for file in $PACKAGE_REPOSITORIES; do [ ! -f "$file" ] || return 0; done
+  echo "This is the version of your agent-kit package. For a newer one, install the newest package from $RELEASE_PAGE, then run agent-kit update again."
 }
 
 check() {
