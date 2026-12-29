@@ -2,6 +2,7 @@
 
 ## v0.0.7
 
+- The reviewer now blocks a change that adds a hard-coded value or a condition with logic in a Vue template, or that hides one behind a baseline entry, a disable comment or an exclusion. `/clean-code` names both smells.
 - **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
 - An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
 - In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it. No other request can change a shared spec or plan, and finished work lands only after `feature-docs cleanup` checked the card and the slices.

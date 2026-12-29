@@ -1,6 +1,6 @@
 # Code smells
 
-22 smells in 5 groups. Per smell: the signs, then the treatments (see `techniques.md`).
+24 smells in 5 groups. Per smell: the signs, then the treatments (see `techniques.md`).
 
 ## Bloaters
 
@@ -14,6 +14,8 @@ Code that grew too large to work with.
 
 **Long Parameter List.** Signs: more than about four parameters; boolean flags; callers pass the same group of values together. Treatments: Replace Parameter with Method Call, Preserve Whole Object, Introduce Parameter Object.
 
+**Hard-coded Value.** Signs: a literal value or magic number written in place, in code or in tests; text a person reads written in place. Only 0, 1, -1 and empty strings stand inline. Treatments: Replace Magic Number with Symbolic Constant; for text, an i18n key, or a named constant in a project without i18n.
+
 **Data Clumps.** Signs: the same few fields or parameters appear together in several places; removing one makes the rest meaningless. Treatments: Extract Class, Introduce Parameter Object, Preserve Whole Object.
 
 ## Object-Orientation Abusers
@@ -21,6 +23,8 @@ Code that grew too large to work with.
 Object features used wrongly or left unused.
 
 **Switch Statements.** Signs: the same switch or if-else chain on a type or code in several places; adding a case means editing all of them. Treatments: Replace Conditional with Polymorphism, Replace Type Code with Subclasses, Replace Type Code with State/Strategy, Replace Parameter with Explicit Methods, Introduce Null Object.
+
+**Logic in Template Condition.** Signs: logic in a Vue `v-if`, `v-else-if` or `v-show`, such as `v-if="entry.kind === MenuEntryKind.Separator"`. A lone `!name` is fine. Treatments: Decompose Conditional, into a computed (`isSeparator`); inside `v-for`, into a named function (`isSeparator(entry)`) or a child component.
 
 **Temporary Field.** Signs: a field set only in some paths and null otherwise; code that checks whether the field is present before use. Treatments: Extract Class, Introduce Null Object.
 

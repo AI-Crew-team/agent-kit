@@ -48,7 +48,7 @@ After:
   <2-4 lines>
 ```
 
-When the reviewer agent runs this skill: report at most the three most important findings, one line each (`<Smell> <file>:<line>, <sign>, <technique>`), as Improvement notes. They share the reviewer's cap of three notes and are never blockers. Skip the sketches.
+When the reviewer agent runs this skill: report at most the three most important findings, one line each (`<Smell> <file>:<line>, <sign>, <technique>`), as Improvement notes. They share the reviewer's cap of three notes and are never blockers. Skip the sketches. The exceptions are a new Hard-coded Value and a new Logic in Template Condition: the reviewer reports each one as a blocker, outside the three.
 
 End with `Smells: none in scope` when nothing qualifies. Do not invent findings to fill the report.
 
