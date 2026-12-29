@@ -6,7 +6,8 @@ set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 readonly SERVER_TRIES=30 SERVER_PAUSE_SECONDS=1 NOTES_MODE=a+rwX REPO_MOUNT=/repo NOTES_MOUNT=/ci-notes GITLEAKS_MOUNT=/newer-gitleaks
-readonly EXCERPT_LINES=15
+# A check that hangs must not take the rest of the job with it.
+readonly EXCERPT_LINES=15 FAIL_CONTEXT_LINES=12 PHASE_SECONDS=900
 
 stop() { echo "install: $*" >&2; exit 1; }
 image="$1" arch="$2" sites="$(cd "$3" && pwd)"
@@ -44,7 +45,7 @@ curl -fsS -o /dev/null "$REPO_URL/agent-kit.asc" || { cat "$work/server.log" >&2
 # start NAME [docker run options]: a fresh container of the image, with the test user in it.
 start() {
   local name="$1"; shift
-  docker run -d --name "$name" --network host -v "$root:$REPO_MOUNT:ro" -v "$notes:$NOTES_MOUNT" "$@" "$image" sleep infinity >/dev/null
+  docker run -d --init --name "$name" --network host -v "$root:$REPO_MOUNT:ro" -v "$notes:$NOTES_MOUNT" "$@" "$image" sleep infinity >/dev/null
   containers+=("$name")
   as_root "$name" make-user
 }
@@ -54,10 +55,10 @@ failed=0
 in_container() {
   local label="$1"; shift
   echo "== $label"
-  docker exec "$@" 2>&1 | tee "$work/phase.log" && return 0
+  timeout "$PHASE_SECONDS" docker exec "$@" 2>&1 | tee "$work/phase.log" && return 0
   failed=$((failed + 1))
   [ -z "${AGENT_KIT_CI_REPORT:-}" ] ||
-    { printf 'FAILED: %s\n' "$label"; tail -n "$EXCERPT_LINES" "$work/phase.log"; echo; } >>"$AGENT_KIT_CI_REPORT/excerpt"
+    { printf 'FAILED: %s\n' "$label"; grep -A "$FAIL_CONTEXT_LINES" '^  FAIL ' "$work/phase.log"; tail -n "$EXCERPT_LINES" "$work/phase.log"; echo; } >>"$AGENT_KIT_CI_REPORT/excerpt" || true
 }
 as_root() {
   local name="$1"; shift

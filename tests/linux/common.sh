@@ -13,4 +13,5 @@ readonly SITE_OLD=site-old SITE_NEW=site-new SITE_TAMPERED=site-tampered SITE_BA
 readonly EXTRA_IMAGE=ubuntu:24.04 EXTRA_ARCH=x86_64
 readonly IMAGES="ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 fedora:44 fedora:45"
 readonly ARCHES="x86_64 aarch64" SUITES_ARCH=x86_64
+readonly SUITE_PARTS=3
 readonly TEST_USER=agentkit

@@ -25,7 +25,7 @@ readonly DEFAULT_URL=https://packages.ai-crew.dev OWN_URL=https://mirror.example
 readonly DEB_SOURCES=etc/apt/sources.list.d/agent-kit.sources
 readonly RPM_REPO=etc/yum.repos.d/agent-kit.repo RPM_KEY=etc/pki/rpm-gpg/RPM-GPG-KEY-agent-kit
 readonly DEB_DEPENDS=(bash ca-certificates curl git jq lsof 'nodejs (>= 18)' perl procps sqlite3)
-readonly DEB_RECOMMENDS=(cron libnotify-bin libsecret-tools 'wl-clipboard | xclip')
+readonly DEB_RECOMMENDS=(libnotify-bin libsecret-tools 'systemd-sysv | cron' 'wl-clipboard | xclip')
 readonly RPM_REQUIRES=(/usr/bin/shasum bash ca-certificates curl git jq lsof 'nodejs >= 18' perl procps-ng sqlite)
 readonly RPM_RECOMMENDS=(cronie libnotify libsecret wl-clipboard)
 readonly FLAG_CONFIG=1 FLAG_NOREPLACE=16

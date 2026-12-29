@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Inside the container of the `suites` job. `prepare` (root) installs what the package depends on and what the suites
-# need; `run GITLEAKS_DIR REPORT_DIR` (the test user) runs tests/run.sh on a copy of the checkout.
+# need; `run GITLEAKS_DIR REPORT_DIR PART` (the test user) runs its part of the
+# suites with tests/run.sh, on a copy of the checkout.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -27,14 +28,17 @@ prepare)
   chmod +x /usr/local/bin/mise
   ;;
 run)
-  gitleaks_dir="$2" report="$3"
+  gitleaks_dir="$2" report="$3" part="$4"
   export PATH="$gitleaks_dir:$PATH"
   cp -R "$REPO" "$HOME/kit"
   cd "$HOME/kit"
   echo "node $(node --version), $(git --version), mise is a pass-through" >"$report/notes"
   mkdir "$HOME/tmp"
   log="$HOME/run.log" status=0
-  TMPDIR="$HOME/tmp" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS" timeout --signal=KILL "$SUITE_SECONDS" bash tests/run.sh >"$log" 2>&1 || status=$?
+  # Every SUITE_PARTS-th suite, so that a slow area is spread over the parts. tests/live/ calls real services.
+  suites="$(git ls-files 'tests/*.test.sh' | grep -v '^tests/live/' | awk -v parts="$SUITE_PARTS" -v part="$part" 'NR % parts == part % parts')"
+  # shellcheck disable=SC2086  # one word per suite
+  TMPDIR="$HOME/tmp" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS" timeout --signal=KILL "$SUITE_SECONDS" bash tests/run.sh $suites >"$log" 2>&1 || status=$?
   cat "$log"
   [ "$status" -ne 0 ] || exit 0
   {

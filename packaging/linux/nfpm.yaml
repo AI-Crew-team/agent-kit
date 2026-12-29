@@ -33,7 +33,8 @@ overrides:
       - procps
       - nodejs (>= 18)
     recommends:
-      - cron
+      # With systemd there is a timer already, and on Debian cron would bring a mail server along.
+      - systemd-sysv | cron
       - libsecret-tools
       - wl-clipboard | xclip
       - libnotify-bin
