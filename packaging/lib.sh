@@ -6,6 +6,8 @@
 readonly EXIT_USAGE=2 SHA_BITS=256 SOURCE_ARGS=3
 readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
 readonly MAIN_BRANCH=main BUNDLE=agent-kit.bundle
+# git packs with several threads by default, and then two bundles of one commit can differ.
+readonly ONE_THREAD=pack.threads=1
 
 # The pinned releases the Linux packages are made with. Each entry is "file sha256".
 readonly NFPM_RELEASE_URL=https://github.com/goreleaser/nfpm/releases/download/v2.49.2
@@ -42,7 +44,7 @@ open_repository() {
 # clone_source DIR VERSION: a throwaway clone of root, with main at commit and the tag VERSION on it.
 clone_source() {
   local tagged
-  git clone --quiet --no-local --no-checkout "$root" "$1"
+  git -c "$ONE_THREAD" clone --quiet --no-local --no-checkout "$root" "$1"
   git -C "$1" checkout --quiet --force -B "$MAIN_BRANCH" "$commit"
   tagged="$(git -C "$1" rev-parse -q --verify "refs/tags/$2^{commit}")" || tagged=""
   if [ -z "$tagged" ]; then git -C "$1" tag "$2" "$commit"
@@ -53,5 +55,5 @@ clone_source() {
 bundle_source() {
   local source="$1" file="$2" version="$3"
   shift "$SOURCE_ARGS"
-  git -C "$source" bundle create --quiet "$file" HEAD "refs/heads/$MAIN_BRANCH" "refs/tags/$version" "$@"
+  git -C "$source" -c "$ONE_THREAD" bundle create --quiet "$file" HEAD "refs/heads/$MAIN_BRANCH" "refs/tags/$version" "$@"
 }
