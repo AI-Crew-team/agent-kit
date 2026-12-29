@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The safety check of Codex, Grok and Antigravity no longer leaves a small file in the temporary folder when a busy computer cuts it off. That file could hold messages you had typed, readable by your own user only.
+
 ## v0.0.6
 
 - **`agent-kit accounts` shows what is connected and what is not,** with the path and tool of each folder. A bare `agent-kit` names the folders too, instead of counting them.
