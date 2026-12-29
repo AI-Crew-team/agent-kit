@@ -4,8 +4,8 @@ description: Question the user in rounds until every choice that matters in thei
 disable-model-invocation: true
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
   reviewed: 2026-12-12
 ---

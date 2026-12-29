@@ -4,8 +4,8 @@ description: Talk topics through in question rounds, in chat only. Use when the 
 disable-model-invocation: true
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
   reviewed: 2026-12-11
 ---

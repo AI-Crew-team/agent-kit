@@ -19,15 +19,6 @@ Commands are written `/planning` here. That is what you type in Antigravity, Cla
 
 You need a Mac or a Linux computer and at least one of the supported tools: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download). [Windows](#windows) is experimental.
 
-The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
-
-```sh
-gh auth login
-gh auth setup-git
-```
-
-Then install the kit on your [Mac](#mac) or [Linux](#linux) computer. On Windows you need no `gh` when you have the package.
-
 ### Mac
 
 Use [Homebrew](https://brew.sh). It also installs the programs the kit uses, `jq`, `gitleaks` and `node`:
@@ -46,21 +37,21 @@ Without Homebrew, use the [install script](#linux) from step 2 of the Linux part
 Ubuntu or Debian:
 
 ```sh
-sudo apt install git jq perl
+sudo apt install curl git jq perl
 ```
 
 Fedora:
 
 ```sh
-sudo dnf install git jq perl perl-Digest-SHA
+sudo dnf install curl git jq perl perl-Digest-SHA
 ```
 
-Any other Linux: use its package manager to install `git`, `jq`, `perl` and `shasum`.
+Any other Linux: use its package manager to install `curl`, `git`, `jq`, `perl` and `shasum`.
 
 **Step 2.** Install agent-kit. This command is the same on every Linux:
 
 ```sh
-gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/contents/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
 ```
 
 The script does not install `gitleaks` and `node`, which `agent-kit check` needs. [Troubleshooting](reference/troubleshooting.md#agent-kit-check-says-that-a-program-is-missing) has the commands for each system.
@@ -75,7 +66,7 @@ Windows support is experimental. It uses PowerShell and Git for Windows. You nee
 winget install --id Git.Git -e --source winget
 ```
 
-**Step 2.** Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. While the repository is private, sign in to GitHub in your browser first, or the page shows 404. Extract it into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
+**Step 2.** Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. Extract it into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun

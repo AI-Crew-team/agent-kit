@@ -4,8 +4,8 @@ description: Catch up after time away from this chat: what changed since your la
 disable-model-invocation: true
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Sup

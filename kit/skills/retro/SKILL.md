@@ -4,8 +4,8 @@ description: "Look back on a hard session or a broken release. Use when the user
 disable-model-invocation: true
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   reviewed: 2026-12-14
 ---
 

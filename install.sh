@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Installs agent-kit: curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
-# While the repository is private that address answers 404: use the line under "Install" in README.md.
 # It downloads the kit, makes ~/brain when you have none, and adds one command: agent-kit.
 # It lists the settings folders your coding tools use and asks which ones to set up. To undo: agent-kit remove
 set -euo pipefail
@@ -11,7 +10,7 @@ readonly SOURCE="$HOME/.local/share/agent-kit/source"
 # takes a test version.
 readonly TEST_VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' TEST_VERSION_SUFFIX=-rc
 readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
-# Without a saved sign-in git would ask for a password, which GitHub refuses: fail and say what to do instead.
+# git must never stop to ask for a password: fail and say what to do instead.
 export GIT_TERMINAL_PROMPT=0
 
 stop() { echo "agent-kit: $*" >&2; exit 1; }
@@ -22,7 +21,7 @@ to_newest() {
   origin="$(git -C "$SOURCE" remote get-url origin 2>/dev/null)" || origin=""
   case "$origin" in *.bundle) pattern="$TEST_VERSION_RE" ;; esac
   git -C "$SOURCE" fetch --quiet --tags origin ||
-    stop "could not download. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
+    stop "could not download. Check your connection and try again."
   version="$(git -C "$SOURCE" -c versionsort.suffix="$TEST_VERSION_SUFFIX" tag --sort=-v:refname |
     grep -E "$pattern" | sed -n 1p)" || true
   [ -z "$version" ] || git -C "$SOURCE" -c core.autocrlf=false checkout --quiet "$version"
@@ -52,7 +51,7 @@ main() {
     local part; part="$(mktemp -d "$SOURCE.XXXXXX")"
     git clone --quiet "$REPO" "$part" || {
       rm -rf "$part"
-      stop "the download failed. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
+      stop "the download failed. Check your connection and try again."
     }
     mv "$part" "$SOURCE"
   fi

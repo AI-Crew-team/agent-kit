@@ -224,6 +224,22 @@ test("a comment after a quoted value ends the value, and the next keys are still
   assert.ok(has(failsOf({ head: `description: "${DESCRIPTION}" # note\nmetadata:\n  share: yes`, body: TRACKER_BODY }), Msg.TRACKER));
 });
 
+const KIT_ADDRESS = "https://github.com/AI-Crew-team/agent-kit";
+const HOST_EXAMPLE = "A pull request (GitHub) or a merge request (GitLab).";
+const HOST_CHOICE_SKILL = "scaffold";
+test("a shared skill may name a code host only where a person needs it", () => {
+  const head = SHARED_HEAD;
+  const clean = { address: `Clone ${KIT_ADDRESS} or [read it](${KIT_ADDRESS}/blob/main/README.md).`, example: HOST_EXAMPLE };
+  for (const [label, body] of Object.entries(clean)) assert.deepEqual(failsOf({ head, body }), [], label);
+  const flagged = {
+    "another repository": `Clone ${KIT_ADDRESS}-other.`,
+    "the word beside the address": `On GitHub: ${KIT_ADDRESS}`,
+    "a second example line": HOST_EXAMPLE + LINE_FEED + HOST_EXAMPLE,
+  };
+  for (const [label, body] of Object.entries(flagged)) assert.ok(has(failsOf({ head, body }), Msg.GITHUB), label);
+  assert.ok(!has(failsOf({ name: HOST_CHOICE_SKILL, head, body: "Choose GitHub or GitLab." }), Msg.GITHUB), "scaffold asks which host");
+});
+
 test("quoted values over several lines, literal blocks and CRLF are read", () => {
   const text = "---\na: \"one\n  two\"\nb: |\n  x\n   y\nc: the end\n---\n";
   const expected = { a: "one two", b: "x\n y", c: "the end" };

@@ -498,7 +498,7 @@ done
 
 # --- install.sh with a download that exists already ------------------------------------------------------------------
 readonly REL_OLD=v9.1.0 REL_NEXT=v9.1.9 REL_NEW=v9.1.10 REL_TEST=v9.1.11-rc1 RAN=LAUNCHER-RAN
-readonly SIGN_IN_ADVICE=("gh auth login" "gh auth setup-git")
+readonly RETRY_ADVICE=("could not download" "Check your connection")
 
 # release REPO TEXT [TAG]: a commit on main whose launcher only says which one it is.
 release() {
@@ -544,7 +544,7 @@ old_download offline releases.git "$REL_OLD"
 git -C "$source_dir" remote set-url origin "$tmp/offline/gone.git"
 out="$(run_installer)"; code=$?
 [ "$code" -ne 0 ] || fail "install.sh, failed fetch: exit 0"
-for advice in "${SIGN_IN_ADVICE[@]}"; do contains "install.sh, failed fetch" "$advice" "$out"; done
+for advice in "${RETRY_ADVICE[@]}"; do contains "install.sh, failed fetch" "$advice" "$out"; done
 lacks "install.sh, failed fetch: no setup" "$RAN" "$out"
 
 old_download untagged releases.git

@@ -5,8 +5,8 @@ disable-model-invocation: true
 metadata:
   tools: [claude, codex, antigravity, grok]
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Correct

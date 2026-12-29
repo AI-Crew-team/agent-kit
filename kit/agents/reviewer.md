@@ -5,8 +5,8 @@ tier: strong
 model: opus
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Reviewer

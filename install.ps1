@@ -356,7 +356,7 @@ function Test-KitSource {
 function Install-Source {
     $origin = $script:RepoUrl
     if ($script:Mode -eq 'package') { $origin = $script:BundleCopy.Replace('\', '/') }
-    $failure = 'could not get the kit. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again.'
+    $failure = 'could not get the kit. Check your connection and try again.'
     $source = $script:SourceFolder
     if (Test-KitSource) {
         Invoke-Git -Arguments @('-C', $source, 'remote', 'set-url', 'origin', $origin) -Failure "could not change $source"

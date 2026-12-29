@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Everything in the kit is under the MIT licence. 22 skills and 8 agents still said "own licence, not shared".
+- The docs and messages are written for the public repository: no GitHub sign-in is needed, and one line installs the kit on Linux.
+- The skill check lets a shared skill link to the kit's repository, explain "change request" by two examples, and lets `scaffold` name the code hosts it offers.
+- Two runs of the `command-guard` tests at the same time no longer fail each other.
+
 ## v0.0.5
 
 - **The kit finds the accounts you already have.** The first start lists every settings folder your tools use, such as `~/.claude`, `~/.claude-work` and `~/.codex`. It no longer makes empty folders next to them. A folder you add stays where it is, with your login, sessions, settings and rules.

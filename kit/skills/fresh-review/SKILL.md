@@ -4,8 +4,8 @@ description: "Fresh-agent review of a proposal, plan or notes. Use when the owne
 disable-model-invocation: true
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   reviewed: 2026-12-08
 ---
 

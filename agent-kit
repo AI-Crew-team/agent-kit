@@ -344,7 +344,7 @@ newest() {
   origin="$(git -C "$SOURCE" remote get-url origin 2>/dev/null)" || origin=""
   case "$origin" in *.bundle) pattern="$TEST_VERSION_RE" ;; esac
   GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin ||
-    stop "could not download. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again."
+    stop "could not download. Check your connection and try again."
   version="$(latest_tag "$pattern")" || true
   [ -n "$version" ] || stop "no released version found"
   git -C "$SOURCE" -c core.autocrlf=false checkout --quiet "$version"

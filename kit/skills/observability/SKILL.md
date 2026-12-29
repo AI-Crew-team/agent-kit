@@ -3,8 +3,8 @@ name: observability
 description: "Add logs, metrics, traces and alerts that explain a fault later, in the way the project already does it. Use when adding or changing any of these signals, choosing a logger or logging setup for a new project, or recording a telemetry decision. Not for diagnosing a live fault or profiling slowness."
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
   tools: [claude, codex, antigravity, grok]
 ---
 

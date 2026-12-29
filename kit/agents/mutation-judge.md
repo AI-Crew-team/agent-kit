@@ -6,8 +6,8 @@ model: opus
 tools: Read, Grep, Glob
 metadata:
   origin: own
-  licence: own
-  share: no
+  licence: MIT
+  share: yes
 ---
 
 # Mutation judge

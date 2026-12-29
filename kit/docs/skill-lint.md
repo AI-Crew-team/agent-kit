@@ -59,7 +59,7 @@ A typed-only skill (`disable-model-invocation: true`) may have a short descripti
 
 ## Name lists
 
-The trackers and code hosts are listed in the program. Case does not matter, except for the two whose names are ordinary English words: those count only with a capital. You can add two lists of your own:
+The trackers and code hosts are listed in the program. A shared skill may still name a code host in three places: the address of the kit's own repository, one line that explains "change request" by its names on two hosts, and `scaffold`, which asks the person which host to use. Case does not matter, except for the two whose names are ordinary English words: those count only with a capital. You can add two lists of your own:
 
 | List | File | In the output |
 |---|---|---|

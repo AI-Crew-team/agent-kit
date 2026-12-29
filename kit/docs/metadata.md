@@ -5,8 +5,8 @@ Every skill, agent and hook in the kit declares where it came from and whether i
 | Field | Values | Meaning |
 |---|---|---|
 | `origin` | `own` | The kit's own item, the only value. No item names another author, repo or source, and no item carries upstream, attribution or copyright lines. |
-| `licence` | `MIT` for `share: yes`, `own` for `share: no` | The terms the owner gives the item |
-| `share` | `yes` or `no` | `yes` marks the item as public. `bin/public-docs` (in the kit's clone) reads it for the lists on the public pages, and the [skill lint](skill-lint.md) holds a shared skill to naming no tracker, code host, project of the owner or private word |
+| `licence` | `MIT` | The terms of the item. Everything in this repository is MIT. A skill in your own brain or copy may say `own` |
+| `share` | `yes` or `no` | `yes` marks the item as public, and every item in this repository says it. `no` is for a skill of your own that you keep to yourself. `bin/public-docs` (in the kit's clone) reads it for the lists on the public pages, and the [skill lint](skill-lint.md) holds a shared skill to naming no tracker, code host, project of the owner or private word |
 | `reviewed` | a date, `YYYY-MM-DD` (optional) | When the owner last reviewed the item and chose to keep it. `grep -L 'reviewed:' kit/skills/*/SKILL.md` lists the skills still to review |
 | `tools` | a one-line list, such as `[claude, codex]` (skills only, optional) | Which other agents get the skill. `install --target codex` links only skills that list `codex`, and a typed-only one (`disable-model-invocation`) also needs `agents/openai.yaml` with `policy.allow_implicit_invocation: false`. `install --target grok` links only skills that list `grok`; Grok reads `disable-model-invocation` itself. `install --target antigravity` links only skills that list `antigravity`; Antigravity reads `disable-model-invocation` itself. Claude Code installs take every kit skill, with or without the key |
 
