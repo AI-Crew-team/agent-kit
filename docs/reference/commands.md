@@ -11,7 +11,10 @@ What you type in the terminal, and the files where you change how the kit behave
 | `agent-kit TOOL` | Starts your only account of that tool, or lists them. `TOOL` is `antigravity`, `claude`, `codex` or `grok` |
 | `agent-kit add` | Lists the settings folders you have that are no account yet, and adds the ones you choose. See [folders you already have](../guide.md#folders-you-already-have) |
 | `agent-kit add NAME` | Adds an account in the folder `~/.NAME`, new or existing. `NAME` is the tool, a hyphen and a word: small letters, digits and hyphens |
-| `agent-kit accounts` | Lists your accounts, and says how many folders are not added yet. Sets nothing up |
+| `agent-kit accounts` | Lists your accounts, then the settings folders that are not connected. Sets nothing up |
+| `agent-kit ignore FOLDER` | Hides a settings folder you leave out on purpose, so it is no longer named or offered. Nothing in it changes |
+| `agent-kit ignore` | Lists the hidden folders |
+| `agent-kit ignore --undo FOLDER` | Shows a hidden folder again |
 | `agent-kit inspect NAME` | Shows one account: its folder, the version of the kit, and what to type into T3 Code. Shows no passwords and changes nothing. `--json` prints it for a script |
 | `agent-kit update` | Moves every account to the newest version |
 | `agent-kit check` | Tests every account. In Codex it fails until you trust the kit's check, see [tools](tools.md#turn-the-check-on). `agent-kit check NAME` tests one. Takes a few minutes and also needs `gitleaks` and `node` |

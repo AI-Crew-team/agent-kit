@@ -5,7 +5,9 @@
 # agent-kit add claude-seo     add an account: a new settings folder, or one you already have
 #                              (--folder DIR, --brain DIR, --no-brain)
 # agent-kit add                choose from the settings folders you have that are no account yet
-# agent-kit accounts           list your accounts
+# agent-kit accounts           list your accounts, and the settings folders that are not connected
+# agent-kit ignore FOLDER      hide a settings folder you leave out on purpose (--undo FOLDER shows it again)
+# agent-kit ignore             list the hidden folders
 # agent-kit inspect ACCOUNT    show one account and what to type into T3 Code (--json)
 # agent-kit update             move every account to the newest version
 # agent-kit check [ACCOUNT]    test that every part works (a few minutes)
@@ -26,11 +28,18 @@ if [ -n "$WINDOWS" ] && [ "${AGENT_KIT_KEEP_HOME:-}" != "$ON" ] && [ -n "${USERP
   HOME="$(cygpath -u "$USERPROFILE")"; export HOME
 fi
 
-readonly HELP_LINES=2,13p
+readonly HELP_LINES=2,15p
 readonly SOURCE="$HOME/.local/share/agent-kit/source" COMMAND_FOLDER="$HOME/.local/bin"
 readonly COMMAND="$COMMAND_FOLDER/agent-kit" SHARED_BRAIN="$HOME/brain"
 # One line per account: name, tool, settings folder. Which brain an account uses is in the kit's own manifest there.
 readonly ACCOUNTS="$HOME/.config/agent-kit/accounts.tsv"
+# The settings folders the person hid, one path per line.
+readonly HIDDEN="$HOME/.config/agent-kit/hidden-folders" UNDO_FLAG=--undo
+# What `accounts` and a bare start say about folders that are no account yet. HOME_MARK is how HOME is written there.
+readonly CONNECTED="Connected:" UNCONNECTED="Not connected:"
+readonly CONNECT_HINT="To connect one: agent-kit add. To hide one: agent-kit ignore FOLDER"
+# shellcheck disable=SC2088  # the tilde is text
+readonly HOME_MARK="~"
 readonly LAST_USED="$HOME/.local/state/agent-kit/last-used.tsv"   # project folder, account
 readonly MANIFEST=.agent-kit/manifest.json TERMINAL=/dev/tty TAB=$'\t'
 # A package made for a test run carries an -rcN tag, which only counts when the download came from a package.
@@ -127,13 +136,16 @@ account_row() {
   IFS="$TAB" read -r a_name a_tool a_folder <<<"$line"
 }
 
+# Two paths to one folder, also when one is a link. A folder that is gone matches the same text only.
+same_folder() { [ "$1" = "$2" ] || [ "$1" -ef "$2" ]; }
+
 # owner_of FOLDER: the account that has this folder, also when the path is written another way (./, a link, other letters
 # on a file system that ignores case).
 owner_of() {
   local name tool folder
   [ -f "$ACCOUNTS" ] || return 0
   while IFS="$TAB" read -r name tool folder; do
-    if [ "$folder" = "$1" ] || [ "$folder" -ef "$1" ]; then echo "$name"; return 0; fi
+    if same_folder "$folder" "$1"; then echo "$name"; return 0; fi
   done <"$ACCOUNTS"
 }
 
@@ -156,6 +168,44 @@ put() {
     if [ $# -gt 0 ]; then printf '%s' "$key"; printf '\t%s' "$@"; echo; fi
   } >"$new"
   mv "$new" "$file"
+}
+
+# hidden_as FOLDER: the line of the hidden list that is this folder; fails when it is not hidden.
+hidden_as() {
+  local line
+  [ -f "$HIDDEN" ] || return 1
+  while IFS= read -r line; do
+    if same_folder "$line" "$1"; then printf '%s\n' "$line"; return 0; fi
+  done <"$HIDDEN"
+  return 1
+}
+
+# unhide FOLDER: takes it off the hidden list; fails when it was not on it.
+unhide() {
+  local line kept="" found=1
+  [ -f "$HIDDEN" ] || return 1
+  while IFS= read -r line; do
+    if same_folder "$line" "$1"; then found=0; else kept="$kept$line$NEWLINE"; fi
+  done <"$HIDDEN"
+  [ "$found" -ne 0 ] || printf '%s' "$kept" >"$HIDDEN"
+  return "$found"
+}
+
+# A folder as a person reads it: with ~ under HOME, else in full.
+shown_path() {
+  case "$1" in
+    "$HOME"|"$HOME"/*) printf '%s%s\n' "$HOME_MARK" "${1#"$HOME"}" ;;
+    *) native_path "$1" ;;
+  esac
+}
+
+# A path as it has to be typed in a command.
+quoted() {
+  local path="$1" quote="'" escaped="'\\''"
+  if [[ ! "${path#"$HOME_MARK"}" =~ $PLAIN_PATH_RE ]]; then
+    if [ -n "$WINDOWS" ]; then path="\"$path\""; else path="'${path//$quote/$escaped}'"; fi
+  fi
+  printf '%s\n' "$path"
 }
 
 # Questions go to the terminal itself: under `curl ... | bash` standard input is the script.
@@ -426,6 +476,7 @@ add() {
   trust_notes=""
   install_into "$tool" "$folder" "$brain"
   put "$ACCOUNTS" "$name" "$tool" "$folder"
+  unhide "$folder" || true
   echo "Added $name"
   [ -z "$trust_notes" ] || sed 's/^/  One step for you: /' <<<"$trust_notes"
 }
@@ -451,7 +502,7 @@ name_for() {
   fi
 }
 
-# unconnected TOOL: the settings folders of TOOL that are in use and are no account yet, one per line.
+# unconnected TOOL: the settings folders of TOOL that are in use, are no account yet and are not hidden, one per line.
 unconnected() {
   local folder named="" folders
   tool_row "$1"
@@ -461,7 +512,7 @@ unconnected() {
   [ -z "$named" ] || folders+=("$(shell_path "$named")")
   for folder in "${folders[@]}"; do
     folder="${folder%/}"
-    if in_use "$folder" && [ -z "$(owner_of "$folder")" ]; then echo "$folder"; fi
+    if in_use "$folder" && [ -z "$(owner_of "$folder")" ] && ! hidden_as "$folder" >/dev/null; then echo "$folder"; fi
   done
 }
 
@@ -483,16 +534,18 @@ listed() {
 # of_tool TOOL LINES: the lines of `listed` that belong to TOOL.
 of_tool() { awk -F "$TAB" -v t="$1" '$1 == t' <<<"$2"; }
 
+# new_folder TOOL: where a new first account of TOOL would live; fails when that folder is hidden. Call tool_row first.
+new_folder() {
+  local folder="$HOME/.$1-$FIRST_ACCOUNT"
+  [ "$t_accounts" = "$MANY" ] || folder="$HOME/$t_folder"
+  ! hidden_as "$folder" >/dev/null && printf '%s\n' "$folder"
+}
+
 # add_command NAME FOLDER: what to type to add this folder as this account.
 add_command() {
-  local path quote="'" escaped="'\\''"
   # With the placeholder for a name, the folder has to be said even when it is spelled like it.
   if [ "$2" = "$HOME/.$1" ] && [ "${1#*-}" != "$NAME_HOLDER" ]; then echo "agent-kit add $1"; return; fi
-  path="$(native_path "$2")"
-  if [[ ! "$path" =~ $PLAIN_PATH_RE ]]; then
-    if [ -n "$WINDOWS" ]; then path="\"$path\""; else path="'${path//$quote/$escaped}'"; fi
-  fi
-  echo "agent-kit add $1 --folder $path"
+  echo "agent-kit add $1 --folder $(quoted "$(native_path "$2")")"
 }
 needs_name() { echo "Needs a name from you: $(add_command "$1-$NAME_HOLDER" "$2")" >&2; }
 
@@ -509,18 +562,40 @@ installed_tools() {
   done <<<"$TOOLS"
 }
 
-# say_waiting: one line when folders are in use that are no account yet.
-say_waiting() {
-  local count
+# The folders that are not connected, one line each: the folder as shown, and its tool.
+waiting() {
+  local tool folder
   # shellcheck disable=SC2046  # tool names have no spaces
-  count="$(listed $(installed_tools 2>/dev/null) | grep -c .)" || return 0
-  echo "Settings folders not in your accounts: $count. To add, run: agent-kit add" >&2
+  while IFS="$TAB" read -r tool folder _; do
+    tool_row "$tool"
+    printf '%s\t%s\n' "$(shown_path "$folder")" "$t_label"
+  done < <(listed $(installed_tools 2>/dev/null))
+}
+
+# One line that names them, before the list to choose from.
+say_waiting() {
+  local path all=""
+  while IFS="$TAB" read -r path _; do all="${all:+$all, }$path"; done < <(waiting)
+  [ -z "$all" ] || echo "$UNCONNECTED $all. $CONNECT_HINT" >&2
+}
+
+# show_unconnected [GAP]: the part of `accounts` that lists them; with GAP, a blank line first.
+show_unconnected() {
+  local rows path label
+  rows="$(waiting)"
+  [ -n "$rows" ] || return 0
+  {
+    [ -z "${1:-}" ] || echo
+    echo "$UNCONNECTED"
+    while IFS="$TAB" read -r path label; do list_row "$path" "$label"; echo; done <<<"$rows"
+    echo "$CONNECT_HINT"
+  } >&2
 }
 
 # choose_accounts [OFFER_NEW]: asks which accounts should use the kit. Prints a name and a folder for each; the folder is
 # empty for a new account.
 choose_accounts() {
-  local offer="${1:-}" tools tool all found folder name about release row rows=() labels=() named="" picked number
+  local offer="${1:-}" tools tool all found new folder name about release row rows=() labels=() named="" picked number
   trap 'exit 1' INT   # see pick
   tools="$(installed_tools)"
   if [ -z "$tools" ]; then
@@ -533,11 +608,10 @@ choose_accounts() {
   for tool in $tools; do
     found="$(of_tool "$tool" "$all")"
     tool_row "$tool"
-    if [ -z "$found" ] && [ -n "$offer" ]; then
-      name="$tool-$FIRST_ACCOUNT" folder=".$tool-$FIRST_ACCOUNT"
-      [ "$t_accounts" = "$MANY" ] || folder="$t_folder"
+    if [ -z "$found" ] && [ -n "$offer" ] && new="$(new_folder "$tool")"; then
+      name="$tool-$FIRST_ACCOUNT"
       rows+=("$name$TAB")
-      labels+=("$(list_row "$name" "$t_label, a new account in ~/$folder")")
+      labels+=("$(list_row "$name" "$t_label, a new account in $(shown_path "$new")")")
     fi
     while IFS="$TAB" read -r _ folder name; do
       [ -n "$folder" ] || continue
@@ -570,13 +644,17 @@ choose_accounts() {
 }
 
 # named_accounts TOOL...: the same lines without asking, for AGENT_KIT_TOOLS: every folder a tool has in use, or one new
-# account for a tool that has none.
+# account for a tool that has none, unless that account's folder is hidden.
 named_accounts() {
   local tool all found folder name
   all="$(listed "$@")"
   for tool in "$@"; do
     found="$(of_tool "$tool" "$all")"
-    if [ -z "$found" ]; then printf '%s\t\n' "$tool-$FIRST_ACCOUNT"; continue; fi
+    if [ -z "$found" ]; then
+      # An unknown tool goes on, so that add says so.
+      if tool_row "$tool" && ! new_folder "$tool" >/dev/null; then continue; fi
+      printf '%s\t\n' "$tool-$FIRST_ACCOUNT"; continue
+    fi
     while IFS="$TAB" read -r _ folder name; do
       if [ -n "$name" ]; then printf '%s\t%s\n' "$name" "$folder"; else needs_name "$tool" "$folder"; fi
     done <<<"$found"
@@ -687,6 +765,49 @@ show_accounts() {
   done
 }
 
+# The path a typed folder means: absolute, without a slash at the end. The folder may be gone.
+full_path() {
+  local path; path="$(shell_path "$1")"
+  case "$path" in "$HOME_MARK"|"$HOME_MARK"/*) path="$HOME${path#"$HOME_MARK"}" ;; esac
+  case "$path" in /*) ;; *) path="$PWD/${path#./}" ;; esac
+  while [[ "$path" == ?*/ ]]; do path="${path%/}"; done
+  (cd "$path" 2>/dev/null && pwd) || printf '%s\n' "$path"
+}
+
+show_hidden() {
+  local line
+  [ -s "$HIDDEN" ] || { echo "No folder is hidden. To hide one: agent-kit ignore FOLDER"; return 0; }
+  echo "Hidden folders:"
+  while IFS= read -r line; do shown_path "$line"; done <"$HIDDEN"
+  echo "To show one again: agent-kit ignore $UNDO_FLAG FOLDER"
+}
+
+# ignore [--undo] [FOLDER]: hides a folder from what is offered and named as not connected. Nothing in it is read.
+ignore() {
+  local undo="" folder shown other line
+  if [ "${1:-}" = "$UNDO_FLAG" ]; then
+    undo="$ON"; shift
+    [ $# -gt 0 ] || stop "name the folder to show again"
+  fi
+  [ $# -gt 0 ] || { show_hidden; return; }
+  [ $# -eq 1 ] && [ -n "$1" ] || stop "name one folder"
+  case "$1" in -*) stop "unknown option $1" ;; esac
+  folder="$(full_path "$1")"
+  if [ -n "$undo" ]; then
+    unhide "$folder" || stop "$(shown_path "$folder") is not hidden"
+    echo "Shown again: $(shown_path "$folder")"
+    return
+  fi
+  [ -d "$folder" ] || stop "there is no folder $(shown_path "$folder")"
+  other="$(owner_of "$folder")"
+  [ -z "$other" ] || stop "$(shown_path "$folder") belongs to the account $other"
+  if line="$(hidden_as "$folder")"; then folder="$line"
+  else mkdir -p "$(dirname "$HIDDEN")"; printf '%s\n' "$folder" >>"$HIDDEN"
+  fi
+  shown="$(shown_path "$folder")"
+  echo "Hidden: $shown. To show it again: agent-kit ignore $UNDO_FLAG $(quoted "$shown")"
+}
+
 # inspect ACCOUNT [--json]: what the account is, for a person who sets it up in another program. Only reads, and never
 # shows what is inside the folder's files.
 inspect() {
@@ -780,9 +901,9 @@ main() {
     setup) setup; return ;;
   esac
   # The first start after a Homebrew install sets up. Looking at accounts never does.
-  case "$word" in add|remove|accounts|inspect) ;; *) [ -s "$ACCOUNTS" ] || setup ;; esac
+  case "$word" in add|remove|accounts|inspect|ignore) ;; *) [ -s "$ACCOUNTS" ] || setup ;; esac
   case "$word" in
-    add|update|check|lanify|remove|inspect) ;;
+    add|update|check|lanify|remove|inspect|ignore) ;;
     *) notice ;;
   esac
   case "$word" in
@@ -793,10 +914,12 @@ main() {
       if [ $# -gt 0 ]; then add "$@"; tell_lanify; else add_found; fi
       stop_if_failed ;;
     accounts)
-      [ -s "$ACCOUNTS" ] || { echo "$NO_ACCOUNTS"; say_waiting; return 0; }
+      [ -s "$ACCOUNTS" ] || { echo "$NO_ACCOUNTS"; show_unconnected; return 0; }
+      echo "$CONNECTED" >&2
       # shellcheck disable=SC2046  # names have no spaces
       show_accounts $(names)
-      say_waiting ;;
+      show_unconnected "$ON" ;;
+    ignore) shift; ignore "$@" ;;
     inspect) shift; inspect "$@" ;;
     update) update ;;
     check) check "${2:-}" ;;

@@ -320,7 +320,8 @@ An account is one coding tool plus one settings folder, under one name: the tool
 | `agent-kit add claude-work` | Adds an account in the folder `~/.claude-work`, new or existing |
 | `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
 | `agent-kit add claude-client --brain ~/client-brain` | Adds an account connected to the brain in that folder, new or existing. `--no-brain` gives it none. See [Choose a brain](#choose-a-brain) |
-| `agent-kit accounts` | Lists your accounts and starts nothing |
+| `agent-kit accounts` | Lists your accounts and the folders that are not connected. Starts nothing |
+| `agent-kit ignore ~/.grok` | Hides a folder you leave out on purpose. See [Folders you already have](#folders-you-already-have) |
 
 ### Folders you already have
 
@@ -336,7 +337,26 @@ agent-kit add claude-NAME --folder ~/.claude-My_Work
 
 A tool that is not installed is left out, and the kit says so. If one account can't be added, the others still are, and the failed names are listed at the end.
 
-When folders are still waiting, `agent-kit` and `agent-kit accounts` say how many. Type `agent-kit add` to choose from them.
+`agent-kit accounts` shows what is connected and what is not, and `agent-kit` names the folders that are not before its list:
+
+```
+Connected:
+claude-work            Claude Code
+codex-main             Codex
+
+Not connected:
+~/.claude              Claude Code
+~/.grok                Grok
+To connect one: agent-kit add. To hide one: agent-kit ignore FOLDER
+```
+
+To leave a folder out on purpose, hide it. It is then neither named nor offered, and nothing in it changes:
+
+```sh
+agent-kit ignore ~/.grok
+```
+
+`agent-kit ignore` lists the hidden folders, and `agent-kit ignore --undo ~/.grok` shows one again. Adding a hidden folder with `agent-kit add NAME --folder FOLDER` also takes it off the list.
 
 ### The list
 
