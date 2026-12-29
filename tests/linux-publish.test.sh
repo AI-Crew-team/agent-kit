@@ -262,6 +262,9 @@ def problems(store, full):
         if os.path.isfile(listing):
             for want, name in re.findall(r"^ ([0-9a-f]{64}) +\d+ (\S+)$", read(listing), re.M):
                 named(listing, dist, name, want)
+                # apt asks for a list by its hash, so that copy has to be there for as long as InRelease names it.
+                if listing.endswith("InRelease"):
+                    named(listing, dist, "%s/by-hash/SHA256/%s" % (os.path.dirname(name), want), want)
     for listing in glob.glob(os.path.join(dist, "main/*/Packages*")):
         for stanza in read(listing).split("\n\n"):
             name = re.search(r"^Filename: (.+)$", stanza, re.M)
@@ -828,6 +831,9 @@ release "v0.0.$SEVENTH_PUBLISH"
 for file in "$POOL"/agent-kit_0.0.1-1_{amd64,arm64}.deb rpm/x86_64/agent-kit-0.0.1-1.x86_64.rpm rpm/aarch64/agent-kit-0.0.1-1.aarch64.rpm; do
   [ ! -f "$store/$file" ] || fail "seven versions: $file was not deleted"
 done
+while read -r _ file; do
+  case "$file" in */by-hash/*) [ ! -f "$store/$file" ] || fail "seven versions: $file is named by nothing and still there" ;; esac
+done < <(tree "$tmp/first")
 has_version 0.0.2 || fail "seven versions: a version that undo/ names was deleted"
 signed_site "seventh publish"
 upload_order "seventh publish"

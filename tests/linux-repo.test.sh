@@ -240,6 +240,10 @@ check_apt() {
     [ "$(sha256sum <"$d/$path" | cut -d' ' -f1)" = "$hash" ] || fail "Release: wrong SHA256 for $path"
     [ "$(stat -c %s "$d/$path")" = "$size" ] || fail "Release: wrong size for $path"
   done < <(sed -n '/^SHA256:/,/^[^ S]/{/^ /p}' "$release")
+  [ "$(field "$release" Acquire-By-Hash)" = yes ] || fail "Release: Acquire-By-Hash is not yes"
+  while read -r hash size path; do
+    cmp -s "$d/$path" "$d/${path%/*}/by-hash/SHA256/$hash" || fail "no copy of $path named by its hash"
+  done < <(sed -n '/^SHA256:/,/^[^ S]/{/^ /p}' "$release")
   for arch in $DEB_ARCHES; do
     packages="$d/main/binary-$arch/Packages"
     for f in Packages Packages.gz; do
@@ -469,6 +473,12 @@ CONF
     out="$(in_apt apt-get update)" || fail "apt-get update after a new version: $out"
     [ "$(candidate)" = 0.0.10-1 ] || fail "apt: the newer version is not the candidate: '$(candidate)'"
     out="$(in_apt apt-get download agent-kit)" || fail "apt-get download: $out"
+
+    # An upload that stopped after the lists: by name they are another version's, by hash still this InRelease's.
+    for f in "$apt_site/$DIST"/main/binary-*/Packages*; do echo "half uploaded" >"$f"; done
+    apt_private
+    out="$(in_apt apt-get update)" || fail "apt-get update with newer lists under the old InRelease: $out"
+    [ "$(candidate)" = 0.0.10-1 ] || fail "apt did not take the list by its hash: candidate '$(candidate)'"
 
     # A deb of the same size with one byte changed, after the metadata was signed.
     for f in "$apt_site/$DEB_DIR"/*0.0.10*.deb; do

@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# Signs, builds and uploads the Linux packages of one release, or puts the repositories of the publish before the
+# last one back.
+#
+# Usage: packaging/publish-linux VERSION WORK_DIR
+#        packaging/publish-linux --undo WORK_DIR
+#   VERSION is vX.Y.Z of the current commit. WORK_DIR/release gets the files for the GitHub release.
+# Environment: PACKAGES_SIGNING_KEY (the armoured secret subkey), PACKAGES_SIGNING_PASSPHRASE, R2_ACCESS_KEY_ID,
+# R2_SECRET_ACCESS_KEY, R2_ENDPOINT and R2_BUCKET. --undo needs only the four R2 ones.
+# A run that stops half way leaves repositories that work, and the same command finishes it.
+#
+# Linux only. Needs: bash, git, gpg, gpgv, python3, tar, aws, and what the package and repository builders need.
+set -euo pipefail
+export LC_ALL=C
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+shopt -s nullglob
+
+readonly PROGRAM=publish-linux USAGE_LINES=2,13p ARGS=2
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+
+readonly RELEASE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+readonly -a STORE_VARS=(R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT R2_BUCKET)
+readonly -a SIGNING_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE)
+readonly REPO_KEY=packaging/linux/agent-kit-packages.asc
+readonly MIN_SUBKEY_DAYS=90 SECONDS_PER_DAY=86400
+readonly REGION=auto CHECKSUMS=when_required
+readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
+# MANIFEST names the package files of the repositories. ARCHIVE holds the metadata of the publish before, in one
+# object, so it is never half written. MARKER is there while the metadata in the store may be half replaced.
+readonly MANIFEST=agent-kit.packages ARCHIVE=undo/metadata.tar MARKER=undo/publishing
+readonly DIST=apt/dists/stable DEB_POOL=apt/pool/main/a/agent-kit
+
+readonly RANK_PACKAGE=1 RANK_HASHED=2 RANK_LIST=3 RANK_RELEASE=4 RANK_SIGNATURE=5 RANK_ENTRY=6
+
+# The store: every call to it goes through these functions.
+store() {
+  local operation="$1"
+  shift
+  AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$key_secret" \
+    AWS_REQUEST_CHECKSUM_CALCULATION="$CHECKSUMS" AWS_RESPONSE_CHECKSUM_VALIDATION="$CHECKSUMS" \
+    aws s3api "$operation" --bucket "$R2_BUCKET" --endpoint-url "$R2_ENDPOINT" --region "$REGION" "$@"
+}
+store_list() {
+  store list-objects-v2 --query 'Contents[].Key' --output text >"$temp/list.raw" || stop "cannot read the store"
+  tr '\t' '\n' <"$temp/list.raw" | sed '/^None$/d' >"$temp/listing"
+}
+store_has() { grep -qxF -- "$1" "$temp/listing"; }
+store_get() {   # store_get KEY FILE
+  mkdir -p "$(dirname "$2")"
+  store get-object --key "$1" "$2" >/dev/null || stop "cannot fetch $1 from the store"
+}
+store_put() {   # store_put FILE KEY
+  local cache="$REVALIDATE"
+  case "$2" in *.deb|*.rpm) cache="$IMMUTABLE" ;; esac
+  store put-object --key "$2" --body "$1" --cache-control "$cache" >/dev/null || stop "cannot upload $2"
+}
+store_delete() { store delete-object --key "$1" >/dev/null || stop "cannot delete $1"; }
+
+files_in() { (cd "$1" && find . -type f -printf '%P\n' | sort); }
+
+# The order that never lets a reader see a list that names a missing file.
+upload_rank() {
+  case "$1" in
+    *.deb|*.rpm) echo "$RANK_PACKAGE" ;;
+    */by-hash/*) echo "$RANK_HASHED" ;;
+    */Release) echo "$RANK_RELEASE" ;;
+    */InRelease) echo "$RANK_ENTRY" ;;
+    */Release.gpg|*/repomd.xml|*/repomd.xml.asc) echo "$RANK_SIGNATURE" ;;
+    *) echo "$RANK_LIST" ;;
+  esac
+}
+
+# upload DIR: every file of DIR. A package that the store has stays as it is.
+upload() {
+  local path paths
+  paths="$(files_in "$1" | while read -r path; do echo "$(upload_rank "$path") $path"; done | sort | cut -d' ' -f2-)"
+  for path in $paths; do
+    case "$path" in *.deb|*.rpm) ! store_has "$path" || continue ;; esac
+    store_put "$1/$path" "$path"
+    echo "uploaded $path"
+  done
+}
+
+mark() { : >"$temp/marker"; store_put "$temp/marker" "$MARKER"; }
+unmark() { store_delete "$MARKER"; }
+
+# read_rpm FILE BODY HEADER SIGNATURE: what follows the signature header, the main header, and its RSA signature.
+read_rpm() {
+  python3 -I - "$@" <<'PYTHON'
+import struct
+import sys
+
+LEAD_SIZE, ALIGN, RSA_HEADER_TAG = 96, 8, 268
+MAGIC = b"\x8e\xad\xe8\x01"
+PREAMBLE, ENTRY = struct.Struct(">4s4xII"), struct.Struct(">IIiI")
+
+
+def header(data, offset):
+    magic, count, size = PREAMBLE.unpack_from(data, offset)
+    if magic != MAGIC:
+        raise SystemExit("not an rpm")
+    index = offset + PREAMBLE.size
+    store = index + count * ENTRY.size
+    entries = (ENTRY.unpack_from(data, index + number * ENTRY.size) for number in range(count))
+    return {tag: data[store + where:store + where + length] for tag, _, where, length in entries}, store + size
+
+
+path, body, main, signature = sys.argv[1:]
+with open(path, "rb") as handle:
+    data = handle.read()
+tags, end = header(data, LEAD_SIZE)
+start = (end + ALIGN - 1) // ALIGN * ALIGN
+for target, content in ((body, data[start:]), (main, data[start:header(data, start)[1]]),
+                        (signature, tags.get(RSA_HEADER_TAG, b""))):
+    with open(target, "wb") as handle:
+        handle.write(content)
+PYTHON
+}
+
+# verify SIGNATURE [DATA]: against the public key of the repository.
+verify() { gpgv --keyring "$temp/ring.gpg" "$@" >/dev/null 2>&1; }
+
+# A rebuilt rpm carries a new signature, so only what follows the signature header has to be the same.
+same_package() {
+  case "$1" in
+    *.deb) cmp -s "$1" "$2" ;;
+    *)
+      read_rpm "$1" "$temp/built.body" "$temp/header" "$temp/signature" &&
+        read_rpm "$2" "$temp/stored.body" "$temp/header" "$temp/signature" &&
+        cmp -s "$temp/built.body" "$temp/stored.body" ;;
+  esac
+}
+
+gpg_batch() { gpg --batch --quiet --pinentry-mode loopback "$@"; }
+
+# Leaves the signing subkey without its passphrase in GNUPGHOME and in $temp/sign.asc, which is what nFPM can use.
+# Sets fingerprint, the primary key's, and fills $temp/ring.gpg with the public key.
+prepare_keys() {
+  local status valid subkey expires
+  git -C "$root" show "HEAD:$REPO_KEY" >"$temp/public.asc" 2>/dev/null || stop "the commit holds no $REPO_KEY"
+  mkdir -m u=rwx,go= "$temp/public" "$temp/gnupg"
+  export GNUPGHOME="$temp/public"
+  gpg_batch --import "$temp/public.asc" 2>/dev/null || stop "$REPO_KEY is not a public key"
+  fingerprint="$(gpg_batch --with-colons --list-keys | awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
+  gpg_batch --output "$temp/ring.gpg" --export "$fingerprint"
+
+  export GNUPGHOME="$temp/gnupg"
+  printf '%s\n' "$signing_key" | gpg_batch --import 2>/dev/null || stop "PACKAGES_SIGNING_KEY is not a key"
+  gpg_batch --list-secret-keys "$fingerprint" >/dev/null 2>&1 ||
+    stop "PACKAGES_SIGNING_KEY does not belong to the public key in $REPO_KEY"
+  # gpg complains about the absent primary key, so the signature below is the proof, after a new agent.
+  printf '%s\n\n\n' "$signing_passphrase" |
+    gpg --batch --pinentry-mode loopback --command-fd 0 --change-passphrase "$fingerprint" >/dev/null 2>&1 || true
+  gpgconf --kill all
+  : >"$temp/probe"
+  gpg_batch --passphrase "" --local-user "$fingerprint" --output "$temp/probe.sig" --detach-sign "$temp/probe" 2>/dev/null ||
+    stop "cannot sign: PACKAGES_SIGNING_PASSPHRASE is wrong, or the key has no usable signing subkey"
+  status="$(gpgv --keyring "$temp/ring.gpg" --status-fd 1 "$temp/probe.sig" "$temp/probe" 2>/dev/null)" ||
+    stop "a signature of PACKAGES_SIGNING_KEY does not verify with the key in $REPO_KEY (expired, or another subkey)"
+  valid="$(grep ' VALIDSIG ' <<<"$status")"
+  read -r _ _ subkey _ <<<"$valid"
+  expires="$(GNUPGHOME="$temp/public" gpg_batch --with-colons --list-keys |
+    awk -F: -v want="$subkey" '$1 == "pub" || $1 == "sub" { expires = $7 } $1 == "fpr" && $10 == want { print expires }')"
+  [ -z "$expires" ] || [ "$((expires - $(date +%s)))" -ge "$((MIN_SUBKEY_DAYS * SECONDS_PER_DAY))" ] ||
+    stop "the signing subkey in $REPO_KEY expires in less than $MIN_SUBKEY_DAYS days; renew it first"
+  gpg_batch --passphrase "" --armor --output "$temp/sign.asc" --export-secret-subkeys "$fingerprint"
+}
+
+# Downloads the metadata in the store to $temp/before, and the packages its manifest names to $temp/site.
+fetch_site() {
+  local path
+  mkdir -p "$temp/before" "$temp/site"
+  store_list
+  grep -E "^(apt|rpm)/|^($MANIFEST|agent-kit\.asc)\$" "$temp/listing" | grep -vE '\.(deb|rpm)$' >"$temp/metadata" || true
+  while read -r path; do store_get "$path" "$temp/before/$path" </dev/null; done <"$temp/metadata"
+  [ -f "$temp/before/$MANIFEST" ] || return 0
+  while read -r path; do store_get "$path" "$temp/site/$path" </dev/null; done <"$temp/before/$MANIFEST"
+}
+
+# Sets packages: the built files to publish. A package the store has already is taken from there.
+settle_packages() {
+  local file name path
+  packages=()
+  for file in "$temp/built/"*.deb "$temp/built/"*.rpm; do
+    name="${file##*/}"
+    case "$name" in
+      *.deb) path="$DEB_POOL/$name" ;;
+      *) path="${name%.rpm}" path="rpm/${path##*.}/$name" ;;
+    esac
+    if store_has "$path"; then
+      store_get "$path" "$temp/stored/$name"
+      same_package "$file" "$temp/stored/$name" || stop "$name: the store has this package with other contents"
+      cp "$temp/stored/$name" "$file"
+    fi
+    case "$name" in
+      *.rpm)
+        read_rpm "$file" "$temp/built.body" "$temp/header" "$temp/signature" || stop "$name: not a readable rpm"
+        verify "$temp/signature" "$temp/header" || stop "$name: the signature does not verify with $REPO_KEY" ;;
+    esac
+    packages+=("$file")
+  done
+}
+
+verify_site() {
+  local repomd
+  verify "$temp/site/$DIST/InRelease" || stop "InRelease does not verify with $REPO_KEY"
+  verify "$temp/site/$DIST/Release.gpg" "$temp/site/$DIST/Release" || stop "Release.gpg does not verify with $REPO_KEY"
+  for repomd in "$temp/site/rpm/"*/repodata/repomd.xml; do
+    verify "$repomd.asc" "$repomd" || stop "${repomd#"$temp/site/"}: the signature does not verify with $REPO_KEY"
+  done
+}
+
+# Copies the present metadata to the archive. Not when it may be half replaced, and not when this run adds nothing:
+# the archive then still holds what an undo should go back to.
+keep_for_undo() {
+  ! store_has "$MARKER" && [ -s "$temp/metadata" ] || return 0
+  ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST" || return 0
+  tar -C "$temp/before" -cf "$temp/metadata.tar" -T "$temp/metadata"
+  store_put "$temp/metadata.tar" "$ARCHIVE"
+}
+
+# named_by DIR: the files with changing names that the metadata in DIR names.
+named_by() {
+  local repomd base
+  cat "$1/$MANIFEST"
+  awk -v dist="$DIST" '/^SHA256:/ { on = 1; next }
+    on && /^ / { dir = $3; sub(/\/[^\/]*$/, "", dir); print dist "/" dir "/by-hash/SHA256/" $1 }' "$1/$DIST/Release"
+  for repomd in "$1/rpm/"*/repodata/repomd.xml; do
+    base="${repomd#"$1/"}"
+    { grep -o 'href="[^"]*"' "$repomd" || true; } | cut -d'"' -f2 | sed "s|^|${base%/repodata/repomd.xml}/|"
+  done
+}
+
+# Deletes what neither the new repositories nor the metadata in the archive name.
+prune() {
+  local path
+  [ -f "$temp/metadata.tar" ] || ! store_has "$ARCHIVE" || store_get "$ARCHIVE" "$temp/metadata.tar"
+  files_in "$temp/site" >"$temp/keep"
+  if [ -f "$temp/metadata.tar" ]; then
+    mkdir "$temp/archive"
+    tar -C "$temp/archive" -xf "$temp/metadata.tar"
+    named_by "$temp/archive" >>"$temp/keep"
+  fi
+  { grep -E '^(apt|rpm)/' "$temp/listing" || true; } | { grep -vxF -f "$temp/keep" || true; } >"$temp/old"
+  while read -r path; do
+    store_delete "$path" </dev/null
+    echo "deleted $path"
+  done <"$temp/old"
+}
+
+publish() {
+  local file name
+  prepare_keys
+  "$root/packaging/fetch-linux-tools"
+  "$root/packaging/build-linux-packages" "$version" "$temp/built" --repo-key "$temp/public.asc" --sign-key "$temp/sign.asc"
+  fetch_site
+  settle_packages
+  "$root/packaging/build-linux-repo" "$temp/site" --key "$fingerprint" "${packages[@]}"
+  (cd "$temp/site" && find apt rpm -type f \( -name '*.deb' -o -name '*.rpm' \) | sort) >"$temp/site/$MANIFEST"
+  verify_site
+
+  keep_for_undo
+  mark
+  upload "$temp/site"
+  prune
+  unmark
+
+  rm -rf "${work:?}/release"
+  mkdir -p "$work/release"
+  for file in "${packages[@]}"; do
+    name="${file##*/}"
+    cp "$file" "$work/release/$name"
+    # The builder's copy without the version: agent-kit_amd64.deb or agent-kit.x86_64.rpm.
+    case "$name" in
+      *.deb) name="agent-kit_${name##*_}" ;;
+      *) name="${name%.rpm}" name="agent-kit.${name##*.}.rpm" ;;
+    esac
+    cp "$file" "$work/release/$name"
+  done
+}
+
+undo() {
+  local path
+  store_list
+  if ! store_has "$ARCHIVE"; then
+    echo "$PROGRAM: there is nothing to undo to; the store is unchanged"
+    return
+  fi
+  store_get "$ARCHIVE" "$temp/metadata.tar"
+  mkdir "$temp/site"
+  tar -C "$temp/site" -xf "$temp/metadata.tar"
+  while read -r path; do
+    store_has "$path" || stop "cannot undo: the store lacks $path"
+  done <"$temp/site/$MANIFEST"
+  mark
+  upload "$temp/site"
+  unmark
+}
+
+[ $# -eq "$ARGS" ] || usage
+version="$1" work="$2"
+needed=("${STORE_VARS[@]}")
+if [ "$version" != --undo ]; then
+  [[ "$version" =~ $RELEASE_RE ]] || stop "only a release like v1.2.3 is published: $version"
+  needed+=("${SIGNING_VARS[@]}")
+fi
+for name in "${needed[@]}"; do
+  [ -n "${!name:-}" ] || stop "the variable $name is missing"
+done
+# The secrets stay in this shell: no program that is started inherits them.
+key_id="$R2_ACCESS_KEY_ID" key_secret="$R2_SECRET_ACCESS_KEY"
+signing_key="${PACKAGES_SIGNING_KEY:-}" signing_passphrase="${PACKAGES_SIGNING_PASSPHRASE:-}"
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$work"
+work="$(cd "$work" && pwd)"
+temp="$(mktemp -d)"
+# The temp folder holds the key: it goes on every exit, and so does the agent that knows it.
+cleanup() {
+  local home
+  for home in "$temp/gnupg" "$temp/public"; do
+    [ ! -d "$home" ] || gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+  done
+  rm -rf "${temp:?}"
+}
+trap cleanup EXIT
+
+if [ "$version" = --undo ]; then undo; else publish; fi

@@ -18,6 +18,7 @@ readonly FINGERPRINT_RE='^[0-9A-Fa-f]{40}$' RC_RE='[~-]rc'
 readonly -a PROGRAMS=(gpg dpkg-deb gzip createrepo_c) DEB_ARCHES=(amd64 arm64) RPM_ARCHES=(x86_64 aarch64)
 readonly POOL=pool/main/a/$NAME SUITE=stable COMPONENT=main
 readonly DIST=dists/$SUITE PUBLIC_KEY=$NAME.asc
+readonly BY_HASH=by-hash/SHA256
 readonly PUBLIC_MODE=u=rwX,go=rX
 
 usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
@@ -118,11 +119,18 @@ write_apt() {
       printf '%s\nFilename: %s\nSize: %s\nSHA256: %s\n\n' "$control" "${deb#"$apt/"}" "$size" "${hash%% *}"
     done >"$index/Packages"
     gzip -9nc "$index/Packages" >"$index/Packages.gz"
+    # A copy named by its hash: apt then finds the list its InRelease names while an upload replaces the others.
+    mkdir -p "$index/$BY_HASH"
+    for path in "$index/Packages" "$index/Packages.gz"; do
+      hash="$(sha256sum <"$path")"
+      cp "$path" "$index/$BY_HASH/${hash%% *}"
+    done
   done
   {
     printf 'Origin: %s\nLabel: %s\nSuite: %s\nCodename: %s\n' "$NAME" "$NAME" "$SUITE" "$SUITE"
     printf 'Date: %s\n' "$(date -u '+%a, %d %b %Y %H:%M:%S UTC')"
-    printf 'Architectures: %s\nComponents: %s\nSHA256:\n' "${DEB_ARCHES[*]}" "$COMPONENT"
+    printf 'Architectures: %s\nComponents: %s\n' "${DEB_ARCHES[*]}" "$COMPONENT"
+    printf 'Acquire-By-Hash: yes\nSHA256:\n'
     for arch in "${DEB_ARCHES[@]}"; do
       for path in "$COMPONENT/binary-$arch/Packages" "$COMPONENT/binary-$arch/Packages.gz"; do
         hash="$(sha256sum <"$dist/$path")"

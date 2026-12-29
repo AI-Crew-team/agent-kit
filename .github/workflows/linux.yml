@@ -1,5 +1,6 @@
-# Builds the Linux packages and installs them in containers of each distribution. Nothing is published.
-# It runs for version tags, for branches with linux in the name, and by hand. The work is in tests/linux/.
+# Builds the Linux packages and installs them in containers of each distribution. It runs for version tags, for branches
+# with linux in the name, and by hand. The work is in tests/linux/. Only the publish job publishes, and only a release
+# tag while the repository variable LINUX_PACKAGES is on, after the environment's approval.
 name: linux
 on:
   workflow_dispatch:
@@ -10,7 +11,8 @@ permissions:
   contents: read
 concurrency:
   group: linux-${{ github.ref }}
-  cancel-in-progress: true
+  # A tag's run may be publishing, and a stopped upload has to be finished by hand.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 defaults:
   run:
     shell: bash
@@ -106,6 +108,40 @@ jobs:
           name: report-${{ env.JOB }}
           path: ${{ runner.temp }}/report
           retention-days: 3
+
+  publish:
+    needs: [build, install]
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && vars.LINUX_PACKAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: linux-packages
+    concurrency:
+      group: linux-packages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Install createrepo_c
+        run: sudo apt-get update && sudo apt-get install -y createrepo-c
+      - name: Sign, build and upload
+        env:
+          PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+          PACKAGES_SIGNING_PASSPHRASE: ${{ secrets.PACKAGES_SIGNING_PASSPHRASE }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: packaging/publish-linux "$GITHUB_REF_NAME" "$RUNNER_TEMP/publish"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: ${{ runner.temp }}/publish/release
+          if-no-files-found: error
 
   report:
     needs: [build, install, suites]
