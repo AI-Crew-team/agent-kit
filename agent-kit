@@ -49,7 +49,7 @@ readonly NAME_WIDTH=22 NAME_HOLDER=NAME PLAIN_PATH_RE='^[A-Za-z0-9_./:-]+$'
 readonly NEWLINE=$'\n'
 readonly READY=ready NOT_READY=later MANY=many ONE=one
 # Not offered on Windows: its hooks fail open there.
-readonly NOT_ON_WINDOWS=antigravity
+readonly NOT_ON_WINDOWS=antigravity ALL_TOOLS="Claude Code, Codex, Antigravity or Grok"
 readonly NUMBER_RE='^[1-9][0-9]*$' NO_ACCOUNTS="no accounts yet" UNKNOWN=unknown T3_FIELD="Config folder"
 # Claude Code's guard is push-guard and its neighbours; the other tools run command-guard.
 readonly GUARD_PATH_RE='hooks/(command-guard|push-guard)/run[.]sh'
@@ -67,9 +67,9 @@ readonly FALLBACK_ROWS=24 OTHER_ROWS=3
 # | the file in the settings folder that registers the kit's guard
 # | what the tool writes into its folder: one of these, or the kit's manifest, and the folder is in use
 readonly TOOLS="claude|claude|CLAUDE_CONFIG_DIR|.claude|Claude Code|$READY|$MANY|settings.json|settings.json .claude.json .credentials.json CLAUDE.md projects sessions history.jsonl
-codex|codex|CODEX_HOME|.codex|Codex|$READY|$MANY|hooks.json|config.toml auth.json AGENTS.md sessions history.jsonl
-antigravity|agy||.gemini|Antigravity|$READY|$ONE|config/hooks.json|antigravity antigravity-cli
-grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY|hooks/agent-kit.json|config.toml auth.json AGENTS.md sessions hooks/agent-kit.json"
+codex|codex|CODEX_HOME|.codex|Codex|$READY|$MANY|hooks.json|config.toml auth.json AGENTS.md sessions history.jsonl archived_sessions hooks.json
+antigravity|agy||.gemini|Antigravity|$READY|$ONE|config/hooks.json|antigravity antigravity-cli config/hooks.json
+grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY|hooks/agent-kit.json|config.toml auth.json AGENTS.md sessions hooks/agent-kit.json agent-host"
 
 stop() { echo "agent-kit: $*" >&2; exit 1; }
 
@@ -451,10 +451,9 @@ name_for() {
   fi
 }
 
-# unconnected TOOL: the settings folders of TOOL that are in use and are no account yet, one per line: the folder and its
-# account name, which is empty when the person has to choose one.
+# unconnected TOOL: the settings folders of TOOL that are in use and are no account yet, one per line.
 unconnected() {
-  local folder other named="" folders seen=()
+  local folder named="" folders
   tool_row "$1"
   folders=("$HOME/$t_folder")
   [ "$t_accounts" = "$ONE" ] || folders+=("$HOME/$t_folder"-*)
@@ -462,18 +461,33 @@ unconnected() {
   [ -z "$named" ] || folders+=("$(shell_path "$named")")
   for folder in "${folders[@]}"; do
     folder="${folder%/}"
-    in_use "$folder" && [ -z "$(owner_of "$folder")" ] || continue
-    # Two paths to one folder, such as a link to it, count once.
-    for other in ${seen[@]+"${seen[@]}"}; do [ ! "$folder" -ef "$other" ] || continue 2; done
-    seen+=("$folder")
-    printf '%s\t%s\n' "$folder" "$(name_for "$1" "$folder")"
+    if in_use "$folder" && [ -z "$(owner_of "$folder")" ]; then echo "$folder"; fi
   done
 }
+
+# listed TOOL...: what to offer for these tools, one line per folder: the tool, the folder and its account name, which is
+# empty when the person has to choose one. Two paths to one folder, such as a link to it, are listed once, also when two
+# tools see it: the first in TOOLS keeps it.
+listed() {
+  local tool folder other seen=()
+  while IFS='|' read -r tool _; do
+    case " $* " in *" $tool "*) ;; *) continue ;; esac
+    tool_row "$tool"
+    while IFS= read -r folder; do
+      for other in ${seen[@]+"${seen[@]}"}; do [ ! "$folder" -ef "$other" ] || continue 2; done
+      seen+=("$folder")
+      printf '%s\t%s\t%s\n' "$tool" "$folder" "$(name_for "$tool" "$folder")"
+    done < <(unconnected "$tool")
+  done <<<"$TOOLS"
+}
+# of_tool TOOL LINES: the lines of `listed` that belong to TOOL.
+of_tool() { awk -F "$TAB" -v t="$1" '$1 == t' <<<"$2"; }
 
 # add_command NAME FOLDER: what to type to add this folder as this account.
 add_command() {
   local path quote="'" escaped="'\\''"
-  if [ "$2" = "$HOME/.$1" ]; then echo "agent-kit add $1"; return; fi
+  # With the placeholder for a name, the folder has to be said even when it is spelled like it.
+  if [ "$2" = "$HOME/.$1" ] && [ "${1#*-}" != "$NAME_HOLDER" ]; then echo "agent-kit add $1"; return; fi
   path="$(native_path "$2")"
   if [[ ! "$path" =~ $PLAIN_PATH_RE ]]; then
     if [ -n "$WINDOWS" ]; then path="\"$path\""; else path="'${path//$quote/$escaped}'"; fi
@@ -497,20 +511,27 @@ installed_tools() {
 
 # say_waiting: one line when folders are in use that are no account yet.
 say_waiting() {
-  local tool count
-  count="$(for tool in $(installed_tools 2>/dev/null); do unconnected "$tool"; done | grep -c .)" || return 0
+  local count
+  # shellcheck disable=SC2046  # tool names have no spaces
+  count="$(listed $(installed_tools 2>/dev/null) | grep -c .)" || return 0
   echo "Settings folders not in your accounts: $count. To add, run: agent-kit add" >&2
 }
 
 # choose_accounts [OFFER_NEW]: asks which accounts should use the kit. Prints a name and a folder for each; the folder is
 # empty for a new account.
 choose_accounts() {
-  local offer="${1:-}" tools tool found folder name about release row rows=() labels=() named="" picked number
+  local offer="${1:-}" tools tool all found folder name about release row rows=() labels=() named="" picked number
   trap 'exit 1' INT   # see pick
   tools="$(installed_tools)"
-  [ -n "$tools" ] || stop "found none of Claude Code, Codex, Antigravity or Grok; install one, then run this again"
+  if [ -z "$tools" ]; then
+    [ -z "$offer" ] || stop "found none of $ALL_TOOLS; install one, then run this again"
+    echo "Nothing to add: found none of $ALL_TOOLS. To add an account by name: agent-kit add claude-$NAME_HOLDER" >&2
+    return 0
+  fi
+  # shellcheck disable=SC2086  # one word per tool
+  all="$(listed $tools)"
   for tool in $tools; do
-    found="$(unconnected "$tool")"
+    found="$(of_tool "$tool" "$all")"
     tool_row "$tool"
     if [ -z "$found" ] && [ -n "$offer" ]; then
       name="$tool-$FIRST_ACCOUNT" folder=".$tool-$FIRST_ACCOUNT"
@@ -518,7 +539,7 @@ choose_accounts() {
       rows+=("$name$TAB")
       labels+=("$(list_row "$name" "$t_label, a new account in ~/$folder")")
     fi
-    while IFS="$TAB" read -r folder name; do
+    while IFS="$TAB" read -r _ folder name; do
       [ -n "$folder" ] || continue
       if [ -z "$name" ]; then needs_name "$tool" "$folder"; named=1; continue; fi
       about="$t_label, ~${folder#"$HOME"}"
@@ -551,19 +572,20 @@ choose_accounts() {
 # named_accounts TOOL...: the same lines without asking, for AGENT_KIT_TOOLS: every folder a tool has in use, or one new
 # account for a tool that has none.
 named_accounts() {
-  local tool found folder name
+  local tool all found folder name
+  all="$(listed "$@")"
   for tool in "$@"; do
-    found=""
-    ! tool_row "$tool" || found="$(unconnected "$tool")"
+    found="$(of_tool "$tool" "$all")"
     if [ -z "$found" ]; then printf '%s\t\n' "$tool-$FIRST_ACCOUNT"; continue; fi
-    while IFS="$TAB" read -r folder name; do
+    while IFS="$TAB" read -r _ folder name; do
       if [ -n "$name" ]; then printf '%s\t%s\n' "$name" "$folder"; else needs_name "$tool" "$folder"; fi
     done <<<"$found"
   done
 }
 
 # add_each LINES: adds the account of each line. One that fails does not stop the others; not_added keeps their names.
-not_added=""
+# any_added is set when at least one was added.
+not_added="" any_added=""
 add_each() {
   local name folder result
   [ -n "$1" ] || return 0
@@ -573,7 +595,7 @@ add_each() {
     (set -e; add "$name" ${folder:+--folder "$folder"})
     result=$?
     set -e
-    [ "$result" -eq 0 ] || not_added="$not_added $name"
+    if [ "$result" -eq 0 ]; then any_added="$ON"; else not_added="$not_added $name"; fi
   done 3<<<"$1"
 }
 stop_if_failed() {
@@ -585,6 +607,7 @@ add_found() {
   local chosen
   chosen="$(choose_accounts)"
   add_each "$chosen"
+  [ -z "$any_added" ] || tell_lanify
 }
 
 # Puts the command in place, unless Homebrew or install.ps1 did that itself.
@@ -767,8 +790,7 @@ main() {
       say_waiting
       name="$(choose)"; start "$name" ;;
     add) shift
-      if [ $# -gt 0 ]; then add "$@"; else add_found; fi
-      tell_lanify
+      if [ $# -gt 0 ]; then add "$@"; tell_lanify; else add_found; fi
       stop_if_failed ;;
     accounts)
       [ -s "$ACCOUNTS" ] || { echo "$NO_ACCOUNTS"; say_waiting; return 0; }
