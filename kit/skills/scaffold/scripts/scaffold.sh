@@ -940,7 +940,7 @@ print_plan_adapt() {
   fi
   local hourly=0
   if [ "$auto_merge" = "$AUTO_MERGE_ON" ]; then hourly=1
-  elif [ "$auto_merge" = "$AUTO_MERGE_UNSET" ] && auto_merge_on "$target/$ak_rel"; then hourly=1
+  elif [ "$auto_merge" = "$AUTO_MERGE_UNSET" ] && auto_merge_on "$adapter_now"; then hourly=1
   fi
   adapt_plan_feature_docs
   auto_merge_says "$hourly" "$A_dev_branch" "$A_prod_branch"

@@ -8,6 +8,7 @@
 - The Lanify and file trackers can put a spec link on a card without touching the rest of its text. `/idea` no longer writes private paths on a card.
 - Work landed with an older kit skips these checks. By hand: in a shared project, copy `project-checks/feature-landing.sh` to `scripts/` and run it in CI with the full history.
 - The safety check of Codex, Grok and Antigravity no longer leaves a small file in the temporary folder when a busy computer cuts it off. That file could hold messages you had typed, readable by your own user only.
+- Adapting an existing project: the plan now says the hourly merge is on when the project already turned it on. It said off.
 
 ## v0.0.6
 

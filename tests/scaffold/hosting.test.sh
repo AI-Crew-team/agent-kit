@@ -266,4 +266,19 @@ for c in "amkeep|.|false|false" "amon|.auto_merge = \"on\"|$AUTO_MERGE_KEY|false
   ktree "$name"
   is "adapt $name: auto_merge" "$want" "$(ak '.auto_merge | tojson')"
 done
+
+# adapt, the plan: without an answer it reads the hourly merge from the project's own file, in both layouts
+readonly PLAN_ADAPTERS="committed|agent-kit.json private|private/agent-kit.json"
+for c in $PLAN_ADAPTERS; do
+  IFS='|' read -r layout file <<<"$c"
+  arepo "amplan-$layout"; aans "amplan-$layout" gitlab ".layout = \"$layout\""
+  mkdir -p "$(dirname "$AP/$file")"
+  printf '{"auto_merge": %s}\n' "$AUTO_MERGE_KEY" >"$AP/$file"
+  sc "amplan-$layout" --answers "$AA"
+  is "adapt plan, $layout: exit" 0 "$rc"
+  matches "adapt plan, $layout: the hourly merge that is on stays on" "$ON_LINE" "$out"
+  printf '{"auto_merge": false}\n' >"$AP/$file"
+  sc "amplan-$layout" --answers "$AA"
+  matches "adapt plan, $layout: the hourly merge that is off stays off" "$OFF_LINE" "$out"
+done
 exit "$fails"
