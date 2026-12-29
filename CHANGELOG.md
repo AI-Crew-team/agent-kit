@@ -5,6 +5,7 @@
 - **`agent-kit accounts` shows what is connected and what is not,** with the path and tool of each folder. A bare `agent-kit` names the folders too, instead of counting them.
 - **`agent-kit ignore FOLDER`** hides a folder you leave out on purpose. `agent-kit ignore` lists the hidden ones and `agent-kit ignore --undo FOLDER` shows one again.
 - **`agent-kit lanify` works again with the Lanify connector.** The connector now stores its token together with the server it is for, and the kit sent both as the token, so Lanify refused it. The kit sends the token alone, and only to that server.
+- **`/scaffold` makes a web app with analytics again on pnpm 11.** pnpm stopped at the install script of `core-js`, which comes with PostHog. The new project now records that this script stays off.
 - Everything in the kit is under the MIT licence. 22 skills and 8 agents still said "own licence, not shared".
 - The docs and messages are written for the public repository: no GitHub sign-in is needed, and one line installs the kit on Linux.
 - The skill check lets a shared skill link to the kit's repository, explain "change request" by two examples, and lets `scaffold` name the code hosts it offers.

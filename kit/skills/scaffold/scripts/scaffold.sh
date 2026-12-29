@@ -56,6 +56,7 @@ readonly OPT_DISABLE_REPLAY="disable_session_recording: true" OPT_DISABLE_SURVEY
 readonly ENV_FILE=".env" ENV_KEY_NAME="VITE_POSTHOG_KEY" ENV_CLIENT_NAME="VITE_CLIENT_NAME" ENV_CLIENT_VALUE="web"
 readonly POSTHOG_PACKAGE="posthog-js" POSTHOG_RANGE="^1.467.2"
 readonly PNPM_LENIENT_BUILDS="--config.strictDepBuilds=false"
+readonly PNPM_SETTINGS=pnpm-workspace.yaml PNPM_BUILDS_KEY=allowBuilds: PNPM_NO_CORE_JS="  core-js: false"
 readonly SRC_APP_VUE="src/App.vue" SRC_MAIN_TS="src/main.ts"
 readonly HOST_GIT="git"
 readonly HOST_GITHUB="github"
@@ -243,7 +244,8 @@ Answers file, new mode: one JSON object. Every field must be present, except the
   analytics          optional, new mode only: on or off. No answer is read as off. On, for a web project: copies
                      kit/templates/analytics/web (consent banner, PostHog start after consent, contracts/events.json, .env.example,
                      e2e/analytics.spec.ts), wires src/main.ts and src/App.vue, adds posthog-js to the dependencies (pnpm add, npm
-                     install, or a package.json edit with no package manager) and ignores .env. Other platforms: the hand-over says
+                     install, or a package.json edit with no package manager) and ignores .env. With pnpm, pnpm-workspace.yaml
+                     keeps the install script of core-js, which comes with it, off. Other platforms: the hand-over says
                      "no PostHog code for <platform> yet". Stored.
   lint               optional, flat project only: the stack's lint command. The check runs it before the stack's check, so
                      a lint failure stops the check before the tests. A project with parts takes its lint in part_stacks.
@@ -1395,11 +1397,24 @@ wire_edit() {
   grep -qF -- "$3" "$1" || die "I could not wire analytics into $1: the generator wrote a layout the kit does not know. The folder is still there: $target" "$EXIT_FAILED"
 }
 
+# core-js comes with posthog-js and its install script only prints a message. pnpm 11 and later refuse every command, `pnpm exec` too, while
+# nobody has decided about such a script, so the project itself records that this one stays off (pnpm 10.26 and later read the setting).
+deny_core_js_script() {
+  if grep -qF "${PNPM_NO_CORE_JS%%:*}:" "$PNPM_SETTINGS" 2>/dev/null; then return 0; fi
+  if grep -qx "$PNPM_BUILDS_KEY" "$PNPM_SETTINGS" 2>/dev/null; then
+    KEY="$PNPM_BUILDS_KEY" LINE="$PNPM_NO_CORE_JS" perl -pi -e '$_ .= "$ENV{LINE}\n" if $_ eq "$ENV{KEY}\n"' "$PNPM_SETTINGS"
+  else
+    if [ -s "$PNPM_SETTINGS" ] && [ -n "$(tail -c 1 "$PNPM_SETTINGS")" ]; then echo >>"$PNPM_SETTINGS"; fi
+    printf '%s\n%s\n' "$PNPM_BUILDS_KEY" "$PNPM_NO_CORE_JS" >>"$PNPM_SETTINGS"
+  fi
+}
+
 add_posthog_dependency() {
   local tmp
   case "$A_package_manager" in
-    # strictDepBuilds off: pnpm 10 and later exit 1 when a new package has an install script nobody approved (core-js here), after it has installed.
-    pnpm) pnpm add "$POSTHOG_PACKAGE" "$PNPM_LENIENT_BUILDS" || die "adding $POSTHOG_PACKAGE failed. The folder is still there: $target" "$EXIT_FAILED"
+    # strictDepBuilds off: pnpm 10 and later exit 1 when a new package has an install script nobody approved, after it has installed.
+    pnpm) deny_core_js_script
+          pnpm add "$POSTHOG_PACKAGE" "$PNPM_LENIENT_BUILDS" || die "adding $POSTHOG_PACKAGE failed. The folder is still there: $target" "$EXIT_FAILED"
           pnpm exec playwright install chromium || die "downloading the browser for e2e/analytics.spec.ts failed. The folder is still there: $target" "$EXIT_FAILED" ;;
     npm) npm install "$POSTHOG_PACKAGE" || die "adding $POSTHOG_PACKAGE failed. The folder is still there: $target" "$EXIT_FAILED"
          npx playwright install chromium || die "downloading the browser for e2e/analytics.spec.ts failed. The folder is still there: $target" "$EXIT_FAILED" ;;
