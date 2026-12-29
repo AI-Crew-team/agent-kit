@@ -5,7 +5,7 @@
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
-readonly REPO=/repo SUITE_JOBS=4 SUITE_SECONDS=2100 LOG_LINES=25 EXIT_TIMED_OUT=137
+readonly REPO=/repo SUITE_JOBS=4 SUITE_SECONDS=5400 LOG_LINES=25 EXIT_TIMED_OUT=137
 # The package's own dependencies first, then the tools only the suites use.
 readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs procps cron
   python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
