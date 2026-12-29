@@ -2,11 +2,74 @@
 
 `eslint/` holds the comment-limit rule, an ESLint rule that allows only valuable comments (`eslint/README.md`).
 
-`literals/` and `vue/` fail on values written in place. Copy the folders into the project's `lint/` folder. The rule reads JavaScript, TypeScript, JSX and the script part of Vue files; other languages are not covered by it yet.
+The rest of this folder fails a project on values written in place (`literals`) and on logic in Vue templates (`vue-template`).
 
-## `literals/`: the `no-literal-values` rule
+## Add the checks to a project
 
-Register `literals/plugin.js` in ESLint, or in oxlint under `jsPlugins`, and turn on `house/no-literal-values`.
+1. Copy this whole folder to the project's `lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
+2. Have Node 22 or newer, git, and `python3` for Python and shell files. The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
+3. Adopt today's cases, then commit the baseline files:
+
+```sh
+node lint/code-checks.mjs literals --update-baseline
+node lint/code-checks.mjs vue-template --update-baseline
+```
+
+4. Run both without options in CI, with the full history (`GIT_DEPTH: 0` on GitLab, `fetch-depth: 0` on GitHub).
+
+```sh
+node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
+```
+
+Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter or config, a file the linter did not lint or cannot parse, a linter that fails or gives no report, a bad setting or baseline. `--list` prints every case, marks the baselined ones and exits 0.
+
+## What is read
+
+Every file under `ROOT` that git tracks or would add. Left out: folders named `node_modules`, `dist`, `build`, `coverage`, `.output`, `.nuxt` and `vendor`, `*.min.js`, `*.d.ts`, and your `exclude` globs.
+
+| Files | `literals` does |
+|---|---|
+| JavaScript, TypeScript, JSX, the script of `.vue` files | runs the rule in the linter of the nearest folder that has an oxlint or ESLint config |
+| Python (`.py` or a Python shebang) | the same rule; dict literal keys and docstrings are allowed |
+| Shell (`.sh` or a `sh` or `bash` shebang) | numbers only |
+| Go and every other language | **not covered** |
+
+`vue-template` reads every `.vue` file.
+
+The linter has to be able to read each file it gets. ESLint needs a TypeScript parser in its config for `.ts` files and a Vue parser for `.vue` files, and `eslint.config.ts` must load in Node. Where a folder has both configs, oxlint is used. A script without an extension (a `node` shebang) has to be matched by the ESLint config, or be excluded.
+
+## The baseline
+
+`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` hold the cases the project had when it adopted a check. A case is its rule and its value or expression. Only the total for each case counts, so moving or renaming a file passes.
+
+- One more case than the baseline allows fails, and the report names the files that grew.
+- One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.
+- The file is compared with its version at the point where your branch left the base (`--base`, else `base` in `agent-kit.json`, else the dev environment's branch, else `origin/main` or `main`). An entry raised or added by hand fails (`baseline-growth`). Without that history you get a note, and exit 2 when `CI` is set.
+- On the base branch itself the comparison has nothing to say: run the check on merge requests.
+- A change that makes more files or values count (a removed `exclude`, `text` turned on) adds cases that `--update-baseline` refuses. Delete the baseline and write it again; `baseline-growth` then fails that change, and a person has to accept the merge.
+
+## Settings
+
+All optional, under `code_checks` in `agent-kit.json`, or the same object in a file given with `--config`. An unknown key or a wrong type fails.
+
+```json
+{
+  "code_checks": {
+    "literals": { "exclude": ["gen/**"], "text": true, "keyFunctions": ["t"], "linter": ["pnpm", "exec", "eslint"] },
+    "vue_template": { "exclude": ["gen/**"], "keyFunctions": ["t"] }
+  }
+}
+```
+
+`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions. `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint.
+
+## Disable comments
+
+Under ESLint they are ignored: the findings show anyway. oxlint cannot be told to ignore them, so there the check reports each `eslint-disable` or `oxlint-disable` comment that is blanket or names `no-literal-values` (rule `disabled`). These never go into a baseline: remove the comment or exclude the file. For oxlint only the `ignorePatterns` of the config itself are kept, not those of a config it `extends`.
+
+## The `no-literal-values` rule
+
+`literals/plugin.js` also works on its own, for example to see findings in the editor: register it in ESLint, or in oxlint under `jsPlugins`, and turn on `house/no-literal-values`.
 
 It fails on numbers, strings, template strings and regular expressions written outside a `const` whose name starts with a capital, on a constant named after its value (`N_10 = 10`), on text a person reads, on JSX text with a letter or digit, and on text written in the JSX attributes `aria-label`, `placeholder`, `title`, `alt` and `label`. Text comes from an i18n key or a named constant.
 
@@ -23,13 +86,15 @@ Allowed where it stands:
 
 Options: `{ "text": false }` allows strings with whitespace again. `{ "keyFunctions": ["tr"] }` replaces the list of i18n functions.
 
-## `vue/template-check.mjs`
+## The Vue template check
+
+`vue-template` runs it. It also works on its own:
 
 ```sh
 node lint/vue/template-check.mjs [--json] FILE_OR_DIR...
 ```
 
-Without a path it checks the current folder, leaving out `node_modules`, `dist` and dot folders. It uses the project's own Vue 3 compiler. Exit code 0 is clean, 1 means findings, 2 means it could not check: no compiler, a file that does not parse, a template in another language such as Pug, or a `<template src>` that is not there.
+It uses the project's own Vue 3 compiler, and cannot check a template in another language such as Pug, or a `<template src>` that is not there.
 
 | Finding | Fails on |
 |---|---|

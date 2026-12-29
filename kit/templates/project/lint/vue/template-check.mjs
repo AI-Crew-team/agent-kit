@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fill } from "../settings.mjs";
 
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
@@ -25,6 +26,20 @@ const ENCODING = "utf8";
 const EMPTY_SFC_ERROR = "At least one <template>";
 const CHECK_ID = "vue-template";
 const NEWLINE = "\n";
+const LIST_JOIN = ", ";
+const LABEL_JOIN = ": ";
+const Failure = Object.freeze({
+  EXPRESSION: "cannot parse the expression \"{source}\": {reason}",
+  FOR: "cannot parse v-for=\"{source}\"",
+  OLD_COMPILER: "this Vue compiler is not supported (Vue 3 is needed)",
+  LANGUAGE: "cannot check a template in {lang}, only HTML",
+  NO_SOURCE: "template src not found: {src}",
+  NO_TREE: "this Vue compiler gives no template tree",
+  NO_COMPILER: "no Vue 3 compiler found ({names}); install the project's packages",
+  OPTION: "unknown option",
+});
+const FINDING_LINE = "{file}:{line} {kind}: {message}";
+const CANNOT_LINE = "template-check cannot run: {reason}";
 const SPACE = " ";
 const EMPTY = "";
 const KEY_FIELD = "key";
@@ -109,7 +124,7 @@ function parseCode(compiler, source, { open = OPEN_PAREN, close = CLOSE_PAREN, s
       failure = error;
     }
   }
-  throw new CannotRun(`cannot parse the expression "${collapse(source)}": ${failure.message}`);
+  throw new CannotRun(fill(Failure.EXPRESSION, { source: collapse(source), reason: failure.message }));
 }
 
 const unwrap = (node) => (node.type === Js.NON_NULL ? unwrap(node.expression) : node);
@@ -126,17 +141,17 @@ function calleeName(callee) {
   return MEMBERS.has(callee.type) && !callee.computed ? callee.property.name : EMPTY;
 }
 
-const isKeyCall = (node) => KEY_FUNCTIONS.has(calleeName(node.callee));
+const isKeyCall = (node, keys) => keys.has(calleeName(node.callee));
 const isFixedString = (node) => node.type === Js.STRING || (node.type === Js.TEMPLATE && node.expressions.length === 0);
 
-function isPlainCondition(node) {
+function isPlainCondition(node, keys) {
   if (node.type === Js.UNARY) return node.operator === NOT && isPath(node.argument);
   if (!CALLS.has(node.type)) return isPath(node);
-  return isPath(node.callee) && node.arguments.every((arg, at) => isPath(arg) || (at === 0 && isKeyCall(node) && isFixedString(arg)));
+  return isPath(node.callee) && node.arguments.every((arg, at) => isPath(arg) || (at === 0 && isKeyCall(node, keys) && isFixedString(arg)));
 }
 
 /** The literals of an expression that need a name: not 0, 1, -1, "", i18n keys, object keys or types. */
-function literals(node, found = [], negated = false) {
+function literals(node, keys, found = [], negated = false) {
   if (node.type === Js.STRING) {
     if (node.value !== EMPTY) found.push(node);
     return found;
@@ -146,13 +161,13 @@ function literals(node, found = [], negated = false) {
     return found;
   }
   if (node.type === Js.TEMPLATE && node.quasis.some((quasi) => quasi.value.raw !== EMPTY)) found.push(node);
-  const skipped = CALLS.has(node.type) && isKeyCall(node) ? node.arguments[0] : null;
+  const skipped = CALLS.has(node.type) && isKeyCall(node, keys) ? node.arguments[0] : null;
   const minus = node.type === Js.UNARY && node.operator === MINUS;
   for (const [field, value] of Object.entries(node)) {
     if (TYPE_FIELDS.has(field)) continue;
     if (field === KEY_FIELD && node.type === Js.OBJECT_PROPERTY && !node.computed) continue;
     for (const child of Array.isArray(value) ? value : [value]) {
-      if (isNode(child) && !(child === skipped && isKey(child))) literals(child, found, minus);
+      if (isNode(child) && !(child === skipped && isKey(child))) literals(child, keys, found, minus);
     }
   }
   return found;
@@ -181,7 +196,7 @@ function shownText(node, found = []) {
   return found;
 }
 
-function templateChecker(compiler, file) {
+function templateChecker(compiler, file, keys) {
   const findings = [];
   const add = (kind, loc, subject, keyParts = [subject]) => {
     const lead = loc.source.match(LEADING_SPACE)[0];
@@ -199,7 +214,7 @@ function templateChecker(compiler, file) {
   // shownAs: the kind to report for literals whose text is shown; other literals are Kind.LITERAL.
   const values = (parsed, loc, shownAs) => {
     const shown = new Set(shownAs ? shownText(parsed.root) : []);
-    for (const node of new Set([...shown, ...literals(parsed.root)])) {
+    for (const node of new Set([...shown, ...literals(parsed.root, keys)])) {
       const value = written(parsed, node);
       add(shown.has(node) ? shownAs : Kind.LITERAL, loc, value, [parsed.normalised, value]);
     }
@@ -212,7 +227,7 @@ function templateChecker(compiler, file) {
     const source = exp.content;
     if (name === Directive.FOR) {
       const parts = source.match(FOR_PARTS);
-      if (!parts) throw new CannotRun(`cannot parse v-for="${collapse(source)}"`);
+      if (!parts) throw new CannotRun(fill(Failure.FOR, { source: collapse(source) }));
       const aliases = parts[1].replace(FOR_PARENS, FIRST_GROUP);
       values(parseCode(compiler, aliases, { close: ARROW_TAIL }), loc);
       values(parseCode(compiler, parts.at(-1)), loc);
@@ -223,7 +238,7 @@ function templateChecker(compiler, file) {
     } else {
       const parsed = parseCode(compiler, source);
       if (CONDITION_DIRECTIVES.has(name)) {
-        if (!isPlainCondition(parsed.root)) add(Kind.CONDITION, loc, collapse(source), [parsed.normalised]);
+        if (!isPlainCondition(parsed.root, keys)) add(Kind.CONDITION, loc, collapse(source), [parsed.normalised]);
         return;
       }
       const textAttribute = name === Directive.BIND && arg?.isStatic && TEXT_ATTRIBUTES.has(kebab(arg.content));
@@ -263,31 +278,31 @@ function descriptorOf(compiler, source, filename) {
   const { descriptor, errors } = compiler.parse(source, { filename });
   const real = errors.filter((error) => !error.message.startsWith(EMPTY_SFC_ERROR));
   if (real.length) throw new CannotRun(real.map((error) => error.message).join(NEWLINE));
-  if (!descriptor) throw new CannotRun("this Vue compiler is not supported (Vue 3 is needed)");
+  if (!descriptor) throw new CannotRun(Failure.OLD_COMPILER);
   return descriptor;
 }
 
 /** Findings for one .vue source. A `<template src>` is read relative to filename. Throws when it cannot check. */
-export function checkTemplate(source, filename, compiler) {
+export function checkTemplate(source, filename, compiler, { keyFunctions = KEY_FUNCTIONS } = {}) {
   let { template } = descriptorOf(compiler, source, filename);
   let file = filename;
   if (!template) return [];
   if (template.lang && template.lang !== HTML_LANG) {
-    throw new CannotRun(`cannot check a template in ${template.lang}, only HTML`);
+    throw new CannotRun(fill(Failure.LANGUAGE, { lang: template.lang }));
   }
   if (template.src) {
     file = join(dirname(filename), template.src);
-    if (!existsSync(file)) throw new CannotRun(`template src not found: ${template.src}`);
+    if (!existsSync(file)) throw new CannotRun(fill(Failure.NO_SOURCE, { src: template.src }));
     ({ template } = descriptorOf(compiler, [TEMPLATE_OPEN, readFileSync(file, ENCODING), TEMPLATE_CLOSE].join(EMPTY), file));
     if (!template) return [];
   }
-  if (!template.ast) throw new CannotRun("this Vue compiler gives no template tree");
-  const checker = templateChecker(compiler, file);
+  if (!template.ast) throw new CannotRun(Failure.NO_TREE);
+  const checker = templateChecker(compiler, file, new Set(keyFunctions));
   checker.walk(template.ast);
   return checker.findings;
 }
 
-function compilerFor(file) {
+export function compilerFor(file) {
   const require = createRequire(join(resolve(dirname(file)), PACKAGE_JSON));
   for (const name of COMPILERS) {
     let found;
@@ -299,7 +314,7 @@ function compilerFor(file) {
     const compiler = require(found);
     if (compiler.parse && compiler.babelParse) return compiler;
   }
-  throw new CannotRun(`no Vue 3 compiler found (${COMPILERS.join(", ")}); install the project's packages`);
+  throw new CannotRun(fill(Failure.NO_COMPILER, { names: COMPILERS.join(LIST_JOIN) }));
 }
 
 function vueFiles(path, found) {
@@ -321,11 +336,11 @@ function main(args) {
   const paths = args.filter((arg) => arg !== JSON_FLAG);
   for (const path of paths.length ? paths : [CURRENT_DIR]) {
     try {
-      if (path.startsWith(FLAG_PREFIX)) throw new CannotRun("unknown option");
+      if (path.startsWith(FLAG_PREFIX)) throw new CannotRun(Failure.OPTION);
       if (statSync(path).isDirectory()) vueFiles(path, []).forEach((file) => files.add(resolve(file)));
       else if (path.endsWith(VUE_SUFFIX)) files.add(resolve(path));
     } catch (error) {
-      problems.push(`${path}: ${error.message}`);
+      problems.push([path, error.message].join(LABEL_JOIN));
     }
   }
   for (const full of files) {
@@ -333,12 +348,12 @@ function main(args) {
     try {
       findings.push(...checkTemplate(readFileSync(full, ENCODING), file, compilerFor(full)));
     } catch (error) {
-      problems.push(`${file}: ${error.message}`);
+      problems.push([file, error.message].join(LABEL_JOIN));
     }
   }
   if (args.includes(JSON_FLAG)) console.log(JSON.stringify(findings));
-  else for (const found of findings) console.log(`${found.file}:${found.line} ${found.kind}: ${found.message}`);
-  for (const problem of problems) console.error(`template-check cannot run: ${problem}`);
+  else for (const found of findings) console.log(fill(FINDING_LINE, found));
+  for (const problem of problems) console.error(fill(CANNOT_LINE, { reason: problem }));
   if (problems.length) return EXIT_CANNOT;
   return findings.length ? EXIT_FINDINGS : EXIT_CLEAN;
 }
@@ -348,7 +363,7 @@ if (invoked && existsSync(invoked) && realpathSync(invoked) === fileURLToPath(im
   try {
     process.exitCode = main(process.argv.slice(ARGS_START));
   } catch (error) {
-    console.error(`template-check cannot run: ${error.message}`);
+    console.error(fill(CANNOT_LINE, { reason: error.message }));
     process.exitCode = EXIT_CANNOT;
   }
 }

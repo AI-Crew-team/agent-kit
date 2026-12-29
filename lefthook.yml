@@ -6,8 +6,8 @@ pre-commit:
     changelog-and-names:
       run: bin/check-staged
     literals:
-      glob: "{bin/**/*,kit/**/*,tests/**/*,eslint.config.mjs}"
-      run: bin/lint-literals {staged_files}
+      glob: "{bin/**/*,kit/**/*,tests/**/*,eslint.config.mjs,literals-baseline.json}"
+      run: bin/lint-literals
     shellcheck:
       glob: "{bin/*,kit/bin/**/*,kit/hooks/**/*,tests/**/*,.lefthook/**/*}"
       run: bin/lint-shell {staged_files}

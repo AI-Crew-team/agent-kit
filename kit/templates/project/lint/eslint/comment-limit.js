@@ -5,6 +5,10 @@ const SUPPRESSION_PATTERN = /^\s*(eslint-disable|@ts-ignore|@ts-expect-error|@ts
 const FORBIDDEN = 'forbidden'
 const RULE_TYPE = 'suggestion'
 const DOC_COMMENT_MARK = '*'
+const DESCRIPTION =
+  'Allow only license headers, prettier-ignore, links to issues or specs, and doc comments on exported declarations.'
+const MESSAGE =
+  'Delete this comment. Rename, extract or type the code so it needs no prose. Allowed: license headers, prettier-ignore, issue or spec links, doc comments on exports.'
 const CommentType = Object.freeze({ BLOCK: 'Block', SHEBANG: 'Shebang' })
 const DECLARATION_TYPES = new Set([
   'ExportNamedDeclaration',
@@ -38,13 +42,11 @@ export default {
   meta: {
     type: RULE_TYPE,
     docs: {
-      description:
-        'Allow only license headers, prettier-ignore, links to issues or specs, and doc comments on exported declarations.',
+      description: DESCRIPTION,
     },
     schema: [],
     messages: {
-      [FORBIDDEN]:
-        'Delete this comment. Rename, extract or type the code so it needs no prose. Allowed: license headers, prettier-ignore, issue or spec links, doc comments on exports.',
+      [FORBIDDEN]: MESSAGE,
     },
   },
   create(context) {

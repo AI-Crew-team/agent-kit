@@ -21,6 +21,10 @@ const TYPEOF = "typeof";
 const MINUS = "-";
 const TEMPLATE_GAP = "${…}";
 const BACKTICK = "`";
+const DESCRIPTION = "Values and text in code are named constants or i18n keys; no magic numbers or hard-coded strings.";
+const NAMED_BY_VALUE_TEXT = "Constant {{name}} is named after its value: name what the value means.";
+const LITERAL_TEXT =
+  "Hard-coded value {{value}}: name it as an UPPER_CASE const (or a frozen PascalCase enum object), or for text a person reads use an i18n key.";
 const TypeOf = Object.freeze({ BIGINT: "bigint", BOOLEAN: "boolean", NUMBER: "number", STRING: "string" });
 
 const Node = Object.freeze({
@@ -179,7 +183,7 @@ function isPlainValue(node, text) {
 export default {
   meta: {
     type: RULE_TYPE,
-    docs: { description: "Values and text in code are named constants or i18n keys; no magic numbers or hard-coded strings." },
+    docs: { description: DESCRIPTION },
     schema: [
       {
         type: SCHEMA_OBJECT,
@@ -191,8 +195,8 @@ export default {
       },
     ],
     messages: {
-      [MESSAGE_NAMED_BY_VALUE]: "Constant {{name}} is named after its value: name what the value means.",
-      [MESSAGE_ID]: "Hard-coded value {{value}}: name it as an UPPER_CASE const (or a frozen PascalCase enum object), or for text a person reads use an i18n key.",
+      [MESSAGE_NAMED_BY_VALUE]: NAMED_BY_VALUE_TEXT,
+      [MESSAGE_ID]: LITERAL_TEXT,
     },
   },
   create(context) {

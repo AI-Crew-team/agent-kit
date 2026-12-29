@@ -1,33 +1,7 @@
 #!/usr/bin/env bash
-# Fails on hard-coded values and magic numbers in the code this repo tracks under bin/ and kit/.
-# JavaScript: ESLint with bin/lint/no-literal-values.mjs. Python and shell: bin/lint/literals.py.
-# Left out: kit/evals/*/fixture/ (deliberately flawed code for evals), vendor/ folders, and the test fixtures that are
-# inputs under test (tests/fixtures/check-skill/, the old land.sh copies, the overview's greet.v*.js).
-#   bin/lint-literals [FILE...]    no FILE: every tracked file
+# Fails on hard-coded values and text in this repo's code, with the check the kit ships (kit/templates/project/lint/).
+# What it leaves out is in bin/code-checks.json; today's cases are in literals-baseline.json.
+#   bin/lint-literals [--list|--update-baseline]    always the whole tree: the baseline counts every file
 set -euo pipefail
 cd "$(dirname "$0")/.."
-readonly SKIP='^kit/evals/[^/]+/fixture/|/vendor/|/node_modules/|^tests/fixtures/(check-skill/|land-[a-z]+-template\.sh$|overview/greet\.)'
-js=(); py=(); sh=()
-add() {
-  local f="$1"
-  [[ "$f" =~ $SKIP ]] && return 0
-  [ -f "$f" ] || return 0
-  case "$f" in
-    *.js|*.mjs|*.cjs) js+=("$f") ;;
-    *.py) py+=("$f") ;;
-    *.sh) sh+=("$f") ;;
-    *) if grep -qE '^#!.*\b(ba)?sh\b' < <(head -1 "$f"); then sh+=("$f");
-       elif grep -qE '^#!.*\bpython' < <(head -1 "$f"); then py+=("$f");
-       elif grep -qE '^#!.*\bnode\b' < <(head -1 "$f"); then js+=("$f"); fi ;;
-  esac
-}
-if [ "$#" -gt 0 ]; then for f in "$@"; do add "$f"; done
-else while IFS= read -r f; do add "$f"; done < <(git ls-files bin kit tests eslint.config.mjs); fi
-rc=0
-if [ "${#js[@]}" -gt 0 ]; then mise exec -- eslint --no-warn-ignored "${js[@]}" || rc=1; fi
-if [ "${#py[@]}" -gt 0 ]; then mise exec -- python3 bin/lint/literals.py py "${py[@]}" || rc=1; fi
-if [ "${#sh[@]}" -gt 0 ]; then mise exec -- python3 bin/lint/literals.py sh "${sh[@]}" || rc=1; fi
-n=$(( ${#js[@]} + ${#py[@]} + ${#sh[@]} ))
-if [ "$n" -eq 0 ]; then echo "lint-literals: no code files among the paths given; nothing checked"
-elif [ "$rc" -eq 0 ]; then echo "lint-literals: $n files clean"; fi
-exit "$rc"
+exec mise exec -- node kit/templates/project/lint/code-checks.mjs literals . --config bin/code-checks.json "$@"

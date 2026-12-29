@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Hard-coded value check for Python and shell (house rule: no hard-coded values, no magic numbers).
 
-    literals.py py FILE...     Python, through ast: the same rule as no-literal-values.mjs for JavaScript
-    literals.py sh FILE...     shell: numbers only (a shell word cannot be told apart from a value)
+    literals.py py [--json] [--no-text] [--] FILE...   Python, through ast: the rule of no-literal-values.js
+    literals.py sh [--json] [--] FILE...               shell: numbers only (a shell word cannot be told from a value)
 
-Python allows 0, 1, -1, "", True/False/None, strings with whitespace and other characters (text a person reads;
-a separator such as "\n" is a value), f-string text, docstrings, `__name__ == "__main__"`, and any value inside an
-UPPER_CASE assignment (tuple targets too).
+Python allows 0, 1, -1, "", True/False/None, docstrings, the keys of a dict literal, `__name__ == "__main__"`, and any
+value inside an UPPER_CASE assignment (tuple targets too). Strings and f-strings that hold text a person reads are
+reported; with --no-text they are allowed (a separator such as "\n" is a value either way).
 Shell is read with a scanner that knows quotes, `$(...)`, `${...}`, `$'...'`, comments and heredocs. A number may stand
 only in a constant line (`readonly`, `declare -r`, `local -r`, or a line that is only `NAME=value`), in a quoted value
 given to an UPPER_CASE name, as 0 or 1, as a positional parameter or a file descriptor, in a comment or a heredoc body,
@@ -14,14 +14,16 @@ inside a word with letters, a slash or a backslash (`feature/7`, `-f2`, `\2`), o
 space and a word of three letters or more (text a person reads). Single-quoted strings are code (awk, jq, sed, perl)
 and are checked, except their own `#` comments.
 In every language a constant named after its own value (`N_10 = 10`, `ITEM_669=669`) is a finding: name what it means.
-Prints file:line: value for each finding and exits 1 when there is one.
+Prints file:line: message for each finding (--json: a list of file, line, key, message).
+Exits 1 when there is one, 2 when a file cannot be read or parsed.
 """
 import ast
+import json
 import re
 import sys
 
 EXIT_FINDINGS = 1
-EXIT_USAGE = 2
+EXIT_CANNOT = 2
 ARGS_START = 2
 MODE_ARG = 1
 ALLOWED_NUMBERS = {0, 1, -1}
@@ -36,6 +38,13 @@ ENCODING = "utf-8"
 MODE_PY = "py"
 MODE_SH = "sh"
 NAMED_BY_VALUE = "named-by-value:"
+FLAG_JSON = "--json"
+FLAG_NO_TEXT = "--no-text"
+END_OF_FLAGS = "--"
+MESSAGE_NAMED = "constant {} is named after its value: name what the value means"
+MESSAGE_VALUE = "hard-coded value {}: name it as an UPPER_CASE constant"
+LINE_FORMAT = "{file}:{line}: {message}"
+CANNOT_FORMAT = "literals.py cannot check {}: {}"
 
 SH_NAMED_BY_VALUE = re.compile(r"^\s*(?:readonly\s+|declare\s+-\w*r\w*\s+|local\s+-\w*r\w*\s+|export\s+)?([A-Z][A-Z0-9_]*)=[\"']?(-?\d+)[\"']?\s*$")
 NAME_GROUP = 1
@@ -49,10 +58,17 @@ SH_FD = re.compile(r"\d+(?=[<>])|(?<=[<>]&)\d+")
 SH_NUMBER = re.compile(r"(?<![\w.$/\\-])-?\d+(?:\.\d+)?(?![\w.?/-])")
 
 
-def py_findings(path):
+def is_text(value):
+    return bool(WHITESPACE.search(value) and value.strip())
+
+
+def py_findings(path, text_mode):
     tree = ast.parse(open(path, encoding=ENCODING).read(), path)
     allowed = set()
+    formatted = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            allowed.update(id(key) for key in node.keys if isinstance(key, ast.Constant))
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
@@ -68,6 +84,7 @@ def py_findings(path):
                 for sub in ast.walk(node):
                     allowed.add(id(sub))
         if isinstance(node, ast.JoinedStr):
+            formatted.append(node)
             for sub in node.values:
                 allowed.add(id(sub))
         if isinstance(node, ast.Compare):
@@ -89,9 +106,13 @@ def py_findings(path):
         if isinstance(v, (int, float)) and v in ALLOWED_NUMBERS:
             continue
         text = v.decode(ENCODING, DECODE_ERRORS) if isinstance(v, bytes) else v
-        if isinstance(text, str) and (len(text) == 0 or (WHITESPACE.search(text) and text.strip())):
+        if isinstance(text, str) and (len(text) == 0 or (not text_mode and is_text(text))):
             continue
         yield node.lineno, repr(v)
+    for node in formatted:
+        parts = [part.value for part in node.values if isinstance(part, ast.Constant)]
+        if text_mode and id(node) not in allowed and any(is_text(str(part)) for part in parts):
+            yield node.lineno, ast.unparse(node)
 
 
 NEWLINE = "\n"
@@ -264,7 +285,7 @@ def blank_text(source):
         i += 1
     return "".join(out)
 
-def sh_findings(path):
+def sh_findings(path, _text_mode):
     source = open(path, encoding=ENCODING).read()
     if source.startswith(SHEBANG):
         cut = source.find(NEWLINE)
@@ -283,19 +304,37 @@ def sh_findings(path):
                 yield lineno, m.group(0)
 
 
+def message_of(value):
+    if value.startswith(NAMED_BY_VALUE):
+        return MESSAGE_NAMED.format(value[len(NAMED_BY_VALUE):])
+    return MESSAGE_VALUE.format(value)
+
+
 def main(argv):
     if len(argv) < ARGS_START or argv[MODE_ARG] not in (MODE_PY, MODE_SH):
         print(__doc__, file=sys.stderr)
-        return EXIT_USAGE
+        return EXIT_CANNOT
     finder = py_findings if argv[MODE_ARG] == MODE_PY else sh_findings
-    found = False
-    for path in argv[ARGS_START:]:
-        for lineno, value in finder(path):
-            found = True
-            if value.startswith(NAMED_BY_VALUE):
-                print(f"{path}:{lineno}: constant {value[len(NAMED_BY_VALUE):]} is named after its value: name what the value means")
-            else:
-                print(f"{path}:{lineno}: hard-coded value {value}: name it as an UPPER_CASE constant")
+    paths = argv[ARGS_START:]
+    flags = []
+    while paths and paths[0].startswith(END_OF_FLAGS):
+        flag = paths.pop(0)
+        if flag == END_OF_FLAGS:
+            break
+        flags.append(flag)
+    found = []
+    for path in paths:
+        try:
+            for lineno, value in sorted(finder(path, FLAG_NO_TEXT not in flags)):
+                found.append({"file": path, "line": lineno, "key": value, "message": message_of(value)})
+        except (OSError, SyntaxError, ValueError) as error:
+            print(CANNOT_FORMAT.format(path, error), file=sys.stderr)
+            return EXIT_CANNOT
+    if FLAG_JSON in flags:
+        print(json.dumps(found))
+    else:
+        for one in found:
+            print(LINE_FORMAT.format(**one))
     return EXIT_FINDINGS if found else 0
 
 
