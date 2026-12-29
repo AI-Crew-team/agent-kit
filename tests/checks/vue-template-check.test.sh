@@ -31,6 +31,9 @@ put bare/A.vue "$GOOD"
 run "$tmp/bare" A.vue;            check "no compiler: exit" "$EXIT_CANNOT" "$rc"
 contains "no compiler: says what is missing" "compiler" "$out$err"
 
+# the README lists what styling bindings may hold
+grep -qE ':class.*:style' "$src/kit/templates/project/lint/README.md" || { echo "  the README does not say what :class and :style may hold"; fails=$((fails+1)); }
+
 modules="${AGENT_KIT_TEST_NODE_MODULES:-}"
 if [ -z "$modules" ] || [ ! -d "$modules/vue" ]; then
   echo "SKIP: no Vue compiler; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds vue"

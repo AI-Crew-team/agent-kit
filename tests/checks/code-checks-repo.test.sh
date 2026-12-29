@@ -4,7 +4,7 @@
 # reads: kit/templates/project/lint bin
 source "$(dirname "$0")/../lib/lib.sh"
 readonly LINT=kit/templates/project/lint
-readonly SHOWN_LINES=20
+readonly SHOWN_LINES=20 PLANTED_NUMBER=37
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "${tmp:?}"' EXIT
 unset CI
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -47,4 +47,19 @@ lint
 check "a planted value fails" 1 "$rc"
 contains "it names the JavaScript file" "bin/planted.mjs:1" "$out"
 contains "it names the Python file" "bin/planted.py:1" "$out"
+# the services' JavaScript and the root install scripts are covered too: a planted case in each fails
+git -C "$repo" checkout -q -- .
+git -C "$repo" clean -qfd
+for js in services/bug-report/src/planted.js services/bug-report/test/planted.test.mjs; do
+  printf 'export const f = (send) => send("%s words");\n' "$word" >"$repo/$js"
+done
+for script in install.sh agent-kit; do
+  [ -f "$repo/$script" ] || fail "$script is not in the repository"
+  printf 'sleep %s\n' "$PLANTED_NUMBER" >>"$repo/$script"
+done
+lint
+check "planted cases in services and install scripts fail" 1 "$rc"
+for path in services/bug-report/src/planted.js services/bug-report/test/planted.test.mjs install.sh agent-kit; do
+  grep -qE "literal ${path//./\\.}:[0-9]+: " <<<"$out" || fail "a planted case in $path is not reported"
+done
 exit $((fails > 0))

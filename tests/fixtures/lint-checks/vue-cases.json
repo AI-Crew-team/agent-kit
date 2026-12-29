@@ -600,18 +600,14 @@
   ]
  },
  {
-  "id": "literal-style",
+  "id": "styling-ok-style",
   "template": "<b :style=\"{ width: '10px' }\" />",
-  "findings": [
-   "literal"
-  ]
+  "findings": []
  },
  {
-  "id": "literal-class-array",
+  "id": "styling-ok-class-array",
   "template": "<b :class=\"['big', x]\" />",
-  "findings": [
-   "literal"
-  ]
+  "findings": []
  },
  {
   "id": "literal-bind-object",
@@ -667,5 +663,171 @@
   "id": "for-names",
   "template": "<p v-for=\"(item, i) in list.items\" :key=\"item.id\" />",
   "findings": []
+ },
+ {
+  "id": "styling-ok-class-value",
+  "template": "<b :class=\"'big'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-ternary",
+  "template": "<b :class=\"on ? 'is-on' : 'is-off'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-nested-ternary",
+  "template": "<b :class=\"a ? 'x' : b ? 'y' : 'z'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-and",
+  "template": "<b :class=\"on && 'is-on'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-or",
+  "template": "<b :class=\"tone || 'plain'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-compared-then-and",
+  "template": "<b :class=\"n > 0 && 'has-items'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-array-mixed",
+  "template": "<b :class=\"['row', on ? 'on' : '', wide && 'wide', { big: 'yes' }]\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-class-object-value",
+  "template": "<b :class=\"{ tone: warn ? 'warn' : 'calm' }\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-style-ternary-value",
+  "template": "<b :style=\"{ color: on ? 'red' : 'blue' }\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-style-array",
+  "template": "<b :style=\"[base, { display: 'none' }]\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-long-form",
+  "template": "<b v-bind:class=\"on ? 'a' : 'b'\" v-bind:style=\"'color: red'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-ok-with-static",
+  "template": "<b class=\"card\" :class=\"on && 'open'\" />",
+  "findings": []
+ },
+ {
+  "id": "styling-bad-compared-in-object",
+  "template": "<b :class=\"{ on: tab === 'open' }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-compared-in-ternary",
+  "template": "<b :class=\"tab === 'open' ? 'on' : 'off'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-compared-before-and",
+  "template": "<b :class=\"tab !== 'open' && 'closed'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-compared-in-array",
+  "template": "<b :class=\"[{ on: tab == 'open' }]\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-call",
+  "template": "<b :class=\"tone('warn')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-call-in-array",
+  "template": "<b :class=\"['row', tone('warn')]\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-call-in-branch",
+  "template": "<b :class=\"on ? tone('warn') : 'calm'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-call-in-style-value",
+  "template": "<b :style=\"{ width: px('10') }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-computed-member",
+  "template": "<b :class=\"styles['card']\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-number-compared",
+  "template": "<b :class=\"{ many: n > 3 }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-bad-number-value",
+  "template": "<b :style=\"{ width: 200 }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-only-class-and-style",
+  "template": "<b :id=\"on ? 'first' : 'second'\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-not-a-look-alike",
+  "template": "<b :data-class=\"'big'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-not-class-name",
+  "template": "<b :class-name=\"'big'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "styling-not-a-handler",
+  "template": "<b @click=\"cls = 'big'\" />",
+  "findings": [
+   "literal"
+  ]
  }
 ]

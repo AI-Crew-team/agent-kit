@@ -128,10 +128,11 @@ put a.js 'export const f = () => 0;'
 stage
 PATH="$plain_path" cannot "no linter anywhere" eslint
 
+# no config above the file: the linter on PATH still lints it (code-checks-stray.test.sh holds the rest)
 new_repo noconfig
-put a.js 'export const f = () => 0;'
+put a.js 'export const f = (send) => send("open");'
 stage
-cannot "no linter config"
+run; finds "no linter config, a linter on PATH" "a.js:1"
 
 project syntax
 put a.js 'export const = ;'
