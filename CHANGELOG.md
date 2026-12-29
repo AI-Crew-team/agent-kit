@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The kit can be built as deb, rpm and apk packages for Linux, with everything it needs, gitleaks included. Publishing them is a separate step that needs approval.
 - The safety check of Codex, Grok and Antigravity no longer leaves a small file in the temporary folder when a busy computer cuts it off. That file could hold messages you had typed, readable by your own user only.
 - **The secret scan works with gitleaks 8.16 and newer,** which Ubuntu and Debian ship. Before, every text bound for Lanify was refused there. `doctor` now says when a gitleaks is too old.
 - The stage log works on Fedora, which has no `hostname` command, and the count of later fixes no longer prints warnings with a newer awk.
