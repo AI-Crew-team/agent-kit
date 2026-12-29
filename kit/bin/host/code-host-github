@@ -214,8 +214,17 @@ cmd_open() {
   echo "text: written"; echo "$url"
 }
 
+# where_it_stands: the request's id, state, merge commit, and whether it waits for a merge. `gh pr view --json` has no field for
+# the merge queue, so this asks GitHub's API.
+where_it_stands() {
+  # shellcheck disable=SC2016  # $vars are GraphQL's
+  graphql 'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    id state mergeCommit { oid } isInMergeQueue autoMergeRequest { enabledAt } } } }' \
+    -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$NUMBER" | jq -ce '.data.repository.pullRequest'
+}
+
 cmd_merge() {
-  local cr="${1:-}" method="" message="" expected="" flag state title
+  local cr="${1:-}" method="" message="" expected="" flag facts state title
   shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -234,8 +243,8 @@ cmd_merge() {
     gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --subject "$title" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
   elif [ -n "$message" ]; then gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
   else gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" >&2 || die "gh pr merge failed" "$EXIT_FAILED"; fi
-  state="$(gh pr view "$NUMBER" -R "$R" --json state,mergeCommit,isInMergeQueue,autoMergeRequest \
-    --jq 'if .state == "MERGED" then "merged " + .mergeCommit.oid elif (.isInMergeQueue or .autoMergeRequest != null) then "queued" else "" end')"
+  facts="$(where_it_stands)" || die "gh pr merge returned, but the state of the pull request cannot be read" "$EXIT_FAILED"
+  state="$(jq -r 'if .state == "MERGED" then "merged " + .mergeCommit.oid elif (.isInMergeQueue or .autoMergeRequest != null) then "queued" else "" end' <<<"$facts")"
   [ -n "$state" ] || die "gh pr merge returned, but the pull request is neither merged nor queued" "$EXIT_FAILED"
   echo "$state"
 }
@@ -243,7 +252,7 @@ cmd_merge() {
 cmd_hold() {
   local facts did=""
   target "${1:-}"
-  facts="$(gh pr view "$NUMBER" -R "$R" --json id,isInMergeQueue,autoMergeRequest)" || die "gh pr view failed" "$EXIT_FAILED"
+  facts="$(where_it_stands)" || die "the state of the pull request cannot be read" "$EXIT_FAILED"
   if [ "$(jq -r '.autoMergeRequest != null' <<<"$facts")" = true ]; then
     gh pr merge "$NUMBER" -R "$R" --disable-auto >&2 || die "gh pr merge --disable-auto failed" "$EXIT_FAILED"; did=1
   fi

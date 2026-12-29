@@ -2,7 +2,8 @@
 # check-layout.sh [DIR]: check the folder layout of a project whose agent-kit.json has `parts`. DIR defaults to the git
 # toplevel. It reads folder names only, never a file. Needs bash, git and jq. A flat project (no `parts`) is not checked.
 #   (a) a top-level folder outside the allowed names (dot-folders are always allowed);
-#   (b) a clients/ subfolder outside the platform names;
+#   (b) a clients/ subfolder whose name is not plain (lowercase letters, digits, hyphens), or is too vague to say which platform
+#       the app runs on;
 #   (c) a module named differently between parts: names equal after lowercasing, removing - and _, and one trailing s,
 #       but not equal as written. Module folders: server/internal/*, web/src/modules/*, site/src/modules/*,
 #       services/*/internal/*.
@@ -12,9 +13,11 @@ readonly EXIT_FOUND=1
 readonly EXIT_USAGE=2
 readonly ADAPTER_NAME="agent-kit.json"
 readonly TOP_ALLOWED="server web site clients contracts services docs scripts private node_modules"
-readonly CLIENT_ALLOWED="apple android windows linux"
 readonly MODULE_GLOBS="server/internal/* web/src/modules/* site/src/modules/* services/*/internal/*"
 readonly CLIENTS_DIR="clients"
+readonly CLIENT_NAME_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
+readonly CLIENT_FIX="Name it after exactly the platform the app runs on"
+readonly PATH_FIX="then change every path to it in $ADAPTER_NAME, the CI files, the native project (such as the Xcode project) and the other files that name it"
 
 die() { echo "check-layout: $*" >&2; exit "$EXIT_USAGE"; }
 
@@ -30,6 +33,18 @@ jq -e -s 'length == 1 and (.[0] | .parts | type == "object")' "$adapter" >/dev/n
 bad=0
 problem() { echo "check-layout: $*"; bad=1; }
 in_list() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+# client_name_problem NAME: why NAME cannot be a folder under clients/, or nothing when it can
+client_name_problem() {
+  local LC_ALL=C
+  local n="$1" move="git mv $CLIENTS_DIR/$1 $CLIENTS_DIR"
+  case "$(tr '[:upper:]' '[:lower:]' <<<"$n")" in
+    apple) echo "is too vague. $CLIENT_FIX: macos, iphone or ipad. For a Mac app run \`$move/macos\`, $PATH_FIX" ;;
+    mobile) echo "is too vague. $CLIENT_FIX, such as iphone, ipad or android: \`$move/<platform>\`, $PATH_FIX" ;;
+    desktop) echo "is too vague. $CLIENT_FIX, such as macos, windows or linux: \`$move/<platform>\`, $PATH_FIX" ;;
+    native) echo "is too vague. $CLIENT_FIX, such as macos, iphone, ipad, android, windows or linux: \`$move/<platform>\`, $PATH_FIX" ;;
+    *) [[ "$n" =~ $CLIENT_NAME_RE ]] || echo "is not a plain name. $CLIENT_FIX, in lowercase letters, digits and hyphens" ;;
+  esac
+}
 
 shopt -s nullglob
 for d in "$dir"/*/; do   # (a)
@@ -38,7 +53,8 @@ for d in "$dir"/*/; do   # (a)
 done
 for d in "$dir/$CLIENTS_DIR"/*/; do   # (b)
   n="$(basename "$d")"
-  in_list "$CLIENT_ALLOWED" "$n" || problem "$CLIENTS_DIR/$n is not a platform folder (${CLIENT_ALLOWED// /, })"
+  why="$(client_name_problem "$n")"
+  [ -z "$why" ] || problem "$CLIENTS_DIR/$n $why"
 done
 
 # (c) one record per module folder: key, name, path
