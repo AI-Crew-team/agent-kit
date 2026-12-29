@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# feature-docs: publish, resume, clean up and release one item whose spec and plan the team shares through Git.
+# Usage: feature-docs stage ID                          check the staged spec and plan on a new docs/<id>-<revision> branch
+#        feature-docs link|start|verify ID REQUEST [--owner-head SHA]
+#        feature-docs link ID REQUEST [--owner-head SHA] --approved      the owner said yes to the card write (writes: ask)
+#        feature-docs link|cleanup|sweep ID REQUEST [--owner-head SHA] --card-checked ...
+#                                                      the owner saw the link on a card that no command can read
+#        feature-docs private ID                        finish an item that started before the project shared its docs
+#        feature-docs gate ID                           may a stage use this item? (spec-approved, playtest-handoff)
+#        feature-docs cleanup ID REQUEST [SLICE=REQUEST ...]       stage the removal on the integration branch
+#        feature-docs sweep ID REQUEST                  stage a removal that was missed, on a new docs branch
+#        feature-docs landing ID <SNAPSHOT_JSON         may this change request land? (auto-land, code-host merge)
+#                                                      ID is - for a request without an item. `.message` is the text a merge
+#                                                      by hand commits; without the key it is composed from the description
+#        feature-docs release ID REQUEST IMPLEMENTATION_REQUEST
+#   REQUEST is the number of the merged docs request. `start` keeps the approved head on this machine, so later calls
+#   check that same head again without --owner-head. Exit 0 done, 1 refused with one line on stderr.
+#   The steps are in docs/feature-docs.md.
+set -euo pipefail
+here="$(cd -P "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+readonly HELP_LINES='2,21p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
+readonly REQUEST_PATTERN='^[1-9][0-9]*$' SHA_PATTERN='^[0-9a-f]{40}$'
+readonly REGULAR='100644 ' DELETED=D
+readonly DOCS_ROOT="$LIB_DOCS_ROOT" GLOSSARY=GLOSSARY.md NO_ITEM=-
+readonly PIN_FILE=publication.json CLEANED_FILE=cleanup.json KEEP_PRIVATE=feature-docs-private
+readonly KEY_MODE="$LIB_KEY_FEATURE_DOCS" SHARED="$LIB_FEATURE_DOCS_SHARED" PRIVATE=private
+readonly OWNER_HEAD=--owner-head HISTORICAL=--historical OPEN=--open CHECK=--check APPROVED=--approved CARD_CHECKED=--card-checked
+readonly TOOL_FILES=feature-files TOOL_APPROVAL=feature-approval TOOL_LINK=feature-link TOOL_SLICES=feature-slices
+readonly TOOL_HOST=code-host TOOL_LANDED=landed-refs TOOL_SCAN=scan-text TOOL_MESSAGE=landing-message
+readonly LINE_PUBLICATION=Publication LINE_SLICES='Slice outcomes' LINE_LATE='Late checks'
+readonly ITEM_FOLDER='^"?docs/features/[^/]+/' NO_MATCH=1 LOCAL_CHILD='^.+\.[0-9]+$' SECOND_PARENT='^2'
+readonly PRIVATE_PATH='(^|[^[:alnum:]_.-])(private[/\\]|/Users/|/home/)|[[:alpha:]]:[/\\]Users[/\\]'
+fail() { echo "feature-docs: $*" >&2; exit 1; }
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ "$#" -ge "$REQUIRED" ] || fail "expected a command and an item ID (see --help)"
+action="$1" id="${2#\#}"; shift "$REQUIRED"
+{ [ "$action" = landing ] && [ "$id" = "$NO_ITEM" ]; } || { valid_item_id "$id" && [[ "$id" != *..* ]]; } || fail "'$id' is not an item ID"
+cd "$(git rev-parse --show-toplevel)"
+mode="$(project_key "$KEY_MODE")"
+case "$mode" in "$SHARED"|"$PRIVATE"|"") ;; *) fail "feature_docs is '$mode', not $PRIVATE or $SHARED" ;; esac
+dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; dev="${dev:-$LIB_DEFAULT_BRANCH}"
+base="$LIB_ORIGIN_REFS$dev"
+files="$(kit_tool "$TOOL_FILES")"
+
+fetch_dev() { git fetch --quiet "$LIB_ORIGIN" "+$LIB_HEADS_PREFIX$dev:$base" || [ "$mode" = "$PRIVATE" ] || fail "cannot fetch $dev"; }
+# item_dir: the item's local folder, or nothing. Several matches end the script.
+item_dir() {
+  local found rc=0
+  found="$(handoff_dir feature-docs "$id")" || rc=$?
+  [ "$rc" -ne "$LIB_RC_ERROR" ] || exit 1
+  printf '%s\n' "$found"
+}
+published() { git ls-tree --name-only "$base" -- "$DOCS_ROOT/" 2>/dev/null | grep -Fq -- "$DOCS_ROOT/$id-"; }
+
+# approve REQUEST [FLAGS...]: sets PROOF, SHA, URL and PLAN once the host confirms the publication. The head the owner
+# approved on this machine is read from the pin, and only for the same request.
+approve() {
+  local request="$1" dir pinned; shift
+  if [ -n "$owner_head" ]; then set -- "$@" "$OWNER_HEAD" "$owner_head"
+  else
+    dir="$(item_dir)" || exit 1
+    if [ -n "$dir" ] && [ -f "$dir/$PIN_FILE" ] && [ ! -L "$dir/$PIN_FILE" ]; then
+      pinned="$(jq -r --arg r "$request" 'select(.request == $r) | .owner_head // empty' "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
+      [ -z "$pinned" ] || set -- "$@" "$OWNER_HEAD" "$pinned"
+    fi
+  fi
+  PROOF="$("$(kit_tool "$TOOL_APPROVAL")" "$id" "$request" "$@")" || exit 1
+  SHA="$(jq -er .sha <<<"$PROOF")"; URL="$(jq -er .url <<<"$PROOF")"
+  [[ "$SHA" =~ $SHA_PATTERN ]] || fail "the publication has no full commit"
+  PLAN="$("$files" validate "$id" "$SHA")" || exit 1
+}
+
+# gate: the item may be used here. Sets PIN_REQUEST and SHA for a shared item, and leaves them empty for a private one.
+gate() {
+  local dir
+  PIN_REQUEST="" SHA=""
+  dir="$(item_dir)" || exit 1
+  if [ -z "$dir" ] || [ ! -e "$dir/$PIN_FILE" ]; then
+    # In private mode this must work offline, so it reads the last fetched state.
+    if [ "$mode" != "$SHARED" ]; then
+      [ -n "$mode" ] && published || return 0
+      fail "$id was published before this project went private, so it finishes as a shared item. Run feature-docs start $id REQUEST"
+    fi
+    fetch_dev
+    if [ -n "$dir" ] && [ -f "$dir/$KEEP_PRIVATE" ]; then
+      ! published || fail "$id is published, so it cannot stay private. Run feature-docs start"
+      return 0
+    fi
+    fail "no verified publication of $id here. Run feature-docs start $id REQUEST"
+  fi
+  [ ! -L "$dir/$PIN_FILE" ] || fail "$dir/$PIN_FILE is a link"
+  PIN_REQUEST="$(jq -er .request "$dir/$PIN_FILE")" && pinned_sha="$(jq -er .sha "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
+  approve "$PIN_REQUEST"
+  [ "$SHA" = "$pinned_sha" ] || fail "the publication changed. Run feature-docs start $id $PIN_REQUEST"
+  "$files" check-local "$id" "$SHA"
+}
+
+# check_documents REV SPEC PLAN: the changed paths on stdin are documentation that may be published with this item.
+# REV is empty for the index.
+check_documents() {
+  local rev="$1" spec="$2" plan="$3" file mode_line copy
+  copy="$(mktemp)"
+  while IFS= read -r file; do
+    case "$file" in
+      "$spec"|"$plan") ;;
+      "$DOCS_ROOT"/*) rm -f "$copy"; fail "$file belongs to another item" ;;
+      docs/*|"$GLOSSARY") ;;
+      *) rm -f "$copy"; fail "$file is not documentation. Keep it out of the docs request" ;;
+    esac
+    if [ -n "$rev" ]; then mode_line="$(git ls-tree "$rev" -- "$file")"; else mode_line="$(git ls-files -s -- "$file")"; fi
+    [[ "$mode_line" == "$REGULAR"* ]] || { rm -f "$copy"; fail "$file is not a regular file"; }
+    git cat-file blob "$rev:$file" >"$copy"
+    # Boards may be images: gitleaks reads the staged commit as a whole, the text checks read text.
+    if ! LC_ALL=C grep -Iq . "$copy"; then continue; fi
+    if grep -Eq "$PRIVATE_PATH" "$copy"; then rm -f "$copy"; fail "$file names a path on someone's machine"; fi
+    "$(kit_tool "$TOOL_SCAN")" "$file" "$copy" >&2 || { rm -f "$copy"; fail "$file did not pass the text scan"; }
+  done
+  rm -f "$copy"
+}
+
+# work_landed: every landing the published plan asks for is on development and came after the publication.
+work_landed() {
+  local tool landing children child
+  tool="$(kit_tool "$TOOL_LANDED")"
+  if landing="$("$tool" "$id" "$base")"; then
+    git merge-base --is-ancestor "$SHA" "${landing%% *}" || fail "$id has not landed since this publication"
+    return 0
+  fi
+  children="$(jq -r '.order[]' <<<"$PLAN")"
+  [ -n "$children" ] || fail "$id has not landed"
+  while IFS= read -r child; do
+    landing="$("$tool" "$child" "$base")" || fail "$child has not landed"
+    git merge-base --is-ancestor "$SHA" "${landing%% *}" || fail "$child has not landed since this publication"
+  done <<<"$children"
+}
+
+# removed_only HEAD: the request deletes the two files of this item and changes nothing else.
+removed_only() {
+  local wanted
+  wanted="$(jq -r --arg d "$DELETED" '$d + "\t" + .plan, $d + "\t" + .spec' <<<"$PLAN" | sort)"
+  [ "$(git diff --no-renames --name-status "$base...$1" | sort)" = "$wanted" ] || fail "a cleanup request removes the spec and plan of $id and nothing else"
+}
+
+# leaves_shared_files RANGE [DIR]: the request changes no file in an item's shared folder, apart from DIR. A diff that cannot
+# be read is a refusal too, so only "nothing found" passes.
+leaves_shared_files() {
+  local changed found rc=0
+  changed="$(git diff --no-renames --name-only "$1" -- "$DOCS_ROOT" ${2:+":(exclude)$2"})" || fail "cannot compare the request with $dev"
+  found="$(grep -E "$ITEM_FOLDER" <<<"$changed")" || rc=$?
+  [ "$rc" -ne "$NO_MATCH" ] || return 0
+  [ "$rc" -eq 0 ] || fail "cannot read the files the request changes"
+  fail "the request changes ${found%%$'\n'*}, a shared file that is not its own to change. See docs/feature-docs.md"
+}
+
+# need_commit SHA: a request from another clone or a fork may not be here yet.
+need_commit() {
+  git cat-file -e "$1^{commit}" 2>/dev/null || git fetch --quiet "$LIB_ORIGIN" "$1" 2>/dev/null || true
+  git cat-file -e "$1^{commit}" 2>/dev/null || fail "the head $1 is not in this repository. Fetch the request, then try again"
+}
+
+# cleaned: the `cleanup` command passed here for this publication, so somebody looked at the card and the slices.
+cleaned() {
+  local file
+  file="$(item_dir)/$CLEANED_FILE"
+  [ -f "$file" ] && [ ! -L "$file" ] && jq -e --arg r "$PIN_REQUEST" --arg s "$SHA" '.request == $r and .sha == $s' "$file" >/dev/null 2>&1
+}
+
+# landing_text SNAPSHOT: what the merge commits: the message of a merge by hand, else what the landing composes.
+landing_text() {
+  local file text
+  if jq -e 'has("message")' <<<"$1" >/dev/null; then jq -r '.message // ""' <<<"$1"; return 0; fi
+  file="$(mktemp)"
+  jq -r '(.title // "") + "\n\n" + (.body // "")' <<<"$1" >"$file"
+  text="$("$(kit_tool "$TOOL_MESSAGE")" --file "$file" --item "$id")" || { rm -f "$file"; exit 1; }
+  rm -f "$file"
+  printf '%s\n' "$text"
+}
+
+landing() {
+  local snap body head request text outcomes slice other kind branch wanted shown_head="$owner_head"
+  owner_head=""   # it names this request's head, which is the docs request's own head only for a publication
+  snap="$(cat)"
+  [ "$(jq -r '.base // ""' <<<"$snap")" = "$dev" ] || return 0
+  [ -n "$mode" ] || return 0
+  [ "$id" != "$NO_ITEM" ] || [ "$mode" = "$SHARED" ] || return 0
+  body="$(jq -r '.body // ""' <<<"$snap")"; head="$(jq -r '.head // ""' <<<"$snap")"
+  [[ "$head" =~ $SHA_PATTERN ]] || fail "the request has no full head commit"
+  fetch_dev
+  request="$(jq -r '.url // ""' <<<"$snap")"; request="${request##*/}"
+  kind="$(docs_request "$body")"
+  if [ "$kind" = "$LIB_DOCS_FEATURE" ]; then
+    [ "$(text_line "$LIB_LINE_FEATURE" "$body")" = "$id" ] || fail "the request publishes another item than $id"
+    [[ "$request" =~ $REQUEST_PATTERN ]] || fail "the request has no number"
+    owner_head="$shown_head"
+    approve "$request" "$OPEN"
+    git diff --no-renames --name-only "$base...$head" | check_documents "$head" "$(jq -r .spec <<<"$PLAN")" "$(jq -r .plan <<<"$PLAN")"
+    return 0
+  fi
+  if [ "$kind" = "$LIB_DOCS_CLEANUP" ]; then
+    # A removal needs no approval, only proof that it takes away the published files after the work landed.
+    read -r other request SHA <<<"$(text_line "$LIB_LINE_CLEANUP" "$body")"
+    [ "$other" = "$id" ] || fail "the request cleans up another item than $id"
+    git merge-base --is-ancestor "$SHA" "$base" 2>/dev/null || fail "$SHA is not on $dev"
+    PLAN="$("$files" validate "$id" "$SHA")" || exit 1
+    git diff --quiet "$SHA" "$base" -- "$(jq -r .dir <<<"$PLAN")" || fail "the files on $dev differ from that publication"
+    work_landed
+    removed_only "$head"
+    return 0
+  fi
+  branch="$(jq -r '.branch // ""' <<<"$snap")"
+  PIN_REQUEST=""
+  if [ "$id" != "$NO_ITEM" ] && { published || request_flow_sign "$branch"; }; then gate; fi
+  if [ -z "$PIN_REQUEST" ]; then
+    [ "$mode" = "$SHARED" ] || return 0
+    need_commit "$head"
+    leaves_shared_files "$base...$head"
+    return 0
+  fi
+  wanted="$(jq -er .integration <<<"$PLAN")"
+  [ "$branch" = "$wanted" ] || fail "$id lands from the branch its plan names, $wanted, not from '$branch'"
+  need_commit "$head"
+  git merge-base --is-ancestor "$base" "$head" || fail "bring $dev into the integration branch, then check it again"
+  [ -z "$(git ls-tree -r --name-only "$head" -- "$(jq -r .dir <<<"$PLAN")")" ] || fail "the shared files of $id are still on the branch. Run feature-docs cleanup"
+  cleaned || fail "no cleanup of $id passed on this machine for this publication. Run feature-docs cleanup $id $PIN_REQUEST on $wanted"
+  leaves_shared_files "$base..$head" "$(jq -r .dir <<<"$PLAN")"
+  text="$(landing_text "$snap")" || exit 1
+  [ "$(text_line "$LINE_PUBLICATION" "$text")" = "$id $PIN_REQUEST $SHA" ] || fail "the landing commit would lack the line '$LINE_PUBLICATION: $id $PIN_REQUEST $SHA'. Put it under ## What changes, and in the --message of a merge by hand"
+  outcomes="$(text_line "$LINE_SLICES" "$text")"
+  [ -n "$outcomes" ] || fail "the request needs a '$LINE_SLICES:' line under ## What changes"
+  while IFS= read -r slice; do
+    [ -z "$slice" ] || grep -Fqw -- "$slice" <<<"$outcomes" || fail "'$LINE_SLICES:' does not name $slice"
+  done <<<"$(jq -r '.order[]' <<<"$PLAN")"
+  [ -n "$(text_line "$LINE_LATE" "$text")" ] || fail "the request needs a '$LINE_LATE:' line under ## What changes"
+}
+
+# card_has_link: the card shows the spec link. Only on a tracker no command can read does the owner's look stand in for it.
+card_has_link() {
+  local rc=0
+  "$(kit_tool "$TOOL_LINK")" "$id" "$URL" "$CHECK" >&2 || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -eq "$LINK_UNREADABLE" ] || fail "the card does not show $URL"
+  [ -n "$card_checked" ] || fail "nothing can read this card. Ask the owner whether it shows $URL, then add $CARD_CHECKED"
+}
+
+on_new_docs_branch() {
+  [[ "$(git branch --show-current)" == "docs/$id-"?* ]] || fail "use a new docs/$id-<revision> branch"
+  fetch_dev
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse "$base")" ] || fail "start the branch at the current $dev"
+}
+
+owner_head=""
+take_owner_head() {
+  [[ "${2:-}" =~ $SHA_PATTERN ]] || fail "$OWNER_HEAD needs the full commit the owner approved"
+  owner_head="$2"
+}
+case "$action" in
+  gate) [ "$#" -eq 0 ] || fail "unexpected arguments"; gate; exit 0 ;;
+  landing)
+    if [ "${1:-}" = "$OWNER_HEAD" ]; then take_owner_head "$@"; shift "$OPTION_PAIR"; fi
+    [ "$#" -eq 0 ] || fail "unexpected arguments"; landing; exit 0 ;;
+  stage|link|start|verify|private|cleanup|sweep|release) ;;
+  *) fail "unknown command '$action' (see --help)" ;;
+esac
+# What was published before a switch to private still finishes: only new publications stop.
+case "$action" in
+  stage|link|private) [ "$mode" = "$SHARED" ] || fail "shared docs are not enabled in this project" ;;
+esac
+if [ "$action" = stage ]; then
+  [ "$#" -eq 0 ] || fail "stage takes only the item ID"
+  [[ ! "$id" =~ $LOCAL_CHILD ]] || fail "$id is a local child with no card. File it in the tracker, then publish it under that ID"
+  on_new_docs_branch
+  plan="$("$files" validate "$id" :)" || exit 1
+  spec="$(jq -er .spec <<<"$plan")" path="$(jq -er .plan <<<"$plan")"
+  changes="$(git diff --cached --no-renames --name-only)"
+  [ -n "$changes" ] || fail "nothing is staged"
+  check_documents "" "$spec" "$path" <<<"$changes"
+  gitleaks git --staged --redact --no-banner >&2 || fail "gitleaks refused the staged files"
+  printf '%s: %s\nSpec: %s\nPlan: %s\n' "$LIB_LINE_FEATURE" "$id" "$spec" "$path"
+  exit 0
+fi
+if [ "$action" = private ]; then
+  [ "$#" -eq 0 ] || fail "private takes only the item ID"
+  dir="$(item_dir)" || exit 1
+  [ -n "$dir" ] || fail "$id has no local folder, so it did not start here"
+  [ ! -e "$dir/$PIN_FILE" ] || fail "$id already uses its shared publication"
+  fetch_dev
+  ! published || fail "$id is published. Run feature-docs start"
+  : >"$dir/$KEEP_PRIVATE"
+  exit 0
+fi
+
+[[ "${1:-}" =~ $REQUEST_PATTERN ]] || fail "expected the number of the docs request"
+request="$1"; shift
+if [ "${1:-}" = "$OWNER_HEAD" ]; then take_owner_head "$@"; shift "$OPTION_PAIR"; fi
+card_flags=()
+if [ "$action" = link ] && [ "${1:-}" = "$APPROVED" ]; then card_flags=("$APPROVED"); shift; fi
+card_checked=""
+case "$action" in link|cleanup|sweep) if [ "${1:-}" = "$CARD_CHECKED" ]; then card_checked=1; shift; fi ;; esac
+case "$action" in
+  cleanup) ;;
+  release) [ "$#" -eq 1 ] && [[ "$1" =~ $REQUEST_PATTERN ]] || fail "expected the number of the implementation request" ;;
+  *) [ "$#" -eq 0 ] || fail "unexpected arguments" ;;
+esac
+case "$action" in release|sweep) approve "$request" "$HISTORICAL" ;; *) approve "$request" ;; esac
+case "$action" in
+  verify) printf '%s\n' "$PROOF" ;;
+  link)
+    if [ -n "$card_checked" ]; then card_has_link; exit 0; fi
+    "$(kit_tool "$TOOL_LINK")" "$id" "$URL" ${card_flags[@]+"${card_flags[@]}"} || fail "the publication is pending until the card shows $URL" ;;
+  start)
+    dir="$("$files" hydrate "$id" "$SHA")" || exit 1
+    [ ! -L "$dir/$PIN_FILE" ] || fail "$dir/$PIN_FILE is a link"
+    if [ -z "$owner_head" ] && [ -f "$dir/$PIN_FILE" ]; then
+      owner_head="$(jq -r --arg r "$request" 'select(.request == $r) | .owner_head // empty' "$dir/$PIN_FILE")"
+    fi
+    jq -n --arg request "$request" --arg sha "$SHA" --arg owner "$owner_head" \
+      '{request: $request, sha: $sha} + (if $owner == "" then {} else {owner_head: $owner} end)' >"$dir/$PIN_FILE"
+    printf '%s\n' "$PROOF" ;;
+  cleanup)
+    [ "$(git branch --show-current)" = "$(jq -er .integration <<<"$PLAN")" ] || fail "switch to $(jq -r .integration <<<"$PLAN")"
+    git merge-base --is-ancestor "$base" HEAD || fail "bring $dev into the integration branch first"
+    card_has_link
+    "$(kit_tool "$TOOL_SLICES")" "$id" "$SHA" "$@" || exit 1
+    "$files" cleanup "$id" "$SHA"
+    dir="$(item_dir)" || exit 1
+    [ -n "$dir" ] || fail "no local folder for $id. Run feature-docs start $id $request"
+    [ ! -L "$dir/$CLEANED_FILE" ] || fail "$dir/$CLEANED_FILE is a link"
+    jq -n --arg request "$request" --arg sha "$SHA" '{request: $request, sha: $sha}' >"$dir/$CLEANED_FILE" ;;
+  sweep)
+    on_new_docs_branch
+    work_landed
+    card_has_link
+    "$files" cleanup "$id" "$SHA"
+    ! git diff --cached --quiet || { echo "feature-docs: nothing to clean up for $id" >&2; exit 0; }
+    printf '%s: %s %s %s\n' "$LIB_LINE_CLEANUP" "$id" "$request" "$SHA" ;;
+  release)
+    record="$("$(kit_tool "$TOOL_HOST")" snapshot "$1")" || exit 1
+    landed="$(jq -er --arg dev "$dev" --arg branch "$(jq -er .integration <<<"$PLAN")" \
+      'select(.state == "merged" and .base == $dev and .branch == $branch) | .merge_commit' <<<"$record")" || fail "request $1 did not land $id on $dev"
+    [[ "$landed" =~ $SHA_PATTERN ]] && git merge-base --is-ancestor "$SHA" "$landed" && git merge-base --is-ancestor "$landed" "$base" \
+      || fail "the implementation is not on $dev after this publication"
+    summary="$(git show -s --format=%B "$landed")"
+    # GitLab may put a merge commit on top of the squash, whose own message holds the lines.
+    if [ -z "$(text_line "$LINE_PUBLICATION" "$summary")" ] && git rev-parse --verify --quiet "$landed$SECOND_PARENT" >/dev/null; then
+      summary="$(git show -s --format=%B "$landed$SECOND_PARENT")"
+    fi
+    [ "$(text_line "$LINE_PUBLICATION" "$summary")" = "$id $request $SHA" ] || fail "the landing names another publication"
+    for label in "$LINE_SLICES" "$LINE_LATE"; do
+      [ -n "$(text_line "$label" "$summary")" ] || fail "the landing has no '$label:' line"
+    done
+    printf '%s\n\n' "$summary"
+    git show "$SHA:$(jq -er .plan <<<"$PLAN")" ;;
+esac

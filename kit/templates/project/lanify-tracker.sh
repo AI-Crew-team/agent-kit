@@ -6,7 +6,7 @@
 #   "landed": "AGENT_KIT_LANIFY_WRITE=1 scripts/tracker.sh move <N> 'Dev Testing'"
 #
 # Commands: new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses |
-#   search TEXT. The kit's templates/project/trackers/lanify.sh describes them and their exit codes. Exit 2 when no kit is found.
+#   search TEXT | set-spec-link N URL | check-spec-link N URL. The kit's templates/project/trackers/lanify.sh describes them and their exit codes. Exit 2 when no kit is found.
 # It looks for kit-bin in $CLAUDE_CONFIG_DIR, ~/.claude, $CODEX_HOME, ~/.codex, ~/.gemini/config, $GROK_HOME and ~/.grok, and takes the first that has the tool.
 # It runs from its own folder, so the project key is that of the repo it lies in, wherever you call it from.
 set -eu

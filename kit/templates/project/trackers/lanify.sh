@@ -40,6 +40,13 @@
 #                     known ones. `--close` is accepted and changes nothing: a task is closed by being in a DONE lane.
 #   search TEXT       print `<identifier> <title>` for each open (not done) task in the project whose title or description
 #                     holds TEXT (not case sensitive).
+#   set-spec-link N URL
+#                     make the kit's `Spec: ` line in the description read `Spec: URL`, adding it after a blank line when
+#                     absent. Only that line changes. The kit's line holds nothing but a link to a `spec.md` under
+#                     docs/features/ at a full commit; any other `Spec: ` line is a person's and stays, as does one in a fenced
+#                     code block. Two of the kit's, or an unclosed fence with none, are refused. No write when it already matches. Sent with the revision read, then read back.
+#   check-spec-link N URL
+#                     exit 0 when the description holds exactly that one line, else 1. Writes nothing.
 #   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. The only
 #                     command that needs no project; `kit-bin/host/lanify-setup` checks a connection with it.
 #   There is no `moments` command: the moments live in agent-kit.json's tracker.moments.
@@ -63,13 +70,14 @@
 #      or could not scan: no mutation is sent.
 #
 # A write that failed
-#   A write (new, create-slice, file-bug, move) that exits 1 is saved as one file in ~/.local/state/agent-kit/lanify/failed/: its
+#   A write (new, create-slice, file-bug, move, set-spec-link) that exits 1 is saved as one file in ~/.local/state/agent-kit/lanify/failed/: its
 #   command, project, folder, whether it was sent, the error, and its stdin. The error message names the file. Nothing reads
 #   these files or sends them again: check the task in Lanify first, since a request with no answer may have been applied. A
 #   call that exits 2 was refused, not failed, and is not saved.
 #
 # Never
-#   Deletes or archives anything. Creates labels, lanes or projects. Edits a title or a description. Retries a mutation.
+#   Deletes or archives anything. Creates labels, lanes or projects. Edits a title, or any part of a description but the
+#   `Spec: ` line. Retries a mutation.
 #   Prints, logs or stores the token. Sends anything to curl with -v, --trace, -i or -D.
 set +x
 set -eu
@@ -109,7 +117,45 @@ readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
 readonly CMD_WORKSPACE="workspace"
+readonly CMD_SET_SPEC_LINK="set-spec-link"
+readonly CMD_CHECK_SPEC_LINK="check-spec-link"
+readonly SPEC_ARGS=2
 readonly CODE_FORBIDDEN="FORBIDDEN"
+readonly SPEC_LINE_PREFIX="Spec: "
+readonly SPEC_URL_PATTERN='^https://[^[:space:][:cntrl:]]+$'
+# What the kit itself writes: a spec under docs/features/ at one commit. Any other `Spec: ` line is a person's and stays.
+readonly SPEC_KIT_URL='https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^/?#\\\s]+)+/blob/([0-9a-f]{40}|[0-9a-f]{64})/docs/features/[^?#\\\s]+/spec[.]md'
+readonly SPEC_SAME="same"
+readonly SPEC_CHANGED="changed"
+readonly SPEC_AMBIGUOUS="ambiguous"
+# A description in, {state, hits, text} out. A fenced line is not the kit's line; every byte but that line stays.
+readonly SPEC_JQ='
+  (.description // "") as $d
+  | ($prefix + $url) as $want
+  | ($d | split("\n")) as $lines
+  | (reduce range(0; $lines | length) as $i ({fence: null, hits: []};
+      ($lines[$i] | rtrimstr("\r")) as $t
+      | (($t | capture("^ {0,3}(?<m>`{3,}|~{3,})(?<rest>.*)$")) // null) as $f
+      | if .fence == null then
+          if $f != null and (($f.m | startswith("~")) or ($f.rest | contains("`") | not)) then .fence = $f.m
+          elif $t == $want or (($t | startswith($prefix)) and ($t[($prefix | length):] | test("^[ \\t]*" + $kit + "[ \\t]*$"))) then .hits += [$i]
+          else . end
+        elif $f != null and ($f.m[0:1] == .fence[0:1]) and ($f.m | length) >= (.fence | length) and ($f.rest | test("^\\s*$")) then .fence = null
+        else . end)) as $scan
+  | if ($scan.hits | length) > 1 or (($scan.hits | length) == 0 and $scan.fence != null) then {state: $ambiguous}
+    elif ($scan.hits | length) == 1 then
+      $scan.hits[0] as $i
+      | (if ($lines[$i] | endswith("\r")) then "\r" else "" end) as $cr
+      | if ($lines[$i] | rtrimstr("\r")) == $want then {state: $same, text: $d}
+        else {state: $changed, text: ($lines | .[$i] = $want + $cr | join("\n"))} end
+    else
+      (if ($d | contains("\r\n")) then "\r\n" else "\n" end) as $nl
+      | {state: $changed, text: (
+          if $d == "" then $want
+          elif ($d | endswith("\n") | not) then $d + $nl + $nl + $want
+          elif ($d | test("(\\A|\n)\r?\n\\z")) then $d + $want + $nl
+          else $d + $nl + $want + $nl end)}
+    end'
 readonly KEY_URL="url"
 readonly KEY_WORKSPACE="workspace"
 readonly KEY_PROJECT="project"
@@ -118,7 +164,7 @@ readonly SCANNER_REL="../../../bin/checks/scan-text"
 readonly SCAN_HIT=1
 readonly SCAN_PREFIX="scan-"
 # the variables of a mutation that are not text a person wrote; every other string in them is scanned
-readonly UNSCANNED_KEYS='["ids","laneId","projectId","parentId","labelIds","size"]'
+readonly UNSCANNED_KEYS='["ids","id","laneId","projectId","parentId","labelIds","size"]'
 readonly PRIVATE_DIR="private"
 readonly FAILED_DIR_REL=".local/state/agent-kit/lanify/failed"
 readonly FAILED_UMASK=077
@@ -137,10 +183,11 @@ readonly LANIFY_HTTPS_URL="^https://$HTTPS_HOST(:[0-9]+)?(/[^?#]*)?\$"
 
 readonly Q_PROJECT='query AgentProject { agentViewer { workspace { id slug projects { id key lanes { id name status position } labels { id name } } } } }'
 readonly Q_WORKSPACE='query AgentWorkspace { agentViewer { connection { access } workspace { slug name } } }'
-readonly Q_TASK='query TaskByIdentifier($projectId: ID!, $identifier: String!) { taskByIdentifier(projectId: $projectId, identifier: $identifier) { task { id identifier title description size lane { id name status } } } }'
+readonly Q_TASK='query TaskByIdentifier($projectId: ID!, $identifier: String!) { taskByIdentifier(projectId: $projectId, identifier: $identifier) { task { id identifier title description revision size lane { id name status } } } }'
 readonly Q_SEARCH='query ProjectTasks($projectId: ID!) { tasks(projectId: $projectId) { identifier title description done } }'
 readonly M_CREATE='mutation CreateTask($input: NewTaskInput!) { createTask(input: $input) { id identifier } }'
 readonly M_MOVE='mutation MoveTasks($ids: [ID!]!, $laneId: ID!) { moveTasks(ids: $ids, laneId: $laneId) { id identifier } }'
+readonly M_UPDATE='mutation UpdateTask($id: ID!, $revision: Int!, $input: UpdateTaskInput!) { updateTask(id: $id, revision: $revision, input: $input) { id identifier revision description } }'
 
 WORK=""        # the temporary folder
 here="$(cd "$(dirname "$0")" && pwd -P)"
@@ -150,6 +197,8 @@ RAW_INPUT=""   # a write's stdin, as given
 PKEY=""
 OUTCOME="$NOT_SENT"
 ARGS=("$@")
+SPEC_URL=""        # the URL being written by set-spec-link
+TASK_REVISION=0    # the revision guard for UpdateTask, set by load_task
 
 # save_failed MESSAGE: keeps the write that failed; sets NOTE to what the message says about it
 save_failed() {
@@ -168,12 +217,19 @@ save_failed() {
   fi
 }
 
+# what a failed set-spec-link adds to its message, else nothing
+pending_note() {
+  [ "$WRITE_CMD" != "$CMD_SET_SPEC_LINK" ] || printf '. Publication is pending: check %s' "$SPEC_URL"
+}
+
 die() {
   local code="${2:-$EXIT_USAGE}"
   NOTE=""
   if [ -n "$WRITE_CMD" ] && [ "$code" -eq "$EXIT_FAILED" ]; then save_failed "$1"; fi
   [ -z "$WORK" ] || : >"$WORK/$DIED_MARK"   # a die inside $(...) ends only that subshell: the mark tells finish it was reported
-  echo "tracker lanify.sh: $1$NOTE" >&2
+  local pending=""
+  [ "$code" -ne "$EXIT_FAILED" ] || pending="$(pending_note)"
+  echo "tracker lanify.sh: $1$NOTE$pending" >&2
   exit "$code"
 }
 
@@ -183,7 +239,7 @@ finish() {   # the EXIT trap: a write that ended on an error nobody reported, su
   if [ "$rc" -ne 0 ] && [ -n "$WRITE_CMD" ] && [ -n "$WORK" ] && [ ! -e "$WORK/$DIED_MARK" ]; then
     rc="$EXIT_FAILED"
     save_failed "unreadable answer"
-    echo "tracker lanify.sh: Lanify gave an answer this adapter cannot read$NOTE" >&2
+    echo "tracker lanify.sh: Lanify gave an answer this adapter cannot read$NOTE$(pending_note)" >&2
   fi
   [ -z "$WORK" ] || rm -rf "$WORK"
   exit "$rc"
@@ -191,7 +247,7 @@ finish() {   # the EXIT trap: a write that ended on an error nobody reported, su
 trap finish EXIT
 
 usage() {
-  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | workspace" >&2
+  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | workspace" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -285,7 +341,7 @@ ensure_work() {   # made in the main shell: a folder made inside $(...) would no
 
 request_failure() {
   local message="$1" op="$2"
-  case "$op" in CreateTask | MoveTasks) message="$message. The write was not retried and may have been applied" ;; esac
+  case "$op" in CreateTask | MoveTasks | UpdateTask) message="$message. The write was not retried and may have been applied" ;; esac
   die "$message" "$EXIT_FAILED"
 }
 
@@ -339,7 +395,7 @@ gql() {
   if [[ "$URL" =~ $LANIFY_LOOPBACK_URL ]]; then
     transport=(--proto '=http' --noproxy '*')
   fi
-  case "$op" in CreateTask | MoveTasks) OUTCOME="$SENT_UNKNOWN" ;; esac
+  case "$op" in CreateTask | MoveTasks | UpdateTask) OUTCOME="$SENT_UNKNOWN" ;; esac
   escaped="${auth_token//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
   # Disable user curl settings so they cannot enable retries, redirects or traces.
   raw="$(printf 'header = "Authorization: Bearer %s"\n' "$escaped" \
@@ -357,7 +413,7 @@ gql() {
   jq -e 'type == "object"' "$RESP" >/dev/null 2>&1 || request_failure "Lanify returned invalid JSON" "$op"
   if jq -e '(.errors // []) | length > 0' "$RESP" >/dev/null 2>&1; then
     case "$op" in
-      CreateTask | MoveTasks) OUTCOME="$SENT_REFUSED"
+      CreateTask | MoveTasks | UpdateTask) OUTCOME="$SENT_REFUSED"
         case "$(error_codes)" in *"$CODE_FORBIDDEN"*) die "Lanify refused the write$(error_codes): this token may only read here. In Lanify, open Agents, your agent, and give it read and write access" "$EXIT_FAILED" ;; esac
         die "Lanify returned GraphQL errors$(error_codes). The write was not retried" "$EXIT_FAILED" ;;
       *) die "Lanify returned GraphQL errors$(error_codes)" "$EXIT_FAILED" ;;
@@ -415,17 +471,27 @@ create() {
   jq -r '.data.createTask.identifier' "$RESP"
 }
 
+# spec_edit: the loaded task's description with the Spec line set to SPEC_URL, as the JSON of SPEC_JQ
+spec_edit() {
+  local edit
+  edit="$(jq -c --arg url "$SPEC_URL" --arg prefix "$SPEC_LINE_PREFIX" --arg kit "$SPEC_KIT_URL" --arg same "$SPEC_SAME" --arg changed "$SPEC_CHANGED" \
+    --arg ambiguous "$SPEC_AMBIGUOUS" "$SPEC_JQ" <<<"$TASK")" || die "could not read the description" "$EXIT_FAILED"
+  [ "$(jq -r '.state' <<<"$edit")" != "$SPEC_AMBIGUOUS" ] \
+    || die "the description has more than one '$SPEC_LINE_PREFIX' line with a spec link, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_FAILED"
+  printf '%s\n' "$edit"
+}
+
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK") ;;
   '') usage ;;
-  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | file-bug | move | statuses | search | workspace)" ;;
+  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | file-bug | move | statuses | search | set-spec-link | check-spec-link | workspace)" ;;
 esac
 if [ "${AGENT_KIT_LANIFY_WRITE:-}" != 1 ]; then
   case "$cmd" in
-    "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE")
+    "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK")
       die "set AGENT_KIT_LANIFY_WRITE=1 to enable writes"
       ;;
   esac
@@ -461,10 +527,16 @@ case "$cmd" in
   "$CMD_STATUSES") [ $# -eq 0 ] || die "usage: lanify.sh statuses" ;;
   "$CMD_WORKSPACE") [ $# -eq 0 ] || die "usage: lanify.sh workspace" ;;
   "$CMD_SEARCH") [ $# -eq 1 ] && [ -n "$1" ] || die "usage: lanify.sh search TEXT" ;;
+  "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK")
+    [ $# -eq "$SPEC_ARGS" ] || die "usage: lanify.sh $cmd N URL"
+    valid_id "$1"
+    [[ "$2" =~ $SPEC_URL_PATTERN ]] || die "the URL must be one https address with no spaces"
+    SPEC_URL="$2"
+    ;;
 esac
 case "$cmd" in "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG") read_item ;; esac
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE")
+  "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK")
     WRITE_CMD="$cmd"
     ensure_work
     trap 'die "stopped by a signal" "$EXIT_FAILED"' INT TERM HUP
@@ -521,6 +593,29 @@ case "$cmd" in
     gql MoveTasks "$M_MOVE" "$(jq -n --arg id "$tid" --arg lane "$lane_id" '{ids: [$id], laneId: $lane}')"
     jq -e '(.data.moveTasks[0].identifier // "") != ""' "$RESP" >/dev/null \
       || request_failure "Lanify returned a missing or invalid mutation result" MoveTasks
+    ;;
+
+  "$CMD_CHECK_SPEC_LINK")
+    load_project
+    load_task "$1"
+    edit="$(spec_edit)"
+    [ "$(jq -r '.state' <<<"$edit")" = "$SPEC_SAME" ] || exit "$EXIT_FAILED"
+    ;;
+
+  "$CMD_SET_SPEC_LINK")
+    load_project
+    load_task "$1"
+    edit="$(spec_edit)"
+    [ "$(jq -r '.state' <<<"$edit")" != "$SPEC_SAME" ] || exit 0
+    TASK_REVISION="$(jq -er '.revision | numbers' <<<"$TASK")" || die "Lanify gave no revision for $1" "$EXIT_FAILED"
+    # JSON in and out keeps trailing newlines, which a shell substitution would drop
+    gql UpdateTask "$M_UPDATE" "$(jq -c --arg id "$(jq -r '.id' <<<"$TASK")" --argjson rev "$TASK_REVISION" \
+      '{id: $id, revision: $rev, input: {description: .text}}' <<<"$edit")"
+    jq -e '(.data.updateTask.identifier // "") != ""' "$RESP" >/dev/null \
+      || request_failure "Lanify returned a missing or invalid mutation result" UpdateTask
+    load_task "$1"
+    jq -e --argjson want "$edit" '.description == $want.text' <<<"$TASK" >/dev/null \
+      || die "the description read back is not the one sent" "$EXIT_FAILED"
     ;;
 
   "$CMD_STATUSES")

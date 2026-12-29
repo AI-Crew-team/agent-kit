@@ -19,7 +19,7 @@ You file the owner's idea as one tracker item, then go back to what the session 
 2. Everything in one `/idea` is one item, unless the owner asks for separate ones.
 3. When the text does not say what the owner wants or why, ask at most two questions in one message. Otherwise ask none.
 4. Search for a similar open item with `tracker.search`, on a few key words of the idea, not its whole text. Show up to three hits with their ids. On a hit, ask whether to file anyway. Without the key, say `no duplicate search: tracker.search is not set` and go on.
-5. Write a title and a body of at most six lines: what the owner gets and why, and any detail a later session cannot guess (the page, the file, what was seen). No size, no spec, no Done when lines. Secrets, money figures, real people's names and anything from a `private/` folder stay out; a file under `private/` is named by path only.
+5. Write a title and a body of at most six lines: what the owner gets and why, and any detail a later session cannot guess (the page, the file, what was seen). No size, no spec, no Done when lines. Secrets, money figures, real people's names and anything from a `private/` folder stay out. Never send a private path to the tracker.
 6. File it with `tracker.new` (stdin: the title, then the body; the new id is the last stdout line) under the project's write mode, `tracker.writes`:
    - `auto`: file it.
    - `ask`: show the title and body and ask whether the session files it or the owner does. File nothing until the owner answers.

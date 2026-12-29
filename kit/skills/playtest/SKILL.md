@@ -12,6 +12,8 @@ metadata:
 
 # Playtest
 
+When `agent-kit.json` says `feature_docs: shared`, read `kit-docs/feature-docs.md` first. The shared files are gone from the integration branch before you test it. Put the `Publication:`, `Slice outcomes:` and `Late checks:` lines under `## What changes` of the request.
+
 ## Codex
 
 Start with `$playtest` and the same arguments. The agent config folder is `${CODEX_HOME:-$HOME/.codex}`; resolve its `kit-bin` and `kit-docs` links from there. Paths in this skill are relative to the folder that holds its `SKILL.md`. In handoffs, give the next skill as `$name`, and use a fresh session when a step calls for a fresh context.

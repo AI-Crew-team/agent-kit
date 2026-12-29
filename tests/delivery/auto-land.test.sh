@@ -1217,6 +1217,25 @@ run; check "part queued: exit" 0 "$rc"
 contains "part queued: the line" "partqueue $CR1: merged ${NEW:0:SHORT} ($PART_WORD)" "$out"
 part_nothing "part queued" partqueue
 
+# a request that removes shared docs leaves its item open, also when its record does not say so
+mkproj partdocs '.feature_docs = "shared"'
+shared_dir="docs/features/$ITEM-search"
+mkdir -p "$P/$shared_dir"
+cp "$src/tests/fixtures/shared-spec.md" "$P/$shared_dir/spec.md"
+sed "s/ABC-17/$ITEM/" "$src/tests/fixtures/shared-plan.md" >"$P/$shared_dir/plan.md"
+git -C "$P" add docs; git -C "$P" commit -q -m "docs: publish"
+published="$(git -C "$P" rev-parse HEAD)"
+git -C "$P" commit -q --allow-empty -m "feat: add search" -m "Refs: #$ITEM"
+git -C "$P" push -q origin "$DEV"
+git -C "$W" reset -q --hard "$DEV"; git -C "$W" rm -q -r docs; git -C "$W" commit -q -m "docs: remove the plan"
+git -C "$W" push -q --force origin "$BR" 2>/dev/null
+HEAD_SHA="$(git -C "$W" rev-parse HEAD)"
+snap 1 ".title = \"$PART_TITLE\" | .body += \"\\n\\nCleanup:  $ITEM 81 $published\""
+run; check "part from the text: exit" 0 "$rc"
+contains "part from the text: the line" "($PART_WORD)" "$out"
+eq "part from the text: the subject has no task id suffix" "$PART_TITLE" "$(git --git-dir="$O" log -1 --format=%s "refs/heads/$DEV")"
+contains "part from the text: the Part-of trailer" "$PART_OF_TRAILER" "$(git --git-dir="$O" log -1 --format=%B "refs/heads/$DEV")"
+
 # a part request whose title has the suffix waits
 mkproj partsuffix; record_part
 dry; check "part with suffix: exit" 0 "$rc"
