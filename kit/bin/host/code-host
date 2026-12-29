@@ -135,14 +135,16 @@ after_gate() {
 # shared_docs_gate SNAPSHOT HEAD: in a project with shared feature docs, asks the check that auto-land asks. HEAD is the commit
 # the owner's word covers. The message this merge commits goes with it, because a release reads its lines later.
 shared_docs_gate() {
-  local id out branch message="" i snap
+  local id out branch dev message="" i snap
   [ -n "$(project_key "$LIB_KEY_FEATURE_DOCS")" ] || return 0
   for ((i = 0; i < ${#MERGE_ARGS[@]}; i++)); do [ "${MERGE_ARGS[$i]}" != "$OPT_MESSAGE" ] || message="${MERGE_ARGS[$((i + 1))]:-}"; done
   snap="$(M="$message" jq '. + {message: env.M}' <<<"$1")"
   branch="$(jq -r "$KEY_BRANCH // empty" <<<"$1")"
   id="$(item_from_name "$branch")" || {
-    # A local child (`12.1`) has no card, so nothing of it can be published or checked.
-    if [ "$(project_key "$LIB_KEY_FEATURE_DOCS")" = "$LIB_FEATURE_DOCS_SHARED" ] && [[ "$branch" =~ $LOCAL_CHILD_BRANCH ]]; then
+    # A local child (`12.1`) has no card, so nothing of it can be published or checked. Into another branch, such as the
+    # integration branch of its item, it is a slice, which /playtest checks.
+    dev="$(project_key "$KEY_DEV_BRANCH")"
+    if [ "$(jq -r '.base // empty' <<<"$1")" = "${dev:-$DEFAULT_DEV_BRANCH}" ] && [ "$(project_key "$LIB_KEY_FEATURE_DOCS")" = "$LIB_FEATURE_DOCS_SHARED" ] && [[ "$branch" =~ $LOCAL_CHILD_BRANCH ]]; then
       echo "code-host: merge: $branch names a local child item. With shared feature docs, file it in the tracker and use that ID" >&2
       exit "$EXIT_REFUSED"
     fi

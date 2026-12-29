@@ -2,8 +2,18 @@
 # kit/bin/stages/feature-slices: the coordinator checks each slice request before the shared files go.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly OK=0 REFUSED=1 USAGE=2 LABEL_AND_WANT=2
-readonly ITEM=ABC-17 BRANCH=feat/ABC-17-search DIR=docs/features/ABC-17-search LOCAL=private/features/ABC-17-search
-readonly FIRST=ABC-18 SECOND=ABC-19 FIRST_REQUEST=91 SECOND_REQUEST=92
+# The whole suite runs twice: with tracker IDs, and with the IDs of local children.
+if [ -z "${SLICE_TEST_IDS:-}" ]; then
+  readonly TRACKER_IDS="ABC-17 ABC-18 ABC-19" LOCAL_IDS="12 12.1 12.2"
+  rc=0
+  for ids in "$TRACKER_IDS" "$LOCAL_IDS"; do
+    SLICE_TEST_IDS="$ids" bash "$0" || { echo "  failed with the IDs $ids"; rc=1; }
+  done
+  exit "$rc"
+fi
+read -r ITEM FIRST SECOND <<<"$SLICE_TEST_IDS"
+readonly ITEM FIRST SECOND BRANCH="feat/$ITEM-search" DIR="docs/features/$ITEM-search" LOCAL="private/features/$ITEM-search"
+readonly FIRST_REQUEST=91 SECOND_REQUEST=92
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=test@example.invalid
@@ -18,7 +28,9 @@ printf '#!/usr/bin/env bash\ncat "$ANSWERS/$2"\n' >"$tmp/kit/host/code-host"; ch
 tool="$tmp/kit/stages/feature-slices"
 git init -q -b main "$tmp/repo"; cd "$tmp/repo" || exit 1
 echo '{"feature_docs":"shared"}' >agent-kit.json; echo private/ >.gitignore
-mkdir -p "$DIR"; cp "$src/tests/fixtures/shared-spec.md" "$DIR/spec.md"; cp "$src/tests/fixtures/shared-plan.md" "$DIR/plan.md"
+mkdir -p "$DIR"; for file in spec plan; do
+  sed "s/ABC-17/$ITEM/g; s/ABC-18/$FIRST/g; s/ABC-19/$SECOND/g" "$src/tests/fixtures/shared-$file.md" >"$DIR/$file.md"
+done
 git add -A; git commit -qm 'docs: publish'; published="$(git rev-parse HEAD)"
 git switch -qc "$BRANCH"
 slice() {   # slice ID FILE: a reviewed branch merged into the integration branch; sets HEAD_OF and MERGE_OF
@@ -47,7 +59,7 @@ run "both slices" "$OK" "${both[@]}"
 echo 'kept' >"$LOCAL/$FIRST/review-1.md"; run "again" "$OK" "${both[@]}"
 [ "$(cat "$LOCAL/$FIRST/review-1.md")" = kept ] || { echo "  overwrote a local review"; fails=$((fails+1)); }
 for edit in '.state = "open"' '.base = "main"' '.decision = "changes_requested"' '.unresolved = [{}]' '.checks[0].bucket = "fail"' \
-  '.checks[0].bucket = "pending"' '.checks = []' '.body |= sub("Slice: ABC-18"; "Slice: ABC-19")' '.body |= sub("Verdict: merge"; "Verdict: fix first")' \
+  '.checks[0].bucket = "pending"' '.checks = []' ".body |= sub(\"Slice: $FIRST\"; \"Slice: $SECOND\")" '.body |= sub("Verdict: merge"; "Verdict: fix first")' \
   '.body |= sub("Reviewed head: ...."; "Reviewed head: zzzz")' '.body |= sub("Door: two-way\n"; "")' '.body |= sub("Door candidates: none"; "Door candidates: db/1.sql")' \
   '.body += "Verdict: merge\n"' '.merge_commit = null'; do
   first "$edit"; run "refuses $edit" "$REFUSED" "${both[@]}"
