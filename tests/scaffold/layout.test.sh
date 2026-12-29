@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # scaffold.sh and the monorepo layout, with stub generators (fast, no network). New answers fields (new mode only):
 #   repo_layout   one-repo or per-part. Anything else: exit 2 naming `repo_layout`. Absent: one-repo for 2 or more parts.
-#   parts         a non-empty list of names from server, web, site, apple, android, windows, linux, no repeats. Absent: a flat
+#   parts         a non-empty list of names from server, web, site, macos, iphone, ipad, android, windows, linux, no repeats. Absent: a flat
 #                 single-part project exactly as before. Refused with exit 2 naming `parts` and nothing created: a name outside
 #                 the list, a repeat, an empty list, a value that is no list, `parts` in adapt mode.
 #   part_stacks   an object: part name -> the stack fields of a flat answers file (generator, needs, check, test_file, test_paths,
 #                 runtime_paths, package_manager, preview, preview_stop) plus the optional commands lint, format and up. A part
 #                 with no entry, or an entry for a part that is not listed: exit 2 naming `part_stacks`.
 #   With parts, the top-level generator, needs, check, test_file, test_paths and runtime_paths are not needed (platform and
-#   package_manager stay). 2 or more parts with one-repo: server/ web/ site/ clients/<os>/ plus contracts/, each part's generator
+#   package_manager stay). 2 or more parts with one-repo: server/ web/ site/ clients/<platform>/ plus contracts/, each part's generator
 #   runs in its folder, per-part AGENTS.md, a root Taskfile.yml, one root agent-kit.json whose check is
 #   `bash scripts/check-parts.sh`, docs/adr/0001-project-shape.md. One part, or per-part: today's flat path (per-part makes only
 #   the first part, records repo_layout in agent-kit.json and the hand-over names the other parts as to be scaffolded in their own repo).
@@ -19,6 +19,7 @@ readonly PREVIEW_PORT=4173
 readonly KEY_VALUE="phc_test_key"
 readonly TASKFILE_VERSION=3
 readonly SKILL_MAX_LINES=100
+readonly CLIENT_SENTENCE='`clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`.'
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME" "$tmp/cwd" "$tmp/log" "$tmp/in" "$tmp/ws"
@@ -92,7 +93,7 @@ k() { jq -r "$1" "$P/agent-kit.json" 2>&1; }
 # --- --help ------------------------------------------------------------------------------------------------------------------
 sc help --help
 is "--help: exit" 0 "$rc"
-for w in repo_layout parts part_stacks one-repo per-part; do
+for w in repo_layout parts part_stacks one-repo per-part macos iphone ipad 'clients/<platform>/'; do
   grep -Fq -- "$w" <<<"$out" || bad "--help does not document '$w'"
 done
 
@@ -113,6 +114,11 @@ refuse "a part with no stack entry" '["server","web"]' 'del(.part_stacks.web)' p
 refuse "a stack entry for a part not listed" '["server","web"]' '.part_stacks.site = .part_stacks.web' part_stacks
 refuse "a stack entry with no generator" '["server","web"]' 'del(.part_stacks.web.generator)' part_stacks
 refuse "parts without part_stacks" '["server","web"]' 'del(.part_stacks)' part_stacks
+# the old part name apple: the message names the three parts that replace it
+refuse "the old part apple" '["server","apple"]' . parts
+for w in apple macos iphone ipad; do contains "the old part apple: names $w" "\`$w\`" "$out"; done
+refuse "a stack entry for the old part apple" '["server","macos"]' '.part_stacks.apple = .part_stacks.macos' part_stacks
+for w in apple macos iphone ipad; do contains "a stack entry for apple: names $w" "\`$w\`" "$out"; done
 # adapt mode takes no parts
 mkdir -p "$tmp/ws/ad/proj"; git -C "$tmp/ws/ad/proj" init -q -b main
 printf 'x\n' >"$tmp/ws/ad/proj/a.txt"; git -C "$tmp/ws/ad/proj" add -A; git -C "$tmp/ws/ad/proj" commit -q -m first
@@ -228,15 +234,20 @@ for w in server web contracts clients services domain app adapters Taskfile; do 
 matches "mono: ADR states the import rule" 'import' "$adr"
 
 # --- site and the clients/ folders -------------------------------------------------------------------------------------------------
-mkp clients '["server","site","apple","android"]'; go clients
+mkp clients '["server","site","macos","iphone","ipad","android"]'; go clients
 is "clients: both calls succeed" "0 0" "$r1 $r2"
-for d in server site clients/apple clients/android contracts; do yes_ "clients: folder $d exists" test -d "$P/$d"; done
-for d in web clients/windows clients/linux apple android; do no_ "clients: no folder $d" test -e "$P/$d"; done
-is "clients: the apple generator ran in clients/apple" "$P/clients/apple" "$(cat "$P/clients/apple/where.txt" 2>/dev/null)"
+for d in server site clients/macos clients/iphone clients/ipad clients/android contracts; do yes_ "clients: folder $d exists" test -d "$P/$d"; done
+for d in web clients/windows clients/linux clients/apple macos android; do no_ "clients: no folder $d" test -e "$P/$d"; done
+is "clients: the macos generator ran in clients/macos" "$P/clients/macos" "$(cat "$P/clients/macos/where.txt" 2>/dev/null)"
 is "clients: the android generator ran in clients/android" "$P/clients/android" "$(cat "$P/clients/android/where.txt" 2>/dev/null)"
-yes_ "clients: clients/apple/AGENTS.md exists" test -f "$P/clients/apple/AGENTS.md"
-is "clients: parts apple path" "clients/apple" "$(k .parts.apple.path)"
+yes_ "clients: clients/macos/AGENTS.md exists" test -f "$P/clients/macos/AGENTS.md"
+is "clients: parts macos path" "clients/macos" "$(k .parts.macos.path)"
 is "clients: parts site path" "site" "$(k .parts.site.path)"
+for w in "macos:the Mac app" "iphone:the iPhone app" "ipad:the iPad app"; do
+  contains "clients: clients/${w%%:*}/AGENTS.md says what it is" "${w#*:}" "$(cat "$P/clients/${w%%:*}/AGENTS.md" 2>/dev/null)"
+done
+(cd "$P" && bash scripts/check-layout.sh >"$tmp/log/clients-layout.out" 2>&1); is "clients: check-layout.sh passes on the new project" 0 "$?"
+grep -qxF -- "- $CLIENT_SENTENCE" "$P/docs/adr/0001-project-shape.md" || bad "clients: the ADR does not hold the sentence about clients/"
 mkp clients2 '["server","windows","linux"]'; go clients2
 is "windows and linux: both calls succeed" "0 0" "$r1 $r2"
 for d in clients/windows clients/linux; do yes_ "windows and linux: folder $d exists" test -d "$P/$d"; done
@@ -280,6 +291,8 @@ matches "SKILL.md: the non-technical track gets the default layout" 'non-technic
 contains "SKILL.md links references/layout.md" "references/layout.md" "$st"
 if [ -f "$ref" ]; then
   rt="$(cat "$ref")"
+  contains "layout.md holds the sentence about clients/" "$CLIENT_SENTENCE" "$rt"
+  lacks "layout.md: no clients/apple" "clients/apple" "$rt"
   for h in '## Folders' '## Layers' '## Import rule' '## Checks'; do grep -qxF "$h" "$ref" || bad "layout.md has no heading '$h'"; done
   for w in server web site clients contracts services check-layout.sh check-parts.sh depguard no-restricted-imports domain adapters; do contains "layout.md names $w" "$w" "$rt"; done
   matches "layout.md: a port only when a use case reaches something outside" 'port.*only when.*(outside)|only when a use case reaches something outside' "$rt"
