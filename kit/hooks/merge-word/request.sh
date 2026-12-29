@@ -190,7 +190,7 @@ request_records() {   # request_records DIR CR
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
   [ -d "$common/$LIB_REQUESTS_SUBDIR" ] || return 0
   while IFS= read -r record; do
-    ! jq -e --arg cr "$cr" '(.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr))' "$record" >/dev/null || printf '%s\n' "$record"
+    ! jq -e -s --arg cr "$cr" 'length == 1 and (.[0] | (.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr)))' "$record" >/dev/null || printf '%s\n' "$record"
   done < <(find "$common/$LIB_REQUESTS_SUBDIR" -type f -name '*.json')
 }
 

@@ -132,8 +132,8 @@ cmd_snapshot() {
   local raw
   target "${1:-}"
   raw="$(graphql "$SNAPSHOT_QUERY" -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$NUMBER")"
-  if ! jq -e '.data.repository.pullRequest' >/dev/null 2>&1 <<<"$raw"; then
-    jq -e '.data.repository' >/dev/null 2>&1 <<<"$raw" && die "$R#$NUMBER: GitHub cannot find this pull request"
+  if ! jq -e -s 'length == 1 and (.[0] | .data.repository.pullRequest)' >/dev/null 2>&1 <<<"$raw"; then
+    jq -e -s 'length == 1 and (.[0] | .data.repository)' >/dev/null 2>&1 <<<"$raw" && die "$R#$NUMBER: GitHub cannot find this pull request"
     die "no pull request in gh's answer: $(head -c "$ANSWER_PREVIEW_CHARS" <<<"$raw")" "$EXIT_FAILED"
   fi
   jq -c --argjson short "$SHORT_SHA" --arg ci_bots "$STATUS_BOTS" "$SNAPSHOT" <<<"$raw"

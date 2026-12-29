@@ -82,7 +82,7 @@ done
 command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
 cfg="$(project_config)"
 [ -n "$cfg" ] || die "no agent-kit.json: this project has no adapter (docs/project-adapter.md)"
-jq -e '.tracker | type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg has no tracker block"
+jq -e -s 'length == 1 and (.[0] | .tracker | type == "object")' "$cfg" >/dev/null 2>&1 || die "$cfg has no tracker block"
 
 mode="" value=""
 if jq -e '.tracker.moments | type == "object"' "$cfg" >/dev/null 2>&1; then

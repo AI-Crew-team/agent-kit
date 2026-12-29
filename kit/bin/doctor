@@ -168,11 +168,11 @@ if [ -z "$missing" ]; then ok "tools: jq shasum git gitleaks"; else bad "tools m
 if [ -n "$scanner" ] && ! gitleaks_can_scan "$scanner"; then
   bad "gitleaks is too old to scan a text, or does not run: $scanner. It needs 8.16 or newer."
 fi
-if jq -e 'type == "object"' "$budgets" >/dev/null 2>&1; then ok "budgets: ${budgets#"$kit"/}"; else bad "budgets file unreadable: $budgets"; budgets="$NO_BUDGETS"; fi
+if jq -e -s 'length == 1 and (.[0] | type == "object")' "$budgets" >/dev/null 2>&1; then ok "budgets: ${budgets#"$kit"/}"; else bad "budgets file unreadable: $budgets"; budgets="$NO_BUDGETS"; fi
 
 bad_json=""
 while IFS= read -r f; do
-  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || bad_json="$bad_json ${f#"$kit"/}"
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1 || bad_json="$bad_json ${f#"$kit"/}"
 done < <(find "$kit/$SETTINGS_FOLDER" -name '*.json' 2>/dev/null)
 if [ -z "$bad_json" ]; then ok "settings fragments are JSON objects"; else bad "not a JSON object:$bad_json"; fi
 
@@ -504,7 +504,7 @@ windows_checks() {   # windows_checks PROFILE MANIFEST TARGET
 # The owner's settings for push-guard and update-check: machine-wide, so once.
 machine_settings() {   # machine_settings FILE
   local f="$1" open=0 days=0 opens="" state entry why value
-  if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+  if ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
     echo "doctor: machine settings"
     warn "cannot read $f as a JSON object, so none of it takes effect"
     return 0
@@ -593,7 +593,7 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
   [ ! -f "$p/$STATE_FOLDER/$PENDING_FILE" ] || bad "an install or uninstall did not finish (manifest.pending); run it again"
   if [ ! -f "$m" ]; then
     warn "kit not installed here (no manifest)"
-  elif ! jq -e . "$m" >/dev/null 2>&1; then
+  elif ! jq -e -s 'length == 1 and .[0]' "$m" >/dev/null 2>&1; then
     bad "manifest is not valid JSON"
   else
     target="$(jq -r '.target // "claude"' "$m")"
@@ -726,9 +726,9 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
       [ -n "$e" ] || continue
       name="$(jq -r '.file' <<<"$e")"; f="$(settings_path "$p" "$name")"
       case "$name" in /*) [ -d "${f%/*}" ] || continue ;; esac   # a T3 Code folder that has gone is no warning
-      jq -e --argjson e "$e" '
-        getpath($e.path) as $cur
-        | if ($e | has("item")) then ($cur | type) == "array" and any($cur[]; . == $e.item) else $cur == $e.value end
+      jq -e -s --argjson e "$e" '
+        length == 1 and (.[0] | getpath($e.path) as $cur
+        | if ($e | has("item")) then ($cur | type) == "array" and any($cur[]; . == $e.item) else $cur == $e.value end)
       ' "$f" >/dev/null 2>&1 || { warn "$(jq -r '.file + " " + (.path | join("."))' <<<"$e"): kit entry removed or changed by hand"; gone=$((gone + 1)); }
     done < <(jq -c '.settings[]' "$m")
     [ "$gone" -gt 0 ] || ok "settings entries present: $(jq '.settings | length' "$m")"
@@ -781,7 +781,7 @@ for p in ${profiles[@]+"${profiles[@]}"}; do
     [ -z "$retired_now" ] || warn "$rf: a retired hook is still registered ($retired_now); rerun install or update"
   done
   if [ -f "$p/$SETTINGS_FILE" ]; then   # dead paths: a hook or status line command still naming an old folder
-    if jq -e . "$p/$SETTINGS_FILE" >/dev/null 2>&1; then
+    if jq -e -s 'length == 1 and .[0]' "$p/$SETTINGS_FILE" >/dev/null 2>&1; then
       # Only statusLine.command and hook `command` strings are read, never env, permissions or other values.
       # NUL-separated (key, command) pairs reach bash intact; each command is split into words, every /word is checked.
       while IFS= read -r -d '' key && IFS= read -r -d '' cmd; do

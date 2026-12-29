@@ -90,7 +90,7 @@ gate() {
     fail "no verified publication of $id here. Run feature-docs start $id REQUEST"
   fi
   [ ! -L "$dir/$PIN_FILE" ] || fail "$dir/$PIN_FILE is a link"
-  PIN_REQUEST="$(jq -er .request "$dir/$PIN_FILE")" && pinned_sha="$(jq -er .sha "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
+  PIN_REQUEST="$(jq -ers 'select(length == 1) | .[0].request' "$dir/$PIN_FILE")" && pinned_sha="$(jq -ers 'select(length == 1) | .[0].sha' "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
   approve "$PIN_REQUEST"
   [ "$SHA" = "$pinned_sha" ] || fail "the publication changed. Run feature-docs start $id $PIN_REQUEST"
   "$files" check-local "$id" "$SHA"
@@ -163,7 +163,7 @@ need_commit() {
 cleaned() {
   local file
   file="$(item_dir)/$CLEANED_FILE"
-  [ -f "$file" ] && [ ! -L "$file" ] && jq -e --arg r "$PIN_REQUEST" --arg s "$SHA" '.request == $r and .sha == $s' "$file" >/dev/null 2>&1
+  [ -f "$file" ] && [ ! -L "$file" ] && jq -e -s --arg r "$PIN_REQUEST" --arg s "$SHA" 'length == 1 and (.[0] | .request == $r and .sha == $s)' "$file" >/dev/null 2>&1
 }
 
 # landing_text SNAPSHOT: what the merge commits: the message of a merge by hand, else what the landing composes.

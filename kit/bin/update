@@ -83,7 +83,7 @@ case "$releases" in /*) ;; *) die "the releases folder must be an absolute path:
 old='{}'
 if [ -f "$manifest" ]; then
   old="$(cat "$manifest")"
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$old" || die "manifest is not valid JSON: $manifest"
+  jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 <<<"$old" || die "manifest is not valid JSON: $manifest"
 fi
 target="$(jq -r '.target // "claude"' <<<"$old")"
 if [ -n "$want" ]; then

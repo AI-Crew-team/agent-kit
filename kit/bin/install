@@ -204,7 +204,7 @@ pending="$state/$PENDING_FILE"
 old='{"links":[],"settings":[]}'
 if [ -f "$manifest" ]; then old="$(cat "$manifest")"; fi
 finished="$old"   # the last finished install; a dead run's pending manifest below is not part of it
-jq -e . >/dev/null <<<"$old" || { echo "install: manifest is not valid JSON: $manifest" >&2; exit "$EXIT_USAGE"; }
+jq -e -s 'length == 1 and .[0]' >/dev/null <<<"$old" || { echo "install: manifest is not valid JSON: $manifest" >&2; exit "$EXIT_USAGE"; }
 # Everything both may own: a dead run's pending manifest counts as ours.
 union_jq='.[0] as $a | .[1] as $b | $a + $b + {
   links: (($a.links // []) + ($b.links // []) | unique_by([.dest, .src])),
@@ -213,7 +213,7 @@ union_jq='.[0] as $a | .[1] as $b | $a + $b + {
   env: (($a.env // []) + ($b.env // []) | unique),
   toml: (($a.toml // []) + ($b.toml // []) | unique)}'
 if [ -f "$pending" ]; then
-  jq -e . >/dev/null 2>&1 <"$pending" || { echo "install: pending manifest is not valid JSON: $pending" >&2; exit "$EXIT_USAGE"; }
+  jq -e -s 'length == 1 and .[0]' >/dev/null 2>&1 <"$pending" || { echo "install: pending manifest is not valid JSON: $pending" >&2; exit "$EXIT_USAGE"; }
   echo "install: a previous run did not finish; taking over what it owned"
   old="$(jq -s "$union_jq" <(cat <<<"$old") "$pending")"
 fi
@@ -235,7 +235,7 @@ projects="$(echo $projects)"   # trim
 # Uninstall deletes the manifest; remembered.json carries the brain and projects to the next install.
 remembered="$state/$REMEMBERED_FILE"
 if [ "$uninstall" -eq 0 ] && [ ! -f "$manifest" ] && [ -f "$remembered" ]; then
-  jq -e . >/dev/null 2>&1 <"$remembered" || { echo "install: not valid JSON: $remembered" >&2; exit "$EXIT_USAGE"; }
+  jq -e -s 'length == 1 and .[0]' >/dev/null 2>&1 <"$remembered" || { echo "install: not valid JSON: $remembered" >&2; exit "$EXIT_USAGE"; }
   used=""
   if [ -z "$brain_flag" ]; then
     brain="$(jq -r '.brain // empty' "$remembered")"
@@ -322,7 +322,7 @@ if [ -n "${AGENT_KIT_SOURCE:-}" ]; then again="run update again"
 elif [ "$uninstall" -eq 1 ]; then again="run install --uninstall again"; fi
 # A brain or project fragment into $frag: @BRAIN@ and (given PROJECT-DIR) @PROJECT@ replaced.
 read_fragment() {   # read_fragment FILE [PROJECT-DIR]
-  jq -e 'type == "object"' "$1" >/dev/null 2>&1 || { echo "install: not a JSON object: $1" >&2; exit "$EXIT_USAGE"; }
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$1" >/dev/null 2>&1 || { echo "install: not a JSON object: $1" >&2; exit "$EXIT_USAGE"; }
   frag="$(jq --arg b "$brain" --arg p "${2:-}" \
     'walk(if type == "string" then (if $p != "" then gsub("@PROJECT@"; $p) else . end) | gsub("@BRAIN@"; $b) else . end)' "$1")"
 }
@@ -714,14 +714,14 @@ while IFS= read -r pair; do
   elif [ -f "$file" ]; then
     current="$(cat "$file")"
     case "$name" in /*) [ -n "${current//[[:space:]]/}" ] || current='{}' ;; esac   # an empty T3 file counts as {}
-    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$current" || {
+    jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 <<<"$current" || {
       echo "install: $name is not a JSON object (an empty file, a comment or a stray comma is enough); nothing changed. Fix it or move it away, then $again" >&2; exit "$EXIT_USAGE"; }
   fi
   fragments='[]' kit_fragments='[]'
   if [ "$uninstall" -eq 0 ]; then
     for f in "$fragdir"/*.json; do
       [ -f "$f" ] || continue
-      jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { echo "install: not a JSON object: $f" >&2; exit "$EXIT_USAGE"; }
+      jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1 || { echo "install: not a JSON object: $f" >&2; exit "$EXIT_USAGE"; }
       fragments="$(jq --slurpfile frag "$f" '. + $frag' <<<"$fragments")"
     done
     if [ "$name" = "$SETTINGS_FILE" ] && [ "$target" = "$TARGET_CLAUDE" ] && is_windows; then

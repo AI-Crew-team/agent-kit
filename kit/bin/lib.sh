@@ -1264,8 +1264,8 @@ outcome_has() {
   local log
   log="$(outcome_log)"
   [ -f "$log" ] || return 1
-  jq -e --arg p "$1" --arg i "$2" --arg e "$3" --arg c "$4" \
-    'select(.project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1
+  jq -e -n --arg p "$1" --arg i "$2" --arg e "$3" --arg c "$4" \
+    'any(inputs; .project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1
 }
 
 # Each T3 Code Antigravity folder, one path per line; nothing when T3 Code has made none. T3CODE_HOME wins over ~/.t3 when set and not empty.
@@ -1289,8 +1289,8 @@ settings_path() {   # settings_path PROFILE NAME
 grok_guard_registered_in() {   # grok_guard_registered_in HOOKS-JSON RUN-SH
   local script="$2"
   if is_windows; then script="$(ps_quoted "$(win_path "$2")")"; script="${script#?}"; script="${script%?}"; fi
-  jq -e --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
-    any(.hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
+  jq -e -s --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
+    any(.[] | .hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
       (.command // "" | contains($run)) and (.timeout // 0) >= $limit and .failClosed == true))
   ' "$1" >/dev/null 2>&1
 }
@@ -1457,8 +1457,8 @@ replace_file() {   # replace_file SRC DEST
 
 # Is the guard registered in this hooks file with this run.sh, and enabled?
 guard_registered_in() {   # guard_registered_in HOOKS-JSON RUN-SH
-  jq -e --arg n "$LIB_ANTIGRAVITY_GUARD" --arg run "$2" '
-    .[$n] | .enabled != false and any(.PreToolUse[]?; .matcher == "*" and any(.hooks[]?; .command | contains($run)))
+  jq -e -s --arg n "$LIB_ANTIGRAVITY_GUARD" --arg run "$2" '
+    length == 1 and (.[0][$n] | .enabled != false and any(.PreToolUse[]?; .matcher == "*" and any(.hooks[]?; .command | contains($run))))
   ' "$1" >/dev/null 2>&1
 }
 
@@ -1666,7 +1666,7 @@ request_flow_sign() {
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
   file="$common/$LIB_REQUESTS_SUBDIR/$branch.json"
   if [ -f "$file" ]; then
-    if ! jq -e . "$file" >/dev/null 2>&1; then LIB_FLOW_SIGN="$file is not valid JSON"
+    if ! jq -e -s 'length == 1 and .[0]' "$file" >/dev/null 2>&1; then LIB_FLOW_SIGN="$file is not valid JSON"
     elif [ "$(jq -r '.origin? // empty' "$file")" = "$LIB_ORIGIN_WORKFLOW" ]; then LIB_FLOW_SIGN="$file says origin $LIB_ORIGIN_WORKFLOW"; fi
   fi
   pd="$(project_key "$LIB_KEY_PRIVATE_DIR")"

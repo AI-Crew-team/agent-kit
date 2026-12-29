@@ -327,7 +327,7 @@ read_auto_merge() {
   AM_SKIP=""; AM_AFTER="$DEFAULT_AFTER_MINUTES"
   adapter="$(cd "$1" 2>/dev/null && project_config)"
   if [ -z "$adapter" ]; then AM_SKIP="no adapter"; return 0; fi
-  jq -e . "$adapter" >/dev/null 2>&1 || { AM_SKIP="$adapter is not valid JSON"; return 0; }
+  jq -e -s 'length == 1 and .[0]' "$adapter" >/dev/null 2>&1 || { AM_SKIP="$adapter is not valid JSON"; return 0; }
   shape="$(jq -r 'if type != "object" then "none" elif .auto_merge == false then "off" else (.auto_merge | type) end' "$adapter")"
   case "$shape" in
     null) AM_SKIP="no auto_merge key: the hourly merge is off"; return 0 ;;
