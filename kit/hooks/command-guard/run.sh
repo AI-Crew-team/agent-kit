@@ -83,6 +83,7 @@ readonly LAND_WORD='(^|[^[:alnum:]_])land([^[:alnum:]_]|$)|catch-up'
 readonly LANDING_TEXT='land|merge|push|catch-up|glab.*accept'
 readonly NO_PROGRAM="command-guard: jq or perl is not installed or not on the PATH, so the kit cannot check a landing, a merge or a push, and this call may hold one. Ask the owner to install the missing program."
 readonly NO_FOLDER=/
+readonly OWNER_UMASK=077
 readonly ASK_OWNER="Ask the owner to run the command in their own terminal"
 # One line per entry: the rule as denied.pl reads it, a tab, the entry as the deny list has it. Bash and Read entries stand
 # as they are; an Edit entry, for a call that writes a file, becomes a Read entry under the tool's settings folder, and so
@@ -106,7 +107,8 @@ readonly DENIAL_JQ='
 
 # owner_transcript SESSION FILE SUBAGENT: OWNER_FILE becomes a transcript with what the owner typed in this session, in Claude
 # Code's shape, so merge-word and push-guard judge it as they do there (../../bin/landing/owner-record.sh). Empty when nothing
-# proves it, with the reason in OWNER_WHY. Asked for only when one of the two refuses. The caller removes the file.
+# proves it, with the reason in OWNER_WHY. Asked for only when one of the two refuses. The caller removes the file, and main
+# does when the deadline ends the check first.
 owner_transcript() {
   # Claude Code's own transcript is already in the shape the guards read.
   if [ "$TOOL" = "$CLAUDE_TOOL" ]; then
@@ -121,7 +123,9 @@ owner_transcript() {
   source "$HERE/$LIB_REL"
   # shellcheck source=../../bin/landing/owner-record.sh
   source "$HERE/$OWNER_READER_REL"
-  OWNER_FILE="$(mktemp "${TMPDIR:-/tmp}/command-guard.XXXXXX")" || exit 1
+  # Made here under the name main chose: only a new file of this user's own, never one that is there already.
+  (umask "$OWNER_UMASK"; set -C; : >"$OWNER_PATH") || exit 1
+  OWNER_FILE="$OWNER_PATH"
   owner_record "$TOOL" "$1" "$2" "$OWNER_FILE" && return 0
   rm -f "$OWNER_FILE"; OWNER_FILE=""
 }
@@ -318,6 +322,9 @@ main() {
     return 0
   fi
   guard_deadline "$DEADLINE_S"
+  # The name of the file is chosen here, because the deadline kills the check with no chance to clean up.
+  OWNER_PATH="${TMPDIR:-/tmp}/command-guard.$$.$RANDOM$RANDOM"
+  trap '[ ! -e "$OWNER_PATH" ] || rm -f "$OWNER_PATH"' EXIT
   guard_run check || deny_unchecked "command-guard: $GUARD_FAILED"
 }
 

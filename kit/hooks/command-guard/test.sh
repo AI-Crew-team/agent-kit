@@ -42,7 +42,7 @@ readonly LISTED_PID=4321 REQ_NO=12
 readonly TYPED_TS=4000000000
 readonly CUT_BYTES=3000 NEAR_LIMIT_BYTES=30000 UNDER_BYTES=100000 OVER_BYTES=1100000 ORDINARY_BYTES=2000 SLOW_SECONDS=3
 readonly TOOLS="codex grok antigravity"
-readonly STUB_SLEEP_S=40 SHORT_DEADLINE_S=8 GONE_TRIES=20 GONE_PAUSE_S=0.1 EXIT_STUB_ERROR=1 INSTALL_LIMIT_S=60
+readonly STUB_SLEEP_S=40 SHORT_DEADLINE_S=8 LATE_DEADLINE_S=20 GONE_TRIES=20 GONE_PAUSE_S=0.1 EXIT_STUB_ERROR=1 INSTALL_LIMIT_S=60
 # Values that are no shorter deadline: none of them may turn the deny into silence.
 readonly -a ODD_DEADLINES=(0 -5 abc 999999999999999999999 1)
 # Each group of cases runs as its own process, so a failure is a line in a file, counted at the end.
@@ -322,6 +322,8 @@ word_cases() {
   local tool land="./land.sh" sid=01a2b43a-70d5-7442-af77-fa0eaa556379 stub="$tmp/word-bin" agy="$HOME/.gemini/antigravity-cli" file name word_repo="$tmp/word"
   unset CLAUDECODE CODEX_THREAD_ID CODEX_SANDBOX GROK_AGENT GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
   export T3CODE_HOME="$tmp/no-t3"
+  # Its own, because the groups that run beside this one have such a file for a moment too.
+  export TMPDIR="$tmp/word-temp"; mkdir -p "$TMPDIR"
   mkrepo "$word_repo" feat/z
   jq -nc '{land: "./land.sh", environments: {dev: {branch: "develop"}}}' >"$word_repo/agent-kit.json"
   rv_branches "$word_repo"; rv_requests "$word_repo" "$REQ_NO" "$LISTED_PID"
@@ -368,6 +370,17 @@ S
     denied "no approval: a request" "$tool" "$(call "gh pr merge $REQ_NO" "$feat_repo")" "merge"
   done
   [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'command-guard.*' -user "$(id -u)" -newer "$stub/ps" 2>/dev/null)" ] || fail "a file with the owner's messages was left behind"
+  cut_off_case
+}
+# The deadline ends the check while the file with the owner's messages is there: the file goes too. `ps` runs while it is.
+cut_off_case() {
+  local stub="$tmp/cut-bin" temp="$tmp/cut-temp" seen="$tmp/cut-seen" out
+  mkdir -p "$stub" "$temp"; tool=codex; session codex merge
+  printf '#!/bin/sh\nls "%s" >>"%s"\nexec sleep %s\n' "$temp" "$seen" "$STUB_SLEEP_S" >"$stub/ps"; chmod +x "$stub/ps"
+  out="$(PATH="$stub:$PATH" TMPDIR="$temp" AGENT_KIT_GUARD_DEADLINE="$LATE_DEADLINE_S" bash "$here/run.sh" codex <<<"$(call "$land" "$word_repo")" 2>/dev/null)"
+  case "$(reason_of codex "$out")" in *"too slow"*) ;; *) fail "cut off with the owner's file: not denied as too slow: $out" ;; esac
+  grep -q '^command-guard\.' "$seen" 2>/dev/null || fail "cut off with the owner's file: the file was not there when the check was cut off"
+  [ -z "$(ls "$temp")" ] || fail "cut off with the owner's file: left behind: $(ls "$temp")"
 }
 
 # In Codex, Grok and Antigravity. A14: a typed /auto-ship opens its own request only, and a later, narrower
@@ -855,12 +868,14 @@ gone() {   # gone LABEL PIDS: every stand-in that started has ended
   done <"$2"
 }
 deadline_cases() {
-  local tool="$1" p payload out rc why pids stub code v
+  local tool="$1" p payload out rc why pids stub code v limit
   # git is used by the inner guards only: a slow one is their deadline, the others are this hook's own.
   for p in jq perl git; do
     payload="$(shell_payload "$tool" 'git push origin main' "$main_repo")"
+    # git comes late in the check: on a busy computer the short deadline passes before it starts.
+    limit="$SHORT_DEADLINE_S"; [ "$p" != git ] || limit="$LATE_DEADLINE_S"
     pids="$tmp/pids-$tool-$p"; stub="$tmp/slow-$tool-$p"; : >"$pids"; slow_stub "$stub" "$p" "$pids"
-    out="$(PATH="$stub:$PATH" AGENT_KIT_GUARD_DEADLINE="$SHORT_DEADLINE_S" bash "$here/run.sh" "$tool" <<<"$payload" 2>/dev/null)"; rc=$?
+    out="$(PATH="$stub:$PATH" AGENT_KIT_GUARD_DEADLINE="$limit" bash "$here/run.sh" "$tool" <<<"$payload" 2>/dev/null)"; rc=$?
     [ "$rc" = 0 ] || fail "$tool: slow $p: exit $rc"
     why="$(reason_of "$tool" "$out")" || fail "$tool: slow $p: not denied in the tool's shape: $out"
     case "$why" in *"too slow"*"by itself"*) ;; *) fail "$tool: slow $p: the reason does not say the machine was too slow: $why" ;; esac
