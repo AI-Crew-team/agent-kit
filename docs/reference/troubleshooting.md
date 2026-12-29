@@ -31,7 +31,7 @@ Then paste the install line again. Nothing was changed before.
 
 ### "found none of Claude Code, Codex, Antigravity or Grok"
 
-Install one of the supported tools first and check that you can start it in the terminal. Then type `agent-kit` again if you used Homebrew, or paste the script line again.
+Install one of the supported tools first ([Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download)) and check that you can start it in the terminal. Then type `agent-kit` again if you used Homebrew, or paste the script line again.
 
 ### "the download failed"
 
@@ -73,7 +73,7 @@ Start the installer with `powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ### Windows: "a package file does not match SHA256SUMS"
 
-The package is damaged or was changed. Nothing was written. Get it again and extract it into a new, empty folder.
+The package is damaged or was changed. Nothing was written. Download it again from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**, and extract it into a new, empty folder.
 
 ### Windows: T3 Code doesn't know the kit's skills
 

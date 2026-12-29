@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The agent-kit command on a throwaway HOME, against a local remote made from this checkout.
 # Usage: bash tests/launcher.test.sh
-# shellcheck source=lib/lib.sh
-source "$(dirname "$0")/lib/lib.sh"
+# shellcheck source=lib/dist.sh
+source "$(dirname "$0")/lib/dist.sh"
 
 readonly V1=v9.0.0 V2=v9.0.1 V_TEST=v9.0.2-rc1
 readonly T3_FIELD="Config folder" NONE_YET="no accounts yet"

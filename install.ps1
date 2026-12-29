@@ -2,7 +2,9 @@
 #
 # Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Package DIR | -Repo URL] [-Tools "claude codex"]
 #          [-DryRun] [-Yes] [-NoSetup] [-Remove]
-#   -Package DIR  the extracted Windows package; the default is the folder of this script when it holds one
+#   -Package DIR  the extracted Windows package; the default is the folder of this script when it holds one.
+#                 The package is agent-kit-VERSION-windows.zip, under Assets of
+#                 https://github.com/AI-Crew-team/agent-kit/releases/latest
 #   -Repo URL     download from GitHub instead, when there is no package
 #   -Tools LIST   set these tools up without asking which
 #   -DryRun       print the plan and write nothing
@@ -380,7 +382,7 @@ function Install-Source {
         $version = [string]($tags | Where-Object { $_ -match $script:ReleaseVersionPattern } | Select-Object -First 1)
         if (-not $version) { throw 'no released version found' }
         $marker = @(Invoke-Native -Program $script:GitProgram -Arguments @('-C', $source, 'ls-tree', '--name-only', $version, '--', $script:WindowsMarker))
-        if ($marker.Count -eq 0) { throw "the newest release, $version, has no Windows support yet. Use the Windows package." }
+        if ($marker.Count -eq 0) { throw "the newest release, $version, has no Windows support yet. Use the Windows package: agent-kit-VERSION-windows.zip, under Assets of https://github.com/AI-Crew-team/agent-kit/releases/latest" }
     }
     Invoke-Git -Arguments @('-C', $source, 'checkout', '--quiet', $version) -Failure "could not switch $source to $version. Close the programs that use it, then run this again."
 }

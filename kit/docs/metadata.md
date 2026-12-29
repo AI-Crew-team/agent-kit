@@ -1,12 +1,12 @@
 # Item metadata
 
-Every skill, agent and hook in the kit declares where it came from and whether it may leave this repo.
+Every skill, agent and hook in the kit declares where it came from and whether it is shared.
 
 | Field | Values | Meaning |
 |---|---|---|
 | `origin` | `own` | The kit's own item, the only value. No item names another author, repo or source, and no item carries upstream, attribution or copyright lines. |
 | `licence` | `MIT` for `share: yes`, `own` for `share: no` | The terms the owner gives the item |
-| `share` | `yes` or `no` | Whether `export-kit` may include it |
+| `share` | `yes` or `no` | `yes` marks the item as public. `bin/public-docs` (in the kit's clone) reads it for the lists on the public pages, and the [skill lint](skill-lint.md) holds a shared skill to naming no tracker, code host, project of the owner or private word |
 | `reviewed` | a date, `YYYY-MM-DD` (optional) | When the owner last reviewed the item and chose to keep it. `grep -L 'reviewed:' kit/skills/*/SKILL.md` lists the skills still to review |
 | `tools` | a one-line list, such as `[claude, codex]` (skills only, optional) | Which other agents get the skill. `install --target codex` links only skills that list `codex`, and a typed-only one (`disable-model-invocation`) also needs `agents/openai.yaml` with `policy.allow_implicit_invocation: false`. `install --target grok` links only skills that list `grok`; Grok reads `disable-model-invocation` itself. `install --target antigravity` links only skills that list `antigravity`; Antigravity reads `disable-model-invocation` itself. Claude Code installs take every kit skill, with or without the key |
 
@@ -29,7 +29,7 @@ Where the fields go:
 
 - **Hook** (`kit/hooks/<name>/`): a `meta.yaml` file with the same three keys at top level.
 
-Export leaves out an item with no `share: yes` and lists it.
+`kit/bin/doctor` fails an item that lacks `origin`, `licence` or `share`. Install takes an item whatever `share` says. `bin/public-docs` refuses a hook in its lists without `share: yes`, and lists a skill without it only when run with `--draft`.
 
 ## Tagging a skill for Codex, Grok or Antigravity
 

@@ -1,0 +1,236 @@
+{
+  "groups": [
+    "The four steps",
+    "Small changes and ideas",
+    "Before there is a project",
+    "Talking it through",
+    "Checking work",
+    "While coding",
+    "The brain",
+    "The kit itself"
+  ],
+  "skills": {
+    "scaffold": {
+      "group": "The four steps",
+      "summary": "Sets up a new project, or prepares one you already have, so the four steps work in it."
+    },
+    "planning": {
+      "group": "The four steps",
+      "summary": "Agrees with you on what to build and writes the goal down. Writes no code."
+    },
+    "build": {
+      "group": "The four steps",
+      "summary": "One agent writes the tests, a second writes the code and a third reviews it."
+    },
+    "playtest": {
+      "group": "The four steps",
+      "summary": "Uses the finished change like a person would, collects proof for each point of the goal and merges when you say so."
+    },
+    "release": {
+      "group": "The four steps",
+      "summary": "Tests everything finished since the last release, puts it live when you say so and checks the live version."
+    },
+    "approve-ship": {
+      "group": "Small changes and ideas",
+      "summary": "Takes one change, from a saved plan, a task or a few words, to a pull request that is checked, reviewed and waits for you to merge. Never merges."
+    },
+    "auto-ship": {
+      "group": "Small changes and ideas",
+      "summary": "The same, and it also merges the pull request once every check passes. Typing it is your yes to that merge."
+    },
+    "idea": {
+      "group": "Small changes and ideas",
+      "summary": "Adds one idea to the project's task list and goes back to work."
+    },
+    "concept": {
+      "group": "Before there is a project",
+      "summary": "Tests an idea before you build it: research, the riskiest guess, one cheap experiment and a verdict."
+    },
+    "competitors": {
+      "group": "Before there is a project",
+      "summary": "Finds who else solves the problem, what they charge and what they leave open."
+    },
+    "segment": {
+      "group": "Before there is a project",
+      "summary": "Splits the possible users into groups and picks the first one to build for."
+    },
+    "value": {
+      "group": "Before there is a project",
+      "summary": "Writes down why that group would choose this over what they use now."
+    },
+    "prototype": {
+      "group": "Before there is a project",
+      "summary": "Builds a one-page prototype people can click, and a script for testing it with friends."
+    },
+    "brainstorm": {
+      "group": "Talking it through",
+      "summary": "Talks a topic through in rounds of questions. Writes no files."
+    },
+    "interview": {
+      "group": "Talking it through",
+      "summary": "Questions your plan until every important choice is made, and writes the answers down."
+    },
+    "clarify": {
+      "group": "Talking it through",
+      "summary": "Gives a written brief to a fresh agent, which finds what two people would understand differently."
+    },
+    "handoff": {
+      "group": "Talking it through",
+      "summary": "Writes the session down so that another one can go on from it."
+    },
+    "sup": {
+      "group": "Talking it through",
+      "summary": "Says what changed while you were away and what waits for your decision."
+    },
+    "fresh-review": {
+      "group": "Checking work",
+      "summary": "Has a plan or proposal read by an agent that did not write it."
+    },
+    "adversarial-tester": {
+      "group": "Checking work",
+      "summary": "Attacks a finished change with new tests and says whether to merge it. Repairs nothing."
+    },
+    "clean-code": {
+      "group": "Checking work",
+      "summary": "Lists code that will be hard to change later and names the fix for each case. Edits nothing."
+    },
+    "mutation-testing": {
+      "group": "Checking work",
+      "summary": "Breaks the code on purpose to see whether your tests notice."
+    },
+    "correct": {
+      "group": "Checking work",
+      "summary": "Finds mistakes that keep coming back in a project and proposes a check for each."
+    },
+    "retro": {
+      "group": "Checking work",
+      "summary": "Looks back at one hard session or broken release and proposes at most seven fixes."
+    },
+    "diagnosing-bugs": {
+      "group": "While coding",
+      "summary": "Finds the proven cause of a bug or a slowdown before anything is changed."
+    },
+    "tdd": {
+      "group": "While coding",
+      "summary": "Writes a failing test first, then the code that makes it pass."
+    },
+    "domain-modeling": {
+      "group": "While coding",
+      "summary": "Settles what the project's words mean and records decisions that are hard to undo."
+    },
+    "observability": {
+      "group": "While coding",
+      "summary": "Adds logs, measurements and alerts that will explain a fault later."
+    },
+    "brain-capture": {
+      "group": "The brain",
+      "summary": "Saves one thought in the brain's inbox and changes nothing else."
+    },
+    "brain-triage": {
+      "group": "The brain",
+      "summary": "Sorts the inbox. Asks you before a note becomes a rule or a decision."
+    },
+    "brain-ask": {
+      "group": "The brain",
+      "summary": "Answers a question from your notes and names the file."
+    },
+    "brain-lint": {
+      "group": "The brain",
+      "summary": "Repairs the index, finds dead links and lists notes that disagree."
+    },
+    "report-bug": {
+      "group": "The kit itself",
+      "summary": "Reports a fault of the kit itself to its team. Shows you the exact mail first and sends nothing without your yes."
+    },
+    "check-update": {
+      "group": "The kit itself",
+      "summary": "Checks that an update of the kit arrived in this account and this project."
+    },
+    "write-great-skill": {
+      "group": "The kit itself",
+      "summary": "Writes a new skill, or repairs one that starts at the wrong time."
+    },
+    "writing-for-agents": {
+      "group": "The kit itself",
+      "summary": "Writes or repairs an instructions file that agents ignore or misread."
+    }
+  },
+  "hooks": {
+    "merge-word": {
+      "kind": "refuses",
+      "summary": "Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier \"merge\" does not count.",
+      "off": "AGENT_KIT_MERGE_WORD"
+    },
+    "push-guard": {
+      "kind": "refuses",
+      "summary": "A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your \"merge\" the development branch may be pushed, never forced. A new tag needs your word too.",
+      "off": "AGENT_KIT_PUSH_GUARD"
+    },
+    "kill-guard": {
+      "kind": "refuses",
+      "summary": "Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed.",
+      "off": "AGENT_KIT_KILL_GUARD"
+    },
+    "round-limit": {
+      "kind": "refuses",
+      "summary": "A third review of the same change without your yes, or a second one for a small change.",
+      "off": "AGENT_KIT_ROUND_LIMIT"
+    },
+    "command-guard": {
+      "kind": "refuses",
+      "summary": "In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard` and `bg-job` and blocks the files and commands listed below."
+    },
+    "bg-job": {
+      "kind": "refuses",
+      "summary": "Starting a command in the background in a way that never tells the agent when it ends.",
+      "off": "AGENT_KIT_BG_JOB"
+    },
+    "next-step": {
+      "kind": "sends-back",
+      "summary": "A reply that tells you to type a step that would refuse to start. With the thread handoff turned on in T3 Code, also a finished stage that opened no thread for the next one.",
+      "off": "AGENT_KIT_NEXT_STEP"
+    },
+    "cleanup-handback": {
+      "kind": "sends-back",
+      "summary": "A reply that hands you a command to delete temporary files the agent should remove itself.",
+      "off": "AGENT_KIT_CLEANUP_HANDBACK"
+    },
+    "empty-search": {
+      "kind": "tells",
+      "summary": "That a search with no results may have skipped hidden, ignored or linked files.",
+      "off": "AGENT_KIT_EMPTY_SEARCH"
+    },
+    "update-check": {
+      "kind": "tells",
+      "summary": "At the start of a session, that a newer version of the kit is out or that an update needs a step from you. Turning it off also hides the line `agent-kit` shows.",
+      "off": "AGENT_KIT_UPDATE_CHECK"
+    },
+    "session-sweep": {
+      "kind": "background",
+      "summary": "Removes finished working copies of your project (Git worktrees) whose changes are already merged. Branches stay.",
+      "off": "AGENT_KIT_SESSION_SWEEP"
+    },
+    "watch": {
+      "kind": "background",
+      "summary": "Writes risky commands and reads of private files to a log on your computer. Blocks nothing."
+    }
+  },
+  "unlistedHooks": {
+    "agy-guard": "holds the matcher that command-guard reads the deny list with; it refuses nothing of its own"
+  },
+  "tools": {
+    "antigravity": { "prefix": "/", "proof": null, "status": "Ready, not tested by us in a real session" },
+    "claude": { "prefix": "/", "proof": null },
+    "codex": { "prefix": "$", "proof": null },
+    "grok": { "prefix": "/", "proof": null },
+    "muse": { "label": "Muse", "coming": true }
+  },
+  "systems": {
+    "mac": { "label": "Mac", "byToolRuns": true },
+    "linux": { "label": "Linux", "proof": null },
+    "windows": { "label": "Windows", "experimental": true }
+  },
+  "pending": {
+    "/hooks": "a command of Codex itself, not a skill"
+  }
+}

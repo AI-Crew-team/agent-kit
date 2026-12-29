@@ -1,6 +1,6 @@
 # Bug reports
 
-`/report-bug` (Codex: `$report-bug`) reports a fault of agent-kit itself. It is not for faults in your own application. A security problem does not go through it: mail it as `SECURITY.md` says.
+`/report-bug` (Codex: `$report-bug`) reports a fault of agent-kit itself. It is not for faults in your own application. A security problem does not go through it: mail it as [SECURITY.md](https://github.com/AI-Crew-team/agent-kit/blob/main/SECURITY.md) says.
 
 Nothing leaves your machine until you have seen the preview and said yes to it. The yes covers the text, the files, the address and the way it is sent. If one of them changes, you are asked again.
 

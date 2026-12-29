@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # packaging/build-windows-package, from a throwaway committed clone of this checkout.
 # Usage: bash tests/package.test.sh   (AGENT_KIT_TEST_JQ_EXE: a real jq-windows-amd64.exe, when one is at hand)
-# shellcheck source=lib/lib.sh
-source "$(dirname "$0")/lib/lib.sh"
+# shellcheck source=lib/dist.sh
+source "$(dirname "$0")/lib/dist.sh"
 
 readonly VERSION=v9.9.0 TEST_BUILD=v9.9.1-rc1
 readonly JQ_SHA=a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627

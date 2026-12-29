@@ -25,7 +25,7 @@ readonly ITEM_NOTE="the Lanify agent token"
 readonly KEY_CONNECTION=connection KEY_URL=url KEY_ITEM=token_item KEY_WORKSPACE=workspace
 readonly TERMINAL=/dev/tty
 readonly PRIVATE_FILE=600 UMASK_PRIVATE=077
-readonly TOKEN_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
+readonly TOKEN_RE='^[A-Za-z0-9._~+/=-]{8,}$'   # no upper count: macOS takes at most 255, and a higher one refuses every token
 readonly ADDRESS_RE='^(https://[^[:space:]@?#]+|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[^[:space:]@?#]*)?)$'
 readonly REFUSED_RE='UNAUTHENTICATED|HTTP 401'
 readonly ACCESS_READ=READ

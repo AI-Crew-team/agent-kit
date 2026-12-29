@@ -90,7 +90,7 @@ Windows support is experimental. It runs in PowerShell, without WSL, and needs [
 winget install --id Git.Git -e --source winget
 ```
 
-Take the Windows package (`agent-kit-VERSION-windows.zip`) you were given, extract it into a new folder, open PowerShell there and look at the plan first. Then install:
+Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. While the repository is private, sign in to GitHub in your browser first, or the page shows 404. Extract it into a new folder, open PowerShell there and look at the plan first. Then install:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
@@ -113,7 +113,7 @@ The kit lists the coding tools it finds and asks which ones to set up. After tha
 ## What changes on your computer
 
 - `~/brain` holds your notes. It is made if you have none.
-- `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
+- `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder, and Windows in `%LOCALAPPDATA%\Programs\agent-kit\bin`. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
 - Each tool you set up gets a new settings folder, such as `~/.claude-main`, where you log in once more. Your current settings stay as they are. Antigravity is the exception: it has only one folder, `~/.gemini`, so the kit goes into that one.
 - A project stays as it is until you type `/scaffold` in it.
 

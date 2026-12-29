@@ -11,7 +11,7 @@ metadata:
 
 # Report a bug in agent-kit
 
-For a fault of agent-kit itself: a skill, hook, command or installer of the kit. A fault of the person's own application belongs in that project; say so and stop. A security problem (a way to leak secrets, run code or get around approval) never goes through this command: tell the person to mail it as the kit's `SECURITY.md` says, and stop.
+For a fault of agent-kit itself: a skill, hook, command or installer of the kit. A fault of the person's own application belongs in that project; say so and stop. A security problem (a way to leak secrets, run code or get around approval) never goes through this command: tell the person to mail it to reports@ai-crew.dev, as the kit's `SECURITY.md` says, and stop.
 
 `bug-report` below is `kit-bin/report/bug-report` in the agent config folder (`kit-bin` links there). On Windows, without a Bash tool, run it with the command in the `## Windows` section of the profile's instructions, with `report/bug-report` as the tool.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Installs agent-kit: curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
+# While the repository is private that address answers 404: use the line under "Install" in README.md.
 # It downloads the kit, makes ~/brain when you have none, and adds one command: agent-kit.
 # It asks which of your coding tools to set up. To undo: agent-kit remove
 set -euo pipefail
@@ -15,7 +16,7 @@ stop() { echo "agent-kit: $*" >&2; exit 1; }
 main() {
   case "$(uname -s)" in
     Darwin|Linux) ;;
-    *) stop "install.sh is for Mac and Linux. Windows has its own installer: run install.ps1 in PowerShell" ;;
+    *) stop "install.sh is for Mac and Linux. Windows has its own installer: download agent-kit-VERSION-windows.zip from https://github.com/AI-Crew-team/agent-kit/releases/latest (under Assets), extract it and run its install.ps1 in PowerShell" ;;
   esac
   local tool missing=""
   for tool in git jq perl; do

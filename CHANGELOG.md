@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The tests, checks and tools the kit is developed with are in this repository now. `AGENTS.md` says how to work on it.
+- Connecting Lanify on a Mac no longer refuses the token you type.
+- `scratch-clean` removes temp folders that hold read-only folders, such as a copy of an installed kit. It left them for good before.
+- The docs link to what they tell you to get: the Windows package, the repository, the tools and the pages on security and contributing. Text about an old export is gone.
+
 ## v0.0.4
 
 - **Windows, as an experiment.** A package with `install.ps1` sets the kit up for one user in PowerShell, without WSL or administrator rights. Codex, Claude Code and Grok can be set up. Antigravity can't yet. [Tools](docs/reference/tools.md#windows) lists what is missing.

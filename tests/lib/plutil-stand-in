@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# plutil for a system without it (Linux): only the two calls auto-land and install make on the kit's own plist.
+#   plutil -lint FILE                         exit 0 when FILE opens and closes a plist
+#   plutil -extract KEY raw -o - FILE         the string or integer of KEY, or of the first item of KEY's array (KEY.0)
+# It is no check of the plist format: the Mac's plutil is.
+set -uo pipefail
+case "${1:-}" in
+  -lint) grep -q '<plist' "${!#}" && grep -q '</plist>' "${!#}" ;;
+  -extract)
+    perl -0e '
+      my ($key, $file) = @ARGV;
+      open my $fh, "<", $file or exit 1;
+      my $text = <$fh>;
+      my $first = $key =~ s/\.0$//;
+      my $value = qr{<(?:string|integer)>([^<]*)</(?:string|integer)>};
+      my $found = $first ? $text =~ m{<key>\Q$key\E</key>\s*<array>\s*$value} : $text =~ m{<key>\Q$key\E</key>\s*$value};
+      exit 1 unless $found;
+      my $v = $1;
+      my %named = (lt => "<", gt => ">", amp => "&");
+      $v =~ s/&(lt|gt|amp);/$named{$1}/g;
+      print "$v\n";
+    ' "$2" "${!#}" ;;
+  *) echo "plutil stand-in: unknown call: $*" >&2; exit 1 ;;
+esac

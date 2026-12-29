@@ -12,7 +12,7 @@ Any other exit code counts as a broken check, and the runner reports it as one.
 
 Line 2 of the script is `# changelog: <the CHANGELOG.md line's first words>`, so a reader can find the release that asked for the step.
 
-The CHANGELOG.md line that asks for the step starts a sentence with `By hand:` and names the check as `project-checks/NAME.sh`. `bin/sync-starter --apply` refuses a `By hand:` line that names no check file that exists.
+The CHANGELOG.md line that asks for the step starts a sentence with `By hand:` and names the check as `project-checks/NAME.sh`.
 
 ## Local checks
 

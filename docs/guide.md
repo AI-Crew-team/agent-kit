@@ -17,7 +17,7 @@ Commands are written `/planning` here. That is what you type in Antigravity, Cla
 
 ## Install and start
 
-You need a Mac or a Linux computer and at least one of the supported tools. [Windows](#windows) is experimental.
+You need a Mac or a Linux computer and at least one of the supported tools: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download). [Windows](#windows) is experimental.
 
 The kit's repository is private for now, so your GitHub account needs access to it. On Linux, install the [programs from step 1](#linux) first, because the sign-in uses `git`. Then sign in once with [GitHub's command line tool](https://cli.github.com), `gh`:
 
@@ -75,7 +75,7 @@ Windows support is experimental. It uses PowerShell and Git for Windows. You nee
 winget install --id Git.Git -e --source winget
 ```
 
-**Step 2.** Extract the Windows package into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
+**Step 2.** Download `agent-kit-VERSION-windows.zip` from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. While the repository is private, sign in to GitHub in your browser first, or the page shows 404. Extract it into a new, empty folder and open PowerShell in it. The first line shows what will be written and changes nothing. The second installs:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
@@ -86,7 +86,13 @@ The installer compares every file with the package's list of checksums before it
 
 **Step 3.** Open a new PowerShell window and type `agent-kit`. In Codex, type `/hooks` once and trust the entry with `command-guard`. Until then the refusals are off.
 
-To update, extract the newer package into a new folder and run its `install.ps1`. To remove the kit, first type `agent-kit remove`, then run `install.ps1 -Remove`. Your brain and the tools' folders stay.
+To update, download the newer package from the [newest release](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**. Extract it into a new folder and run its `install.ps1`.
+
+To remove the kit, first type `agent-kit remove`. Then remove the command and the download. Your brain and the tools' folders stay.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agent-kit\source\install.ps1" -Remove
+```
 
 **In T3 Code.** T3 Code starts a tool itself, so it has to know the folder of your account. Type this for the account's name:
 
@@ -352,7 +358,7 @@ When the agent says a command was refused, [refusals](reference/refusals.md) exp
 agent-kit update
 ```
 
-This moves every account to the newest version and brings in the rules you added to your brain. Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
+This moves every account to the newest version and brings in the rules you added to your brain. On Windows with the package, it can't get a newer version: download the newer package, as under [Windows](#windows). Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
 
 ```
 v0.0.4 is out (you have v0.0.3). Run: agent-kit update
@@ -381,6 +387,8 @@ brew uninstall agent-kit
 `jq`, `gitleaks` and `node` stay if you had them before.
 
 If you want the kit back later, install it again. It asks which tools to set up and uses the account folders that are still there.
+
+On Windows, remove the command with `install.ps1 -Remove`, as under [Windows](#windows). That also deletes the downloaded kit.
 
 These stay, and you can delete them yourself:
 

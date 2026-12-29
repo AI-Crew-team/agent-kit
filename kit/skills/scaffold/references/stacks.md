@@ -69,7 +69,7 @@ Run on 19 Dec 2026: the generator as written, `go test ./...`, `golangci-lint ru
 - package_manager: `none`
 - package: `swift`
 - recommended: `yes`
-- sources: `["https://github.com/swiftlang/swift-package-manager/blob/main/Sources/Commands/PackageCommands/Init.swift","https://docs.swift.org/swiftpm/documentation/packagemanagerdocs/","https://github.com/swiftlang/swift-format/blob/main/README.md"]`
+- sources: `["https://github.com/swiftlang/swift-package-manager/blob/main/Sources/Commands/PackageCommands/Init.swift","https://docs.swift.org/swiftpm/","https://github.com/swiftlang/swift-format/blob/main/README.md"]`
 
 Run on 19 Dec 2026: the generator as written and `swift test` (one Swift Testing test passed; the SwiftUI app target builds on the way). The package has no third-party dependency. Logic lives in the `AppCore` library, the window in the `App` executable, and the test imports the library only. `swift package init` writes `.gitignore` with `/.build`. The names `AppCore` and `App` are fixed: a Swift package name may hold hyphens, a module name may not, so only the package takes the project name. swift-format ships with the toolchain (`swift format`); the generator writes no configuration for it. Neither this row nor the iOS row has `mutation_*` fields: the mutation gate reads no Swift tool's report. The app has no window until `swift run App` on a Mac, so the preview stays the placeholder.
 

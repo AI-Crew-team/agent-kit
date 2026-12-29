@@ -76,7 +76,7 @@ Keep your own copy of the repository: a fork, or an empty repository of yours th
 
 ```
 git clone <address of your copy> my-kit && cd my-kit
-git remote add upstream <address of the kit's repository>
+git remote add upstream https://github.com/AI-Crew-team/agent-kit.git
 ```
 
 Make one small commit per change. Keep a list of the files you changed and why, for example in `MY-CHANGES.md` at the top of the repository, outside `kit/`.
@@ -96,11 +96,11 @@ Edits to existing skills, `kit-bin`, `kit-docs` and hook scripts then work at on
 For a fixed copy, tag your commit and update to it:
 
 ```
-git tag v4.0.0.1 && git push origin v4.0.0.1
-kit/bin/update --profile ~/my-profile --tag v4.0.0.1
+git tag v0.0.4.1 && git push origin v0.0.4.1
+kit/bin/update --profile ~/my-profile --tag v0.0.4.1
 ```
 
-Name your tag after the release it is based on, plus a fourth number. `v4.0.0.1` counts as newer than `v4.0.0` and older than `v4.0.1`. A suffix such as `v4.0.0-mine` counts as older than `v4.0.0`, so the kit would keep offering you `v4.0.0`.
+Name your tag after the release it is based on, plus a fourth number. `v0.0.4.1` counts as newer than `v0.0.4` and older than `v0.0.5`. A suffix such as `v0.0.4-mine` counts as older than `v0.0.4`, so the kit would keep offering you `v0.0.4`.
 
 Rollback works only once the profile has run an earlier release copy, so a first tagged install has nothing to go back to.
 
@@ -108,12 +108,12 @@ Pushing your `main` branch is up to you. The kit's push guard refuses an agent t
 
 ### Take in a new release
 
-Here your copy is based on `v4.0.0` and the new release is `v4.1.0`. First fetch it and list what you changed:
+Here your copy is based on `v0.0.4` and the new release is `v0.0.5`. First fetch it and list what you changed:
 
 ```
 git fetch upstream
-git diff --stat v4.0.0 HEAD -- kit
-git merge v4.1.0
+git diff --stat v0.0.4 HEAD -- kit
+git merge v0.0.5
 ```
 
 Conflicts appear where both sides changed the same lines, or where one side deleted a file the other changed. Resolve each one, run `git add <file>` for it, then `git commit`.
@@ -121,24 +121,24 @@ Conflicts appear where both sides changed the same lines, or where one side dele
 Now see what is still yours:
 
 ```
-git diff --stat v4.1.0 HEAD -- kit
+git diff --stat v0.0.5 HEAD -- kit
 ```
 
-A file on your list that is missing from this output is now the same as the kit's. Either the kit covers your change, or you lost it while resolving a conflict. Check that the kit's version does what your list entry wanted. If it does, take the file off your list. If it does not, put your change back and commit. For each file that remains, compare the two versions. Where the kit now does the same thing, take its version with `git checkout v4.1.0 -- <file>` and commit.
+A file on your list that is missing from this output is now the same as the kit's. Either the kit covers your change, or you lost it while resolving a conflict. Check that the kit's version does what your list entry wanted. If it does, take the file off your list. If it does not, put your change back and commit. For each file that remains, compare the two versions. Where the kit now does the same thing, take its version with `git checkout v0.0.5 -- <file>` and commit.
 
 Then tag, check the plan, install and verify:
 
 ```
-git tag v4.1.0.1 && git push origin v4.1.0.1
-kit/bin/update --profile ~/my-profile --tag v4.1.0.1 --dry-run
-kit/bin/update --profile ~/my-profile --tag v4.1.0.1
+git tag v0.0.5.1 && git push origin v0.0.5.1
+kit/bin/update --profile ~/my-profile --tag v0.0.5.1 --dry-run
+kit/bin/update --profile ~/my-profile --tag v0.0.5.1
 kit/bin/doctor --profile ~/my-profile
 ```
 
 The dry run shows conflicts and writes nothing. `doctor` also runs the hook tests and should report 0 failed. In a Codex home it fails until you have trusted the guard. To go back to the release before, see [Update and roll back](../README.md#update-and-roll-back).
 
-Between the fetch and your new tag, do not follow what the kit says about `v4.1.0`. The session-start check tells you to run `update --tag v4.1.0`, which refuses because the tag is not on your copy. Do not push the kit's tag there to get past it, because your profile would then run the release without your changes. `doctor` names an `install` from your checkout instead, which would only move the profile off its fixed copy. Merge, tag your own version and update to that. The kit only hears of a kit release after you fetch `upstream`.
+Between the fetch and your new tag, do not follow what the kit says about `v0.0.5`. The session-start check tells you to run `update --tag v0.0.5`, which refuses because the tag is not on your copy. Do not push the kit's tag there to get past it, because your profile would then run the release without your changes. `doctor` names an `install` from your checkout instead, which would only move the profile off its fixed copy. Merge, tag your own version and update to that. The kit only hears of a kit release after you fetch `upstream`.
 
 ## Propose your change to the kit
 
-To propose your change to the kit, follow CONTRIBUTING.md at the top of the public repository.
+To propose your change to the kit, follow [CONTRIBUTING.md](https://github.com/AI-Crew-team/agent-kit/blob/main/CONTRIBUTING.md) at the top of the kit's repository.

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Writes and checks the generated lists and the commands, links and rules of the public pages (README.md and docs/).
+#   bin/public-docs write [--docs DIR] [--draft]   fill the generated blocks of the pages in DIR
+#   bin/public-docs check [--docs DIR] [--draft]   list every problem of the data file and the pages; change nothing
+#   check without --draft is the publish check: it also wants a recorded run (a proof file) for every tool and system that is not coming.
+#   it also refuses a visible TODO: the word TODO in page text, not in a code span, a fenced block or an HTML comment.
+#   proof (a field of bin/public-docs.json) is the path of the record of a tool's or system's run. A tool's record must name the system it ran on.
+#   A system with byToolRuns (Mac) has no record of its own: it rests on the records of the tools.
+# Generated blocks: tools, systems, accounts, skills, skill-gaps, hooks, denied.
+# DIR holds README.md, docs/ and the launcher `agent-kit`; default the repo root. --draft counts every kit skill as public.
+# The kit and bin/public-docs.json are always the ones of this repo. See public-docs.mjs for the rules.
+# Exit: 0 fine, 1 a problem in the data or the pages (listed on stderr as path:line: text), 2 wrong usage.
+readonly SCRIPT=public-docs.mjs
+exec node "$(dirname "$0")/$SCRIPT" "$@"
