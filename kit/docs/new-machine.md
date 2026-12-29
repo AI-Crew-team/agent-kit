@@ -19,15 +19,22 @@ sudo apt install git jq curl perl nodejs gitleaks
 sudo dnf install git jq curl perl perl-Digest-SHA nodejs gitleaks
 ```
 
-Debian 12 has no `gitleaks` package, and `apt` then installs nothing: take the word out of the line and install the build from the release page of the gitleaks project. Its git, 2.39, is one version too old to undo a release (`code_host.revert`); `doctor` says so.
+Debian 12 has no `gitleaks` package, and `apt` then installs nothing: take the word out of the line and install the build from the [release page of the gitleaks project](https://github.com/gitleaks/gitleaks/releases). Its git, 2.39, is one version too old to undo a release (`code_host.revert`); `doctor` says so.
 
 For saved passwords add `libsecret-tools` (Fedora: `libsecret`) or `pass`; for the clipboard `wl-clipboard` or `xclip`; for notifications `libnotify-bin` (Fedora: `libnotify`). The hourly merge needs systemd or cron. Add `lsof` (same name on Fedora), which the kit asks whether a process uses a worktree: without it no merged worktree is removed by itself. `doctor` warns when `lsof` is missing. If you use T3 Code, add `sqlite3` (Fedora: `sqlite`): the kit reads T3 Code's database with it, and without it a "merge" you type there does not count. `doctor` warns about that too.
 
-`bash` and `shasum` come with macOS. Install Claude Code itself from Anthropic's instructions, then start it once per profile to sign in. A checkout used for kit development also needs the tool versions in its `mise.toml`.
+`bash` and `shasum` come with macOS. Install Claude Code itself from [Anthropic's instructions](https://code.claude.com/docs/en/setup), then start it once per profile to sign in. A checkout used for kit development also needs the tool versions in its `mise.toml`.
 
 ### 2. Get the kit
 
-Clone the kit repository, and the brain repository if you keep one. Run every command below from the clone's root.
+A normal install needs no clone, because the `agent-kit` command does it: see [Install](https://github.com/AI-Crew-team/agent-kit#install) and the [guide](https://github.com/AI-Crew-team/agent-kit/blob/main/docs/guide.md#install-and-start). This page is the lower-level way, from a clone.
+
+```
+git clone https://github.com/AI-Crew-team/agent-kit.git
+cd agent-kit
+```
+
+Clone your brain repository too, if you keep one. Run every command below from the root of the kit's clone.
 
 To run from a pinned release instead of the checkout, create the release copy with `update` (step 6). The checkout must have the tag and `origin` must have the same commit.
 
@@ -146,7 +153,7 @@ Run them with `CLAUDE_CONFIG_DIR` set to the profile. Plugins and marketplaces l
 kit/bin/doctor --profile ~/my-profile
 ```
 
-Doctor checks that links resolve, hooks pass their tests, installed hashes match the manifest, the rendered `AGENTS.md` is current, the export is clean, and that the Keychain items listed in `secrets.txt` exist. It also reads every hook command and the status-line command in `settings.json` and warns for each absolute path in them that does not exist (the script and any path argument), which catches a hook or status line that still names the old home folder. Other settings values are never read.
+Doctor checks that links resolve, hooks pass their tests, installed hashes match the manifest, the rendered `AGENTS.md` is current, and that the Keychain items listed in `secrets.txt` exist. It also reads every hook command and the status-line command in `settings.json` and warns for each absolute path in them that does not exist (the script and any path argument), which catches a hook or status line that still names the old home folder. Other settings values are never read.
 
 Zero failures and no unexplained warnings mean the profile is sound.
 

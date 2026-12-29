@@ -31,7 +31,7 @@
 #   "$src/kit/docs"`, `"$src/kit/docs/$name"`), brings in every tracked file below it; so does a top folder as "$src/kit". A bare
 #   `kit` or a folder behind a variable does not show: such a suite declares it with a line `# reads: kit`. A tool's text names none.
 #   Two more rules reach bin/: a whole word equal to the name of a tracked file directly under bin/, in any scanned file, brings
-#   that file in (`EXPORT_KIT=export-kit` in kit/bin/doctor); a suite whose text calls `fixture` gets every script directly
+#   that file in (`PROJECT_CHECKS=checks/project-checks` in kit/bin/doctor); a suite whose text calls `fixture` gets every script directly
 #   under bin/ (mode 100755, or a first line `#!`), since the fixture repo copies them; a non-script there comes in only by a name.
 #   Guard files, the inputs of every suite: tests/run.sh and every file it reaches by the rules above. A file under bin/ or
 #   tests/lib/ is an input of a suite only when the suite names it, sources it, or reaches it by those rules; a change to

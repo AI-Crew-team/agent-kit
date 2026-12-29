@@ -2,7 +2,7 @@
 
 Detailed docs for agents. In a session this folder is `kit-docs/` in the agent config folder. A skill or agent that needs a file names it at the step that uses it, so open only that one. Use this index when nothing named a file.
 
-People start at the README and the guide in the kit's repository instead.
+People start at the [README](https://github.com/AI-Crew-team/agent-kit#readme) and the [guide](https://github.com/AI-Crew-team/agent-kit/blob/main/docs/guide.md) in the kit's repository instead.
 
 ## Work on a change
 

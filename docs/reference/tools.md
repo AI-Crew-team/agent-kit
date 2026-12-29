@@ -78,7 +78,7 @@ These skills are missing in a tool today:
 - Antigravity: `check-update`, `fresh-review`, `retro`, `sup`
 - Claude Code: none
 - Codex: `check-update`, `fresh-review`, `retro`, `sup`
-- Grok: `brain-ask`, `brain-capture`, `brain-lint`, `brain-triage`, `check-update`, `fresh-review`, `retro`, `sup`
+- Grok: `check-update`, `fresh-review`, `retro`, `sup`
 
 <!-- end generated -->
 

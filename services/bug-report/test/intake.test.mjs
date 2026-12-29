@@ -46,7 +46,6 @@ const Z_RUN = /z+/g;
 const LONG_TITLE = 300;
 const TITLE_CUT = 120;
 const MAIL_DELAY = 100;
-const SETTLE_DELAY = 50;
 const NOT_TEXT = 7;
 const TWO = 2;
 const SLOW_SEND_MINUTES = 10;
@@ -164,10 +163,12 @@ test('a mail failure answers Status.GATEWAY and a retry sends', async () => {
 
 test('a send that never ended is claimed again after the lease', async () => {
   const w = world();
-  w.mail = () => new Promise(() => {});
+  const sending = new Promise((resolve) => {
+    w.mail = () => { resolve(); return new Promise(() => {}); };
+  });
   const payload = report();
   w.handle(w.request(payload));
-  await new Promise((resolve) => setTimeout(resolve, SETTLE_DELAY));
+  await sending;
   w.mail = async () => {};
   w.clock += SLOW_SEND_MINUTES * MINUTE;
   assert.deepEqual((await w.send(payload)).json, { status: PENDING });

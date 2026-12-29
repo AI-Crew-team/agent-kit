@@ -69,12 +69,8 @@ check_row "architecture" "architecture" architecture.md "scaffold, planning" ""
 
 # --- who names which digest
 lo="$(loading_check "$src" 2>&1)" || { echo "$lo"; fails=$((fails+1)); }
-for d in architecture.md; do
-  grep -rqE "$d" "$src/kit/skills/scaffold" || { echo "  kit/skills/scaffold/ does not name $d"; fails=$((fails+1)); }
-done
-for d in architecture.md; do
-  grep -qE "$d" "$src/kit/skills/planning/SKILL.md" || { echo "  planning SKILL.md does not name $d"; fails=$((fails+1)); }
-done
+grep -rqE "architecture\.md" "$src/kit/skills/scaffold" || { echo "  kit/skills/scaffold/ does not name architecture.md"; fails=$((fails+1)); }
+grep -qE "architecture\.md" "$src/kit/skills/planning/SKILL.md" || { echo "  planning SKILL.md does not name architecture.md"; fails=$((fails+1)); }
 grep -qE "data-storage" "$src/kit/skills/planning/SKILL.md" && { echo "  planning SKILL.md names data-storage"; fails=$((fails+1)); }
 for f in "$src/kit/skills/planning/SKILL.md" $(grep -rlE "architecture\.md|data-storage\.md|api-design\.md" "$src/kit/skills/scaffold" 2>/dev/null); do
   while IFS= read -r l; do

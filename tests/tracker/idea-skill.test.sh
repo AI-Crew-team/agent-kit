@@ -18,7 +18,6 @@
 #   - the skill is model-invoked: no `disable-model-invocation` line.
 #   - the share value is `yes` or `no`; the licence follows it (docs/metadata.md: MIT for yes, own for no).
 source "$(dirname "$0")/../lib/lib.sh"
-readonly MIN_TRIGGER_CASES=4
 cd "$src" || exit 1
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 

@@ -45,7 +45,7 @@ chmod +x "$tmp/shim/security"
 export SHIM_LOG="$tmp/shim.log" SHIM_ALL="$tmp/shim.all" SHIM_VIOLATIONS="$tmp/shim.violations"
 PATH="$tmp/shim:$PATH"
 
-# A minimal kit (not a git checkout, so doctor skips export-kit) with one skill, installed into one profile.
+# A minimal kit (not a git checkout, so doctor skips the newer-tag check) with one skill, installed into one profile.
 kit="$tmp/kit"; prof="$tmp/profile"; mkdir -p "$kit/bin" "$kit/skills/alpha" "$kit/settings/claude" "$prof"
 cp -R "$src"/kit/bin/. "$kit/bin/"; cp "$src/kit/budgets.json" "$src/kit/tiers.json" "$kit/"
 printf -- '---\nname: alpha\ndescription: Does alpha things.\nmetadata:\n  origin: own\n  licence: MIT\n  share: yes\n---\nBody\n' >"$kit/skills/alpha/SKILL.md"

@@ -8,6 +8,8 @@ The four `brain-*` skills are in `brain-template/skills/`, because they belong t
 
 ## Quickstart
 
+Most people install with the `agent-kit` command: see [Install](https://github.com/AI-Crew-team/agent-kit#install) and the [guide](https://github.com/AI-Crew-team/agent-kit/blob/main/docs/guide.md#install-and-start). The steps below are the lower-level way, run from the root of a clone of [the kit's repository](https://github.com/AI-Crew-team/agent-kit).
+
 ```
 mkdir -p ~/my-profile
 kit/bin/install --profile ~/my-profile --dry-run   # shows what would change
@@ -258,7 +260,7 @@ A brain is a private folder of notes, rules and per-project settings that sessio
 
 - appends `DIR/rules.local.md` to the rendered `AGENTS.md`, plus a line that tells sessions to read `DIR/index.md`
 - merges `DIR/settings/claude/*.json` into `settings.json`
-- links `DIR/skills/<name>/` and renders `DIR/agents/<name>.md` like the kit's own: the owner's own skills and agents. They never reach an export. A name the kit already uses is a conflict.
+- links `DIR/skills/<name>/` and renders `DIR/agents/<name>.md` like the kit's own: the owner's own skills and agents. They are not part of the kit. A name the kit already uses is a conflict.
 - reads `DIR/skill-names.tsv`, one `kit-name<TAB>own-name` line per skill you want to type by another name, and writes `skills/<own-name>/SKILL.md` for each line. That alias skill reads the original `SKILL.md` each time it runs, so kit updates reach it. The original keeps its name too, because kit text, other skills and hooks call it by that name; the `next-step` hook counts a typed alias of `/build` or `/playtest` as that stage. A line you delete takes its alias out at the next install. An unknown skill, a name already in use or a repeated name is a conflict. `docs/skill-aliases.md` has the steps.
 - with `--project NAME`, merges `DIR/projects/NAME/settings/claude/*.json`
 

@@ -4,9 +4,8 @@
 # names the area with the reason "too few reviewed notes".
 source "$(dirname "$0")/../lib/lib.sh"
 readonly ANY_ID_RE='[0-9]{14}'
-readonly MAX_LINES=120 ID_RE='^[0-9]{14}$' DATE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+readonly MAX_LINES=120 DATE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 D="$src/kit/docs/digests"
-readme="$D/README.md"
 fm() { awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit } NR > 1' "$1"; }
 fm_key() { fm "$1" | grep -E "^$2:" | head -1 | sed -E "s/^$2:[ ]*//"; }
 fm_list() {

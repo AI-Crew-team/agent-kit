@@ -12,7 +12,7 @@
 # 7. The land-script check for projects stays.
 # reads: kit
 source "$(dirname "$0")/../lib/lib.sh"
-readonly EXIT_USAGE=2 ITEM=12 NO_SUCH_ITEM=99 HITS_SHOWN=4 LINT_LINES_SHOWN=8 BUILD_ORDER_FIRST=12.1 GATE_ARGS_SKIP=3 CUT_CHARS=110 HISTORY_ROW_FIELDS=3
+readonly EXIT_USAGE=2 ITEM=12 NO_SUCH_ITEM=99 HITS_SHOWN=4 LINT_LINES_SHOWN=8 BUILD_ORDER_FIRST=12.1 GATE_ARGS_SKIP=3 CUT_CHARS=110
 cd "$src" || exit 1
 
 # --- the allow list: one place -----------------------------------------------------------------------------------------------

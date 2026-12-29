@@ -6,7 +6,7 @@
 # Always:      tools present; settings fragments are valid JSON; tiers.json is complete; every
 #              agent names a known tier (and a `model:` only with a tier, a name in models.json), and (except reviewer and brief-reader) has a RESULT: line in its Report section (a warning); every skill, agent and hook has its
 #              metadata (docs/metadata.md); every skill passes check-skill.mjs; every hook's test.sh passes; the global rules file is
-#              within budget; export-kit comes back clean (when run from the source repo).
+#              within budget.
 # --profile:   for an installed profile, its links resolve to the kit the manifest names and match the
 #              manifest's hashes, kit items added since the install are flagged, owned settings entries
 #              are still there; on Windows the bash.exe, the jq shim, the junctions and the form of the hook commands (hook
@@ -75,7 +75,7 @@ readonly RULES_PATH=rules/AGENTS.global.md RULES_WHY_PATH=rules/AGENTS.global.wh
 readonly BRAIN_INDEX=index.md BRAIN_RULES=rules.local.md BRAIN_RULES_WHY=rules.why.local.md
 readonly MACHINE_SETTINGS=machine-settings.sh OPEN_REPOS=bin/open-repos.pl
 readonly OPEN_REPOS_SEP=$'\x1f'   # between the fields open-repos.pl prints
-readonly CHECK_SKILL=checks/check-skill.mjs PROJECT_CHECKS=checks/project-checks EXPORT_KIT=export-kit
+readonly CHECK_SKILL=checks/check-skill.mjs PROJECT_CHECKS=checks/project-checks
 readonly STORE_WAIT_S=10
 readonly WINDOWS_JQ_SHIM=windows/shims/jq
 readonly -a REQUIRED_TOOLS=(jq shasum git gitleaks)
@@ -327,10 +327,7 @@ fi
 # Checks that need the git checkout this kit lives in; a release copy has none.
 in_checkout=0; checkout_root "$kit" >/dev/null && in_checkout=1
 if [ "$in_checkout" -eq 0 ]; then
-  ok "export-kit and the newer-tag check: skipped, not run from a git checkout"
-elif [ -x "$kit/../bin/$EXPORT_KIT" ]; then
-  if out="$("$kit/../bin/$EXPORT_KIT" 2>&1)"; then ok "export-kit: clean"
-  else bad "export-kit: not clean"; grep -E 'FAIL|left out' <<<"$out" | sed 's/^/       /'; fi
+  ok "the newer-tag check: skipped, not run from a git checkout"
 fi
 
 # --- profiles -----------------------------------------------------------------

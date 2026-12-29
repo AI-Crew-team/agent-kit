@@ -21,7 +21,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly WANT_STACK_ROWS=7 WANT_ABOUT_SENTENCES=2 SKILL_MAX_LINES=100 ISOLATION_MAX_LINE=30
 readonly SECOND_CALL=2 EXIT_USAGE=2
-readonly RE_VET_ROW='^[|] *20[0-9][0-9]-' RE_TAG_FORMAT='vX\.Y\.Z.{0,3}\(recommended\)' RE_TAG_FORMAT_DATE='release-YYYY-MM-DD\.N'
+readonly RE_TAG_FORMAT='vX\.Y\.Z.{0,3}\(recommended\)' RE_TAG_FORMAT_DATE='release-YYYY-MM-DD\.N'
 readonly PV_FAKE_SLEEP=0.05 PV_POLL=0.1 PV_POLL_TRIES=50 PV_POLLS_PER_SECOND=10 PV_CURL_TIMEOUT=2 PV_TIMEOUT_RC=124
 readonly PV_STOP_SECONDS=20 PV_START_SECONDS=100 PV_SNIPPET_CHARS=200 FOREIGN_HTTP_CODE=404
 
@@ -421,9 +421,6 @@ if need_file "$st"; then
     bad "stages.md 'What a project adds' lacks the sentence: \`/scaffold\` starts a new project or adapts an existing one."
   ! grep -qiF 'starts only new projects' <<<"$sec" || bad "stages.md 'What a project adds' still says /scaffold starts only new projects"
   ! grep -qF 'an existing project adds these by hand' <<<"$sec" || bad "stages.md 'What a project adds' still says an existing project adds these by hand"
-fi
-rd="$src/kit/README.md"
-if need_file "$rd"; then
 fi
 
 # =====================================================================================================================

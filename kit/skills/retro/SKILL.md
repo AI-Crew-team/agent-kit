@@ -58,7 +58,7 @@ Find why one session was hard, or why bugs reached one release, and propose the 
 
 7. **Hand over the picks.**
    - Project fixes: one issue with a checklist, filed the way the project's `AGENTS.md` says.
-   - Kit fixes: a kit commit never touches `brain/`, and it gets a `CHANGELOG.md` line (the kit repo's `AGENTS.md`).
+   - Kit fixes: a kit commit never touches `brain/`, and it gets a `CHANGELOG.md` line (the `AGENTS.md` of https://github.com/AI-Crew-team/agent-kit).
    - A new check follows `correct` step 5: it fails once on the past moment. A new rule line follows `correct` step 6: it gets its `*.why.md` row.
    - Each fix the owner did not pick: one line in the noticed file of the project it belongs to, in the `finish-line.md` format: `YYYY-MM-DD | Improvement | found in retro <scope> | what, where`. A kit fix goes to the noticed file of the project whose release showed it.
 

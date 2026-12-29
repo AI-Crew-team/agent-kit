@@ -39,7 +39,6 @@ readonly OPT_SURVEYS="disable_surveys"
 readonly OPT_FLAGS="advanced_disable_feature_flags"
 readonly OPT_EXCEPTIONS_ON="capture_exceptions: true"
 readonly WAITING_HEADING="## Waiting"
-readonly WAITING_PATTERNS_AREA="Design pattern names"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME" "$tmp/cwd" "$tmp/log" "$tmp/in" "$tmp/ws"

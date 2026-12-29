@@ -2,10 +2,10 @@
 
 The kit is developed, tested and released in this repository. It is written for people who don't know its authors.
 
-- Nothing private goes in: no names of people or clients, home paths, prices, production data, secrets or links into someone's notes. `bin/check-staged` compares a commit with the name list in `~/.config/agent-kit/name-denylist.txt`, and gitleaks looks for secrets. Your own notes and rules live in your brain folder, outside this repository.
+- Nothing private goes in: no names of people or clients, home paths, prices, production data, secrets or links into someone's notes. `bin/check-staged` compares a commit with the name list in `~/.config/agent-kit/name-denylist.txt` (you write it, one name per line; without it that scan is skipped with a warning), and gitleaks looks for secrets. Your own notes and rules live in your brain folder, outside this repository.
 - Work on a short-lived branch and open a pull request into `main`. Commit messages follow Conventional Commits 1.0.0.
 - A change to `kit/` adds a line to `CHANGELOG.md` in the same commit.
-- Docs follow the change: when a user will notice it, the same commit updates `kit/README.md`, `kit/docs/`, `README.md` or `docs/`. A new skill or hook gets its sentence in `bin/public-docs.json`; then run `bin/public-docs write`. `bin/public-docs check` finds stale lists, dead links and names of commands that are gone.
+- Docs follow the change: when a user will notice it, the same commit updates `kit/README.md`, `kit/docs/`, `README.md` or `docs/`. A new skill or hook gets its sentence in `bin/public-docs.json`; then run `bin/public-docs write --draft`. `bin/public-docs check --draft` finds stale lists, dead links and names of commands that are gone.
 - Every skill and hook declares `origin`, `licence` and `share` (`kit/docs/metadata.md`). A new tool, skill or package goes through `kit/docs/vetting.md` first.
 - A feature works in Claude Code, Codex, Grok and Antigravity, or the same change lists its gap in `docs/reference/tools.md`.
 - Prove install changes on a throwaway `CLAUDE_CONFIG_DIR`, never on a real profile.
@@ -19,4 +19,11 @@ The kit is developed, tested and released in this repository. It is written for 
 
 ## Set up a clone
 
-`mise install`, then `lefthook install`. The report service in `services/bug-report/` has its own README and `npm test`.
+```sh
+git clone https://github.com/AI-Crew-team/agent-kit.git
+cd agent-kit
+```
+
+Install [mise](https://mise.jdx.dev), [lefthook](https://github.com/evilmartians/lefthook), [gitleaks](https://github.com/gitleaks/gitleaks), `node`, `python3` and the [programs the kit needs](README.md#linux). Then run `mise install` and `lefthook install`.
+
+The report service in [services/bug-report/](services/bug-report/README.md) has its own README and `npm test`.

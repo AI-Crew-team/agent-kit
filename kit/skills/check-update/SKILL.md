@@ -27,9 +27,9 @@ Confirms that the profile runs the newest kit and that the project in the curren
    - the exact command or edit that fixes it, from doctor's line
    - who acts: a command for the user to run, or an edit you can make
 
-   Leave out the warning "installed from a working checkout" for a profile installed from a git clone. That is how the starter is meant to be installed.
+   Leave out the warning "installed from a working checkout" for a profile installed from a git clone. Installing from a clone with `kit/bin/install` is supported.
 
-4. **Fix only on a yes.** For an edit inside the project, such as a line in `.mcp.json`, show the edit and ask. Make it only after the user's yes for that edit. Commands that rerun install, pull or update change the profile: give them for the user to run, and never run them yourself. Then run step 1 again and report the new result.
+4. **Fix only on a yes.** For an edit inside the project, such as a line in `.mcp.json`, show the edit and ask. Make it only after the user's yes for that edit. Commands that rerun install, pull or update change the profile: give them for the user to run, and never run them yourself. For an account of the `agent-kit` command, the update is `agent-kit update`. Then run step 1 again and report the new result.
 
 ## Gotchas
 

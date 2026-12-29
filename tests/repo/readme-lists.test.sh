@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# kit/README.md keeps its lists and counts in step with the files: every script in kit/bin/ is named, and the counts
-# of skills, agents and hooks (all, and the shared ones) equal what the folders hold. Reads the files, never a number.
+# kit/README.md keeps its lists in step with the files: every script in kit/bin/ is named.
+# Reads the files, never a number.
 source "$(dirname "$0")/../lib/lib.sh"
 readme="$src/kit/README.md"
-text="$(cat "$readme")"
-
 
 # The folder map's bin/ row (under "Folder map", not the install table) names every runnable script (the driver files code-host-* excepted) in kit/bin/ in backticks.
 folder_map="$(sed -n '/^## Folder map/,/^## /p' "$readme")"

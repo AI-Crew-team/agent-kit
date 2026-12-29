@@ -97,11 +97,11 @@ In Grok Build, the same holds with `$GROK_HOME/skills/<name>/` (default `~/.grok
 | Used in | Folder | How it gets there |
 |---|---|---|
 | One repo | `.claude/skills/<name>/` in that repo | Commit it with the repo |
-| Every repo | `kit/skills/<name>/` in the kit repo, with `origin`, `licence` and `share: no` under `metadata:` | A kit release, after steps 5 to 7 |
+| Every repo | `kit/skills/<name>/` in a clone of the kit repo (https://github.com/AI-Crew-team/agent-kit), with `origin`, `licence` and `share: no` under `metadata:` | A kit release, after steps 5 to 7 |
 
 In Claude Code, never write into a profile's own `skills/` folder. Codex and Grok are the exceptions described under "Steps".
 
-Kit release: add a `CHANGELOG.md` line, commit, tag and push, then run `kit/bin/update --profile <profile folder> --tag <tag>` for each profile. A profile installed from a clone reruns `bin/install`.
+Kit release: add a `CHANGELOG.md` line, commit, tag and push, then run `kit/bin/update --profile <profile folder> --tag <tag>` for each profile. A profile installed from a clone reruns `kit/bin/install --profile <profile folder>`.
 
 ## Gotchas
 

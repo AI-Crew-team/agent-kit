@@ -4,7 +4,7 @@ A Cloudflare Worker that takes `/report-bug` reports, mails each one to the repo
 attachments, and posts a short notice to Discord. It is not deployed. Until it is, the client has no
 endpoint and writes a mail file for the reporter to send by hand.
 
-It is not part of the kit that gets exported.
+It runs on Cloudflare, and installing the kit does not set it up.
 
 ## What it does
 
@@ -31,7 +31,7 @@ Attachments are limited to 5 files and 8 MiB in all.
 
 ## Deploy
 
-Test first with a test mailbox as `REPORTS_TO` and `ALERT_TO` and a test channel's webhook. Switch to
+You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/). Run its commands in this folder. Test first with a test mailbox as `REPORTS_TO` and `ALERT_TO` and a test channel's webhook. Switch to
 the real ones after one report and one handwritten mail arrived as expected.
 
 1. Turn on Email Routing for the domain. Add the mailbox and the alert address as destination
@@ -44,8 +44,8 @@ the real ones after one report and one handwritten mail arrived as expected.
    long random text. Without it every report is refused.
 5. `wrangler deploy`.
 6. In Email Routing, route the public reports address to this Worker.
-7. Send a test report to the Worker's URL, then a handwritten mail. Then set the client's `endpoint`
-   to `https://<worker-host>/v1/reports`.
+7. Send a test report to the Worker's URL, then a handwritten mail. Then set the client's `endpoint`,
+   in [kit/report.json](../../kit/report.json), to `https://<worker-host>/v1/reports`.
 
 The webhook URL is a secret. The service never logs it, and logs no request content.
 

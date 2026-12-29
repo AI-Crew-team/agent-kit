@@ -155,6 +155,3 @@ Each time the kit runs your project's `check`, it writes a line to a log in `~/.
 | `cpus` | Number of processor cores. A load well above this number means a busy computer |
 
 A field is `null` when the check did not run or the number could not be read. The [full list of fields](../../kit/docs/stages.md#check-logs) has a command that shows the failed checks with their load.
-
-## Commands inside the kit
-

@@ -27,7 +27,6 @@ readonly RE_OUTSIDE_DIFF='outside the diff.{0,250}file:line|file:line.{0,250}out
 readonly RE_ITEM_WHY='item.{0,80}why'
 readonly RE_STEP_SIX_SKIP='skipping its step 6'
 readonly RE_BLAME_PR_MODE='blame[^.]{0,250}PR mode[^.]*|PR mode[^.]{0,250}blame[^.]*'
-readonly RE_VET_DEC_ROWS='^\| 2026-12-(0[6-9]|[12][0-9]|3[01])'
 readonly RE_REVIEWER_CHECK_START='^2\. \*\*Check'
 readonly RE_REVIEWER_RISK_START='^3\. \*\*On risk paths'
 readonly RE_REVIEWER_UNTESTED_START='^4\. \*\*Untested exits'
