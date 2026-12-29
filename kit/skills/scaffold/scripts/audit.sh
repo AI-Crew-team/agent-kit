@@ -151,13 +151,22 @@ check_vulnerable() {
     "A part this project is built from has a known security hole that others can use."
 }
 
+# The gitleaks the kit would run, where this skill sits in the kit (skills/ and bin/ side by side); else the one on PATH.
+audit_gitleaks() {
+  local lib
+  lib="$(cd -P "$(dirname "$0")" && pwd -P)/../../../bin/lib.sh"
+  # shellcheck source=/dev/null
+  if [ -f "$lib" ]; then (. "$lib"; gitleaks_program); else type -P gitleaks; fi
+}
+
 check_secret() {
-  command -v gitleaks >/dev/null 2>&1 || return 0   # a missing tool is not a finding
+  local program
+  program="$(audit_gitleaks)" || return 0   # a missing tool is not a finding
   local rc_tree=0 rc_hist=0 tree=(dir "$dir") hist=(git "$dir")
   # gitleaks before 8.19 (Debian ships 8.16) has no `dir` and `git` commands: `detect` does both there.
-  gitleaks dir --help >/dev/null 2>&1 || { tree=(detect --no-git --source "$dir"); hist=(detect --source "$dir"); }
-  gitleaks "${tree[@]}" --no-banner --redact --exit-code "$LEAKS_EXIT" >/dev/null 2>&1 || rc_tree=$?
-  gitleaks "${hist[@]}" --no-banner --redact --exit-code "$LEAKS_EXIT" >/dev/null 2>&1 || rc_hist=$?
+  "$program" dir --help >/dev/null 2>&1 || { tree=(detect --no-git --source "$dir"); hist=(detect --source "$dir"); }
+  "$program" "${tree[@]}" --no-banner --redact --exit-code "$LEAKS_EXIT" >/dev/null 2>&1 || rc_tree=$?
+  "$program" "${hist[@]}" --no-banner --redact --exit-code "$LEAKS_EXIT" >/dev/null 2>&1 || rc_hist=$?
   if [ "$rc_tree" -eq "$LEAKS_EXIT" ] || [ "$rc_hist" -eq "$LEAKS_EXIT" ]; then
     emit "$KIND_CRITICAL" secret-in-repo "$SIZE_LARGE" \
       "gitleaks finds a secret in the working tree or the history. Rotate it first, then remove it; the value is not printed here." \

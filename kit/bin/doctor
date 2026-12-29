@@ -159,8 +159,15 @@ bytes() { wc -c <"$1" | tr -d ' '; }
 # --- kit ----------------------------------------------------------------------
 echo "doctor: kit $kit"
 missing=""
-for t in "${REQUIRED_TOOLS[@]}"; do command -v "$t" >/dev/null || missing="$missing $t"; done
+scanner="$(gitleaks_program)" || scanner=""
+for t in "${REQUIRED_TOOLS[@]}"; do
+  if [ "$t" = gitleaks ]; then [ -n "$scanner" ] || missing="$missing $t"
+  else command -v "$t" >/dev/null || missing="$missing $t"; fi
+done
 if [ -z "$missing" ]; then ok "tools: jq shasum git gitleaks"; else bad "tools missing:$missing (macOS: brew install$missing; Linux: your package manager, see docs/new-machine.md; ask the owner first)"; fi
+if [ -n "$scanner" ] && ! gitleaks_can_scan "$scanner"; then
+  bad "gitleaks is too old to scan a text, or does not run: $scanner. It needs 8.16 or newer."
+fi
 if jq -e 'type == "object"' "$budgets" >/dev/null 2>&1; then ok "budgets: ${budgets#"$kit"/}"; else bad "budgets file unreadable: $budgets"; budgets="$NO_BUDGETS"; fi
 
 bad_json=""

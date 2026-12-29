@@ -8,6 +8,19 @@ kit_tool() {
   printf "%s/%s\n" "$root" "$1"
 }
 
+# --- gitleaks --------------------------------------------------------------------------------------------------------
+# A Linux package of the kit brings its own gitleaks; AGENT_KIT_PACKAGE_LIB moves that folder for a test.
+readonly LIB_PACKAGE_LIB=/usr/lib/agent-kit
+# The gitleaks to run: the packaged one, else the one on PATH. Fails, with no output, when there is neither.
+gitleaks_program() {
+  local packaged="${AGENT_KIT_PACKAGE_LIB:-$LIB_PACKAGE_LIB}/bin/gitleaks"
+  if [ -f "$packaged" ] && [ -x "$packaged" ]; then printf '%s\n' "$packaged"; else type -P gitleaks; fi
+}
+gitleaks_has_command() { "$1" "$2" --help </dev/null >/dev/null 2>&1; }   # gitleaks_has_command PROGRAM NAME
+# Whether kit-bin/checks/scan-text can use PROGRAM: through `stdin` (8.19 on), else through `detect` with the flags
+# that came by 8.16.
+gitleaks_can_scan() { gitleaks_has_command "$1" stdin || "$1" detect --no-banner --help </dev/null >/dev/null 2>&1; }
+
 # --- native Windows (Git for Windows' bash) ------------------------------------------------------------------------
 # AGENT_KIT_OS=windows says so, any other non-empty value says not, else uname does. All Windows path work goes through
 # cygpath here, so a test on Linux drives it with a stub.
