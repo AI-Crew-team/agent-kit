@@ -201,6 +201,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_OUTCOME_EXTRA_ARG=7
   readonly LIB_RC_ERROR=2
   readonly LIB_ITEM_NUMBER_RE='^([0-9]+)-'
+  readonly LIB_KEY_FEATURE_DOCS=.feature_docs LIB_FEATURE_DOCS_SHARED=shared LIB_DOCS_ROOT=docs/features
+  readonly LIB_LINE_FEATURE=Feature LIB_LINE_SPEC=Spec LIB_LINE_CLEANUP=Cleanup LIB_CLEANUP_RE='^[^ ]+ [1-9][0-9]* [0-9a-f]{40}$'
+  readonly LIB_DOCS_FEATURE=feature LIB_DOCS_CLEANUP=cleanup   # what docs_request prints
   readonly LIB_ITEM_KEY_RE='^([A-Z][A-Z0-9]*-[0-9]+)-'
   readonly LIB_REQUESTS_SUBDIR=agent-kit/requests
   # shellcheck disable=SC2034  # read by kit-bin/gates/reviewed
@@ -1630,6 +1633,25 @@ item_from_name() {
   if [[ $rest =~ $LIB_ITEM_NUMBER_RE ]]; then printf '%s\n' "${BASH_REMATCH[1]}"
   elif [[ $rest =~ $LIB_ITEM_KEY_RE ]]; then printf '%s\n' "${BASH_REMATCH[1]}"
   else return 1; fi
+}
+
+# text_line KEY TEXT: the first value that is not empty of a line `KEY: value`, without the spaces around it, or nothing.
+text_line() {
+  K="$1: " awk 'index($0, ENVIRON["K"]) == 1 { v = substr($0, length(ENVIRON["K"]) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); if (v != "") { print v; exit } }' <<<"$2"
+}
+
+# docs_request DESCRIPTION: prints `feature` when the change request publishes shared feature docs, `cleanup` when it removes
+# them, and nothing for any other. Prose may start with `Feature:` too, so a publication also names its spec, and a cleanup
+# names a request and a commit. The one test for open-request, auto-land and feature-docs.
+docs_request() {
+  local mode
+  mode="$(project_key "$LIB_KEY_FEATURE_DOCS")"
+  [ -n "$mode" ] || return 0
+  if [ "$mode" = "$LIB_FEATURE_DOCS_SHARED" ] && [ -n "$(text_line "$LIB_LINE_FEATURE" "$1")" ] && [[ "$(text_line "$LIB_LINE_SPEC" "$1")" == "$LIB_DOCS_ROOT/"* ]]; then
+    printf '%s\n' "$LIB_DOCS_FEATURE"
+  elif [[ "$(text_line "$LIB_LINE_CLEANUP" "$1")" =~ $LIB_CLEANUP_RE ]]; then
+    printf '%s\n' "$LIB_DOCS_CLEANUP"
+  fi
 }
 
 # request_flow_sign BRANCH: exit 0 when BRANCH shows a sign of the delivery flow, in the repository the cwd is in; either

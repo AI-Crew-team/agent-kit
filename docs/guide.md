@@ -123,11 +123,21 @@ Two things change in the project from then on. Git refuses a commit message that
 
 `/scaffold` also asks about automatic merging. It is off unless you turn it on.
 
+### Work on one item with a team
+
+`/scaffold` also asks where specs and plans live. Private is the usual answer when you work alone: the files stay on your computer, in `private/`. Choose shared when someone else should be able to build from your plan.
+
+In a shared project, planning ends with a small request on GitHub or GitLab that holds only the spec and the plan. One of the people you named approves it there. The task card then links to the approved text, so a teammate can start in their own copy of the project. When the work lands, both files leave the project, and the link on the card still opens them.
+
+Anyone who can read the repository can read these files, also later in its history. In a public repository that is everyone.
+
+For a project that is already set up, ask the agent to switch feature docs with `/scaffold`. Items you already started finish the way they began. The details are in [Feature docs](../kit/docs/feature-docs.md).
+
 ## One change, four steps
 
 You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`.
 
-Type each command in a new session. Sessions leave files for each other in the project's `private/` folder, so nothing depends on an old chat.
+Type each command in a new session. Sessions leave files for each other in the project's `private/` folder, so nothing depends on an old chat. In a [shared project](#work-on-one-item-with-a-team) a teammate's session can start from the approved plan.
 
 ![The change goes through planning, build, playtest and release. You approve the goal after planning, usually do nothing during build, and say merge after playtest and in the release.](images/one-change.svg)
 

@@ -78,7 +78,18 @@ One question per message, in the question format of `SKILL.md`. Propose an answe
 7. **Sizes.** "Which value means XS, S, M, L, XL?" when the adapter reports an estimate field, with a proposal. Otherwise one line saying sizes are kept in the item's folder, and `sizes` stays empty.
 8. **Slices.** One sentence saying what a slice will be in this tracker, as options.md says.
 9. **Mutation testing.** The question in options.md. On `on` or `ready` in a project that has code, offer the baseline: "Shall I file an item for a module-by-module mutation baseline of the existing code?" A yes files it through `tracker.new` under the write mode, after the script has run. It is no script step.
-10. **Playback and yes.** Write the answers file to a temp path, run the script with no action flag and print every answer read back from that file, then its plan: each file it writes or leaves alone, the commit on `kit-setup` for the committed layout, the mutation tool install when `mutation` is `on` or `ready`. Ask "Is this right and complete?". A no names the answer to change and the questions that depend on it.
+10. **Feature docs location.** The question in options.md, "Feature docs". With `feature_docs` in the existing adapter (`agent-kit.json`, or `private/agent-kit.json` in the private layout), show it as the current answer, recommend keeping it, and put it in the answers only when the person changes it; no answer keeps what the adapter says. An adapter without the key counts as never asked: ask for a choice. With the private layout of question 1, shared is refused: offer the committed layout first. Show the current approvers the same way. A change from shared to private removes `feature_docs_approvers`, so say that in the playback. Answers fields `feature_docs` and `feature_docs_approvers`.
+11. **Playback and yes.** Write the answers file to a temp path, run the script with no action flag and print every answer read back from that file, then its plan: each file it writes or leaves alone, the commit on `kit-setup` for the committed layout, the mutation tool install when `mutation` is `on` or `ready`. Ask "Is this right and complete?". A no names the answer to change and the questions that depend on it.
+
+## Switching feature docs
+
+For a project that already has its adapter, the script changes only where feature specs and plans live. It runs inside the project and takes no answers file:
+
+```
+bash <skill folder>/scripts/scaffold.sh --feature-docs private|shared [--approvers ID,ID] [--yes]
+```
+
+Without `--yes` it prints what would change and writes nothing. Show that, ask the question of options.md, "Feature docs", with the current value, and run with `--yes` on a yes. It finds the adapter as the kit does, changes only `feature_docs` and `feature_docs_approvers`, and commits nothing: in the committed layout, say that `agent-kit.json` has an uncommitted change. It refuses shared for a private layout, so offer the committed setup first. Open items finish in the mode they started in. Switching publishes nothing and deletes nothing.
 
 ## Old tracker keys
 

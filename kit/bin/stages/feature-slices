@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# feature-slices: is every slice of a shared item reviewed, checked and on the integration branch, in build order?
+# Usage: feature-slices ID PUBLISHED_SHA [SLICE=REQUEST ...]    run on the item's integration branch
+#   SLICE=REQUEST names the change request a contributor opened for that slice. Its description carries the lines
+#   `Slice:`, `Reviewed head:`, `Door candidates:`, `Door:` and `Verdict: merge` (docs/feature-slices.md). The request must be
+#   merged into the integration branch at that head, with its checks passed on the host or by check-commit here.
+#   A slice without a request was built on this machine: its last review-N.md in the item's folder must say `Verdict: merge`.
+#   For each request it writes the review file /playtest reads, unless one is there already.
+# Exit 0 all verified, 1 with one line on stderr, 2 usage.
+set -euo pipefail
+here="$(cd -P "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
+readonly TOOL=feature-slices EXIT_USAGE=2 MIN_ARGS=2 HELP_LINES='2,9p'
+readonly SHA_RE='^[0-9a-f]{40}$' PAIR_RE='^([A-Za-z0-9][A-Za-z0-9._-]*)=([1-9][0-9]*)$' PAIR_REQUEST=2
+readonly REVIEW_FILE=review-1.md VERDICT_MERGE='Verdict: merge'
+readonly DOOR_RE='^(one-way|two-way)( \(.+\))?$' DOOR_REASON_RE='^two-way \(reason: .+\)$' TWO_WAY=two-way NO_CANDIDATES=none
+fail() { echo "$TOOL: $*" >&2; exit 1; }
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ "$#" -ge "$MIN_ARGS" ] && valid_item_id "$1" && [[ "$2" =~ $SHA_RE ]] || { echo "usage: $TOOL ID PUBLISHED_SHA [SLICE=REQUEST ...]" >&2; exit "$EXIT_USAGE"; }
+id="$1" published="$2"; shift "$MIN_ARGS"
+plan="$("$(kit_tool feature-files)" validate "$id" "$published")" || exit 1
+order="$(jq -r '.order[]' <<<"$plan")"
+integration="$(jq -er .integration <<<"$plan")"
+dir="$(handoff_dir "$TOOL" "$id")" || fail "no local folder for $id. Run feature-docs start"
+[ "$(git branch --show-current)" = "$integration" ] || fail "switch to $integration"
+
+# request_for SLICE PAIR...: the request number given for the slice, or nothing
+request_for() {
+  local slice="$1" pair; shift
+  for pair in "$@"; do
+    if [[ "$pair" =~ $PAIR_RE ]] && [ "${BASH_REMATCH[1]}" = "$slice" ]; then printf '%s\n' "${BASH_REMATCH[$PAIR_REQUEST]}"; return 0; fi
+  done
+}
+seen=" "
+for pair in "$@"; do
+  [[ "$pair" =~ $PAIR_RE ]] || fail "'$pair' is not SLICE=REQUEST"
+  slice="${BASH_REMATCH[1]}"
+  grep -Fxq -- "$slice" <<<"$order" || fail "$slice is not a slice of $id"
+  [[ "$seen" != *" $slice "* ]] || fail "$slice is named twice"
+  seen="$seen$slice "
+done
+
+# line_of KEY TEXT: the one value of `KEY: value`; fails when it is missing or there are two
+line_of() {
+  local found
+  found="$(K="$1: " awk 'index($0, ENVIRON["K"]) == 1 { v = substr($0, length(ENVIRON["K"]) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v }' <<<"$2")"
+  [ -n "$found" ] && [ "$(wc -l <<<"$found")" -eq 1 ] || return 1
+  printf '%s\n' "$found"
+}
+
+checked() {   # checked HEAD SNAPSHOT: the host's checks passed on the head, or this machine has a recorded pass
+  local count
+  count="$(jq '(.checks // []) | length' <<<"$2")"
+  if [ "$count" -gt 0 ]; then
+    jq -e 'all(.checks[]; .bucket == "pass")' <<<"$2" >/dev/null
+  else
+    check_pass_valid "$1"
+  fi
+}
+
+# A corrected plan is published again while slices are already in, so the first slice follows the publication that added the plan.
+first="$(git log --no-renames --diff-filter=A --format=%H -1 "$published" -- "$(jq -er .plan <<<"$plan")")"
+previous="${first:-$published}"
+while IFS= read -r slice; do
+  [ -n "$slice" ] || continue
+  request="$(request_for "$slice" "$@")"
+  folder="$dir/$slice"
+  if [ -z "$request" ]; then
+    last=""
+    for file in "$folder"/review-[0-9]*.md; do
+      number="${file##*/review-}"; number="${number%.md}"
+      case "$number" in *[!0-9]*) continue ;; esac
+      [ -f "$file" ] || continue
+      if [ -z "$last" ] || [ "$number" -gt "$last" ]; then last="$number"; fi
+    done
+    [ -n "$last" ] || fail "$slice has no review in $folder. Name its request as $slice=NUMBER"
+    [ "$(awk 'NF { line = $0 } END { print line }' "$folder/review-$last.md")" = "$VERDICT_MERGE" ] || fail "the last review of $slice does not end with '$VERDICT_MERGE'"
+    continue
+  fi
+  snap="$("$(kit_tool code-host)" snapshot "$request")" || fail "cannot read request $request"
+  [ "$(jq -r .state <<<"$snap")" = merged ] || fail "request $request for $slice is not merged"
+  [ "$(jq -r .base <<<"$snap")" = "$integration" ] || fail "request $request does not target $integration"
+  [ "$(jq -r '.decision // "none"' <<<"$snap")" != changes_requested ] || fail "request $request has changes requested"
+  [ "$(jq '(.unresolved // []) | length' <<<"$snap")" -eq 0 ] || fail "request $request has open review threads"
+  body="$(jq -r '.body // ""' <<<"$snap")"
+  head="$(jq -r '.head // ""' <<<"$snap")"
+  [[ "$head" =~ $SHA_RE ]] || fail "request $request has no full head commit"
+  [ "$(line_of Slice "$body")" = "$slice" ] || fail "request $request does not say 'Slice: $slice'"
+  [ "$(line_of 'Reviewed head' "$body")" = "$head" ] || fail "request $request was reviewed at another head than $head. Review it again"
+  [ "$(line_of Verdict "$body")" = merge ] || fail "request $request does not say '$VERDICT_MERGE'"
+  door="$(line_of Door "$body")" && [[ "$door" =~ $DOOR_RE ]] || fail "request $request has no usable 'Door:' line"
+  candidates="$(line_of 'Door candidates' "$body")" || fail "request $request has no 'Door candidates:' line"
+  if [ "$candidates" != "$NO_CANDIDATES" ] && [[ "$door" == "$TWO_WAY"* ]] && ! [[ "$door" =~ $DOOR_REASON_RE ]]; then
+    fail "request $request needs 'Door: two-way (reason: <why>)' or 'Door: one-way (<what cannot be undone>)'"
+  fi
+  merged="$(jq -r '.merge_commit // ""' <<<"$snap")"
+  [[ "$merged" =~ $SHA_RE ]] || fail "request $request has no merge commit"
+  git merge-base --is-ancestor "$merged" HEAD 2>/dev/null || fail "$slice is not on $integration here. Fetch and update the branch"
+  git merge-base --is-ancestor "$previous" "$merged" || fail "$slice landed before the work it follows in the build order"
+  git cat-file -e "$head^{commit}" 2>/dev/null || git fetch --quiet origin "$head" 2>/dev/null || true
+  # A squash keeps the tree of its head only while the branch was current, so other results need a check of their own. So does
+  # a head the host no longer has.
+  if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
+    check_pass_valid "$merged" || fail "the host no longer has the reviewed head of $slice. Run check-commit $merged"
+  elif ! git merge-base --is-ancestor "$head" "$merged" && ! git diff --quiet "$head" "$merged"; then
+    check_pass_valid "$merged" || fail "the merge of $slice differs from its reviewed head. Run check-commit $merged"
+  fi
+  checked "$head" "$snap" || fail "$slice has no passed check at $head. Run kit-bin/checks/check-commit $head"
+  previous="$merged"
+  if [ ! -e "$folder/$REVIEW_FILE" ]; then
+    mkdir -p "$folder"
+    printf '%s\n' "Review of $slice, taken from request $request" "Head: $head" "Door candidates: $candidates" "Door: $door" "" "$VERDICT_MERGE" >"$folder/$REVIEW_FILE"
+  fi
+done <<<"$order"
+echo "$TOOL: every slice of $id is verified"

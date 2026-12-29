@@ -24,19 +24,30 @@
 #   statuses          print the allowed statuses, one per line.
 #   search TEXT       one `<id> <title>` line for each item not in the last status whose title or body holds TEXT
 #                     (a fixed string, case as given), in id order.
+#   set-spec-link N URL
+#                     make the kit's `Spec: ` line in the body read `Spec: URL`, adding it after a blank line when absent. Only
+#                     that line changes, and the file is replaced atomically. The kit's line holds nothing but a link to a
+#                     `spec.md` under docs/features/ at a full commit; any other `Spec: ` line is a person's and stays, as
+#                     does one in a fenced code block. Two of the kit's, or an unclosed fence with none, are refused. Needs `perl`.
+#   check-spec-link N URL
+#                     exit 0 when the body holds exactly that one line, else 1. Writes nothing.
+#   Both exit 3 where there is no record of the item: only the coordinator's clone, which holds it, can confirm its link.
 #   file-bug SEV      SEV is Bug or Critical. stdin: the title, then the description. Files an item with the next number.
 #
 # Exit codes
 #   0  done.
-#   1  `show`, `create-slice` or `move` of an item that does not exist; `size` of an item with no size.
+#   1  `show`, `create-slice` or `move` of an item that does not exist; `size` of an item with no size; a spec link that is
+#      missing, different, or ambiguous.
 #   2  it could not decide: no command or an unknown one, a bad id, size, status or severity, an empty title, no
 #      search text, or a missing `jq` when the adapter sets keys. Nothing is written.
+#   3  a spec link of an item with no record in this clone.
 #
 # Never
-#   Deletes or rewrites an item or a status line. Puts text from stdin or an argument into a shell command.
+#   Deletes an item, rewrites a status line, or changes an item beyond its `Spec: ` line. Puts text from stdin or an argument into a shell command.
 set -eu
 
 readonly EXIT_NOT_FOUND=1
+readonly EXIT_NO_RECORD=3
 readonly EXIT_USAGE=2
 readonly DECIMAL=10
 readonly SLICE_MAX_ARGS=2
@@ -67,6 +78,57 @@ readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_SET_SPEC_LINK="set-spec-link"
+readonly CMD_CHECK_SPEC_LINK="check-spec-link"
+readonly SPEC_ARGS=2
+readonly NEED_PERL="perl"
+readonly SPEC_LINE_PREFIX="Spec: "
+readonly SPEC_URL_PATTERN='^https://[^[:space:][:cntrl:]]+$'
+# What the kit itself writes: a spec under docs/features/ at one commit. Any other `Spec: ` line is a person's and stays.
+readonly SPEC_KIT_URL='https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^/?#\\\s]+)+/blob/([0-9a-f]{40}|[0-9a-f]{64})/docs/features/[^?#\\\s]+/spec[.]md'
+readonly SPEC_SAME="same"
+readonly SPEC_CHANGED="changed"
+readonly SPEC_AMBIGUOUS="ambiguous"
+# Arguments: URL, prefix, the pattern of a kit link, the three state words, the item file, the file to write.
+# Prints the state. The body starts after the first empty line; a fenced line is not the kit's line; every byte but that line stays.
+readonly SPEC_PERL='
+  my ($url, $prefix, $kit, $same, $changed, $ambiguous, $in, $out) = @ARGV;
+  open my $r, "<:raw", $in or die "cannot read $in: $!\n";
+  my @lines = <$r>;
+  my $head = @lines;
+  for my $i (1 .. $#lines) { if ($lines[$i] =~ /\A\r?\n\z/) { $head = $i + 1; last } }
+  my @body = splice @lines, $head;
+  my ($fence, @hits);
+  for my $i (0 .. $#body) {
+    (my $t = $body[$i]) =~ s/\r?\n\z|\r\z//;
+    my ($m, $rest) = $t =~ /\A {0,3}(`{3,}|~{3,})(.*)\z/;
+    if (!defined $fence) {
+      if (defined $m && (index($m, "~") == 0 || index($rest, "`") < 0)) { $fence = $m }
+      elsif ($t eq $prefix . $url || $t =~ /\A\Q$prefix\E[ \t]*(?:$kit)[ \t]*\z/) { push @hits, $i }
+    } elsif (defined $m && substr($m, 0, 1) eq substr($fence, 0, 1) && length($m) >= length($fence) && $rest =~ /\A\s*\z/) {
+      undef $fence;
+    }
+  }
+  if (@hits > 1 || (!@hits && defined $fence)) { print $ambiguous; exit }
+  my $want = $prefix . $url;
+  my $state = $changed;
+  my $body = join "", @body;
+  if (@hits) {
+    my ($text, $end) = $body[$hits[0]] =~ /\A(.*?)(\r?\n|\r)?\z/s;
+    if ($text eq $want) { $state = $same } else { $body[$hits[0]] = $want . ($end // ""); $body = join "", @body }
+  } else {
+    my $nl = (join "", @lines, @body) =~ /\r\n/ ? "\r\n" : "\n";
+    my $all = join "", @lines, @body;
+    if ($all =~ /(\A|\n)\r?\n\z/) { $body .= $want . $nl }
+    elsif ($all =~ /\n\z/) { $body .= $nl . $want . $nl }
+    else { $body .= $nl . $nl . $want }
+  }
+  if ($out ne "") {
+    open my $w, ">:raw", $out or die "cannot write $out: $!\n";
+    print {$w} @lines, $body or die "cannot write $out: $!\n";
+    close $w or die "cannot write $out: $!\n";
+  }
+  print $state;'
 
 die() { echo "tracker file.sh: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 
@@ -145,12 +207,50 @@ move_item() {   # move_item N STATUS: the item must exist and STATUS be one of s
 
 status_of() { [ -f "$dir/$STATUS_LOG" ] && awk -v id="$1" '$1 == id { s = $2 } END { print s }' "$dir/$STATUS_LOG"; }
 
+need_record() {   # need_record N: the item of a spec link, which only the clone that files the items holds
+  valid_id "$1"
+  [ -f "$(item_file "$1")" ] \
+    || die "no local record of item $1 in $dir/$ITEMS_DIR: only the coordinator's clone can confirm its spec link" "$EXIT_NO_RECORD"
+}
+
+spec_state() {   # spec_state FILE URL OUT: the state word; OUT, when not empty, gets the edited file
+  command -v "$NEED_PERL" >/dev/null 2>&1 || die "perl is not installed"
+  "$NEED_PERL" -e "$SPEC_PERL" -- "$2" "$SPEC_LINE_PREFIX" "$SPEC_KIT_URL" "$SPEC_SAME" "$SPEC_CHANGED" "$SPEC_AMBIGUOUS" "$1" "$3" \
+    || die "could not read or write $1" "$EXIT_NOT_FOUND"
+}
+
+refuse_ambiguous() {   # refuse_ambiguous STATE FILE
+  [ "$1" != "$SPEC_AMBIGUOUS" ] \
+    || die "$2 has more than one '$SPEC_LINE_PREFIX' line with a spec link, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_NOT_FOUND"
+}
+
+check_spec_link() {   # check_spec_link N URL
+  local f state
+  need_record "$1"
+  f="$(item_file "$1")"
+  state="$(spec_state "$f" "$2" "")"
+  refuse_ambiguous "$state" "$f"
+  [ "$state" = "$SPEC_SAME" ] || exit "$EXIT_NOT_FOUND"
+}
+
+set_spec_link() {   # set_spec_link N URL; tmp is global: the EXIT trap reads it after this returns
+  local f state
+  need_record "$1"
+  f="$(item_file "$1")"
+  tmp="$(mktemp "$f.XXXXXX")" || die "could not make a temporary file beside $f" "$EXIT_NOT_FOUND"
+  trap 'rm -f "$tmp"' EXIT
+  cp -p "$f" "$tmp"   # the new file keeps the old one's mode
+  state="$(spec_state "$f" "$2" "$tmp")"
+  refuse_ambiguous "$state" "$f"
+  [ "$state" = "$SPEC_SAME" ] || mv "$tmp" "$f"
+}
+
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 case "$cmd" in
-  "$CMD_NEW"|"$CMD_SHOW"|"$CMD_SIZE"|"$CMD_CREATE_SLICE"|"$CMD_MOVE"|"$CMD_STATUSES"|"$CMD_SEARCH"|"$CMD_FILE_BUG") dir="$(store)" ;;
-  '') die "usage: file.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT" ;;
-  *) die "unknown command (usage: file.sh new | show | size | create-slice | file-bug | move | statuses | search)" ;;
+  "$CMD_NEW"|"$CMD_SHOW"|"$CMD_SIZE"|"$CMD_CREATE_SLICE"|"$CMD_MOVE"|"$CMD_STATUSES"|"$CMD_SEARCH"|"$CMD_FILE_BUG"|"$CMD_SET_SPEC_LINK"|"$CMD_CHECK_SPEC_LINK") dir="$(store)" ;;
+  '') die "usage: file.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL" ;;
+  *) die "unknown command (usage: file.sh new | show | size | create-slice | file-bug | move | statuses | search | set-spec-link | check-spec-link)" ;;
 esac
 
 case "$cmd" in
@@ -213,6 +313,11 @@ case "$cmd" in
         printf '%s %s\n' "$id" "$(head -n 1 "$f")"
       fi
     done | sort -V
+    ;;
+  "$CMD_SET_SPEC_LINK"|"$CMD_CHECK_SPEC_LINK")
+    [ $# -eq "$SPEC_ARGS" ] || die "usage: file.sh $cmd N URL"
+    [[ "$2" =~ $SPEC_URL_PATTERN ]] || die "the URL must be one https address with no spaces"
+    if [ "$cmd" = "$CMD_SET_SPEC_LINK" ]; then set_spec_link "$1" "$2"; else check_spec_link "$1" "$2"; fi
     ;;
   "$CMD_FILE_BUG")
     [ $# -eq 1 ] || die "usage: file.sh file-bug Bug|Critical"

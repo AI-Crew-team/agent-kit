@@ -26,6 +26,8 @@ readonly TOOL_LIVE_NOTE=live-note
 readonly NOTE_ROLE=Playtest
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: playtest-handoff N" >&2; exit "$EXIT_USAGE"; }
+readonly FEATURE_MODE=.feature_docs FEATURE_TOOL=feature-docs
+if [ -n "$(project_key "$FEATURE_MODE")" ]; then "$(kit_tool "$FEATURE_TOOL")" gate "$1" || exit 1; fi
 dir="$(handoff_dir "$TOOL" "$1")"; rc=$?
 [ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
 [ "$rc" -eq 0 ] || { echo "playtest-handoff: no folder matches $1-* under features/" >&2; exit "$EXIT_USAGE"; }

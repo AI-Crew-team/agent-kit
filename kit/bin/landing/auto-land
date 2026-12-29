@@ -253,6 +253,8 @@ readonly WORD_PART=part
 readonly FLAG_PART=--part
 readonly TEXT_PART_OF='part of '
 readonly REASON_SILENT_FAIL="the code host's merge failed and said nothing"
+readonly FEATURE_DOCS_TOOL=feature-docs FEATURE_LANDING=landing OPT_OWNER_HEAD=--owner-head
+readonly KEY_FEATURE_DOCS=.feature_docs
 # The caller's check-lock variables travel to the run inside the lock in variables of another name (CALLER_PREFIX + name),
 # so no shell string is built out of their values.
 readonly CALLER_PREFIX=AUTO_LAND_CALLER_
@@ -429,6 +431,16 @@ after_wait() {
   return 1
 }
 
+# shared_docs_wait SNAPSHOT: exit 1 with WAIT set while the item's shared docs hold the landing. The code host's merge asks the same.
+shared_docs_wait() {
+  local owner=()
+  [ -n "$(project_key "$KEY_FEATURE_DOCS")" ] || return 0
+  [ -z "$NOW_CR" ] || owner=("$OPT_OWNER_HEAD" "$R_HEAD")
+  run_split "$(kit_tool "$FEATURE_DOCS_TOOL")" "$FEATURE_LANDING" "$R_ITEM" ${owner[@]+"${owner[@]}"} <<<"$1" && return 0
+  WAIT="$(failure_text)"
+  return 1
+}
+
 # evaluate SNAPSHOT: exit 0 when the request may merge, else exit 1 with WAIT set to the reason. Sets R_BRANCH, R_ITEM,
 # R_WORKFLOW (1 or 0), R_RECORD (the playtest.md of a workflow request), R_HEAD.
 evaluate() {
@@ -496,6 +508,9 @@ evaluate() {
     after_wait || return 1
     [ -z "$rec" ] || [ "$(jq -r '.part // false' <<<"$rec" 2>/dev/null)" != true ] || R_PART=1
   fi
+  # A docs request leaves its item open, whatever its record says.
+  [ -z "$(docs_request "$(jq -r '.body // ""' <<<"$snap")")" ] || R_PART=1
+  shared_docs_wait "$snap" || return 1
   # the session
   act="$("$(kit_tool "$CR_RECORD")" activity "$R_BRANCH" 2>/dev/null)"
   case $? in

@@ -12,6 +12,10 @@ metadata:
 
 # Planning
 
+When `agent-kit.json` says `feature_docs: shared`, read `kit-docs/feature-docs.md` first. The interview and the owner's yes in chat stay as below. In step 3 the full spec stays a local draft, and the card gets a short summary and the acceptance criteria. An item of any size is then published with the steps there, in place of the planning branch and of step 7.
+
+No path into a private folder goes to the tracker, in any project.
+
 ## Codex
 
 Start with `$planning` and the same arguments. The agent config folder is `${CODEX_HOME:-$HOME/.codex}`; resolve its `kit-bin` and `kit-docs` links from there. Paths in this skill are relative to the folder that holds its `SKILL.md`. In handoffs, give the next skill as `$name`, and use a fresh session when a step calls for a fresh context.

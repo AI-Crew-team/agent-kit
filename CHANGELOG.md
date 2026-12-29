@@ -1,9 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.0.7
 
-- The kit can be built as deb, rpm and apk packages for Linux, with everything it needs, gitleaks included. Publishing them is a separate step that needs approval.
+- **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
+- An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
+- In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it. No other request can change a shared spec or plan, and finished work lands only after `feature-docs cleanup` checked the card and the slices.
+- The Lanify and file trackers can put a spec link on a card without touching the rest of its text, also when somebody wrote a `Spec:` line of their own. `/idea` no longer writes private paths on a card.
+- Work landed with an older kit skips these checks. By hand: in a shared project, copy `project-checks/feature-landing.sh` to `scripts/` and run it in CI with the full history.
 - The safety check of Codex, Grok and Antigravity no longer leaves a small file in the temporary folder when a busy computer cuts it off. That file could hold messages you had typed, readable by your own user only.
+- Adapting an existing project: the plan now says the hourly merge is on when the project already turned it on. It said off.
+- The kit can be built as deb, rpm and apk packages for Linux, with everything it needs, gitleaks included. Publishing them is a separate step that needs approval.
 - **The secret scan works with gitleaks 8.16 and newer,** which Ubuntu and Debian ship. Before, every text bound for Lanify was refused there. `doctor` now says when a gitleaks is too old.
 - The stage log works on Fedora, which has no `hostname` command, and the count of later fixes no longer prints warnings with a newer awk.
 - On Debian 12 the log of check runs is written again and the test of a skill's start works. Both used names that its jq 1.6 refuses.
