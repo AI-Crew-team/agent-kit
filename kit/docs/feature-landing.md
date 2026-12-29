@@ -15,9 +15,9 @@ An implementation lands when:
 - `feature-docs cleanup` passed on this machine for this publication;
 - the current development branch is part of the request's head;
 - the item's shared files are gone from that head, and no other item's files changed;
-- the commit it makes has the `Publication:`, `Slice outcomes:` and `Late checks:` lines, and the outcomes name every slice. The hourly merge composes that text from `## Why` and `## What changes`. A merge by hand uses its `--message`.
+- the commit it makes has the `Publication:`, `Slice outcomes:` and `Late checks:` lines, and the outcomes name every slice. The hourly merge composes that text from `## Why` and `## What changes`. A merge by hand uses its `--message`. Only an implementation needs these lines: a docs request is read from the request itself, so the `--message` of its merge by hand is not checked for them.
 
-The playtest verdict is checked as well, as for every item. A new head or a new base starts the checks again. A request without an item, or for an item that was never published and is not in the delivery flow, passes this check, unless it changes a file in an item's folder under `docs/features/`. The same holds for an item that finishes in private mode. When Git cannot compare the request with development, it is refused. A branch of a local child item such as `feat/12.1-x` is refused in shared mode: file the item first.
+The playtest verdict is checked as well, as for every item. A new head or a new base starts the checks again. A request without an item, or for an item that was never published and is not in the delivery flow, passes this check, unless it changes a file in an item's folder under `docs/features/`. The same holds for an item that finishes in private mode. When Git cannot compare the request with development, it is refused. In shared mode a branch of a local child item such as `feat/12.1-x` is refused into the development branch: file the item first. Into the integration branch of its item it merges as a slice.
 
 ## Older kits
 

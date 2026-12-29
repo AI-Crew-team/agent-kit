@@ -293,6 +293,8 @@ cat >"$bindir/gh" <<'EOF'
 #!/usr/bin/env bash
 d="$FAKE"
 { printf '%s\037' "$@"; printf '\n'; } >>"$d/calls"
+# For the real gh check: one call per line, without -R and its value, whose place in gh's help that check cannot read.
+prev=""; for a in "$@"; do [ "$a" = -R ] || [ "$prev" = -R ] || printf '%s\037' "${a//$'\n'/ }"; prev="$a"; done >>"$FAKE_GH_ALL"; echo >>"$FAKE_GH_ALL"
 filter=""; prev=""; base=""
 for a in "$@"; do [ "$prev" = --jq ] && filter="$a"; [ "$prev" = --base ] && base="$a"; prev="$a"; done
 case "$1 $2" in
@@ -312,16 +314,22 @@ case "$1 $2" in
   "label create") exit 0 ;;
   "pr create") echo "https://github.com/o/r/pull/9" ;;
   "pr edit") exit 0 ;;
-  "api --hostname") cat "$d/graphql.json" ;;
+  "api --hostname") if [[ "$*" == *mutation* ]]; then echo '{"data":{}}'; else cat "$d/graphql.json"; fi ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
 esac
 EOF
 chmod +x "$bindir/gh"
+export FAKE_GH_ALL="$tmp/gh-all"; : >"$FAKE_GH_ALL"   # every call, for the check against the real gh at the end
+# landing [JQ-EDIT]: what GitHub's API says about where a request stands. `gh pr view --json` does not know the merge queue.
+landing() {
+  jq -n '{data: {repository: {pullRequest: {id: "PR_1", state: "OPEN", mergeCommit: null, isInMergeQueue: false, autoMergeRequest: null}}}}' \
+    | jq ".data.repository.pullRequest |= (${1:-.})" >"$FAKE/graphql.json"
+}
 ghbare="$tmp/gh-origin.git"; git init -q --bare -b main "$ghbare"
 newrepo gh git@github.com:o/r.git; git -C "$R" config remote.origin.pushurl "$ghbare"
 git -C "$R" commit -q --allow-empty -m base; git -C "$R" switch -q -c fast/y; git -C "$R" commit -q --allow-empty -m change
 reset
-printf '{"state":"MERGED","headRefOid":"%s","mergeCommit":{"oid":"m2"},"isInMergeQueue":false,"autoMergeRequest":null}' "$HEAD" >"$FAKE/view.json"
+landing '.state = "MERGED" | .mergeCommit = {oid: "m2"}'
 out="$(cd "$R" && FAKE_EXPECTED_HEAD="$HEAD" "$ch_github" merge "$PR" --method merge --message "$REFS" --expected-head "$HEAD")"; check "github: merge" 0 "$?"
 contains "github: merged line" "merged m2" "$out"
 sep=$'\037'
@@ -330,7 +338,7 @@ contains "github: approval reaches the host merge condition" "--match-head-commi
 (cd "$R" && FAKE_EXPECTED_HEAD="${HEAD/a/b}" "$ch_github" merge "$PR" --method merge --expected-head "$HEAD" >/dev/null 2>&1)
 check "github: host refuses an approval when the head moves" "$EXIT_ACT" "$?"
 # A squash with a message passes the request's title as the subject and the text as the body.
-printf '{"title":"%s","state":"MERGED","mergeCommit":{"oid":"m3"},"isInMergeQueue":false,"autoMergeRequest":null}' "$MR_TITLE" >"$FAKE/view.json"
+printf '{"title":"%s"}' "$MR_TITLE" >"$FAKE/view.json"; landing '.state = "MERGED" | .mergeCommit = {oid: "m3"}'
 : >"$FAKE/calls"
 out="$(cd "$R" && "$ch_github" merge "$PR" --method squash --message "$SQUASH_BODY" --expected-head "$HEAD")"; check "github: squash merge" 0 "$?"
 contains "github: squash merged line" "merged m3" "$out"
@@ -338,8 +346,20 @@ contains "github: squash subject and body" "pr${sep}merge${sep}$PR${sep}-R${sep}
 : >"$FAKE/calls"
 (cd "$R" && "$ch_github" merge "$PR" --method squash --expected-head "$HEAD" >/dev/null 2>&1); check "github: squash without a message" 0 "$?"
 lacks "github: squash without a message passes no subject" "--subject" "$(cat "$FAKE/calls")"
-printf '{"state":"OPEN","mergeCommit":null,"isInMergeQueue":true,"autoMergeRequest":null}' >"$FAKE/view.json"
-contains "github: queued" queued "$(cd "$R" && "$ch_github" merge "$PR" --method squash --expected-head "$HEAD")"
+for waits in '.isInMergeQueue = true' '.autoMergeRequest = {enabledAt: "2026-01-01T00:00:00Z"}'; do
+  landing "$waits"
+  check "github: queued, $waits" queued "$(cd "$R" && "$ch_github" merge "$PR" --method squash --expected-head "$HEAD" 2>&1)"
+done
+landing; (cd "$R" && "$ch_github" merge "$PR" --method squash --expected-head "$HEAD" >/dev/null 2>&1); check "github: neither merged nor queued" "$EXIT_ACT" "$?"
+# hold: takes a request out of the queue, turns off a merge that waits for its checks, or finds nothing to do.
+hold() { : >"$FAKE/calls"; check "github: hold, $1" "$2" "$(cd "$R" && "$ch_github" hold "$PR" 2>&1)"; }
+hold "nothing waits" "nothing to hold"
+lacks "github: hold, nothing waits: changes nothing" mutation "$(cat "$FAKE/calls")"
+landing '.isInMergeQueue = true'; hold "in the queue" held
+contains "github: hold, in the queue: leaves it" "dequeuePullRequest" "$(cat "$FAKE/calls")"
+contains "github: hold, in the queue: names the request" "id=PR_1" "$(cat "$FAKE/calls")"
+landing '.autoMergeRequest = {enabledAt: "2026-01-01T00:00:00Z"}'; hold "waits for its checks" held
+contains "github: hold, waits for its checks: turns it off" "--disable-auto" "$(cat "$FAKE/calls")"
 # The approval is part of the call: no SHA, a short SHA or two SHAs is a usage error, and gh is never called.
 : >"$FAKE/calls"
 (cd "$R" && "$ch_github" merge "$PR" --method squash >/dev/null 2>&1); check "github: merge without --expected-head" "$EXIT_USAGE" "$?"
@@ -647,8 +667,12 @@ for route in after_merge record_merge; do
   contains "shared docs, $route: the reason" "no verified publication of $AFTER_OWN" "$OUT"
   lacks "shared docs, $route: never reaches the driver's merge" "merge $PR" "$(cat "$tmp/driver.log")"
 done
-export SNAP_BRANCH="feat/$AFTER_OWN.1-x"; after_merge; unset SNAP_BRANCH
-check "shared docs, a local child: refused" "$EXIT_ACT" "$RC"; contains "shared docs, a local child: the reason" "local child" "$OUT"
+export SNAP_BRANCH="feat/$AFTER_OWN.1-x"; after_merge
+check "shared docs, a local child into the development branch: refused" "$EXIT_ACT" "$RC"; contains "shared docs, a local child: the reason" "local child" "$OUT"
+# A slice of an item goes into the item's integration branch, where /playtest looks at it.
+export SNAP_BASE="feat/$AFTER_OWN-x"; after_merge; unset SNAP_BASE SNAP_BRANCH
+check "shared docs, a local child into the integration branch: merges" 0 "$RC"
+contains "shared docs, a local child into the integration branch: the driver merged" "merge $PR" "$(cat "$tmp/driver.log")"
 export SNAP_BRANCH=fix/typo; after_merge
 check "shared docs, no item: an ordinary change merges" 0 "$RC"; contains "shared docs, no item: the driver merged" "merge $PR" "$(cat "$tmp/driver.log")"
 before_shared="$(git -C "$PM" rev-parse HEAD)"
@@ -668,5 +692,9 @@ check "shared docs, the message goes to the check" "$REFS" "$(jq -r .message "$t
 printf '%s\n' "$plain" >"$tmp/shared.json"
 after_merge; check "shared docs off: merges" 0 "$RC"
 unset AGENT_KIT_PROJECT
+
+# --- every gh call above, against the real gh: a fake takes any argument, so an unknown --json field would pass here --------
+rm "$bindir/gh"; hash -r
+real_gh_check "$FAKE_GH_ALL"
 
 exit "$((fails > 0))"
