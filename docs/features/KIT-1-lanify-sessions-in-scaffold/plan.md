@@ -1,0 +1,49 @@
+# Recommend showing sessions in Lanify, and remind when a folder is not linked
+
+Item: KIT-1
+Size: M
+Parent: none
+Integration branch: feat/KIT-1-lanify-sessions-in-scaffold
+Door: two-way
+Mutation: default
+After: LAN-154 (the command with a project key)
+
+Read [the spec](spec.md) first. It holds the decisions of the owner.
+
+## Slices
+
+- KIT-1.1 The question, the missing program, and the hand-over line. After: nothing
+  `kit/skills/scaffold/references/options.md` holds the shared text. `SKILL.md` and `references/adapt.md` point to it.
+  Start after the shared feature docs have landed, because they change the same interviews.
+- KIT-1.2 The reminder at the start of a session. After: KIT-1.1
+  `kit/hooks/update-check` is the pattern. Ask the connector with `lanify status`, never read its files.
+  No network and no wait: with no answer within a second, show nothing.
+
+## Build order
+
+1. KIT-1.1
+2. KIT-1.2
+
+## Proof
+
+1. A new project and an adapted one get the recommendation, and a yes links the folder to the project's key.
+   Proof: test | both ways of scaffold with a stand-in for `lanify` | the text, and one call `on LAN`
+2. Without the program the connect command is offered, and runs only after a yes.
+   Proof: test | both answers with no `lanify` on the computer | one run after yes, none after no
+3. The reminder shows in a clone whose folder is not linked, once in 7 days, in all four tools.
+   Proof: test | start sessions on day 0, 1 and 8 in each tool | a line on day 0 and day 8
+4. A linked folder, a no, and another tracker show nothing.
+   Proof: test | start a session in each case | no line
+5. No answer changes the repository.
+   Proof: test | run each case and read `git status` | clean
+
+## Must not break
+
+B1. Projects with the file tracker or another one.
+   Proof: test | the scaffold tests | unchanged
+B2. The start of a session stays fast.
+   Proof: test | time the hook in a linked folder | under a second
+
+## Release exceptions
+
+- Needs a released connector that knows `lanify on` with a key. With an older one, the kit calls `lanify on` without it.
