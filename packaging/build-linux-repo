@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Adds deb and rpm packages to the signed apt and rpm repositories, a folder of static files. It publishes nothing.
+#
+# Usage: packaging/build-linux-repo SITE_DIR --key FINGERPRINT PACKAGE...
+#   FINGERPRINT is the primary key's, in GNUPGHOME; a signing subkey of it is enough. A passphrase comes from the file
+#   AGENT_KIT_REPO_PASSPHRASE_FILE. The rpms must be signed already.
+# Writes all metadata again and keeps the newest versions of each format and architecture. A refusal or a failure
+# leaves SITE_DIR as it was: the new site is built beside it, then swapped in.
+#
+# Linux only. Needs: bash, gpg, dpkg-deb, gzip, createrepo_c, and python3 or rpm.
+set -euo pipefail
+export LC_ALL=C
+shopt -s nullglob
+
+readonly EXIT_USAGE=2 USAGE_LINES=2,10p MIN_ARGS=4 OPTION_ARGS=3
+readonly NAME=agent-kit KEEP=5 DIGEST=SHA512
+readonly FINGERPRINT_RE='^[0-9A-Fa-f]{40}$' RC_RE='[~-]rc'
+readonly -a PROGRAMS=(gpg dpkg-deb gzip createrepo_c) DEB_ARCHES=(amd64 arm64) RPM_ARCHES=(x86_64 aarch64)
+readonly POOL=pool/main/a/$NAME SUITE=stable COMPONENT=main
+readonly DIST=dists/$SUITE PUBLIC_KEY=$NAME.asc
+readonly PUBLIC_MODE=u=rwX,go=rX
+
+usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
+stop() { echo "build-linux-repo: $*" >&2; exit 1; }
+
+# read_rpm FILE: four lines: name, version-release, architecture, and yes or no for a signature.
+read_rpm() {
+  if command -v python3 >/dev/null; then
+    python3 -I - "$1" <<'PYTHON'
+import struct
+import sys
+
+LEAD_SIZE, ALIGN = 96, 8
+MAGIC = b"\x8e\xad\xe8\x01"
+PREAMBLE, ENTRY = struct.Struct(">4s4xII"), struct.Struct(">IIiI")
+NAME, VERSION, RELEASE, ARCH = 1000, 1001, 1002, 1022
+SIGNATURES = frozenset((267, 268, 278, 1002, 1005))
+
+
+def header(data, offset):
+    magic, count, size = PREAMBLE.unpack_from(data, offset)
+    if magic != MAGIC:
+        raise SystemExit("not an rpm")
+    index = offset + PREAMBLE.size
+    store = index + count * ENTRY.size
+    entries = (ENTRY.unpack_from(data, index + number * ENTRY.size) for number in range(count))
+    return {tag: store + where for tag, _, where, _ in entries}, store + size
+
+
+with open(sys.argv[1], "rb") as handle:
+    data = handle.read()
+signature, end = header(data, LEAD_SIZE)
+main, _ = header(data, (end + ALIGN - 1) // ALIGN * ALIGN)
+
+
+def text(tag):
+    return data[main[tag]:data.index(b"\0", main[tag])].decode()
+
+
+print(text(NAME))
+print(text(VERSION) + "-" + text(RELEASE))
+print(text(ARCH))
+print("yes" if SIGNATURES & signature.keys() else "no")
+PYTHON
+  else
+    rpm -qp --qf '%{NAME}\n%{VERSION}-%{RELEASE}\n%{ARCH}\n%|RSAHEADER?{yes}:{%|DSAHEADER?{yes}:{no}|}|\n' "$1"
+  fi
+}
+
+# inspect FILE: refuses a package that does not belong in the repository; sets $dest, its path in the site.
+inspect() {
+  local file="$1" base="${1##*/}" info package version arch signed
+  [ -f "$file" ] || stop "$base: no such file"
+  case "$file" in
+    *.deb)
+      { package="$(dpkg-deb -f "$file" Package)" && version="$(dpkg-deb -f "$file" Version)" &&
+        arch="$(dpkg-deb -f "$file" Architecture)"; } || stop "$base: not a readable deb"
+      [[ " ${DEB_ARCHES[*]} " == *" $arch "* ]] || stop "$base: no repository for the architecture $arch"
+      dest="apt/$POOL/${NAME}_${version}_$arch.deb" ;;
+    *.rpm)
+      info="$(read_rpm "$file")" || stop "$base: not a readable rpm"
+      { read -r package; read -r version; read -r arch; read -r signed; } <<<"$info"
+      [[ " ${RPM_ARCHES[*]} " == *" $arch "* ]] || stop "$base: no repository for the architecture $arch"
+      [ "$signed" = yes ] || stop "$base: the rpm is not signed"
+      dest="rpm/$arch/$NAME-$version.$arch.rpm" ;;
+    *) stop "$base: not a .deb or .rpm package" ;;
+  esac
+  [ "$package" = "$NAME" ] || stop "$base: the package is $package, not $NAME"
+  [[ ! "$version" =~ $RC_RE ]] || stop "$base: $version is a test version"
+}
+
+sign() { gpg "${gpg_options[@]}" --local-user "$key" --digest-algo "$DIGEST" "$@"; }
+
+# prune DIR PREFIX SUFFIX: of the files PREFIX<version>SUFFIX, removes all but the newest versions.
+prune() {
+  local dir="$1" prefix="$2" suffix="$3" file version
+  for file in "$dir/$prefix"*"$suffix"; do
+    version="${file##*/"$prefix"}"
+    echo "${version%"$suffix"}"
+  done | sort -rV | tail -n +"$((KEEP + 1))" | while read -r version; do
+    rm -f "$dir/$prefix$version$suffix"
+  done
+}
+
+write_apt() {
+  local apt="$1/apt" arch deb control size hash index path
+  local dist="$apt/$DIST"
+  rm -rf "$dist"
+  mkdir -p "$apt/$POOL"
+  for arch in "${DEB_ARCHES[@]}"; do
+    prune "$apt/$POOL" "${NAME}_" "_$arch.deb"
+    index="$dist/$COMPONENT/binary-$arch"
+    mkdir -p "$index"
+    for deb in "$apt/$POOL/"*"_$arch.deb"; do
+      control="$(dpkg-deb -f "$deb")"
+      size="$(stat -c %s "$deb")"
+      hash="$(sha256sum <"$deb")"
+      printf '%s\nFilename: %s\nSize: %s\nSHA256: %s\n\n' "$control" "${deb#"$apt/"}" "$size" "${hash%% *}"
+    done >"$index/Packages"
+    gzip -9nc "$index/Packages" >"$index/Packages.gz"
+  done
+  {
+    printf 'Origin: %s\nLabel: %s\nSuite: %s\nCodename: %s\n' "$NAME" "$NAME" "$SUITE" "$SUITE"
+    printf 'Date: %s\n' "$(date -u '+%a, %d %b %Y %H:%M:%S UTC')"
+    printf 'Architectures: %s\nComponents: %s\nSHA256:\n' "${DEB_ARCHES[*]}" "$COMPONENT"
+    for arch in "${DEB_ARCHES[@]}"; do
+      for path in "$COMPONENT/binary-$arch/Packages" "$COMPONENT/binary-$arch/Packages.gz"; do
+        hash="$(sha256sum <"$dist/$path")"
+        printf ' %s %s %s\n' "${hash%% *}" "$(stat -c %s "$dist/$path")" "$path"
+      done
+    done
+  } >"$dist/Release"
+  sign --clearsign --output "$dist/InRelease" "$dist/Release"
+  sign --armor --detach-sign --output "$dist/Release.gpg" "$dist/Release"
+}
+
+write_rpm() {
+  local arch dir
+  for arch in "${RPM_ARCHES[@]}"; do
+    dir="$1/rpm/$arch"
+    mkdir -p "$dir"
+    prune "$dir" "$NAME-" ".$arch.rpm"
+    rm -rf "$dir/repodata"
+    createrepo_c --quiet "$dir" || stop "createrepo_c failed for $arch"
+    sign --armor --detach-sign --output "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+  done
+}
+
+# Puts the old site back when the swap stopped half way.
+cleanup() {
+  [ -e "$site" ] || [ ! -d "$work/old" ] || mv -T "$work/old" "$site"
+  rm -rf "$work"
+}
+
+[ $# -ge "$MIN_ARGS" ] && [ "$2" = --key ] || usage
+site="$1" key="$3"
+shift "$OPTION_ARGS"
+
+for program in "${PROGRAMS[@]}"; do
+  command -v "$program" >/dev/null || stop "$program is missing"
+done
+command -v python3 >/dev/null || command -v rpm >/dev/null || stop "python3 or rpm is missing"
+
+[[ "$key" =~ $FINGERPRINT_RE ]] || stop "the key must be a fingerprint of 40 hex digits: $key"
+gpg_options=(--batch --yes --pinentry-mode loopback)
+[ -z "${AGENT_KIT_REPO_PASSPHRASE_FILE:-}" ] || gpg_options+=(--passphrase-file "$AGENT_KIT_REPO_PASSPHRASE_FILE")
+sign --detach-sign --output /dev/null </dev/null || stop "cannot sign with the key $key"
+
+sources=() dests=()
+for package in "$@"; do
+  inspect "$package"
+  sources+=("$package") dests+=("$dest")
+done
+
+[ ! -e "$site" ] || [ -d "$site" ] || stop "$site is not a folder"
+# A link to the site must stay a link, so the swap works on the folder behind it.
+[ ! -d "$site" ] || site="$(cd "$site" && pwd -P)"
+parent="$(dirname "$site")"
+mkdir -p "$parent"
+work="$(mktemp -d "$parent/.$NAME-repo.XXXXXX")"
+trap cleanup EXIT
+new="$work/new"
+mkdir "$new"
+if [ -d "$site" ]; then cp -a "$site/." "$new/"; else chmod "$PUBLIC_MODE" "$new"; fi
+
+mkdir -p "$new/apt/$POOL"
+for i in "${!sources[@]}"; do
+  target="$new/${dests[i]}"
+  if [ -e "$target" ]; then
+    cmp -s "${sources[i]}" "$target" || stop "${sources[i]##*/}: this version is there already with other contents"
+    continue
+  fi
+  mkdir -p "$(dirname "$target")"
+  cp "${sources[i]}" "$target"
+done
+
+write_apt "$new"
+write_rpm "$new"
+gpg "${gpg_options[@]}" --armor --output "$new/$PUBLIC_KEY" --export "$key"
+chmod -R "$PUBLIC_MODE" "$new/apt" "$new/rpm" "$new/$PUBLIC_KEY"
+
+[ ! -d "$site" ] || mv -T "$site" "$work/old"
+mv -T "$new" "$site"
