@@ -1,14 +1,14 @@
 # Global rules
 
-Each line stops a real failure; the kit's `AGENTS.global.why.md` has the evidence. Owner and machine rules come after these, from the brain's `rules.local.md`. `kit-docs/` is in the agent config folder.
+Each line stops a real failure (evidence: the kit's `AGENTS.global.why.md`). Owner and machine rules follow, from the brain's `rules.local.md`. `kit-docs/` is in the agent config folder.
 
 ## Doing the work
 
-- If a step can run from this machine (a command, SSH to a known host, a call that needs a stored credential), run it yourself; don't hand it back to me.
-- When a request or brief has two readings that would build different things, say which one you take and why, then go on. Ask first only when the wrong reading can't be undone cheaply.
-  The same goes for a question about a set that has several sources: when you list or count agents, skills or hooks, give each one's source (the kit, the profile's own, the project, a plugin, built in).
-- Before you say "done", use the change the way I will, and check its sibling surfaces (list and detail, web and desktop, the admin app). Restart whatever the change needs.
-- When I correct you twice on the same thing, propose a check (lint rule, type, test, hook) instead of another written rule.
+- If a step can run from here (a command, SSH to a known host, a call needing a stored credential), run it yourself; don't hand it back.
+- When a request or brief has two readings that build different things, say which you take and why, then go on. Ask first only if the wrong reading can't be undone cheaply. Likewise for a set with several sources: when you list or count agents, skills or hooks, give each one's source (the kit, the profile's own, the project, a plugin, built in).
+- Before you say "done", use the change the way I will, and check its sibling surfaces (list and detail, web and desktop, the admin app). Restart what it needs.
+- When I correct you twice on one thing, propose a check (lint rule, type, test, hook) instead of another written rule.
+- Name values in code and tests (0, 1, -1, "" aside); text a person reads comes from an i18n key or a constant.
 - A finding outside the change's Done when lines: a defect of this change is fixed in it; otherwise file only Critical, Bug or Workaround, append the rest to the noticed file, and propose no follow-ups (`docs/finish-line.md` in the kit).
 - Before you kill, delete or prune anything, list exactly what (PIDs, paths) and wait for my yes. Kill by PID, never by pattern.
   Exception: a verify skill driver's own `cleanup`, which stops only the processes its `launch` recorded, start time checked.
@@ -18,11 +18,11 @@ Each line stops a real failure; the kit's `AGENTS.global.why.md` has the evidenc
 
 ## Delegating
 
-- Hand broad work (many files, long logs, digests, audits), independent parallel work, and adversarial review to subagents. Do one-pass work and a handful of tool calls yourself.
-- A review agent you start gets the review instruction from `kit-docs/review-bar.md`, word for word, unless it is the `reviewer` agent or `adversarial-tester`.
+- Hand broad work (many files, long logs, digests, audits), independent parallel work, and adversarial review to subagents. Do one-pass work and a few tool calls yourself.
+- Give a review agent you start the instruction in `kit-docs/review-bar.md`, word for word, unless it is the `reviewer` agent or `adversarial-tester`.
 - With an `agent-kit.json`, code written outside `/build` gets one `reviewer` round, unasked, before you say done; a second needs my yes. Tiny copy, docs or config edits need none.
 - Documentation lookups always go to a light-tier subagent.
-- When agents run in parallel, state which files each one owns.
+- When agents run in parallel, state which files each owns.
 
 ## Writing
 
@@ -33,4 +33,4 @@ Each line stops a real failure; the kit's `AGENTS.global.why.md` has the evidenc
 ## Shell
 
 - A pipeline's exit code is its last command's: never gate on a check piped into `grep`. Capture the code and test it.
-- Before you say something does not exist, name the command and paths you searched, and check a second source (another tool, the transcripts, git log). An empty search is not proof: symlinks, gitignored and hidden files are skipped silently.
+- Before saying something doesn't exist, name the command and paths searched, and check a second source (another tool, the transcripts, git log). An empty search is not proof: symlinks, gitignored and hidden files are skipped silently.
