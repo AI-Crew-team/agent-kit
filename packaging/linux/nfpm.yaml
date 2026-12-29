@@ -58,6 +58,10 @@ overrides:
       - lsof
       - /usr/bin/sqlite3
       - /usr/bin/ps
+      # A small image has none of these three.
+      - findutils
+      - diffutils
+      - gawk
       - nodejs >= 18
     recommends:
       - cronie
