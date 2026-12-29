@@ -36,6 +36,8 @@
 #     tests/scaffold/adapt.test.sh.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
+# shellcheck source=unwired-checks.sh
+source "$(dirname "$0")/unwired-checks.sh"
 readonly EXIT_REFUSED=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly PREVIEW_PORT=4173
@@ -220,7 +222,7 @@ local_checks() {
     agent:*) is "$l: tracker.name" "$(jq -r .tracker "$A" | sed 's/^agent://')" "$(jq -r .tracker.name "$k" 2>&1)" ;;
   esac
   for key in set_status release_items; do is "$l: agent-kit.json has no tracker.$key" false "$(jq --arg k "$key" '.tracker | has($k)' "$k" 2>&1)"; done
-  yes_ "$l: every kit project check passes (tracker-moments among them)" bash "$src/kit/bin/checks/project-checks" "$P"
+  project_checks_pass "$l: every kit project check passes (tracker-moments among them)" "$P"
   for key in open_item open merge revert; do
     [ -n "$(jq -r --arg k "$key" '.code_host[$k] // empty' "$k" 2>/dev/null)" ] || { echo "  $l: agent-kit.json lacks code_host.$key"; fails=$((fails+1)); }
   done
@@ -1145,7 +1147,7 @@ is "autoloop keys: autoloop-resumed is null" null "$(jq -c '.tracker.moments["au
 is "autoloop keys: both keys are present, not just null by default" true "$(jq '.tracker.moments | has("autoloop-stopped") and has("autoloop-resumed")' "$P/agent-kit.json" 2>&1)"
 is "autoloop keys: the eight old moments are the answers'" "$(jq -S -c '.moments' "$A")" "$(jq -S -c '.tracker.moments | del(.["autoloop-stopped"], .["autoloop-resumed"])' "$P/agent-kit.json" 2>&1)"
 is "autoloop keys: no autoloop key at the top" false "$(jq 'has("autoloop")' "$P/agent-kit.json" 2>&1)"
-yes_ "autoloop keys: every kit project check passes" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "autoloop keys: every kit project check passes" "$P"
 mk nauto2 '.moments["autoloop-stopped"] = "owner: tell the owner about <N>" | .moments["autoloop-resumed"] = "agent: comment on <N>"'; go nauto2
 check "autoloop keys: answers that set them, call two" 0 "$r2"
 is "autoloop keys: autoloop-stopped is written through" 'owner: tell the owner about <N>' "$(jq -r '.tracker.moments["autoloop-stopped"]' "$P/agent-kit.json" 2>&1)"

@@ -5,9 +5,7 @@
       "tests/fixtures/check-skill/**",
       "tests/fixtures/land-*-template.sh",
       "tests/fixtures/overview/greet.*",
-      "**/*.{ts,tsx,vue}",
-      "{services,packaging,brain-template,docs,homebrew,.github,.lefthook}/**",
-      "{agent-kit,install.sh}"
+      "**/*.{ts,tsx,vue}"
     ]
   }
 }

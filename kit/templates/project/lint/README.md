@@ -17,11 +17,13 @@ node lint/code-checks.mjs vue-template --update-baseline
 
 4. Run both without options in CI, with the full history (`GIT_DEPTH: 0` on GitLab, `fetch-depth: 0` on GitHub).
 
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them.
+
 ```sh
 node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
 ```
 
-Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter or config, a file the linter did not lint or cannot parse, a linter that fails or gives no report, a bad setting or baseline. `--list` prints every case, marks the baselined ones and exits 0.
+Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter, a file the linter did not lint or cannot parse, a linter that fails or gives no report, a bad setting or baseline. `--list` prints every case, marks the baselined ones and exits 0.
 
 ## What is read
 
@@ -29,12 +31,14 @@ Every file under `ROOT` that git tracks or would add. Left out: folders named `n
 
 | Files | `literals` does |
 |---|---|
-| JavaScript, TypeScript, JSX, the script of `.vue` files | runs the rule in the linter of the nearest folder that has an oxlint or ESLint config |
+| JavaScript, TypeScript, JSX, the script of `.vue` files | runs the rule in the linter of the nearest folder that has an oxlint or ESLint config; see below for files with none |
 | Python (`.py` or a Python shebang) | the same rule; dict literal keys and docstrings are allowed |
 | Shell (`.sh` or a `sh` or `bash` shebang) | numbers only |
 | Go and every other language | **not covered** |
 
 `vue-template` reads every `.vue` file.
+
+A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only the copied `lint/` folder is then skipped.
 
 The linter has to be able to read each file it gets. ESLint needs a TypeScript parser in its config for `.ts` files and a Vue parser for `.vue` files, and `eslint.config.ts` must load in Node. Where a folder has both configs, oxlint is used. A script without an extension (a `node` shebang) has to be matched by the ESLint config, or be excluded.
 
@@ -102,5 +106,7 @@ It uses the project's own Vue 3 compiler, and cannot check a template in another
 | `raw-text` | text with a letter or digit in the template, also inside `{{ }}`, `v-text` and `v-html` |
 | `raw-attribute` | text written in `aria-label`, `placeholder`, `title`, `alt` or `label` |
 | `literal` | any other string or number in a template expression |
+
+In a bound `:class` or `:style` a string that names a style is allowed, as in a static `class`: the value itself, a branch of `? :`, the right side of `&&`, `||` or `??`, an array item and an object value. A string that is compared (`{ on: tab === 'open' }`) or passed to a call is still a `literal`, and so is a number.
 
 Allowed: punctuation and symbols alone, the digits 0 and 1 alone, `0`, `1`, `-1`, `""`, booleans, `null`, i18n keys (also as the argument of a key function in a condition), object keys, and fixed values of other attributes (`type="button"`).

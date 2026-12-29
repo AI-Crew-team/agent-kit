@@ -1,7 +1,7 @@
 // Runs the project's own oxlint or ESLint with the no-literal-values rule added by a temporary config: the project
 // edits nothing. Anything short of a full report of every file is CannotRun.
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,6 +25,10 @@ const CONFIGS = Object.freeze({
 const UNREADABLE_CONFIG = ".ts";
 const OXLINT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const BINARIES = Object.freeze(["node_modules", ".bin"]);
+const HIDDEN_PREFIX = ".";
+// The copied lint/ folder itself
+const OWN_FOLDER = fileURLToPath(new URL("../", import.meta.url));
+const NAMED_FILES = 5;
 const TEMP_PREFIX = "code-checks-";
 const ESLINT_CONFIG_NAME = "eslint.config.mjs";
 const OXLINT_CONFIG_NAME = "oxlintrc.json";
@@ -57,6 +61,14 @@ const ESLINT_TEMPLATE = Object.freeze([
   "const added = { plugins: { {name}: plugin }, rules: { {rule}: {options} } };",
   "export default [await project, added].flat(Infinity);",
 ]);
+// Used on files with no config above them: only the runner's rule, on every kind of script
+const ESLINT_BARE_TEMPLATE = Object.freeze([
+  "import plugin from {plugin};",
+  "const files = {files};",
+  "const languageOptions = { parserOptions: { ecmaFeatures: { jsx: true } } };",
+  "export default [{ files, languageOptions, plugins: { {name}: plugin }, rules: { {rule}: {options} } }];",
+]);
+const ALL_SCRIPTS = Object.freeze(["**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue}"]);
 const NEGATION = "!";
 const TRAILING_SLASH = /\/$/;
 const SLASH = "/";
@@ -70,7 +82,7 @@ const VALUE_MESSAGE = /^Hard-coded value ([\s\S]*): name it as /;
 const NAMED_MESSAGE = /^Constant (\S+) is named after its value/;
 const NAMED_KEY = "named-by-value:";
 const MESSAGES = Object.freeze({
-  NO_CONFIG: "no oxlint or ESLint config in the folder of {files} or above it (up to the checked folder): add one, or exclude these files",
+  NO_LINTER: "no oxlint or ESLint in the project or on PATH for {count} file(s): {files}. Add oxlint to the project, or list them in code_checks.literals.exclude in agent-kit.json",
   UNREADABLE_CONFIG: "{file}: only .oxlintrc.json and .oxlintrc.jsonc can be read for oxlint",
   BAD_CONFIG: "{file}: cannot read it: {reason}",
   NOT_STARTED: "cannot start {command}: {reason}",
@@ -115,10 +127,40 @@ function setupAt(folder, override) {
 
 const onPath = (name) => (process.env.PATH ?? EMPTY).split(process.platform === WINDOWS ? PATH_LIST.win32 : PATH_LIST.other).some((at) => at && existsSync(join(at, name)));
 
+// The first linter of a kind in any folder under root, the nearest to root first.
+function binaryUnder(root, name) {
+  const folders = [root];
+  for (const folder of folders) {
+    const file = join(folder, ...BINARIES, name);
+    if (existsSync(file)) return file;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(HIDDEN_PREFIX) || entry.name === BINARIES[0]) continue;
+      folders.push(join(folder, entry.name));
+    }
+  }
+}
+
+// For files with no config above them: a linter from elsewhere in the project, else from PATH. No project config is read.
+function strayLinter(root, override) {
+  const bare = (kind, command) => ({ kind, command, folder: root });
+  if (override) return bare(isOxlint(override) ? Linter.OXLINT : Linter.ESLINT, override);
+  const kinds = [Linter.OXLINT, Linter.ESLINT];
+  for (const kind of kinds) {
+    const file = binaryUnder(root, kind);
+    if (file) return bare(kind, [file]);
+  }
+  const kind = kinds.find(onPath);
+  return kind && bare(kind, [kind]);
+}
+
 function group(root, files, override) {
   const setups = new Map();
   const groups = new Map();
-  const orphans = [];
+  const strays = [];
+  const add = (setup, file) => {
+    if (!groups.has(setup)) groups.set(setup, []);
+    groups.get(setup).push(posix(relative(setup.folder, resolve(root, file))));
+  };
   for (const file of files) {
     let setup;
     for (const folder of upward(dirname(resolve(root, file)), root)) {
@@ -126,14 +168,20 @@ function group(root, files, override) {
       setup = setups.get(folder);
       if (setup) break;
     }
-    if (!setup) {
-      orphans.push(file);
-      continue;
-    }
-    if (!groups.has(setup)) groups.set(setup, []);
-    groups.get(setup).push(posix(relative(setup.folder, resolve(root, file))));
+    if (setup) add(setup, file);
+    else strays.push(file);
   }
-  if (orphans.length) throw new CannotRun(fill(MESSAGES.NO_CONFIG, { files: shown(orphans.join(LIST_JOIN)) }));
+  if (!strays.length) return groups;
+  const linter = strayLinter(root, override);
+  if (linter) {
+    for (const file of strays) add(linter, file);
+    return groups;
+  }
+  const foreign = strays.filter((file) => !resolve(root, file).startsWith(OWN_FOLDER));
+  if (foreign.length) {
+    const named = shown(foreign.slice(0, NAMED_FILES).join(LIST_JOIN));
+    throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }));
+  }
   return groups;
 }
 
@@ -193,8 +241,10 @@ const finding = (root, setup, file, line, message) => ({
 });
 
 function eslintConfig(config, options) {
-  return fill(ESLINT_TEMPLATE.join(NEWLINE), {
-    config: JSON.stringify(pathToFileURL(config).href),
+  const template = config ? ESLINT_TEMPLATE : ESLINT_BARE_TEMPLATE;
+  return fill(template.join(NEWLINE), {
+    config: config && JSON.stringify(pathToFileURL(config).href),
+    files: JSON.stringify(ALL_SCRIPTS),
     plugin: JSON.stringify(pathToFileURL(PLUGIN_FILE).href),
     name: JSON.stringify(ESLINT_PLUGIN),
     rule: JSON.stringify(ESLINT_RULE_ID),
@@ -264,7 +314,7 @@ function disabledIn(root, setup, file) {
 }
 
 function runOxlint(root, setup, files, options, temp) {
-  const patterns = ignorePatterns(setup.config);
+  const patterns = setup.config ? ignorePatterns(setup.config) : [];
   const config = join(temp, OXLINT_CONFIG_NAME);
   writeFileSync(config, JSON.stringify({
     plugins: [],

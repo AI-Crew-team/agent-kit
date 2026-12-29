@@ -64,6 +64,8 @@ const KEY_FUNCTIONS = new Set(["t", "$t", "te", "tm", "rt"]);
 const TEXT_ATTRIBUTES = new Set(["aria-label", "placeholder", "title", "alt", "label"]);
 const CONDITION_DIRECTIVES = new Set(["if", "else-if", "show"]);
 const TEXT_DIRECTIVES = new Set(["text", "html"]);
+const STYLING_ATTRIBUTES = new Set(["class", "style"]);
+const AND_OR_FIELD = "right";
 const TYPE_FIELDS = new Set(["typeAnnotation", "typeParameters", "typeArguments", "returnType"]);
 
 const Directive = Object.freeze({ BIND: "bind", FOR: "for", ON: "on", SLOT: "slot" });
@@ -79,6 +81,7 @@ const Template = Object.freeze({ ELEMENT: 1, TEXT: 2, INTERPOLATION: 5, ATTRIBUT
 const Js = Object.freeze({
   BIGINT: "BigIntLiteral",
   BINARY: "BinaryExpression",
+  ARRAY: "ArrayExpression",
   CALL: "CallExpression",
   CONDITIONAL: "ConditionalExpression",
   EXPRESSION_STATEMENT: "ExpressionStatement",
@@ -87,6 +90,7 @@ const Js = Object.freeze({
   MEMBER: "MemberExpression",
   NON_NULL: "TSNonNullExpression",
   NUMBER: "NumericLiteral",
+  OBJECT: "ObjectExpression",
   OBJECT_PROPERTY: "ObjectProperty",
   OPTIONAL_CALL: "OptionalCallExpression",
   OPTIONAL_MEMBER: "OptionalMemberExpression",
@@ -179,6 +183,23 @@ function isKey(node) {
   return isFixedString(node) || node.type === Js.TEMPLATE || isPath(node);
 }
 
+/** The strings that are what a `:class` or `:style` gets: they name styles, as in a static `class`. */
+function stylingStrings(node, found = new Set()) {
+  if (!node) return found;
+  const visit = (child) => stylingStrings(child, found);
+  if (node.type === Js.STRING) found.add(node);
+  else if (node.type === Js.TEMPLATE) {
+    found.add(node);
+    node.expressions.forEach(visit);
+  } else if (node.type === Js.CONDITIONAL) {
+    visit(node.consequent);
+    visit(node.alternate);
+  } else if (node.type === Js.LOGICAL) visit(node[AND_OR_FIELD]);
+  else if (node.type === Js.ARRAY) node.elements.forEach(visit);
+  else if (node.type === Js.OBJECT) node.properties.forEach((property) => visit(property.value));
+  return found;
+}
+
 /** The literals whose text ends up on screen when the expression is shown. */
 function shownText(node, found = []) {
   if (node.type === Js.STRING) {
@@ -212,9 +233,10 @@ function templateChecker(compiler, file, keys) {
   const written = (parsed, node) => collapse(parsed.code.slice(node.start, node.end));
 
   // shownAs: the kind to report for literals whose text is shown; other literals are Kind.LITERAL.
-  const values = (parsed, loc, shownAs) => {
+  const values = (parsed, loc, shownAs, styling = new Set()) => {
     const shown = new Set(shownAs ? shownText(parsed.root) : []);
     for (const node of new Set([...shown, ...literals(parsed.root, keys)])) {
+      if (styling.has(node)) continue;
       const value = written(parsed, node);
       add(shown.has(node) ? shownAs : Kind.LITERAL, loc, value, [parsed.normalised, value]);
     }
@@ -245,7 +267,8 @@ function templateChecker(compiler, file, keys) {
       let shownAs;
       if (textAttribute) shownAs = Kind.RAW_ATTRIBUTE;
       else if (TEXT_DIRECTIVES.has(name)) shownAs = Kind.RAW_TEXT;
-      values(parsed, loc, shownAs);
+      const styled = name === Directive.BIND && arg?.isStatic && STYLING_ATTRIBUTES.has(arg.content);
+      values(parsed, loc, shownAs, styled ? stylingStrings(parsed.root) : undefined);
     }
   };
 

@@ -2,7 +2,7 @@
 
 One script per manual step a release asks of a project, such as an edit to its `.mcp.json`. `kit/bin/checks/project-checks DIR` runs every script here against the project in DIR. Use `--only NAME` to run a single check. The runner exits 2 if that check does not apply. The SessionStart hook `update-check` runs them for the session's folder, and `doctor --project DIR` runs them too.
 
-A check is `NAME.sh`, run as `bash NAME.sh PROJECT_DIR`. It reads and never writes. Its exit code says:
+A check is `NAME.sh`, run as `bash NAME.sh PROJECT_DIR`. Code that several checks share goes in `lib/`, which the runner does not run. A check reads and never writes. Its exit code says:
 
 - 0: the step is done.
 - 1: the step is missing. Line 1 of stdout says what is wrong, in one sentence. The lines after it give the exact edit.
