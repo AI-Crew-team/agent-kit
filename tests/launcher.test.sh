@@ -3,6 +3,7 @@
 # Usage: bash tests/launcher.test.sh
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
+picked=""   # set by pick_close
 
 readonly V1=v9.0.0 V2=v9.0.1 V_TEST=v9.0.2-rc1
 readonly T3_FIELD="Config folder" NONE_YET="no accounts yet"

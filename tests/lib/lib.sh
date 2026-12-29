@@ -293,12 +293,13 @@ pick_close() {
   grep -q "$PICK_ENDED" "$tmp/pick.out" || { fail "the command on the terminal did not end"; kill "$pick_pid" 2>/dev/null; }
   exec 3>&-
   wait "$pick_pid" 2>/dev/null
+  # shellcheck disable=SC2034  # the suites read it
   picked="$(tr -d '\r' <"$tmp/pick.out")"
 }
 # pick_with WAIT-TEXT KEYS ARGS...: starts agent-kit from $source_dir, sends KEYS once WAIT-TEXT shows. Sets picked.
 pick_with() {
   local wait_for="$1" keys="$2"; shift 2
-  pick_open bash "$source_dir/agent-kit" "$@"
+  pick_open bash "${source_dir:?}/agent-kit" "$@"
   pick_wait "$wait_for"
   pick_keys "$keys"
   pick_close
