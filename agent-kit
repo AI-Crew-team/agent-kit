@@ -59,6 +59,16 @@ readonly NEWLINE=$'\n'
 readonly READY=ready NOT_READY=later MANY=many ONE=one
 # Not offered on Windows: its hooks fail open there.
 readonly NOT_ON_WINDOWS=antigravity ALL_TOOLS="Claude Code, Codex, Antigravity or Grok"
+readonly HOW_TO_INSTALL="How to install one:
+  Claude Code: curl -fsSL https://claude.ai/install.sh | bash
+  Codex: https://github.com/openai/codex
+  Grok: https://docs.grok.com/build/overview
+  Antigravity: https://antigravity.google/download"
+# A Linux package's manager, and how it takes the package away. The first one found counts.
+readonly PACKAGE_REMOVALS="apt-get|sudo apt remove agent-kit
+dnf|sudo dnf remove agent-kit
+zypper|sudo zypper remove agent-kit
+apk|apk del agent-kit"
 readonly NUMBER_RE='^[1-9][0-9]*$' NO_ACCOUNTS="no accounts yet" UNKNOWN=unknown T3_FIELD="Config folder"
 # Claude Code's guard is push-guard and its neighbours; the other tools run command-guard.
 readonly GUARD_PATH_RE='hooks/(command-guard|push-guard)/run[.]sh'
@@ -365,6 +375,7 @@ latest_tag() {   # latest_tag PATTERN
 
 # Downloads new version numbers in the background, at most once a day, so nothing waits for the network.
 ask_for_versions() {
+  [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || return 0   # the package's command just took what the package has
   [ -z "$(find "$ASKED" -mtime "-$ASK_EVERY_DAYS" 2>/dev/null)" ] || return 0
   mkdir -p "$(dirname "$ASKED")" && touch "$ASKED" || return 0
   (GIT_TERMINAL_PROMPT=0 git -C "$SOURCE" fetch --quiet --tags origin </dev/null >/dev/null 2>&1 &)
@@ -599,7 +610,7 @@ choose_accounts() {
   trap 'exit 1' INT   # see pick
   tools="$(installed_tools)"
   if [ -z "$tools" ]; then
-    [ -z "$offer" ] || stop "found none of $ALL_TOOLS; install one, then run this again"
+    [ -z "$offer" ] || stop "found none of $ALL_TOOLS; install one, then run agent-kit again.$NEWLINE$HOW_TO_INSTALL"
     echo "Nothing to add: found none of $ALL_TOOLS. To add an account by name: agent-kit add claude-$NAME_HOLDER" >&2
     return 0
   fi
@@ -688,9 +699,10 @@ add_found() {
   [ -z "$any_added" ] || tell_lanify
 }
 
-# Puts the command in place, unless Homebrew or install.ps1 did that itself.
+# Puts the command in place, unless Homebrew, a Linux package or install.ps1 did that itself.
 put_command() {
   [ -z "${AGENT_KIT_FROM_BREW:-}" ] || return 0   # Homebrew put the command in place itself
+  [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || return 0
   # install.ps1 wrote agent-kit.cmd and put it on PATH. A link here would be a copy that goes stale.
   if [ "${AGENT_KIT_FROM_WINDOWS:-}" = "$ON" ]; then echo "Start it with: agent-kit (in a new terminal window)"; return 0; fi
   mkdir -p "$COMMAND_FOLDER"
@@ -734,6 +746,15 @@ check() {
   return "$failed"
 }
 
+# How to take away the command a Linux package installed.
+package_removal() {
+  local manager removal
+  while IFS='|' read -r manager removal; do
+    if command -v "$manager" >/dev/null; then echo "$removal"; return; fi
+  done <<<"$PACKAGE_REMOVALS"
+  echo "uninstall the agent-kit package"
+}
+
 remove() {
   local name
   [ -s "$ACCOUNTS" ] || stop "there is no account to remove"
@@ -750,6 +771,7 @@ remove() {
     echo "Remove the command too: powershell -ExecutionPolicy Bypass -File \"$(native_path "$SOURCE/install.ps1")\" -Remove"
     echo "Your brain stays."
     return 0
+  elif [ -n "${AGENT_KIT_FROM_PACKAGE:-}" ]; then echo "Remove the command too: $(package_removal)"
   elif [ -L "$COMMAND" ]; then rm "$COMMAND"; fi
   echo "Your brain stays. You can delete the download: $(dirname "$SOURCE")"
 }
@@ -883,6 +905,7 @@ start() {
   account_row "$1"; shift
   tool_row "$a_tool"
   command -v "$t_command" >/dev/null || stop "$t_label is not installed"
+  unset AGENT_KIT_FROM_PACKAGE   # the tool, and what it starts, did not come from the package
   put "$LAST_USED" "$(project)" "$a_name"
   # In its usual folder a tool must start without the variable: Claude Code keeps another login when it is set.
   if [ -n "$t_variable" ]; then
