@@ -1,0 +1,14 @@
+{
+  "name": "go-command",
+  "status": "proven",
+  "summary": "A Go command line program or service beside a server.",
+  "languages": ["go", "sql", "graphql", "protobuf"],
+  "builds": ["go.mod"],
+  "modules": [{"path": "internal/*", "layers": ["domain", "app", "adapters"], "strict": false, "entry": null, "except": ["platform", "shared"]}],
+  "familyRoots": ["internal/*/domain", "internal/*/app", "internal/*/adapters", "internal/platform", "internal/shared"],
+  "routes": [],
+  "fixed": [],
+  "tests": [],
+  "goCounts": true,
+  "uncounted": []
+}
