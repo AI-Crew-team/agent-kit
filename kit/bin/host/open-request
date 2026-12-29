@@ -36,7 +36,7 @@
 #      The text composes with `landing-message --part` (the title keeps no task id, the trailer is `Part-of:`, no `Refs:`) and
 #      the record gets `cr-record add --part`. Such a request merges by itself but the item stays open: nothing calls it
 #      landed. With --workflow, or on a branch that shows a sign of the delivery flow, it is refused (exit 2, one line).
-#      A text with a `Feature:` or `Cleanup:` line (kit-docs/feature-docs.md) is refused without --part.
+#      The text of a docs request (`docs_request` in lib.sh, kit-docs/feature-docs.md) is refused without --part.
 #   Running it again on an open request updates the text, the record and the answer: that is how the text is changed.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
@@ -64,8 +64,6 @@ readonly TEXT_WRITTEN='text: written'
 readonly UNKNOWN_STATE='waits: merge state unknown'
 readonly POLL_RETRIES=3
 readonly DEFAULT_POLL_SECONDS=5
-readonly DOCS_REQUEST_LINE='^(Spec: docs/features/|Cleanup: [^ ]+ [1-9][0-9]* [0-9a-f]{40}[[:space:]]*$)'
-readonly KEY_FEATURE_DOCS=.feature_docs
 readonly NAME_FORM='<type>/<id>-<slug>'
 case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "open-request: $*" >&2; exit "$EXIT_USAGE"; }
@@ -100,7 +98,7 @@ cat >"$scratch/in.md"
 [ -n "$(tr -d '[:space:]' <"$scratch/in.md")" ] || die "the request's text on stdin is empty"
 
 # A docs request leaves its item open, so it never goes without --part (kit-docs/feature-docs.md).
-if [ -n "$(project_key "$KEY_FEATURE_DOCS")" ] && grep -qE "$DOCS_REQUEST_LINE" "$scratch/in.md"; then
+if [ -n "$(docs_request "$(sed 1d "$scratch/in.md")")" ]; then
   [ "$part" -eq 1 ] || die "a request that publishes or removes shared docs needs --part, because its item stays open"
 fi
 

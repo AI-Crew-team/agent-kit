@@ -25,9 +25,10 @@
 #   search TEXT       one `<id> <title>` line for each item not in the last status whose title or body holds TEXT
 #                     (a fixed string, case as given), in id order.
 #   set-spec-link N URL
-#                     make the body's `Spec: ` line read `Spec: URL`, adding it after a blank line when absent. Only that line
-#                     changes, and the file is replaced atomically. A `Spec: ` line in a fenced code block is not it; two of
-#                     them, or an unclosed fence with none, are refused. Needs `perl`.
+#                     make the kit's `Spec: ` line in the body read `Spec: URL`, adding it after a blank line when absent. Only
+#                     that line changes, and the file is replaced atomically. The kit's line holds nothing but a link to a
+#                     `spec.md` under docs/features/ at a full commit; any other `Spec: ` line is a person's and stays, as
+#                     does one in a fenced code block. Two of the kit's, or an unclosed fence with none, are refused. Needs `perl`.
 #   check-spec-link N URL
 #                     exit 0 when the body holds exactly that one line, else 1. Writes nothing.
 #   Both exit 3 where there is no record of the item: only the coordinator's clone, which holds it, can confirm its link.
@@ -83,13 +84,15 @@ readonly SPEC_ARGS=2
 readonly NEED_PERL="perl"
 readonly SPEC_LINE_PREFIX="Spec: "
 readonly SPEC_URL_PATTERN='^https://[^[:space:][:cntrl:]]+$'
+# What the kit itself writes: a spec under docs/features/ at one commit. Any other `Spec: ` line is a person's and stays.
+readonly SPEC_KIT_URL='https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^/?#\\\s]+)+/blob/([0-9a-f]{40}|[0-9a-f]{64})/docs/features/[^?#\\\s]+/spec[.]md'
 readonly SPEC_SAME="same"
 readonly SPEC_CHANGED="changed"
 readonly SPEC_AMBIGUOUS="ambiguous"
-# Arguments: URL, prefix, the three state words, the item file, the file to write. Prints the state. The body starts after the
-# first empty line; a fenced line is not the kit's line; every byte but that line stays.
+# Arguments: URL, prefix, the pattern of a kit link, the three state words, the item file, the file to write.
+# Prints the state. The body starts after the first empty line; a fenced line is not the kit's line; every byte but that line stays.
 readonly SPEC_PERL='
-  my ($url, $prefix, $same, $changed, $ambiguous, $in, $out) = @ARGV;
+  my ($url, $prefix, $kit, $same, $changed, $ambiguous, $in, $out) = @ARGV;
   open my $r, "<:raw", $in or die "cannot read $in: $!\n";
   my @lines = <$r>;
   my $head = @lines;
@@ -101,7 +104,7 @@ readonly SPEC_PERL='
     my ($m, $rest) = $t =~ /\A {0,3}(`{3,}|~{3,})(.*)\z/;
     if (!defined $fence) {
       if (defined $m && (index($m, "~") == 0 || index($rest, "`") < 0)) { $fence = $m }
-      elsif (index($t, $prefix) == 0) { push @hits, $i }
+      elsif ($t eq $prefix . $url || $t =~ /\A\Q$prefix\E[ \t]*(?:$kit)[ \t]*\z/) { push @hits, $i }
     } elsif (defined $m && substr($m, 0, 1) eq substr($fence, 0, 1) && length($m) >= length($fence) && $rest =~ /\A\s*\z/) {
       undef $fence;
     }
@@ -212,13 +215,13 @@ need_record() {   # need_record N: the item of a spec link, which only the clone
 
 spec_state() {   # spec_state FILE URL OUT: the state word; OUT, when not empty, gets the edited file
   command -v "$NEED_PERL" >/dev/null 2>&1 || die "perl is not installed"
-  "$NEED_PERL" -e "$SPEC_PERL" -- "$2" "$SPEC_LINE_PREFIX" "$SPEC_SAME" "$SPEC_CHANGED" "$SPEC_AMBIGUOUS" "$1" "$3" \
+  "$NEED_PERL" -e "$SPEC_PERL" -- "$2" "$SPEC_LINE_PREFIX" "$SPEC_KIT_URL" "$SPEC_SAME" "$SPEC_CHANGED" "$SPEC_AMBIGUOUS" "$1" "$3" \
     || die "could not read or write $1" "$EXIT_NOT_FOUND"
 }
 
 refuse_ambiguous() {   # refuse_ambiguous STATE FILE
   [ "$1" != "$SPEC_AMBIGUOUS" ] \
-    || die "$2 has more than one '$SPEC_LINE_PREFIX' line, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_NOT_FOUND"
+    || die "$2 has more than one '$SPEC_LINE_PREFIX' line with a spec link, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_NOT_FOUND"
 }
 
 check_spec_link() {   # check_spec_link N URL

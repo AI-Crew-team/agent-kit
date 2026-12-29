@@ -10,6 +10,8 @@
 #        feature-docs cleanup ID REQUEST [SLICE=REQUEST ...]       stage the removal on the integration branch
 #        feature-docs sweep ID REQUEST                  stage a removal that was missed, on a new docs branch
 #        feature-docs landing ID <SNAPSHOT_JSON         may this change request land? (auto-land, code-host merge)
+#                                                      ID is - for a request without an item. `.message` is the text a merge
+#                                                      by hand commits; without the key it is composed from the description
 #        feature-docs release ID REQUEST IMPLEMENTATION_REQUEST
 #   REQUEST is the number of the merged docs request. `start` keeps the approved head on this machine, so later calls
 #   check that same head again without --owner-head. Exit 0 done, 1 refused with one line on stderr.
@@ -17,23 +19,23 @@
 set -euo pipefail
 here="$(cd -P "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
-readonly HELP_LINES='2,19p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
+readonly HELP_LINES='2,21p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
 readonly REQUEST_PATTERN='^[1-9][0-9]*$' SHA_PATTERN='^[0-9a-f]{40}$'
 readonly REGULAR='100644 ' DELETED=D
-readonly DOCS_ROOT=docs/features GLOSSARY=GLOSSARY.md
-readonly PIN_FILE=publication.json KEEP_PRIVATE=feature-docs-private
-readonly KEY_MODE=.feature_docs SHARED=shared PRIVATE=private
+readonly DOCS_ROOT="$LIB_DOCS_ROOT" GLOSSARY=GLOSSARY.md NO_ITEM=-
+readonly PIN_FILE=publication.json CLEANED_FILE=cleanup.json KEEP_PRIVATE=feature-docs-private
+readonly KEY_MODE="$LIB_KEY_FEATURE_DOCS" SHARED="$LIB_FEATURE_DOCS_SHARED" PRIVATE=private
 readonly OWNER_HEAD=--owner-head HISTORICAL=--historical OPEN=--open CHECK=--check APPROVED=--approved CARD_CHECKED=--card-checked
 readonly TOOL_FILES=feature-files TOOL_APPROVAL=feature-approval TOOL_LINK=feature-link TOOL_SLICES=feature-slices
-readonly TOOL_HOST=code-host TOOL_LANDED=landed-refs TOOL_SCAN=scan-text
-readonly LINE_FEATURE=Feature LINE_SPEC=Spec LINE_CLEANUP=Cleanup LINE_PUBLICATION=Publication LINE_SLICES='Slice outcomes' LINE_LATE='Late checks'
-readonly CLEANUP_PATTERN='^[^ ]+ [1-9][0-9]* [0-9a-f]{40}$' SHARED_FILE='^docs/features/[^/]+/(spec|plan)\.md$' LOCAL_CHILD='^.+\.[0-9]+$' SECOND_PARENT='^2'
+readonly TOOL_HOST=code-host TOOL_LANDED=landed-refs TOOL_SCAN=scan-text TOOL_MESSAGE=landing-message
+readonly LINE_PUBLICATION=Publication LINE_SLICES='Slice outcomes' LINE_LATE='Late checks'
+readonly ITEM_FOLDER='^"?docs/features/[^/]+/' NO_MATCH=1 LOCAL_CHILD='^.+\.[0-9]+$' SECOND_PARENT='^2'
 readonly PRIVATE_PATH='(^|[^[:alnum:]_.-])(private[/\\]|/Users/|/home/)|[[:alpha:]]:[/\\]Users[/\\]'
 fail() { echo "feature-docs: $*" >&2; exit 1; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ "$#" -ge "$REQUIRED" ] || fail "expected a command and an item ID (see --help)"
 action="$1" id="${2#\#}"; shift "$REQUIRED"
-valid_item_id "$id" && [[ "$id" != *..* ]] || fail "'$id' is not an item ID"
+{ [ "$action" = landing ] && [ "$id" = "$NO_ITEM" ]; } || { valid_item_id "$id" && [[ "$id" != *..* ]]; } || fail "'$id' is not an item ID"
 cd "$(git rev-parse --show-toplevel)"
 mode="$(project_key "$KEY_MODE")"
 case "$mode" in "$SHARED"|"$PRIVATE"|"") ;; *) fail "feature_docs is '$mode', not $PRIVATE or $SHARED" ;; esac
@@ -50,7 +52,6 @@ item_dir() {
   printf '%s\n' "$found"
 }
 published() { git ls-tree --name-only "$base" -- "$DOCS_ROOT/" 2>/dev/null | grep -Fq -- "$DOCS_ROOT/$id-"; }
-line_in() { K="$1: " awk 'index($0, ENVIRON["K"]) == 1 { v = substr($0, length(ENVIRON["K"]) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); if (v != "") { print v; exit } }' <<<"$2"; }
 
 # approve REQUEST [FLAGS...]: sets PROOF, SHA, URL and PLAN once the host confirms the publication. The head the owner
 # approved on this machine is read from the pin, and only for the same request.
@@ -141,29 +142,64 @@ removed_only() {
   [ "$(git diff --no-renames --name-status "$base...$1" | sort)" = "$wanted" ] || fail "a cleanup request removes the spec and plan of $id and nothing else"
 }
 
+# leaves_shared_files RANGE [DIR]: the request changes no file in an item's shared folder, apart from DIR. A diff that cannot
+# be read is a refusal too, so only "nothing found" passes.
+leaves_shared_files() {
+  local changed found rc=0
+  changed="$(git diff --no-renames --name-only "$1" -- "$DOCS_ROOT" ${2:+":(exclude)$2"})" || fail "cannot compare the request with $dev"
+  found="$(grep -E "$ITEM_FOLDER" <<<"$changed")" || rc=$?
+  [ "$rc" -ne "$NO_MATCH" ] || return 0
+  [ "$rc" -eq 0 ] || fail "cannot read the files the request changes"
+  fail "the request changes ${found%%$'\n'*}, a shared file that is not its own to change. See docs/feature-docs.md"
+}
+
+# need_commit SHA: a request from another clone or a fork may not be here yet.
+need_commit() {
+  git cat-file -e "$1^{commit}" 2>/dev/null || git fetch --quiet "$LIB_ORIGIN" "$1" 2>/dev/null || true
+  git cat-file -e "$1^{commit}" 2>/dev/null || fail "the head $1 is not in this repository. Fetch the request, then try again"
+}
+
+# cleaned: the `cleanup` command passed here for this publication, so somebody looked at the card and the slices.
+cleaned() {
+  local file
+  file="$(item_dir)/$CLEANED_FILE"
+  [ -f "$file" ] && [ ! -L "$file" ] && jq -e --arg r "$PIN_REQUEST" --arg s "$SHA" '.request == $r and .sha == $s' "$file" >/dev/null 2>&1
+}
+
+# landing_text SNAPSHOT: what the merge commits: the message of a merge by hand, else what the landing composes.
+landing_text() {
+  local file text
+  if jq -e 'has("message")' <<<"$1" >/dev/null; then jq -r '.message // ""' <<<"$1"; return 0; fi
+  file="$(mktemp)"
+  jq -r '(.title // "") + "\n\n" + (.body // "")' <<<"$1" >"$file"
+  text="$("$(kit_tool "$TOOL_MESSAGE")" --file "$file" --item "$id")" || { rm -f "$file"; exit 1; }
+  rm -f "$file"
+  printf '%s\n' "$text"
+}
+
 landing() {
-  local snap body head request text outcomes slice other shown_head="$owner_head"
+  local snap body head request text outcomes slice other kind branch wanted shown_head="$owner_head"
   owner_head=""   # it names this request's head, which is the docs request's own head only for a publication
   snap="$(cat)"
   [ "$(jq -r '.base // ""' <<<"$snap")" = "$dev" ] || return 0
   [ -n "$mode" ] || return 0
+  [ "$id" != "$NO_ITEM" ] || [ "$mode" = "$SHARED" ] || return 0
   body="$(jq -r '.body // ""' <<<"$snap")"; head="$(jq -r '.head // ""' <<<"$snap")"
   [[ "$head" =~ $SHA_PATTERN ]] || fail "the request has no full head commit"
   fetch_dev
   request="$(jq -r '.url // ""' <<<"$snap")"; request="${request##*/}"
-  # Prose may start with `Feature:` too. A docs request also names its spec, and a cleanup names a request and a commit.
-  if [ "$mode" = "$SHARED" ] && [ -n "$(line_in "$LINE_FEATURE" "$body")" ] && [[ "$(line_in "$LINE_SPEC" "$body")" == "$DOCS_ROOT/"* ]]; then
-    [ "$(line_in "$LINE_FEATURE" "$body")" = "$id" ] || fail "the request publishes another item than $id"
+  kind="$(docs_request "$body")"
+  if [ "$kind" = "$LIB_DOCS_FEATURE" ]; then
+    [ "$(text_line "$LIB_LINE_FEATURE" "$body")" = "$id" ] || fail "the request publishes another item than $id"
     [[ "$request" =~ $REQUEST_PATTERN ]] || fail "the request has no number"
     owner_head="$shown_head"
     approve "$request" "$OPEN"
     git diff --no-renames --name-only "$base...$head" | check_documents "$head" "$(jq -r .spec <<<"$PLAN")" "$(jq -r .plan <<<"$PLAN")"
     return 0
   fi
-  text="$(line_in "$LINE_CLEANUP" "$body")"
-  if [[ "$text" =~ $CLEANUP_PATTERN ]]; then
+  if [ "$kind" = "$LIB_DOCS_CLEANUP" ]; then
     # A removal needs no approval, only proof that it takes away the published files after the work landed.
-    read -r other request SHA <<<"$text"
+    read -r other request SHA <<<"$(text_line "$LIB_LINE_CLEANUP" "$body")"
     [ "$other" = "$id" ] || fail "the request cleans up another item than $id"
     git merge-base --is-ancestor "$SHA" "$base" 2>/dev/null || fail "$SHA is not on $dev"
     PLAN="$("$files" validate "$id" "$SHA")" || exit 1
@@ -172,25 +208,30 @@ landing() {
     removed_only "$head"
     return 0
   fi
-  if ! published && ! request_flow_sign "$(jq -r '.branch // ""' <<<"$snap")"; then
+  branch="$(jq -r '.branch // ""' <<<"$snap")"
+  PIN_REQUEST=""
+  if [ "$id" != "$NO_ITEM" ] && { published || request_flow_sign "$branch"; }; then gate; fi
+  if [ -z "$PIN_REQUEST" ]; then
     [ "$mode" = "$SHARED" ] || return 0
-    other="$(git diff --no-renames --name-only "$base...$head" -- "$DOCS_ROOT" | grep -E "$SHARED_FILE" || true)"
-    [ -z "$other" ] || fail "the request changes ${other%%$'\n'*} and is no docs request. Publish it as docs/feature-docs.md says"
+    need_commit "$head"
+    leaves_shared_files "$base...$head"
     return 0
   fi
-  gate
-  [ -n "$PIN_REQUEST" ] || return 0
+  wanted="$(jq -er .integration <<<"$PLAN")"
+  [ "$branch" = "$wanted" ] || fail "$id lands from the branch its plan names, $wanted, not from '$branch'"
+  need_commit "$head"
   git merge-base --is-ancestor "$base" "$head" || fail "bring $dev into the integration branch, then check it again"
   [ -z "$(git ls-tree -r --name-only "$head" -- "$(jq -r .dir <<<"$PLAN")")" ] || fail "the shared files of $id are still on the branch. Run feature-docs cleanup"
-  other="$(git diff --no-renames --name-only "$base" "$head" -- "$DOCS_ROOT" | grep -Fv -- "$(jq -r .dir <<<"$PLAN")/" || true)"
-  [ -z "$other" ] || fail "the request changes another item's files: ${other%%$'\n'*}"
-  [ "$(line_in "$LINE_PUBLICATION" "$body")" = "$id $PIN_REQUEST $SHA" ] || fail "the request needs the line '$LINE_PUBLICATION: $id $PIN_REQUEST $SHA' under ## What changes"
-  outcomes="$(line_in "$LINE_SLICES" "$body")"
+  cleaned || fail "no cleanup of $id passed on this machine for this publication. Run feature-docs cleanup $id $PIN_REQUEST on $wanted"
+  leaves_shared_files "$base..$head" "$(jq -r .dir <<<"$PLAN")"
+  text="$(landing_text "$snap")" || exit 1
+  [ "$(text_line "$LINE_PUBLICATION" "$text")" = "$id $PIN_REQUEST $SHA" ] || fail "the landing commit would lack the line '$LINE_PUBLICATION: $id $PIN_REQUEST $SHA'. Put it under ## What changes, and in the --message of a merge by hand"
+  outcomes="$(text_line "$LINE_SLICES" "$text")"
   [ -n "$outcomes" ] || fail "the request needs a '$LINE_SLICES:' line under ## What changes"
   while IFS= read -r slice; do
     [ -z "$slice" ] || grep -Fqw -- "$slice" <<<"$outcomes" || fail "'$LINE_SLICES:' does not name $slice"
   done <<<"$(jq -r '.order[]' <<<"$PLAN")"
-  [ -n "$(line_in "$LINE_LATE" "$body")" ] || fail "the request needs a '$LINE_LATE:' line under ## What changes"
+  [ -n "$(text_line "$LINE_LATE" "$text")" ] || fail "the request needs a '$LINE_LATE:' line under ## What changes"
 }
 
 # card_has_link: the card shows the spec link. Only on a tracker no command can read does the owner's look stand in for it.
@@ -235,7 +276,7 @@ if [ "$action" = stage ]; then
   [ -n "$changes" ] || fail "nothing is staged"
   check_documents "" "$spec" "$path" <<<"$changes"
   gitleaks git --staged --redact --no-banner >&2 || fail "gitleaks refused the staged files"
-  printf '%s: %s\nSpec: %s\nPlan: %s\n' "$LINE_FEATURE" "$id" "$spec" "$path"
+  printf '%s: %s\nSpec: %s\nPlan: %s\n' "$LIB_LINE_FEATURE" "$id" "$spec" "$path"
   exit 0
 fi
 if [ "$action" = private ]; then
@@ -281,14 +322,18 @@ case "$action" in
     git merge-base --is-ancestor "$base" HEAD || fail "bring $dev into the integration branch first"
     card_has_link
     "$(kit_tool "$TOOL_SLICES")" "$id" "$SHA" "$@" || exit 1
-    "$files" cleanup "$id" "$SHA" ;;
+    "$files" cleanup "$id" "$SHA"
+    dir="$(item_dir)" || exit 1
+    [ -n "$dir" ] || fail "no local folder for $id. Run feature-docs start $id $request"
+    [ ! -L "$dir/$CLEANED_FILE" ] || fail "$dir/$CLEANED_FILE is a link"
+    jq -n --arg request "$request" --arg sha "$SHA" '{request: $request, sha: $sha}' >"$dir/$CLEANED_FILE" ;;
   sweep)
     on_new_docs_branch
     work_landed
     card_has_link
     "$files" cleanup "$id" "$SHA"
     ! git diff --cached --quiet || { echo "feature-docs: nothing to clean up for $id" >&2; exit 0; }
-    printf '%s: %s %s %s\n' "$LINE_CLEANUP" "$id" "$request" "$SHA" ;;
+    printf '%s: %s %s %s\n' "$LIB_LINE_CLEANUP" "$id" "$request" "$SHA" ;;
   release)
     record="$("$(kit_tool "$TOOL_HOST")" snapshot "$1")" || exit 1
     landed="$(jq -er --arg dev "$dev" --arg branch "$(jq -er .integration <<<"$PLAN")" \
@@ -297,12 +342,12 @@ case "$action" in
       || fail "the implementation is not on $dev after this publication"
     summary="$(git show -s --format=%B "$landed")"
     # GitLab may put a merge commit on top of the squash, whose own message holds the lines.
-    if [ -z "$(line_in "$LINE_PUBLICATION" "$summary")" ] && git rev-parse --verify --quiet "$landed$SECOND_PARENT" >/dev/null; then
+    if [ -z "$(text_line "$LINE_PUBLICATION" "$summary")" ] && git rev-parse --verify --quiet "$landed$SECOND_PARENT" >/dev/null; then
       summary="$(git show -s --format=%B "$landed$SECOND_PARENT")"
     fi
-    [ "$(line_in "$LINE_PUBLICATION" "$summary")" = "$id $request $SHA" ] || fail "the landing names another publication"
+    [ "$(text_line "$LINE_PUBLICATION" "$summary")" = "$id $request $SHA" ] || fail "the landing names another publication"
     for label in "$LINE_SLICES" "$LINE_LATE"; do
-      [ -n "$(line_in "$label" "$summary")" ] || fail "the landing has no '$label:' line"
+      [ -n "$(text_line "$label" "$summary")" ] || fail "the landing has no '$label:' line"
     done
     printf '%s\n\n' "$summary"
     git show "$SHA:$(jq -er .plan <<<"$PLAN")" ;;

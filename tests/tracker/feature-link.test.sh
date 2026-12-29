@@ -17,6 +17,9 @@ readonly SHA=0123456789012345678901234567890123456789
 readonly LONG_SHA="${SHA}012345678901234567890123"
 readonly URL="https://github.com/o/r/blob/$SHA/docs/features/DEM-1-thing/spec.md"
 readonly OTHER_URL="https://gitlab.example.com/g/s/r/-/blob/$LONG_SHA/docs/features/DEM-1-thing/spec.md"
+readonly OLD_URL="${URL/"$SHA"/"${SHA//0/f}"}"
+readonly USER_LINE="Spec: retain the existing export format"
+readonly USER_LINK="Spec: https://example.com/spec.md"
 readonly tool="$src/kit/bin/host/feature-link"
 readonly adapter="$src/kit/templates/project/trackers/lanify.sh"
 readonly file_adapter="$src/kit/templates/project/trackers/file.sh"
@@ -56,7 +59,7 @@ mkrepo "$lan" '{"name":"Lanify","writes":"auto","project":"DEM"}' ""
 printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$adapter" >"$lan/scripts/tracker.sh"
 
 # --- replace, append, idempotent --------------------------------------------------------------------------------------
-seed 'Intro\n\nSpec: draft\n- [ ] accept [a](https://example.com)\n\n\n'
+seed "Intro\n\nSpec: $OLD_URL\n- [ ] accept [a](https://example.com)\n\n\n"
 link "$lan" "$ITEM" "$URL"; check "replace" 0 "$rc"; sent "replace" 1
 is "only the spec line changes" "$(want "Intro\n\nSpec: $URL\n- [ ] accept [a](https://example.com)\n\n\n")" "$(card)"
 is "only the description is sent" '["description"]' "$(lastmut | jq -c '.body.variables.input | keys')"
@@ -73,9 +76,14 @@ append "append, one newline" 'Text\n' "Text\n\nSpec: $URL\n"
 append "append, blank line already" 'Text\n\n' "Text\n\nSpec: $URL\n"
 append "append, empty" '' "Spec: $URL"
 append "append, CRLF" 'One\r\nTwo\r\n' "One\r\nTwo\r\n\r\nSpec: $URL\r\n"
-append "replace keeps CRLF" 'One\r\nSpec: old\r\nTwo\r\n\r\n' "One\r\nSpec: $URL\r\nTwo\r\n\r\n"
+append "replace keeps CRLF" "One\r\nSpec: $OLD_URL\r\nTwo\r\n\r\n" "One\r\nSpec: $URL\r\nTwo\r\n\r\n"
 append "fenced line is not the kit's" '```\nSpec: example\n```\n' "\`\`\`\nSpec: example\n\`\`\`\n\nSpec: $URL\n"
-append "fenced line stays beside the kit's" '~~~~\nSpec: example\n~~~\n~~~~\nSpec: old\n' "~~~~\nSpec: example\n~~~\n~~~~\nSpec: $URL\n"
+append "fenced line stays beside the kit's" "~~~~\nSpec: example\n~~~\n~~~~\nSpec: $OLD_URL\n" "~~~~\nSpec: example\n~~~\n~~~~\nSpec: $URL\n"
+append "a person's own Spec: line stays" "$USER_LINE\n" "$USER_LINE\n\nSpec: $URL\n"
+append "a person's own link stays" "$USER_LINK\n" "$USER_LINK\n\nSpec: $URL\n"
+append "text after the kit's link is a person's" "Spec: $OLD_URL and more\n" "Spec: $OLD_URL and more\n\nSpec: $URL\n"
+append "a person's line beside the kit's" "$USER_LINE\nSpec: $OLD_URL\n" "$USER_LINE\nSpec: $URL\n"
+link "$lan" "$ITEM" "$URL" --check; check "check beside a person's line" 0 "$rc"
 
 # --- refusals that change nothing -------------------------------------------------------------------------------------
 refused() {   # refused LABEL DESCRIPTION
@@ -83,7 +91,7 @@ refused() {   # refused LABEL DESCRIPTION
   link "$lan" "$ITEM" "$URL"; check "$1" "$EXIT_PENDING" "$rc"; sent "$1" 0
   is "$1: unchanged" "$(want "$2")" "$(card)"
 }
-refused "two spec lines" 'Spec: a\nSpec: b\n'
+refused "two spec lines" "Spec: $OLD_URL\nSpec: $OTHER_URL\n"
 refused "unclosed fence" 'Text\n```\ncode\n'
 
 # --- a write that does not go through ---------------------------------------------------------------------------------
@@ -164,7 +172,11 @@ cmp -s "$tmp/expected" "$item" || { echo "  file: the item differs beyond the ap
 link "$fil" "$FILE_ITEM" "$OTHER_URL"; check "file: replace" 0 "$rc"
 is "file: one kit line after a replace" 1 "$(grep -c "^Spec: https" "$item")"
 is "file: no temporary file left" 1 "$(find "${item%/*}" -type f | wc -l | tr -d ' ')"
-printf 'T\n\nSpec: a\nSpec: b\n' >"$item"; cp "$item" "$tmp/expected"
+printf 'T\n\n%s\n%s\n' "$USER_LINE" "$USER_LINK" >"$item"; cp "$item" "$tmp/expected"; printf '\nSpec: %s\n' "$URL" >>"$tmp/expected"
+link "$fil" "$FILE_ITEM" "$URL"; check "file: beside a person's lines" 0 "$rc"
+cmp -s "$tmp/expected" "$item" || { echo "  file: a person's Spec: line changed"; fails=$((fails+1)); }
+link "$fil" "$FILE_ITEM" "$URL" --check; check "file: check beside a person's lines" 0 "$rc"
+printf 'T\n\nSpec: %s\nSpec: %s\n' "$OLD_URL" "$OTHER_URL" >"$item"; cp "$item" "$tmp/expected"
 link "$fil" "$FILE_ITEM" "$URL"; check "file: ambiguous" "$EXIT_PENDING" "$rc"
 cmp -s "$tmp/expected" "$item" || { echo "  file: an ambiguous item changed"; fails=$((fails+1)); }
 for flag in --check ""; do

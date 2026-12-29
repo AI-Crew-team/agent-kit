@@ -649,6 +649,22 @@ for route in after_merge record_merge; do
 done
 export SNAP_BRANCH="feat/$AFTER_OWN.1-x"; after_merge; unset SNAP_BRANCH
 check "shared docs, a local child: refused" "$EXIT_ACT" "$RC"; contains "shared docs, a local child: the reason" "local child" "$OUT"
+export SNAP_BRANCH=fix/typo; after_merge
+check "shared docs, no item: an ordinary change merges" 0 "$RC"; contains "shared docs, no item: the driver merged" "merge $PR" "$(cat "$tmp/driver.log")"
+before_shared="$(git -C "$PM" rev-parse HEAD)"
+mkdir -p "$PM/${published%/*}"; echo changed >"$PM/$published"
+git -C "$PM" add "$published"; git -C "$PM" commit -q -m "docs: change a shared file"
+after_merge
+check "shared docs, no item: a shared file is refused" "$EXIT_ACT" "$RC"; contains "shared docs, no item: names the file" "$published" "$OUT"
+lacks "shared docs, no item: never reaches the driver's merge" "merge $PR" "$(cat "$tmp/driver.log")"
+git -C "$PM" reset -q --hard "$before_shared"
+unset SNAP_BRANCH
+# The check is given the message this merge commits.
+cp -R "$src/kit/bin" "$tmp/recording-kit"
+printf '#!/usr/bin/env bash\ncat >"%s"\n' "$tmp/asked.json" >"$tmp/recording-kit/stages/feature-docs"
+ch="$tmp/recording-kit/host/code-host"; after_merge; ch="$src/kit/bin/host/code-host"
+check "shared docs, the message: merges" 0 "$RC"
+check "shared docs, the message goes to the check" "$REFS" "$(jq -r .message "$tmp/asked.json")"
 printf '%s\n' "$plain" >"$tmp/shared.json"
 after_merge; check "shared docs off: merges" 0 "$RC"
 unset AGENT_KIT_PROJECT

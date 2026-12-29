@@ -508,6 +508,8 @@ evaluate() {
     after_wait || return 1
     [ -z "$rec" ] || [ "$(jq -r '.part // false' <<<"$rec" 2>/dev/null)" != true ] || R_PART=1
   fi
+  # A docs request leaves its item open, whatever its record says.
+  [ -z "$(docs_request "$(jq -r '.body // ""' <<<"$snap")")" ] || R_PART=1
   shared_docs_wait "$snap" || return 1
   # the session
   act="$("$(kit_tool "$CR_RECORD")" activity "$R_BRANCH" 2>/dev/null)"

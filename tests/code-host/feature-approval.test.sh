@@ -125,6 +125,7 @@ run "GitLab with a yes in chat" "$OK" "$ITEM" "$NUMBER" --owner-head "$head"
 [ "$(jq -r .url <<<"$out")" = "$GITLAB/-/blob/$merged/$DIR/spec.md" ] || { echo "  GitLab link: $out"; fails=$((fails+1)); }
 git rev-parse "$merged:$DIR/plan.md" >"$ANSWERS/plan-blob"
 approved_at 2027-01-01T11:00:00.000Z; run "GitLab approval of an older head" "$REFUSED" "$ITEM" "$NUMBER" --owner-head "$head"
+approved_at 2027-01-02T10:00:00.000Z; run "GitLab approval at the moment of the push" "$REFUSED" "$ITEM" "$NUMBER" --owner-head "$head"
 approved_at ""; run "GitLab without approval times" "$REFUSED" "$ITEM" "$NUMBER" --owner-head "$head"
 approved_at 2027-01-02T11:00:00.000Z
 versions "$merged"; run "GitLab without a version for the head" "$REFUSED" "$ITEM" "$NUMBER" --owner-head "$head"

@@ -16,7 +16,7 @@ cp "$src/kit/bin/lib.sh" "$tmp/bin/"
 cp "$src/kit/bin/stages/"{feature-docs,feature-files,project-config} "$tmp/bin/stages/"
 cp "$src/kit/bin/gates/"{spec-approved,playtest-verdict} "$tmp/bin/gates/"
 cp "$src/kit/bin/checks/"{scan-text,check-ledger} "$tmp/bin/checks/"
-cp "$src/kit/bin/landing/landed-refs" "$tmp/bin/landing/"
+cp "$src/kit/bin/landing/"{landed-refs,landing-message} "$tmp/bin/landing/"
 tool="$tmp/bin/stages/feature-docs"
 gate="$tmp/bin/gates/spec-approved"
 cat >"$tmp/bin/host/feature-approval" <<'HOST'
@@ -50,6 +50,13 @@ set -eu
 jq -n --arg branch "$BRANCH" --arg sha "$LANDED" '{state:"merged",base:"main",branch:$branch,merge_commit:$sha}'
 HOST
 chmod +x "$tmp/bin/host/"*
+# landing REQUEST BASE BODY [FILTER]: asks the check both landing paths ask, about the current head
+landing() {
+  jq -n --arg n "$1" --arg base "$2" --arg body "$3" --arg head "$(git rev-parse HEAD)" --arg branch "$(git branch --show-current)" \
+    '{url: ("https://example.invalid/project/pull/" + $n), title: "feat: deliver search", base: $base, body: $body, head: $head, branch: $branch}' \
+    | jq "${4:-.}" >"$tmp/snapshot"
+  "$tool" landing "$ITEM" <"$tmp/snapshot"
+}
 refuses() {
   if "$@" >"$tmp/out" 2>&1; then echo "unexpected success: $*"; exit 1; fi
 }
@@ -108,21 +115,44 @@ UNREADABLE="$NO_COMMAND" "$tool" cleanup "$ITEM" "$PUBLICATION" --card-checked
 git reset -q --hard
 PENDING=1 refuses "$tool" cleanup "$ITEM" "$PUBLICATION"
 test -f "$DIR/spec.md"
+# Deleting the two files by hand is no cleanup: it asks neither the card nor the slices.
+readonly CLEANED="$LOCAL/cleanup.json"
+rm -f "$CLEANED"
+git rm -q "$DIR/spec.md" "$DIR/plan.md"
+git commit -qm 'feat: remove by hand'
+by_hand="Publication: $ITEM $PUBLICATION $PUBLISHED
+Slice outcomes: ABC-18 and ABC-19 passed
+Late checks: none"
+refuses landing "$IMPLEMENTATION" main "$by_hand"
+grep -F 'Run feature-docs cleanup' "$tmp/out"
+# On another machine the files are gone from the branch already: a repeated cleanup proves the card and the slices there.
+"$tool" cleanup "$ITEM" "$PUBLICATION"
+git diff --cached --quiet
+landing "$IMPLEMENTATION" main "$by_hand"
+jq '.sha = "other"' "$CLEANED" >"$tmp/cleaned" && cp "$tmp/cleaned" "$CLEANED"
+refuses landing "$IMPLEMENTATION" main "$by_hand"
+git reset -q --hard HEAD~1
 "$tool" cleanup "$ITEM" "$PUBLICATION"
 test ! -e "$DIR/spec.md" && test ! -e "$DIR/plan.md"
 test -f docs/notes.md
 git commit -qm 'feat: deliver search' -m "Publication: $ITEM $PUBLICATION $PUBLISHED
 Slice outcomes: ABC-18 and ABC-19 passed
 Late checks: none" -m "Refs: $ITEM"
-# landing REQUEST BASE BODY: asks the check both landing paths ask, about the current head
-landing() {
-  jq -n --arg n "$1" --arg base "$2" --arg body "$3" --arg head "$(git rev-parse HEAD)" --arg branch "$(git branch --show-current)" \
-    '{url: ("https://example.invalid/project/pull/" + $n), base: $base, body: $body, head: $head, branch: $branch}' >"$tmp/snapshot"
-  "$tool" landing "$ITEM" <"$tmp/snapshot"
-}
 good="$(git show -s --format=%B)"
 landing "$IMPLEMENTATION" main "$good"
 landing "$IMPLEMENTATION" other 'no lines'
+# Only the plan's own branch can be released, so no other one lands.
+refuses landing "$IMPLEMENTATION" main "$good" '.branch = "feat/ABC-17-other"'
+grep -F "$BRANCH" "$tmp/out"
+# The squash keeps the text under Why and What changes. Lines under another heading would be lost.
+headed=$'## Why\n\nPeople search.\n\n## What changes\n\nSearch works.\n'
+lines="$(sed '1,/^$/d; /^Refs:/d' <<<"$good")"
+landing "$IMPLEMENTATION" main "$headed"$'\n'"$lines"
+refuses landing "$IMPLEMENTATION" main "$headed"$'\n## Release\n\n'"$lines"$'\n\nMore text.'
+# A merge by hand commits the message it was given, whatever the description says.
+refuses landing "$IMPLEMENTATION" main "$good" '.message = "Refs: ABC-17"'
+refuses landing "$IMPLEMENTATION" main "$good" '.message = ""'
+landing "$IMPLEMENTATION" main 'no lines' ".message = $(jq -Rs . <<<"$good")"
 # A switch to private leaves a published item shared, on this machine and on one that never started it.
 echo '{"feature_docs":"private","environments":{"dev":{"branch":"main"}}}' >"$tmp/private.json"
 AGENT_KIT_PROJECT="$tmp/private.json" "$tool" gate "$ITEM"
@@ -211,6 +241,22 @@ prose_landing
 mkdir -p docs/features/ABC-41-prose; echo Spec >docs/features/ABC-41-prose/spec.md
 git add docs; git commit -qm 'docs: sneak a spec in'
 refuses prose_landing
+# The same for a request without an item, and for an item that stays private. An ordinary change passes both.
+no_item() { jq -n --arg head "$1" '{url: "https://example.invalid/project/pull/91", base: "main", body: "x", head: $head, branch: "fix/typo"}' | "$tool" landing -; }
+as_private() { jq -n --arg head "$1" '{url: "https://example.invalid/project/pull/92", base: "main", body: "x", head: $head, branch: "feat/ABC-40-old"}' | "$tool" landing ABC-40; }
+printf 'Integration branch: feat/ABC-40-old\n' >private/features/ABC-40-old/playtest-handoff.md
+sneak="$(git rev-parse HEAD)"; ordinary="$(git rev-parse HEAD~1)"
+for ask in no_item as_private; do
+  "$ask" "$ordinary"
+  refuses "$ask" "$sneak"
+  grep -F 'docs/features/ABC-41-prose/spec.md' "$tmp/out"
+  refuses "$ask" "${sneak//[0-9]/0}"   # a diff that cannot be read is no clean diff
+done
+AGENT_KIT_PROJECT="$tmp/private.json" no_item "$sneak"
+git reset -q --hard "$ordinary"
+mkdir -p "$other_dir"; echo note >"$other_dir/note.md"
+git add docs; git commit -qm 'docs: a third file'
+refuses no_item "$(git rev-parse HEAD)"
 echo '{}' >"$tmp/plain.json"
 AGENT_KIT_PROJECT="$tmp/plain.json" "$tool" gate ABC-99
 echo 'feature-docs: all tests pass'

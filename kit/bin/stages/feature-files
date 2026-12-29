@@ -460,10 +460,27 @@ def order_of(text):
     return head.split(NL)[0], branch, sections.get("Build order")
 
 
+def lines_of(text):
+    return [line.rstrip() for line in text.split(NL) if line.strip()]
+
+
+def holds(local, published):
+    """Every published line is there, in order. A stage may add lines of its own."""
+    rest = iter(lines_of(local))
+    return all(line in rest for line in lines_of(published))
+
+
+def handoff_holds(local, published):
+    head, sections = split_sections(HANDOFF_FILE, local)
+    want_head, want = split_sections(HANDOFF_FILE, published)
+    return holds(head, want_head) and all(holds(sections.get(title, ""), body) for title, body in want.items())
+
+
 def check_local(doc, rev, folder):
     pairs = ((ITEM_FILE, render_item(doc, NONE), scope_of), (HANDOFF_FILE, render_handoff(doc, rev), order_of))
     for name, published, view in pairs:
-        if view(read_local(os.path.join(folder, name))) != view(published):
+        local = read_local(os.path.join(folder, name))
+        if view(local) != view(published) or (name == HANDOFF_FILE and not handoff_holds(local, published)):
             refuse(f"the local {name} no longer matches the published plan. Publish the change, or rebuild it with feature-docs start")
 
 

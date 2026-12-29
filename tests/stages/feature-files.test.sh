@@ -243,6 +243,30 @@ run "hydrate restores the scope" "$EXIT_OK" hydrate LAN-106 HEAD
 run "check-local after hydrate" "$EXIT_OK" check-local LAN-106 HEAD
 [ -f "$item_file.before-rebuild" ] || { echo "  hydrate kept no copy of the changed file"; fails=$((fails+1)); }
 
+# --- a corrected brief, manual check or release exception reaches the local handoff; a stage's own lines stay ---
+local_plan="$repo/docs/features/LAN-106-login/plan.md" local_spec="$repo/docs/features/LAN-106-login/spec.md"
+before="$(git -C "$repo" rev-parse HEAD)"
+printf '\n## Notes of the build\n\nWorktree: x\n' >>"$handoff"
+perl -0pi -e 's/(\n## Build order)/\nPrototype: none$1/' "$handoff"
+run "check-local with a stage's lines" "$EXIT_OK" check-local LAN-106 HEAD
+correct() {   # correct LABEL FILE FROM TO WANT: publish the change; the old handoff is refused, then rebuilt with a copy kept
+  FROM="$3" TO="$4" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/ or die "no text to correct\n"' "$2" || fails=$((fails+1))
+  make_commit
+  run "$1: the old handoff" "$EXIT_ERROR" check-local LAN-106 HEAD
+  rm -f "$handoff.before-rebuild"
+  run "$1: hydrate" "$EXIT_OK" hydrate LAN-106 HEAD
+  grep -qxF "$5" "$handoff" || { echo "  $1: the handoff keeps the old text"; fails=$((fails+1)); }
+  [ -f "$handoff.before-rebuild" ] || { echo "  $1: no copy of the old handoff"; fails=$((fails+1)); }
+}
+correct "a slice brief" "$local_plan" "Reuse the shared field." "Reuse the wide field." "  Reuse the wide field."
+correct "a release exception" "$local_plan" $'exceptions\n\nnone' $'exceptions\n\nShip on Monday.' "Ship on Monday."
+correct "a manual check" "$local_spec" "Open /login on mobile." "Open /login on a tablet." "Open /login on a tablet."
+git -C "$repo" reset -q --hard "$before"
+run "hydrate the first revision again" "$EXIT_OK" hydrate LAN-106 HEAD
+perl -pi -e 's/^Published plan: .*\n//' "$handoff"
+run "a handoff without its revision" "$EXIT_ERROR" check-local LAN-106 HEAD
+run "hydrate restores the revision" "$EXIT_OK" hydrate LAN-106 HEAD
+
 # --- cleanup: stages removal when files match ---
 make_commit
 rev_before="$(git -C "$repo" rev-parse HEAD)"

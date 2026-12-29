@@ -41,9 +41,10 @@
 #   search TEXT       print `<identifier> <title>` for each open (not done) task in the project whose title or description
 #                     holds TEXT (not case sensitive).
 #   set-spec-link N URL
-#                     make the description's `Spec: ` line read `Spec: URL`, adding it after a blank line when absent. Only that
-#                     line changes. A `Spec: ` line in a fenced code block is not it; two of them, or an unclosed fence with none,
-#                     are refused. No write when it already matches. Sent with the revision read, then read back.
+#                     make the kit's `Spec: ` line in the description read `Spec: URL`, adding it after a blank line when
+#                     absent. Only that line changes. The kit's line holds nothing but a link to a `spec.md` under
+#                     docs/features/ at a full commit; any other `Spec: ` line is a person's and stays, as does one in a fenced
+#                     code block. Two of the kit's, or an unclosed fence with none, are refused. No write when it already matches. Sent with the revision read, then read back.
 #   check-spec-link N URL
 #                     exit 0 when the description holds exactly that one line, else 1. Writes nothing.
 #   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. The only
@@ -120,9 +121,10 @@ readonly CMD_SET_SPEC_LINK="set-spec-link"
 readonly CMD_CHECK_SPEC_LINK="check-spec-link"
 readonly SPEC_ARGS=2
 readonly CODE_FORBIDDEN="FORBIDDEN"
-readonly CODE_STALE="STALE_REVISION"
 readonly SPEC_LINE_PREFIX="Spec: "
 readonly SPEC_URL_PATTERN='^https://[^[:space:][:cntrl:]]+$'
+# What the kit itself writes: a spec under docs/features/ at one commit. Any other `Spec: ` line is a person's and stays.
+readonly SPEC_KIT_URL='https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^/?#\\\s]+)+/blob/([0-9a-f]{40}|[0-9a-f]{64})/docs/features/[^?#\\\s]+/spec[.]md'
 readonly SPEC_SAME="same"
 readonly SPEC_CHANGED="changed"
 readonly SPEC_AMBIGUOUS="ambiguous"
@@ -136,7 +138,7 @@ readonly SPEC_JQ='
       | (($t | capture("^ {0,3}(?<m>`{3,}|~{3,})(?<rest>.*)$")) // null) as $f
       | if .fence == null then
           if $f != null and (($f.m | startswith("~")) or ($f.rest | contains("`") | not)) then .fence = $f.m
-          elif ($t | startswith($prefix)) then .hits += [$i]
+          elif $t == $want or (($t | startswith($prefix)) and ($t[($prefix | length):] | test("^[ \\t]*" + $kit + "[ \\t]*$"))) then .hits += [$i]
           else . end
         elif $f != null and ($f.m[0:1] == .fence[0:1]) and ($f.m | length) >= (.fence | length) and ($f.rest | test("^\\s*$")) then .fence = null
         else . end)) as $scan
@@ -472,10 +474,10 @@ create() {
 # spec_edit: the loaded task's description with the Spec line set to SPEC_URL, as the JSON of SPEC_JQ
 spec_edit() {
   local edit
-  edit="$(jq -c --arg url "$SPEC_URL" --arg prefix "$SPEC_LINE_PREFIX" --arg same "$SPEC_SAME" --arg changed "$SPEC_CHANGED" \
+  edit="$(jq -c --arg url "$SPEC_URL" --arg prefix "$SPEC_LINE_PREFIX" --arg kit "$SPEC_KIT_URL" --arg same "$SPEC_SAME" --arg changed "$SPEC_CHANGED" \
     --arg ambiguous "$SPEC_AMBIGUOUS" "$SPEC_JQ" <<<"$TASK")" || die "could not read the description" "$EXIT_FAILED"
   [ "$(jq -r '.state' <<<"$edit")" != "$SPEC_AMBIGUOUS" ] \
-    || die "the description has more than one '$SPEC_LINE_PREFIX' line, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_FAILED"
+    || die "the description has more than one '$SPEC_LINE_PREFIX' line with a spec link, or an unclosed code fence: nothing changed. Fix it by hand" "$EXIT_FAILED"
   printf '%s\n' "$edit"
 }
 

@@ -211,7 +211,7 @@ class GitLab:
             refuse(f"GitLab lists no version with the head {head}")
         if not all(entry.get(KEY_APPROVED_AT) for entry in entries):
             refuse("this GitLab does not say when a request was approved, so an approval of an older head cannot be told apart")
-        return {entry[KEY_USER][KEY_ID] for entry in entries if moment(entry[KEY_APPROVED_AT]) >= max(pushed)}
+        return {entry[KEY_USER][KEY_ID] for entry in entries if moment(entry[KEY_APPROVED_AT]) > max(pushed)}
 
     def file_blob(self, sha, path):
         return parsed(self.api(f"repository/files/{quote(path, safe='')}?ref={sha}"), path).get(KEY_BLOB_ID)

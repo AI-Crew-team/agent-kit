@@ -24,7 +24,7 @@
 
 Two cases need a yes in chat, on the machine that receives the item. The agent shows the item, the files and the full head, and passes that head as `--owner-head SHA` after the owner's yes.
 
-- The host lists who approved and when, without the commit they saw. The approval on the host is needed as well, and it counts only when it came after the push of that head. A host that does not say when either cannot be used for shared docs.
+- The host lists who approved and when, without the commit they saw. The approval on the host is needed as well, and it counts only when it came after the push of that head, not at the same moment. A host that does not say when either cannot be used for shared docs.
 - The approver opened the request. Many hosts refuse an author's own approval, so the yes in chat takes its place.
 
 On these hosts the hourly merge leaves a docs request to the owner, because nobody is there to say yes. A repository without change requests cannot use shared mode.
