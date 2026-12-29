@@ -14,7 +14,9 @@ image="$1" arch="$2" sites="$(cd "$3" && pwd)"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$image" in
   ubuntu:* | debian:*) family=deb ;;
-  fedora:*) family=rpm ;;
+  fedora:* | almalinux:* | rockylinux/*) family=rpm ;;
+  alpine:*) family=apk ;;
+  opensuse/*) family=zypper ;;
   *) stop "unknown image $image" ;;
 esac
 work="$(mktemp -d)"
@@ -62,8 +64,10 @@ in_container() {
 }
 as_root() {
   local name="$1"; shift
-  in_container "[$name, root] $*" -e FAMILY="$family" -e NOTES="$NOTES_MOUNT/notes" "$name" \
-    bash "$REPO_MOUNT/tests/linux/phase.sh" "$@"
+  local program=(bash "$REPO_MOUNT/tests/linux/phase.sh")
+  # Alpine has no bash before the package is installed, nor after it is removed.
+  case "$family:$1" in apk:make-user | apk:install-first | apk:remove-package) program=(sh "$REPO_MOUNT/tests/linux/alpine.sh") ;; esac
+  in_container "[$name, root] $*" -e FAMILY="$family" -e NOTES="$NOTES_MOUNT/notes" "$name" "${program[@]}" "$@"
 }
 as_user() {
   local name="$1"; shift

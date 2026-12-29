@@ -36,11 +36,11 @@ cut_middle() {
 # the jobs this run should have, with the result of their group
 jobs=("build ${BUILD_RESULT:-}")
 for image in $IMAGES; do
-  for arch in $ARCHES; do jobs+=("install-${image/:/-}-$arch ${INSTALL_RESULT:-}"); done
+  for arch in $ARCHES; do jobs+=("install-$(job_of "$image")-$arch ${INSTALL_RESULT:-}"); done
 done
 if [ "${SUITES_RESULT:-$SKIPPED}" != "$SKIPPED" ]; then
-  for image in $IMAGES; do
-    for ((part = 1; part <= SUITE_PARTS; part++)); do jobs+=("suites-${image/:/-}-$SUITES_ARCH-$part $SUITES_RESULT"); done
+  for image in $SUITE_IMAGES; do
+    for ((part = 1; part <= SUITE_PARTS; part++)); do jobs+=("suites-$(job_of "$image")-$SUITES_ARCH-$part $SUITES_RESULT"); done
   done
 fi
 

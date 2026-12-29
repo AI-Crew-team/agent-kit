@@ -18,6 +18,8 @@ cp "$(command -v gh)" "$work/gitleaks/gh"
 chmod "$REPORT_MODE" "$work" "$work/report" "$work/gitleaks"
 docker run -d --init --name "$NAME" --network host -v "$root:$REPO_MOUNT:ro" -v "$work/gitleaks:$GITLEAKS_MOUNT:ro" \
   -v "$work/report:$REPORT_MOUNT" "$image" sleep infinity >/dev/null
+# The script below is bash, which an Alpine image lacks.
+case "$image" in alpine:*) docker exec "$NAME" apk add -U bash ;; esac
 docker exec "$NAME" bash "$REPO_MOUNT/tests/linux/suites-inside.sh" prepare
 status=0
 docker exec -u "$TEST_USER" -e HOME="/home/$TEST_USER" "$NAME" bash "$REPO_MOUNT/tests/linux/suites-inside.sh" run "$GITLEAKS_MOUNT" "$REPORT_MOUNT" "$part" ||

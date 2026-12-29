@@ -11,6 +11,10 @@ readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs
   python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
 readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
   python3 python3-pyyaml ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+# Alpine has only busybox versions of the tools from coreutils on; the last four are for the suites.
+readonly APK_PACKAGES="bash git jq perl perl-utils curl ca-certificates lsof sqlite nodejs procps-ng coreutils
+  findutils grep sed gawk diffutils tar busybox-suid python3 py3-yaml shellcheck zip unzip file xz util-linux-misc
+  shadow openssl"
 # They need pnpm, Go, Swift, Chromium or lefthook: about projects and about work on the kit, not the distribution.
 readonly NEEDS_TOOLCHAINS='^tests/(scaffold/(analytics|stacks|layout-lint)|repo/release-gate-hook)\.test\.sh$'
 # The bug-report service runs on our server, with a newer node than some distributions have.
@@ -24,7 +28,12 @@ prepare)
     apt-get update
     # shellcheck disable=SC2086  # one word per package
     DEBIAN_FRONTEND=noninteractive apt-get install -y $DEB_PACKAGES
+  elif command -v apk >/dev/null; then
+    # shellcheck disable=SC2086  # one word per package
+    apk add -U $APK_PACKAGES
   else
+    # ShellCheck is in EPEL there.
+    ! grep -q '^ID="*almalinux' /etc/os-release || dnf install -y epel-release
     # shellcheck disable=SC2086  # one word per package
     dnf install -y $RPM_PACKAGES
   fi

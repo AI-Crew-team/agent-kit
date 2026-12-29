@@ -48,7 +48,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45']
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45', 'alpine:3.22',
+          'alpine:3.23', 'alpine:3.24', 'alpine:3.25', 'almalinux:10', 'rockylinux/rockylinux:10', 'opensuse/leap:16.0']
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64
@@ -62,7 +63,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - name: Name this job's report
-        run: echo "JOB=install-${IMAGE/:/-}-$ARCH" >>"$GITHUB_ENV"
+        run: echo "JOB=install-${IMAGE//[:\/]/-}-$ARCH" >>"$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -87,7 +88,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45']
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45', 'alpine:3.25',
+          'almalinux:10']
         part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 105
@@ -96,7 +98,7 @@ jobs:
       PART: ${{ matrix.part }}
     steps:
       - name: Name this job's report
-        run: echo "JOB=suites-${IMAGE/:/-}-x86_64-$PART" >>"$GITHUB_ENV"
+        run: echo "JOB=suites-${IMAGE//[:\/]/-}-x86_64-$PART" >>"$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -134,6 +136,7 @@ jobs:
         env:
           PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
           PACKAGES_SIGNING_PASSPHRASE: ${{ secrets.PACKAGES_SIGNING_PASSPHRASE }}
+          PACKAGES_ALPINE_KEY: ${{ secrets.PACKAGES_ALPINE_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}

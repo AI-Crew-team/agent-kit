@@ -11,7 +11,13 @@ readonly FIRST_PATH=AI-Crew-team/agent-kit/releases/latest/download
 readonly SITE_OLD=site-old SITE_NEW=site-new SITE_TAMPERED=site-tampered SITE_BADMETA=site-badmeta SITE_LIVE=current
 # The one cell that also runs the checks that do not depend on the image.
 readonly EXTRA_IMAGE=ubuntu:24.04 EXTRA_ARCH=x86_64
-readonly IMAGES="ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 fedora:44 fedora:45"
+# The install job's images, and those the suites run in. The matrices of linux.yml name the same.
+readonly IMAGES="ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 fedora:44 fedora:45 alpine:3.22 alpine:3.23 alpine:3.24 alpine:3.25 almalinux:10 rockylinux/rockylinux:10 opensuse/leap:16.0"
+readonly SUITE_IMAGES="ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 fedora:44 fedora:45 alpine:3.25 almalinux:10"
+# The host of the repositories in the documented lines.
+readonly PACKAGES_HOST=https://packages.ai-crew.dev
 readonly ARCHES="x86_64 aarch64" SUITES_ARCH=x86_64
 readonly SUITE_PARTS=3
 readonly TEST_USER=agentkit
+# A job's name holds its image, and an artifact's name takes neither ':' nor '/'.
+job_of() { local image="${1//:/-}"; echo "${image//\//-}"; }

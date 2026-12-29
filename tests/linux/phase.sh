@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One phase of the install job, inside a container. tests/linux/install.sh calls it, as root or as the test user.
-# Usage: phase.sh NAME [ARGS]     FAMILY is deb or rpm; NOTES is the file whose lines go into the report.
+# Usage: phase.sh NAME [ARGS]     FAMILY is deb, rpm, zypper or apk; NOTES is the file whose lines go into the report.
+# What runs on Alpine without bash is in alpine.sh.
 set -Eeuo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -30,14 +31,20 @@ run() {
 }
 ok_run() { run "$@"; [ "$rc" -eq 0 ] || fail "'$*' ended with $rc"; }
 apt_get() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+zypper_do() { zypper --non-interactive "$@"; }
 installed_version() {
-  if [ "$FAMILY" = deb ]; then dpkg-query -W -f='${Version}' agent-kit
-  else rpm -q --qf '%{VERSION}-%{RELEASE}' agent-kit; fi
+  case "$FAMILY" in
+    deb) dpkg-query -W -f='${Version}' agent-kit ;;
+    # apk writes release 1 as -r1.
+    apk) apk list -I agent-kit | sed -n 's/^agent-kit-\([^ ]*\)-r\([0-9]*\) .*/\1-\2/p' ;;
+    *) rpm -q --qf '%{VERSION}-%{RELEASE}' agent-kit ;;
+  esac
 }
 expect_installed() { [ "$(installed_version)" = "$1" ] || fail "the installed package is $(installed_version), not $1"; }
 # documented FILE: the command of install-commands/FILE, with the test server for the real host and no questions.
 documented() {
-  sed -e "s#$RELEASE_HOST#$REPO_URL#g" -e 's/apt-get install "/apt-get install -y "/' -e 's/dnf install /dnf install -y /' \
+  sed -e "s#$RELEASE_HOST#$REPO_URL#g" -e "s#$PACKAGES_HOST#$REPO_URL#g" -e 's/apt-get install "/apt-get install -y "/' \
+    -e 's/dnf install /dnf install -y /' -e 's/zypper install /zypper --non-interactive install /' \
     "$REPO/packaging/linux/install-commands/$1"
 }
 run_documented() {
@@ -69,17 +76,24 @@ check_scan() {   # check_scan SCAN_TEXT
 
 case "$PHASE" in
 make-user)
-  if ! command -v useradd >/dev/null; then dnf install -y shadow-utils; fi
+  if ! command -v useradd >/dev/null; then
+    if [ "$FAMILY" = zypper ]; then zypper_do install shadow; else dnf install -y shadow-utils; fi
+  fi
   id "$TEST_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$TEST_USER"
   ;;
 
 install-first)
-  if [ "$FAMILY" = deb ]; then run_documented deb-root.sh
-  else
-    # The README line has sudo, which a container image may lack.
-    command -v sudo >/dev/null || { dnf install -y sudo; note "sudo installed by the test: the image has none"; }
-    run_documented rpm.sh
-  fi
+  case "$FAMILY" in
+    deb) run_documented deb-root.sh ;;
+    *)
+      # The README line has sudo, which a container image may lack.
+      if ! command -v sudo >/dev/null; then
+        if [ "$FAMILY" = zypper ]; then zypper_do install sudo; else dnf install -y sudo; fi
+        note "sudo installed by the test: the image has none"
+      fi
+      run_documented "$([ "$FAMILY" = zypper ] && echo zypper.sh || echo rpm.sh)"
+      [ "$FAMILY" != zypper ] || [ -L /etc/zypp/repos.d/agent-kit.repo ] || fail "zypper has no repository file" ;;
+  esac
   expect_installed "$OLD_PACKAGE"
   ;;
 
@@ -129,6 +143,13 @@ need-crontab)
   if [ "$FAMILY" = rpm ] && grep -Eiq '^install_weak_deps *= *(false|0)' /etc/dnf/dnf.conf; then
     dnf install -y cronie
     note "cronie installed by the test: this image turns weak dependencies off"
+  elif [ "$FAMILY" = zypper ]; then
+    zypper_do install cronie
+    note "cronie installed by the test: this image installs no recommended packages"
+  elif [ "$FAMILY" = apk ]; then
+    # The image lacks busybox's crontab, which an installed Alpine has; apk has no recommended packages.
+    apk add busybox-suid
+    note "busybox-suid installed by the test: the image has no crontab command"
   else
     dpkg-query -W -f '${Status}' systemd-sysv 2>/dev/null | grep -q ' installed$' ||
       fail "neither systemd nor cron after the install, though the package recommends one of them"
@@ -152,8 +173,12 @@ hourly-merge)
   ;;
 
 upgrade)
-  if [ "$FAMILY" = deb ]; then apt_get update; apt_get upgrade -y
-  else dnf upgrade -y --refresh; fi
+  case "$FAMILY" in
+    deb) apt_get update; apt_get upgrade -y ;;
+    zypper) zypper_do refresh; zypper_do update ;;
+    apk) apk -U upgrade ;;
+    *) dnf upgrade -y --refresh ;;
+  esac
   expect_installed "$NEW_PACKAGE"
   ;;
 
@@ -166,8 +191,12 @@ move-to-new)
   ;;
 
 downgrade)
-  if [ "$FAMILY" = deb ]; then apt_get install -y --allow-downgrades "agent-kit=$OLD_PACKAGE"
-  else dnf downgrade -y "$RPM_OLD_NAME"; fi
+  case "$FAMILY" in
+    deb) apt_get install -y --allow-downgrades "agent-kit=$OLD_PACKAGE" ;;
+    zypper) zypper_do install --oldpackage "agent-kit=$OLD_PACKAGE" ;;
+    apk) apk add "agent-kit=${OLD_PACKAGE%-*}-r${OLD_PACKAGE##*-}" ;;
+    *) dnf downgrade -y "$RPM_OLD_NAME" ;;
+  esac
   expect_installed "$OLD_PACKAGE"
   ;;
 
@@ -183,10 +212,18 @@ upgrade-refused)
     deb:packages) reason='Hash Sum mismatch|unexpected size' ;;
     deb:metadata) reason='BADSIG|GPG error|signature|not signed' ;;
     rpm:packages) reason='checksum|does not match|Cannot download|Downloading failed' ;;
+    zypper:packages) reason='digest|checksum|does not match|Download.*failed|corrupt' ;;
+    zypper:metadata) reason='Signature verification failed|GPG|signature' ;;
+    apk:packages) reason='BAD|integrity|I/O error|IO ERROR|UNTRUSTED|checksum' ;;
+    apk:metadata) reason='UNTRUSTED|BAD|signature|I/O error|IO ERROR|format' ;;
     *) reason='GPG|signature' ;;
   esac
-  if [ "$FAMILY" = deb ]; then run bash -c 'apt-get update; DEBIAN_FRONTEND=noninteractive apt-get upgrade -y'
-  else run dnf upgrade -y --refresh; fi
+  case "$FAMILY" in
+    deb) run bash -c 'apt-get update; DEBIAN_FRONTEND=noninteractive apt-get upgrade -y' ;;
+    zypper) run bash -c 'zypper --non-interactive refresh; zypper --non-interactive update' ;;
+    apk) run apk -U upgrade ;;
+    *) run dnf upgrade -y --refresh ;;
+  esac
   expect_installed "$OLD_PACKAGE"
   grep -Eiq "$reason" <<<"$out" || fail "the upgrade left the old version, but no message says why ($reason)"
   note "tampered $kind refused"
@@ -195,7 +232,8 @@ upgrade-refused)
 remove-account)
   use_stubs
   ok_run agent-kit remove </dev/null
-  expect "how to remove the command" "remove agent-kit" "$out"
+  if [ "$FAMILY" = apk ]; then expect "how to remove the command" "apk del agent-kit" "$out"
+  else expect "how to remove the command" "remove agent-kit" "$out"; fi
   ;;
 
 remove-package)
@@ -206,8 +244,14 @@ remove-package)
     bad='^(W|E):.*(agent-kit|localhost)'
   else
     files="$(rpm -ql agent-kit)"
-    dnf remove -y agent-kit
-    run dnf upgrade -y
+    if [ "$FAMILY" = zypper ]; then
+      zypper_do remove agent-kit
+      [ ! -L /etc/zypp/repos.d/agent-kit.repo ] || fail "the link for zypper is still there"
+      run bash -c 'zypper --non-interactive refresh && zypper --non-interactive update'
+    else
+      dnf remove -y agent-kit
+      run dnf upgrade -y
+    fi
     bad='(warning|error|failed).*(agent-kit|localhost)|(agent-kit|localhost).*(warning|error|failed)'
   fi
   [ "$rc" -eq 0 ] || fail "the upgrade after the removal ended with $rc"

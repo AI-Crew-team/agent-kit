@@ -2,11 +2,12 @@
 # The `build` job: two test packages (OLD and NEW, from this commit), a throwaway signing key, the sites the install jobs
 # serve, and the two package suites with the real tools. It runs on the Ubuntu runner and installs createrepo-c there.
 # Usage: tests/linux/build.sh OUT_DIR     OUT_DIR gets site-old, site-new, site-tampered and site-badmeta.
-# The secret key stays in a temp folder that is removed; only the public key is in OUT_DIR (site/agent-kit.asc).
+# The secret keys stay in a temp folder that is removed; only the public keys are in OUT_DIR (site/agent-kit.asc and
+# site/apk/agent-kit.rsa.pub).
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
-readonly KEY_TYPE=rsa4096 KEY_NAME="agent-kit CI <ci@example.invalid>" NEW_SITE_GAP_SECONDS=2 NEW_PACKAGE_FILES=4 MIDDLE=2
+readonly KEY_TYPE=rsa4096 KEY_NAME="agent-kit CI <ci@example.invalid>" NEW_SITE_GAP_SECONDS=2 NEW_PACKAGE_FILES=6 MIDDLE=2 APK_KEY_BITS=4096
 readonly BYTE_AS_OCTAL='%03o'
 
 stop() { echo "build: $*" >&2; exit 1; }
@@ -31,18 +32,20 @@ gpg_make --quick-add-key "$fingerprint" "$KEY_TYPE" sign never
 gpg_make --armor --export "$fingerprint" >"$work/public.asc"
 gpg_make --armor --export-secret-subkeys "$fingerprint" >"$work/subkey.asc"
 GNUPGHOME="$work/sign" gpg --batch --import "$work/subkey.asc"
+openssl genrsa -out "$work/apk.pem" "$APK_KEY_BITS"
 
 for version in "$OLD_VERSION" "$NEW_VERSION"; do
   echo "== packages of $version"
   packaging/build-linux-packages "$version" "$work/$version" \
-    --repo-url "$REPO_URL" --repo-key "$work/public.asc" --sign-key "$work/subkey.asc"
+    --repo-url "$REPO_URL" --repo-key "$work/public.asc" --sign-key "$work/subkey.asc" \
+    --apk-sign-key "$work/apk.pem"
 done
 
 # site NAME VERSION...: the repositories of these versions, and the first-install files of the last one.
 site() {
   local name="$1" version packages=(); shift
-  for version in "$@"; do packages+=("$work/$version"/*.deb "$work/$version"/*.rpm); done
-  GNUPGHOME="$work/sign" packaging/build-linux-repo "$out/$name" --key "$fingerprint" "${packages[@]}"
+  for version in "$@"; do packages+=("$work/$version"/*.deb "$work/$version"/*.rpm "$work/$version"/*.apk); done
+  GNUPGHOME="$work/sign" packaging/build-linux-repo "$out/$name" --key "$fingerprint" --apk-key "$work/apk.pem" "${packages[@]}"
   mkdir -p "$out/$name/$FIRST_PATH"
   cp "$work/$version/latest"/* "$out/$name/$FIRST_PATH/"
 }
@@ -74,11 +77,16 @@ while IFS= read -r -d '' file; do
   flip "$file" "$(($(stat -c %s "$file") / MIDDLE))"
   echo "changed one byte in ${file#"$out"/}"
   changed=$((changed + 1))
-done < <(find "$out/$SITE_TAMPERED/apt" "$out/$SITE_TAMPERED/rpm" -type f \( -name "*$new*.deb" -o -name "*$new*.rpm" \) -print0)
+done < <(find "$out/$SITE_TAMPERED/apt" "$out/$SITE_TAMPERED/rpm" "$out/$SITE_TAMPERED/apk" -type f \
+  \( -name "*$new*.deb" -o -name "*$new*.rpm" -o -name "*$new*.apk" \) -print0)
 [ "$changed" -eq "$NEW_PACKAGE_FILES" ] || stop "expected $NEW_PACKAGE_FILES packages of $new in the site, changed $changed"
 cp -a "$out/$SITE_NEW" "$out/$SITE_BADMETA"
 flip_after "$out/$SITE_BADMETA/apt/dists/stable/InRelease" "Date: "
-for arch in $ARCHES; do flip_after "$out/$SITE_BADMETA/rpm/$arch/repodata/repomd.xml" "<revision>"; done
+for arch in $ARCHES; do
+  flip_after "$out/$SITE_BADMETA/rpm/$arch/repodata/repomd.xml" "<revision>"
+  index="$out/$SITE_BADMETA/apk/stable/$arch/APKINDEX.tar.gz"
+  flip "$index" "$(($(stat -c %s "$index") / MIDDLE))"
+done
 
 echo "== package and repository suites with the real tools"
 failed=""
