@@ -1,0 +1,3 @@
+# shellcheck config for the kit. Follow sourced files next to each script.
+source-path=SCRIPTDIR
+external-sources=true

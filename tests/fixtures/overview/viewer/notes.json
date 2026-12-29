@@ -1,0 +1,19 @@
+{
+  "whatItDoes": "Reworks the helpers and adds <img src=x onerror=alert(6)> to one line.",
+  "plain": {
+    "summary": "The helpers were reworked. One helper got a new name, so it reads better.",
+    "ideas": [
+      { "title": "A clearer name", "text": "One helper file now has a name that says what it holds." },
+      { "title": "Small edits", "text": "A few lines in the other helpers changed." }
+    ]
+  },
+  "explains": [
+    { "quote": "Rename old-name to new-name so the helpers read better.", "files": ["src/new-name.js"] }
+  ],
+  "items": [
+    { "severity": "medium", "file": "src/mid.js", "line": 60, "code": "mid CHANGED", "title": "Check the changed line", "why": "It now holds <img src=x onerror=alert(7)> markup." }
+  ],
+  "fileNotes": {
+    "src/mid.js": "**Changes one line <img src=x onerror=alert(8)>**\n- drops three lines\n- adds two lines"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "full": {
+    "item": { "door": "one-way", "source": "playtest", "note": "drops the users.legacy column <img src=x onerror=alert(1)> and the rows in it", "date": "2026-12-12" },
+    "slices": [
+      { "slice": "s1-schema", "review": "review-2.md", "door": "one-way", "note": "rewrites rows <img src=x onerror=alert(1)> for good", "candidates": ["db/migrations/001_drop.sql", "src/model.ts"] },
+      { "slice": "s2-copy", "review": "review-1.md", "door": "two-way", "note": "a revert puts the old strings back", "candidates": "none" },
+      { "slice": "s3-<i>docs</i>", "review": "review-1.md", "door": null, "note": null, "candidates": null }
+    ],
+    "problems": ["slice s3-<i>docs</i>: review-1.md has no Door: line"]
+  },
+  "item-null": {
+    "item": { "door": null, "source": null, "note": null, "date": null },
+    "slices": [],
+    "problems": ["item.md has no Door: line"]
+  },
+  "guess-two-way": {
+    "item": { "door": "two-way", "source": "guess", "note": "only the greeting text changes", "date": "2026-12-01" },
+    "slices": [],
+    "problems": []
+  },
+  "playtest-two-way": {
+    "item": { "door": "two-way", "source": "playtest", "note": null, "date": "2026-12-12" },
+    "slices": [
+      { "slice": "s1-only", "review": "review-1.md", "door": "two-way", "note": null, "candidates": "none" }
+    ],
+    "problems": []
+  }
+}

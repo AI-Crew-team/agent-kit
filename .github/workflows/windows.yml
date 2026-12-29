@@ -1,0 +1,23 @@
+# Runs the kit on a real Windows computer. Everything else is tested on Linux and Mac with stand-ins (tests/windows/).
+# It runs for branches named windows, and by hand; Windows minutes cost double.
+name: windows
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**windows**']
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  kit:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, guard and uninstall in throwaway profiles
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles\Git\bin\bash.exe" tests/windows/native.sh
+          exit $LASTEXITCODE

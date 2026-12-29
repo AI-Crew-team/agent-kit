@@ -1,0 +1,24 @@
+{
+  "whatItDoes": "greet now takes a name and returns a greeting for it.",
+  "explains": [
+    {
+      "quote": "Greet by name",
+      "files": [
+        "src/greet.js"
+      ]
+    }
+  ],
+  "plain": {
+    "summary": "The greeting now uses the name of the person. Before, it greeted everyone the same way.",
+    "ideas": [
+      {
+        "title": "Use the name",
+        "text": "The greeting takes the name it is given."
+      },
+      {
+        "title": "Keep a default",
+        "text": "With no name it still greets the world."
+      }
+    ]
+  }
+}

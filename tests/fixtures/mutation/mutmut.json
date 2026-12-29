@@ -1,0 +1,44 @@
+{
+  "files": {
+    "src/calc.ts": {
+      "exit_code_by_key": {
+        "src.calc.x_clamp__mutmut_1": 0,
+        "src.calc.x_name__mutmut_1": 0,
+        "src.calc.x_open__mutmut_1": 0,
+        "src.calc.x_fee__mutmut_1": 0,
+        "src.calc.x_fee__mutmut_2": 1,
+        "src.calc.x_fee__mutmut_3": 33,
+        "src.calc.x_fee__mutmut_4": 36,
+        "src.calc.x_fee__mutmut_5": 3,
+        "src.calc.x_label__mutmut_1": 0,
+        "src.calc.x_label__mutmut_2": 34
+      },
+      "source_span_by_key": {
+        "src.calc.x_clamp__mutmut_1": [2, 6, 2, 12],
+        "src.calc.x_name__mutmut_1": [8, 21, 8, 27],
+        "src.calc.x_open__mutmut_1": [7, 20, 7, 25],
+        "src.calc.x_fee__mutmut_1": [10, 6, 10, 16],
+        "src.calc.x_fee__mutmut_2": [10, 6, 10, 16],
+        "src.calc.x_fee__mutmut_3": [11, 6, 11, 12],
+        "src.calc.x_fee__mutmut_4": [12, 9, 12, 14],
+        "src.calc.x_fee__mutmut_5": [12, 9, 12, 14],
+        "src.calc.x_label__mutmut_1": [16, 13, 16, 16],
+        "src.calc.x_label__mutmut_2": [16, 13, 16, 16]
+      },
+      "durations_by_key": {},
+      "hash_by_function_name": {}
+    },
+    "src/util.ts": {
+      "exit_code_by_key": {
+        "src.util.x_check__mutmut_1": 0,
+        "src.util.x_check__mutmut_2": 1
+      },
+      "source_span_by_key": {
+        "src.util.x_check__mutmut_1": [11, 6, 11, 11],
+        "src.util.x_check__mutmut_2": [12, 0, 12, 1]
+      },
+      "durations_by_key": {},
+      "hash_by_function_name": {}
+    }
+  }
+}

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The processes as the owner's own terminal shows them, for the suites (tests/lib/lib.sh puts this folder first on PATH):
+# no process of an agent (Claude Code, Codex, Grok, Antigravity, Gemini) is above a landing tool, so a suite gives the same
+# result from inside an agent's session. Only the kit's process listing is changed; every other call is the real ps. A suite
+# that tests a session puts its own ps first.
+readonly REAL_PS=/bin/ps
+# The agents' program names, as or_processes in kit/bin/landing/owner-record.sh reads them.
+readonly AGENT_NAMES='claude|codex|grok|agy|antigravity|gemini'
+[ "$*" = "-axo pid=,ppid=,tty=,args=" ] || exec "$REAL_PS" "$@"
+"$REAL_PS" "$@" | sed -E "s/$AGENT_NAMES/shell/g"

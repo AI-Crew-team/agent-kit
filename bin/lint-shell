@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Runs ShellCheck over the kit's shell files: bin/, kit/bin/, kit/hooks/, kit/templates/, kit/skills/scaffold/, tests/, .lefthook/.
+# A file counts if it ends in .sh or starts with a bash/sh shebang. Gate: warnings and errors.
+# Usage: bin/lint-shell [FILE...]   With files (pre-commit passes the staged ones), only those that are tracked shell
+# files in the folders above; a deleted or other file is skipped. Without, every one of them (bin/release-gate at a tag push).
+set -euo pipefail
+readonly FOLDERS=(bin kit/bin kit/hooks kit/templates kit/skills/scaffold tests .lefthook)
+cd "$(dirname "$0")/.."
+is_shell() {
+  case "$1" in
+    *.sh) return 0 ;;
+    *) if head -1 "$1" | grep -qE '^#!.*\b(ba)?sh\b'; then return 0; else return 1; fi ;;
+  esac
+}
+tracked="$(git ls-files -- "${FOLDERS[@]}")"
+files=()
+if [ $# -gt 0 ]; then
+  for f in "$@"; do
+    if [ -f "$f" ] && grep -qxF -- "$f" <<<"$tracked" && is_shell "$f"; then files+=("$f"); fi
+  done
+  [ "${#files[@]}" -gt 0 ] || { echo "lint-shell: no shell files among the $# given"; exit 0; }
+else
+  while IFS= read -r f; do
+    if is_shell "$f"; then files+=("$f"); fi
+  done <<<"$tracked"
+  [ "${#files[@]}" -gt 0 ] || { echo "lint-shell: no shell files found" >&2; exit 1; }
+fi
+mise exec -- shellcheck -x -S warning "${files[@]}"
+echo "lint-shell: ${#files[@]} files clean"

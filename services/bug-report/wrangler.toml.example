@@ -1,0 +1,25 @@
+# Copy to wrangler.toml and fill every <placeholder>. Secrets never go in this file:
+# set DISCORD_WEBHOOK_URL and IP_HASH_SALT with `wrangler secret put`.
+name = "<worker-name>"
+main = "src/worker.js"
+compatibility_date = "<YYYY-MM-DD>"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "<database-name>"
+database_id = "<database-id>"
+
+# The only addresses this Worker can send to. Both must be verified destination addresses.
+[[send_email]]
+name = "MAIL"
+allowed_destination_addresses = ["<reports-mailbox>", "<alert-mailbox>"]
+
+[vars]
+REPORTS_TO = "<reports-mailbox>"
+REPORTS_FROM = "<sender@your-routed-domain>"
+ALERT_TO = "<alert-mailbox>"
+# The report ID is appended to this, so end it where the ID belongs.
+MAIL_LINK_BASE = "<https://mail.example/search?q=>"

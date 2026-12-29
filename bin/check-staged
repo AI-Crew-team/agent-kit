@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Pre-commit checks on the staged change. Run by lefthook; safe to run by hand.
+#
+# 1. A commit may touch kit/ or brain/, not both.
+# 2. A commit that touches kit/ also stages CHANGELOG.md.
+# 3. No staged file (content or path) holds a name from the denylist.
+# 4. No staged brain/ file holds a phrase from the private denylists: each path listed in
+#    ~/.config/agent-kit/brain-denylists.txt. Staged private files require a readable list of paths and
+#    at least one entry in each listed file. A scan error refuses the commit.
+#    Content hits report the file; a matching path is withheld.
+# 5. No staged file, and no file in the brain/ folder on disk (tracked or not, brain/archive/ excluded), holds a word
+#    from brain/lint/banned-words.txt; the list file itself is skipped. The scan names the file. No list, no scan.
+#
+# check-staged --message FILE: only the name and banned-word scans, over a commit message (lefthook commit-msg).
+# Git's comment lines (#) are ignored.
+#
+# Env: AGENT_KIT_DENYLIST overrides ~/.config/agent-kit/name-denylist.txt. With neither set up, the name scan is skipped with a warning;
+#      a list that is configured (the variable set, or a default list present, a broken link too) and missing or empty refuses;
+#      AGENT_KIT_BRAIN_DENYLISTS overrides ~/.config/agent-kit/brain-denylists.txt;
+#      AGENT_KIT_BANNED_WORDS overrides brain/lint/banned-words.txt.
+set -euo pipefail
+
+readonly EXIT_USAGE=2
+readonly OPT_MESSAGE=--message
+readonly CONFIG_DIR="$HOME/.config/agent-kit"
+readonly DEFAULT_DENYLIST="$CONFIG_DIR/name-denylist.txt"
+readonly DEFAULT_BRAIN_DENYLISTS="$CONFIG_DIR/brain-denylists.txt"
+readonly KIT_PATH='^kit/'
+readonly BRAIN_FOLDER=brain ARCHIVE_FOLDER=archive
+readonly BRAIN_PATH="^$BRAIN_FOLDER/"
+readonly CHANGELOG=CHANGELOG.md
+readonly GIT_COMMENT='^#'
+readonly HOME_TILDE='~'
+readonly BANNED_WORDS_FILE="$BRAIN_FOLDER/lint/banned-words.txt"
+# Multi-word entries also match joined by -, _, . or nothing (folder names).
+readonly DENYLIST_PATTERNS_AWK='/^[[:space:]]*(#|$)/{next} {print} / /{for(i=1;i<=4;i++){s=$0; gsub(/ +/, substr("-_.",i,1), s); print s}}'
+
+message=""
+if [ "${1:-}" = "$OPT_MESSAGE" ]; then
+  [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: check-staged [--message FILE]" >&2; exit "$EXIT_USAGE"; }
+  message="$2"
+fi
+
+denylist="${AGENT_KIT_DENYLIST:-$DEFAULT_DENYLIST}"
+fail=0
+
+if [ -z "$message" ]; then
+  staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+  all_touched="$(git diff --cached --name-only)"
+  if grep -q "$KIT_PATH" <<<"$all_touched" && grep -qE "$BRAIN_PATH" <<<"$all_touched"; then
+    echo "check-staged: this commit touches both kit/ and $BRAIN_FOLDER/; split it" >&2
+    fail=1
+  fi
+  if grep -q "$KIT_PATH" <<<"$all_touched" && ! grep -qx "$CHANGELOG" <<<"$all_touched"; then
+    echo "check-staged: this commit changes kit/; add a line to CHANGELOG.md" >&2
+    fail=1
+  fi
+fi
+
+# Not set up: AGENT_KIT_DENYLIST is unset, and neither default list is there. Then the name scan is skipped with a warning.
+# Anything else is configured, and a missing or empty list then refuses. A broken link counts as there. So does the brain's list
+# on its own: a machine that has it has lost the other one.
+not_set_up() {
+  [ -z "${AGENT_KIT_DENYLIST:-}" ] || return 1
+  [ ! -d "$CONFIG_DIR" ] || [ -x "$CONFIG_DIR" ] || return 1
+  local list
+  for list in "$DEFAULT_DENYLIST" "$DEFAULT_BRAIN_DENYLISTS"; do
+    if [ -e "$list" ] || [ -L "$list" ]; then return 1; fi
+  done
+}
+names=1
+if [ ! -f "$denylist" ]; then
+  if not_set_up; then
+    echo "check-staged: warning: no name denylist set up ($DEFAULT_DENYLIST), so names are not scanned" >&2
+    names=0
+  else
+    echo "check-staged: name denylist missing: $denylist" >&2
+    exit 1
+  fi
+fi
+patterns="$(mktemp)"; blob="$(mktemp)"; banned="$(mktemp)"; private=""
+trap 'rm -f "$patterns" "$blob" "$banned" ${private:+"$private"}' EXIT
+if [ "$names" -eq 1 ]; then
+  awk "$DENYLIST_PATTERNS_AWK" "$denylist" >"$patterns"
+  if [ ! -s "$patterns" ]; then
+    echo "check-staged: name denylist is empty: $denylist" >&2
+    exit 1
+  fi
+fi
+# has_name TEXT-OR-PATH FILE: the path or the file's text holds a denylisted name. False when no list is set up.
+has_name() { [ "$names" -eq 1 ] && { grep -qiF -f "$patterns" <<<"$1" || grep -qIiF -f "$patterns" "$2"; }; }
+
+root="$(git rev-parse --show-toplevel)"
+banned_list="${AGENT_KIT_BANNED_WORDS:-$root/$BANNED_WORDS_FILE}"
+if [ -f "$banned_list" ]; then awk "$DENYLIST_PATTERNS_AWK" "$banned_list" >"$banned"; fi
+# has_banned PATH FILE: the path or the file's text holds a banned word.
+has_banned() { [ -s "$banned" ] && { grep -qiF -f "$banned" <<<"$1" || grep -qIiF -f "$banned" "$2"; }; }
+
+if [ -n "$message" ]; then
+  grep -v "$GIT_COMMENT" "$message" >"$blob" || true
+  if has_name "" "$blob"; then
+    echo "check-staged: denylisted name in the commit message" >&2
+    exit 1
+  fi
+  if has_banned "" "$blob"; then
+    echo "check-staged: banned word in the commit message ($banned_list)" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  git cat-file blob ":$f" >"$blob"   # temp file: grep -q on a pipe + pipefail can hide a hit
+  if has_name "$f" "$blob"; then
+    echo "check-staged: denylisted name in staged $f" >&2
+    fail=1
+  fi
+  if has_banned "$f" "$blob"; then
+    echo "check-staged: banned word in staged $f ($banned_list)" >&2
+    fail=1
+  fi
+done <<<"$staged"
+
+if [ -s "$banned" ] && [ -d "$root/$BRAIN_FOLDER" ]; then
+  while IFS= read -r -d '' f; do
+    [ "$f" -ef "$banned_list" ] && continue
+    rel="${f#"$root"/}"
+    if has_banned "$rel" "$f"; then
+      echo "check-staged: banned word in $rel ($banned_list)" >&2
+      fail=1
+    fi
+  done < <(find "$root/$BRAIN_FOLDER" -path "$root/$BRAIN_FOLDER/$ARCHIVE_FOLDER" -prune -o -type f -print0)
+fi
+
+# Read the protected paths without Git's filename quoting.
+brain_files=()
+git diff --cached --name-only --diff-filter=ACMR -z -- "$BRAIN_FOLDER/" >"$blob"
+while IFS= read -r -d '' f; do brain_files+=("$f"); done <"$blob"
+
+if [ "${#brain_files[@]}" -gt 0 ]; then
+  lists="${AGENT_KIT_BRAIN_DENYLISTS:-$DEFAULT_BRAIN_DENYLISTS}"
+  private="$(mktemp)"
+  if [ ! -f "$lists" ] || ! awk '/^[[:space:]]*(#|$)/ {next} {print}' "$lists" >"$banned" 2>/dev/null || [ ! -s "$banned" ]; then
+    echo "check-staged: brain denylist index is missing, unreadable or empty: $lists" >&2
+    exit 1
+  fi
+  while IFS= read -r list; do
+    list="${list/#"$HOME_TILDE"/$HOME}"
+    if [ ! -f "$list" ] || ! awk "$DENYLIST_PATTERNS_AWK" "$list" >"$private" 2>/dev/null || [ ! -s "$private" ]; then
+      echo "check-staged: brain denylist is missing, unreadable or empty: $list" >&2
+      fail=1
+      continue
+    fi
+    for f in "${brain_files[@]}"; do
+      git cat-file blob ":$f" >"$blob"
+      # Scan both inputs even if a match is found, so an input error cannot pass.
+      path_scan=0; content_scan=0
+      grep -iF -f "$private" <<<"$f" >/dev/null 2>&1 || path_scan=$?
+      grep -IiF -f "$private" "$blob" >/dev/null 2>&1 || content_scan=$?
+      if [ "$path_scan" -gt 1 ] || [ "$content_scan" -gt 1 ]; then
+        echo "check-staged: could not scan a staged private file" >&2
+        fail=1
+      elif [ "$path_scan" -eq 0 ]; then
+        echo "check-staged: private phrase in a staged private path" >&2
+        fail=1
+      elif [ "$content_scan" -eq 0 ]; then
+        echo "check-staged: private phrase in staged $f" >&2
+        fail=1
+      fi
+    done
+  done <"$banned"
+fi
+
+exit "$fail"

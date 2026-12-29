@@ -38,7 +38,7 @@ These files live in `~/.config/agent-kit/`, outside every repository. They hold 
 | File | Holds | Read by |
 |---|---|---|
 | `secrets.txt` | One saved password per line, by its name in the Keychain or the Linux password store: `ITEM[@ACCOUNT]  what it is for`. `#` starts a comment. | `bin/with-secret` (fail closed: an unlisted item is refused), `bin/doctor` |
-| `name-denylist.txt` | Names that must never appear in a shared file, one per line, case-insensitive. | `bin/export-kit`, `bin/doctor`, the commit scan |
+| `name-denylist.txt` | Names that must never appear in a shared file, one per line, case-insensitive. | `bin/doctor`, the commit scan |
 | `commit-owners.txt` | The code-host accounts whose repos must follow Conventional Commits and the branch names, one per line, compared without case. `#` starts a comment. | the commit-msg hook (`kit-bin/checks/commit-hooks`), `bin/doctor` |
 | `brain-denylists.txt` | Paths of private phrase lists that the brain commit scan checks, one per line. | the commit scan on brain changes |
 | `vault-notes` | One line: the path of the folder of the owner's notes. Optional. The old name `clean-code-notes` still works when `vault-notes` is absent. | `bin/insights/vault-note`, `bin/insights/digest-notes` (through the `clean-code` and `scaffold` skills) |
