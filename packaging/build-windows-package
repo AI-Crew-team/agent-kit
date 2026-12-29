@@ -13,21 +13,14 @@ set -euo pipefail
 # The repository is found from this script's own path; a GIT_DIR from a calling hook must not redirect git.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
-readonly EXIT_USAGE=2 USAGE_LINES=2,9p ARGS_PLAIN=2 ARGS_WITH_JQ=4 SHA_BITS=256
-readonly VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+readonly PROGRAM=build-windows-package USAGE_LINES=2,9p ARGS_PLAIN=2 ARGS_WITH_JQ=4
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
 # jq 1.8.2, the official jq-windows-amd64.exe and jq-windows-arm64.exe. install.ps1 pins the same two.
 readonly JQ_SHA_AMD64=a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627
 readonly JQ_SHA_ARM64=083b5377392bc57cf27052b6d20a2d927770683bca844632901ff38b4b7b0ac7
-readonly MAIN_BRANCH=main BUNDLE=agent-kit.bundle INSTALLER=install.ps1 README=README-WINDOWS.txt
+readonly INSTALLER=install.ps1 README=README-WINDOWS.txt
 readonly README_SOURCE=packaging/$README INFO=PACKAGE.json SUMS=SHA256SUMS JQ_NAME=jq.exe
-
-usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
-stop() { echo "build-windows-package: $*" >&2; exit 1; }
-sha256() {
-  local line
-  if command -v sha256sum >/dev/null; then line="$(sha256sum "$1")"; else line="$(shasum -a "$SHA_BITS" "$1")"; fi
-  echo "${line%% *}"
-}
 
 [ $# -eq "$ARGS_PLAIN" ] || [ $# -eq "$ARGS_WITH_JQ" ] || usage
 version="$1" out="$2" jq_file=""
@@ -35,13 +28,8 @@ if [ $# -eq "$ARGS_WITH_JQ" ]; then
   [ "$3" = --jq ] || usage
   jq_file="$4"
 fi
-[[ "$version" =~ $VERSION_RE ]] || stop "the version must look like v1.2.3 or v1.2.3-rc1: $version"
-
-root="$(cd "$(dirname "$0")/.." && pwd)"
-git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || stop "$root is not a git repository"
-[ -z "$(git -C "$root" status --porcelain)" ] || stop "there are uncommitted changes; commit them first"
-[ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] || stop "this clone is shallow; fetch the whole history first"
-commit="$(git -C "$root" rev-parse HEAD)"
+check_version "$version"
+open_repository
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
@@ -59,12 +47,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/package"
 
-git clone --quiet --no-local --no-checkout "$root" "$work/source"
-git -C "$work/source" checkout --quiet --force -B "$MAIN_BRANCH" "$commit"
-tagged="$(git -C "$work/source" rev-parse -q --verify "refs/tags/$version^{commit}")" || tagged=""
-if [ -z "$tagged" ]; then git -C "$work/source" tag "$version" "$commit"
-elif [ "$tagged" != "$commit" ]; then stop "the tag $version is on another commit ($tagged)"; fi
-git -C "$work/source" bundle create --quiet "$work/package/$BUNDLE" HEAD "refs/heads/$MAIN_BRANCH" "refs/tags/$version"
+clone_source "$work/source" "$version"
+bundle_source "$work/source" "$work/package/$BUNDLE" "$version"
 
 # From the commit itself, so the line endings are the ones that are committed.
 git -C "$work/source" show "$commit:$INSTALLER" >"$work/package/$INSTALLER"
