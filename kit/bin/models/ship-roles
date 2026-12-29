@@ -11,8 +11,8 @@
 #   Both print {tests, code, ui, review: [...], missing: [{role, family, required}]}; each role is {family, route,
 #   provider, model, preferred}. Exit 0: tests, code, ui and every required reviewer resolved. Exit 3: one is missing;
 #   the JSON is still printed, and one line per missing role goes to stderr.
-#   check: exit 0 when the executed model ID is of FAMILY, else exit 1. An alias such as `opus` is no executed ID.
-#   lead: exit 0 when the model ID is of a family that may lead, else exit 1.
+#   check: exit 0 when the executed model ID is of FAMILY and not switched off, else exit 1. An alias such as `opus` is no executed ID.
+#   lead: exit 0 when the model ID is of a family that may lead and not switched off, else exit 1.
 #   Exit 2: a usage error or a file that cannot be read. A model on the models-off list counts as missing.
 #   AGENT_KIT_CLAUDE, AGENT_KIT_CODEX and AGENT_KIT_AGY name other commands (tests).
 set -euo pipefail
@@ -80,6 +80,11 @@ off_list() { models_off "$kit/$MODELS_FILE" | jq -Rsc 'split("\n") | map(select(
 # family_of ID: the family an executed model ID belongs to, nothing when it is none of them.
 family_of() {
   jq -rn --argjson f "$FAMILIES" --arg id "$1" 'first($f | to_entries[] | .key as $k | .value.re as $re | select($id | test($re)) | $k) // empty'
+}
+
+# is_off FAMILY ID: whether the family or this very model is switched off. A suffix such as [1m] is no other model.
+is_off() {
+  jq -e --arg k "$1" --arg m "$2" 'index($k) or index($m) or index($m | sub("\\[[^\\]]*\\]$"; ""))' <<<"$(off_list)" >/dev/null
 }
 
 # The newest model of each family the T3 catalog offers: {family: {route, provider, model}}. Ties go to the inherited
@@ -163,6 +168,7 @@ case "$cmd" in
     [ -n "$family" ] && [ -n "$model" ] && [ -z "$catalog$tool" ] || usage
     jq -e --arg k "$family" 'has($k)' <<<"$FAMILIES" >/dev/null || die "unknown family $family"
     [ "$(family_of "$model")" = "$family" ] || { echo "ship-roles: '$model' is no $family model ID"; exit "$EXIT_NO"; }
+    ! is_off "$family" "$model" || { echo "ship-roles: '$model' is on the models-off list"; exit "$EXIT_NO"; }
     ;;
   lead)
     [ -n "$model" ] && [ -z "$family$catalog$tool" ] || usage
@@ -172,6 +178,7 @@ case "$cmd" in
       echo "ship-roles: '$model' may not lead; start the session with: $(jq -r '.lead | join(" or ")' <<<"$cfg")"
       exit "$EXIT_NO"
     }
+    ! is_off "$got" "$model" || { echo "ship-roles: '$model' is on the models-off list"; exit "$EXIT_NO"; }
     ;;
   *) usage ;;
 esac

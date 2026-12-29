@@ -23,9 +23,9 @@ Never merge, set the CR to merge on green, put it in a merge queue, push to the 
 Always, so that neither the hourly merge nor a queue takes the request:
 
 - Right after `open` creates the CR: `kit-bin/host/code-host label <cr> add wait-for-owner`.
-- Before any push to an existing CR: `kit-bin/host/code-host hold <cr>`, then the same `label` command.
+- As soon as step 2 finds an existing CR, before any work, and again before any push to it: `kit-bin/host/code-host hold <cr>`, then the same `label` command.
 
-A failing `label` or `hold` command is a blocker: say that nothing holds the request. The label stays; only the owner's word removes it.
+A failing `label` or `hold` command is a blocker. Run `kit-bin/host/code-host draft <cr> on` first, because a draft is not merged, then say what holds the request, or that nothing does. The label stays; only the owner's word removes it.
 
 ## End
 

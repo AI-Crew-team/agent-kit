@@ -331,6 +331,23 @@ function Main {
             }
         }
 
+        Section 'another project in the folder' {
+            $foreign = Join-Path $script:DataDir 'source'
+            Write-Text (Join-Path $foreign 'mine.txt') 'my own work'
+            Write-Text (Join-Path $script:DataDir 'releases\mine.txt') 'my own work'
+            [void](Invoke-Child 'git.exe' @('-C', $foreign, 'init', '-q'))
+            [void](Invoke-Child 'git.exe' @('-C', $foreign, 'remote', 'add', 'origin', 'https://example.invalid/mine.git'))
+            $before = Get-Snapshot $foreign
+            $result = Invoke-Install $pkg @('-Tools', 'codex', '-Yes')
+            Check 'install refuses a folder that is another project' ($result.Code -gt 0 -and $result.Text -match "not the kit's download") $result.Text
+            Check 'install leaves the other project as it was' ((Get-Snapshot $foreign) -ceq $before)
+            $result = Invoke-Install $pkg @('-Remove', '-Yes')
+            Check '-Remove without a record exits 0' ($result.Code -eq 0) $result.Text
+            Check '-Remove leaves the other project as it was' ((Get-Snapshot $foreign) -ceq $before) $result.Text
+            Check '-Remove leaves foreign files in releases' (Test-Path -LiteralPath (Join-Path $script:DataDir 'releases\mine.txt')) $result.Text
+            cmd.exe /c "rmdir /s /q `"$($script:DataDir)`" >nul 2>&1"
+        }
+
         Section 'clean install' {
             $result = Invoke-Install $pkg @('-Tools', 'codex', '-Yes')
             Check 'clean install exits 0' ($result.Code -eq 0) $result.Text

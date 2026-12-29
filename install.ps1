@@ -340,13 +340,23 @@ function Remove-FolderIfEmpty {
     }
 }
 
+# The checkout at this path is the kit's own. Another project there, or a person's files, is never changed or deleted.
+function Test-KitSource {
+    $source = $script:SourceFolder
+    if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($source, '.git')))) { return $false }
+    foreach ($file in @('agent-kit', 'kit\bin\install')) {
+        if (Test-Path -LiteralPath ([IO.Path]::Combine($source, $file)) -PathType Leaf) { return $true }
+    }
+    return $false
+}
+
 # Clones into a new folder first, so a download that breaks off never looks like a finished one.
 function Install-Source {
     $origin = $script:RepoUrl
     if ($script:Mode -eq 'package') { $origin = $script:BundleCopy.Replace('\', '/') }
     $failure = 'could not get the kit. If GitHub asked for a sign-in, run gh auth login, then gh auth setup-git, and try again.'
     $source = $script:SourceFolder
-    if (Test-Path -LiteralPath ([IO.Path]::Combine($source, '.git'))) {
+    if (Test-KitSource) {
         Invoke-Git -Arguments @('-C', $source, 'remote', 'set-url', 'origin', $origin) -Failure "could not change $source"
         Invoke-Git -Arguments @('-C', $source, 'config', 'core.autocrlf', 'false') -Failure "could not change $source"
         Invoke-Git -Arguments @('-C', $source, 'fetch', '--quiet', '--force', '--prune', '--prune-tags', '--tags', 'origin') -Failure $failure
@@ -596,10 +606,16 @@ function Invoke-Removal {
         throw 'accounts are still set up. Take the kit out of them first: agent-kit remove'
     }
     $record = Read-Record
-    $folders = @($script:ToolsFolder, $script:PackageCopyFolder, $script:ReleasesFolder, $script:SourceFolder)
+    # Without the record and without the kit's checkout, nothing says that the two big folders are the kit's.
+    $kept = @()
+    $folders = @()
+    foreach ($folder in @($script:ReleasesFolder, $script:SourceFolder)) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        if (($null -ne $record) -or (Test-KitSource)) { $folders += $folder } else { $kept += $folder }
+    }
+    $files = @($script:CommandFile, $script:JqPath, $script:BundleCopy)
     Write-Host 'This will remove:'
-    Write-Host "  $($script:CommandFile)"
-    foreach ($folder in $folders) { Write-Host "  $folder" }
+    foreach ($path in $files + $folders) { Write-Host "  $path" }
     Write-Host "  $($script:RecordFile)"
     if ([bool](Get-Field -Object $record -Name 'pathAdded' -Default $false)) {
         Write-Host "  the entry $($script:BinFolder) in your user PATH"
@@ -608,6 +624,7 @@ function Invoke-Removal {
     Write-Host "  your settings in $($script:ConfigFolder) and $($script:StateFolder)"
     Write-Host "  your brain, $($script:BrainFolder) unless you chose another folder"
     Write-Host "  the tools' own settings folders, with your sign-ins"
+    foreach ($folder in $kept) { Write-Host "  $folder, because nothing shows that this installer made it" }
     if ($script:OnlyPlan) {
         Write-Host 'Dry run: nothing was removed.'
         return
@@ -616,13 +633,11 @@ function Invoke-Removal {
     # Windows cannot delete the folder a process stands in.
     Set-Location -LiteralPath $script:UserFolder
     [Environment]::CurrentDirectory = $script:UserFolder
-    if (Test-Path -LiteralPath $script:CommandFile) {
-        Remove-Tree -Path $script:CommandFile
-    }
-    foreach ($folder in $folders) { Remove-Tree -Path $folder }
+    # The source goes last: it is what tells a second run, after one that broke off, that the releases are the kit's.
+    foreach ($path in $files + $folders) { Remove-Tree -Path $path }
     Remove-FromUserPath -Record $record
     Remove-Tree -Path $script:RecordFile
-    foreach ($folder in @($script:BinFolder, $script:ProgramFolder, $script:LocalFolder, $script:DataFolder)) {
+    foreach ($folder in @($script:BinFolder, $script:ProgramFolder, $script:ToolsFolder, $script:PackageCopyFolder, $script:LocalFolder, $script:DataFolder)) {
         Remove-FolderIfEmpty -Path $folder
     }
     Write-Host 'agent-kit is removed.'

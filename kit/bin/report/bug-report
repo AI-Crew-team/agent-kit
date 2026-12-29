@@ -478,12 +478,21 @@ build_payload() {
        attachments: $attachments}' "$draft/report.json" >"$work/payload.json"
 }
 
+# What a yes covers: the exact payload, who gets it and the way it goes. Another address or endpoint needs a new yes.
+confirm_digest() { # PAYLOAD
+  printf '%s\n%s\n%s\n' "$(sha256 "$1")" "$(cfg address)" "$(cfg endpoint)" >"$work/confirmed"
+  sha256 "$work/confirmed"
+}
+
 cmd_preview() {
   [ $# -eq "$ONE" ] || usage "preview ID"
   open_editable "$1"
   build_payload
   cat "$work/payload.json" >"$draft/payload.json"
+  local endpoint
+  endpoint="$(cfg endpoint)"
   echo "To: $(cfg address)"
+  echo "Goes through: ${endpoint:-your own mail program, by hand}"
   echo "Subject: $(jq -r '.subject' "$draft/payload.json")"
   echo
   jq -j '.body' "$draft/payload.json"
@@ -496,10 +505,14 @@ cmd_preview() {
   fi
   echo
   echo "Discord sees:"
-  jq -r '. as $p | .summary | "title: \(.title)", "impact: \(.impact)", "version: \(.version)",
-    "platform: \(.platform)", "provider: \(.provider)", "report ID: \($p.id)"' "$draft/payload.json"
+  if [ -n "$endpoint" ]; then
+    jq -r '. as $p | .summary | "title: \(.title)", "impact: \(.impact)", "version: \(.version)",
+      "platform: \(.platform)", "provider: \(.provider)", "report ID: \($p.id)"' "$draft/payload.json"
+  else
+    echo "nothing from this report: for a mail sent by hand, at most the words \"Report by email\" and a number"
+  fi
   echo
-  echo "confirm: $(sha256 "$draft/payload.json")"
+  echo "confirm: $(confirm_digest "$draft/payload.json")"
 }
 
 # --- send -----------------------------------------------------------------
@@ -548,7 +561,7 @@ cmd_send() {
   fi
   build_payload
   digest="$(sha256 "$work/payload.json")"
-  [ "$digest" = "$confirm" ] || die "changed since the preview: nothing was sent. Run preview again and confirm that one"
+  [ "$(confirm_digest "$work/payload.json")" = "$confirm" ] || die "changed since the preview: nothing was sent. Run preview again and confirm that one"
   cat "$work/payload.json" >"$draft/payload.json"
   endpoint="$(cfg endpoint)"
 
@@ -577,7 +590,7 @@ cmd_send() {
     printf 'max-time = %s\n' "$SEND_TIMEOUT_SECONDS"
     printf 'noproxy = "127.0.0.1,localhost"\n'
   } | "${AGENT_KIT_CURL:-curl}" -q -sS -K - 2>"$work/curl.err")" ||
-    unconfirmed "$id" "$digest" "the service could not be reached ($(head -n 1 "$work/curl.err"))"
+    unconfirmed "$id" "$confirm" "the service could not be reached ($(head -n 1 "$work/curl.err"))"
 
   case "$code" in
     "$HTTP_OK"|"$HTTP_ACCEPTED")
@@ -587,11 +600,11 @@ cmd_send() {
         echo "accepted: $id"
         return "$EXIT_OK"
       fi
-      unconfirmed "$id" "$digest" "the service answered $code but did not say this report is accepted" ;;
-    "$HTTP_CONFLICT") unconfirmed "$id" "$digest" "the service already holds $id with other content; a changed report needs a new ID" ;;
-    "$HTTP_TOO_LARGE") unconfirmed "$id" "$digest" "the report is too large for the service; detach a file and preview again" ;;
-    "$HTTP_TOO_MANY") unconfirmed "$id" "$digest" "too many reports for now; retry later" ;;
-    *) unconfirmed "$id" "$digest" "the service answered $code" ;;
+      unconfirmed "$id" "$confirm" "the service answered $code but did not say this report is accepted" ;;
+    "$HTTP_CONFLICT") unconfirmed "$id" "$confirm" "the service already holds $id with other content; a changed report needs a new ID" ;;
+    "$HTTP_TOO_LARGE") unconfirmed "$id" "$confirm" "the report is too large for the service; detach a file and preview again" ;;
+    "$HTTP_TOO_MANY") unconfirmed "$id" "$confirm" "too many reports for now; retry later" ;;
+    *) unconfirmed "$id" "$confirm" "the service answered $code" ;;
   esac
 }
 

@@ -45,6 +45,14 @@ out="$(kit accounts)"; ok_exit "accounts" 0 $?
 for name in codex-main claude-main claude-work; do contains "accounts" "$name" "$out"; done
 contains "accounts" "Claude Code" "$out"
 
+# One folder has one account, however its path is written.
+ln -s "$home/.claude-work" "$home/link-to-work"
+for same in "$home/./.claude-work" "$home/.claude-work/" "$home/link-to-work"; do
+  out="$(kit add claude-again --folder "$same" --no-brain)"; ok_exit "add $same again" 1 $?
+  contains "add $same again" "belongs to claude-work" "$out"
+done
+rm "$home/link-to-work"
+
 # --- inspect ---------------------------------------------------------------------------------------------------------
 printf '{"tokens":{"access_token":"%s"}}\n' "$TOKEN" >"$home/.codex-main/auth.json"
 printf 'API_KEY=%s\n' "$TOKEN" >>"$home/.codex-main/.env"

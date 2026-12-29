@@ -114,6 +114,16 @@ account_row() {
   IFS="$TAB" read -r a_name a_tool a_folder <<<"$line"
 }
 
+# owner_of FOLDER: the account that has this folder, also when the path is written another way (./, a link, other letters
+# on a file system that ignores case).
+owner_of() {
+  local name tool folder
+  [ -f "$ACCOUNTS" ] || return 0
+  while IFS="$TAB" read -r name tool folder; do
+    if [ "$folder" = "$1" ] || [ "$folder" -ef "$1" ]; then echo "$name"; return 0; fi
+  done <"$ACCOUNTS"
+}
+
 # names [TOOL]: the account names, one per line.
 names() {
   local name tool
@@ -396,7 +406,7 @@ add() {
   [ -n "$folder" ] || folder="$HOME/.$name"
   case "$folder" in /*) ;; *) folder="$PWD/$folder" ;; esac
   folder="${folder%/}"
-  other="$([ ! -f "$ACCOUNTS" ] || awk -F "$TAB" -v f="$folder" '$3 == f { print $1 }' "$ACCOUNTS")"
+  other="$(owner_of "$folder")"
   [ -z "$other" ] || stop "$folder already belongs to $other"
   [ -n "${version:-}" ] || newest
   [ ! -d "$folder" ] || echo "Using the folder you have: $folder"

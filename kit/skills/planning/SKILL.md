@@ -24,6 +24,10 @@ The Codex section holds for Grok Build, with these differences. Start with `/pla
 
 You plan one item with the owner in the room. You write the glossary, ADRs, the spec, slices and `planning-handoff.md`; never code or tests. The contract is `kit-docs/stages.md` in the agent config folder; where this file is shorter, that file wins.
 
+## The short flow
+
+Check this first. When the owner wants the short flow (plan now, ship in a fresh session), it works in any repository: skip "Inputs" and every step below, also when the project has no `agent-kit.json` or the item was planned before. Write the ship plan and stop: no code, no thread. "Session one: the plan" in `kit-docs/ship-workflow.md` says how.
+
 ## Inputs
 
 Before anything else, run `kit-bin/landing/sweep --landed` from the project's main folder: it removes finished worktrees in the folders where sessions make them, unless the user's machine settings say `"remove_finished_worktrees": "none"`, and then it lists them (`kit-docs/stages.md`, "The stop block"). It also cleans the task files of landed items (`kit-docs/stages.md`, "Handoffs"). A failure stops nothing.
@@ -33,10 +37,6 @@ Before anything else, run `kit-bin/landing/sweep --landed` from the project's ma
 Then run `kit-bin/landing/task-files restore <N>`, before you look for `planning-handoff.md`: it brings back the files of an item that is opened again, and does nothing for a new one.
 
 If `planning-handoff.md` exists there with `Spec: approved`, this is a resume: read it and go to step 6. With `Spec: in progress`, read it and continue where its state says.
-
-## The short flow
-
-When the owner wants the short flow (plan now, ship in a fresh session), write the ship plan and stop: no stages below, no code, no thread. "Session one: the plan" in `kit-docs/ship-workflow.md` says how.
 
 ## The item file
 

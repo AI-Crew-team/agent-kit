@@ -2,7 +2,7 @@
 
 `/report-bug` (Codex: `$report-bug`) reports a fault of agent-kit itself. It is not for faults in your own application. A security problem does not go through it: mail it as `SECURITY.md` says.
 
-Nothing leaves your machine until you have seen the preview and said yes to it.
+Nothing leaves your machine until you have seen the preview and said yes to it. The yes covers the text, the files, the address and the way it is sent. If one of them changes, you are asked again.
 
 ## What is sent
 
@@ -16,7 +16,7 @@ If you choose the session, its copy holds what you and the assistant wrote and t
 
 ## What Discord sees
 
-The team gets a notice with the title, impact, version, platform, provider, report ID and a restricted link to the mail. The steps, the other text and the attachments stay in the mailbox.
+The team gets a notice with the title, impact, version, platform, provider, report ID and a restricted link to the mail. The steps, the other text and the attachments stay in the mailbox. For a mail you send by hand it says only `Report by email` and a number.
 
 ## Redaction and its limits
 
@@ -46,7 +46,7 @@ Without an endpoint, `send` writes `<ID>.eml` into the draft folder and says `no
 
 ## When it is not confirmed
 
-The draft is kept. Run the printed command again: it uses the same ID, so the service sends one mail. An accepted report is never sent twice. A missing Discord notice is not a reason to send again.
+The draft is kept. Run the printed command again: it uses the same ID, so the service knows the report again and does not mail an accepted one twice. When the service breaks off between sending and noting it down, the team can get the same mail twice, with the same ID. Nothing is lost by that. A missing Discord notice is not a reason to send again.
 
 ## The command
 
