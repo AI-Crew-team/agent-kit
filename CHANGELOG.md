@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Each client app has a folder named after exactly its platform,** such as `clients/macos/`, `clients/iphone/` or `clients/ipad/`. `/scaffold` has the parts `macos`, `iphone` and `ipad` in place of `apple`. `check-layout.sh` now refuses `clients/apple/`, and also `mobile`, `desktop` and `native`. It accepts any other name in lowercase letters, digits and hyphens. The fix is `git mv clients/apple clients/macos`.
+- By hand: a project with several parts copies the new `check-layout.sh` to `scripts/`. One with `clients/apple/` also runs `git mv clients/apple clients/macos` and changes every path in `agent-kit.json` and the other files that name it. `project-checks/client-folders.sh` finds what is left at the start of a session and in `/check-update`. Until a project copies the new script, its old one accepts `clients/apple/` and refuses `clients/macos/`.
+
 ## v0.0.7
 
 - **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
@@ -7,8 +12,6 @@
 - In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it. No other request can change a shared spec or plan, and finished work lands only after `feature-docs cleanup` checked the card and the slices.
 - The Lanify and file trackers can put a spec link on a card without touching the rest of its text, also when somebody wrote a `Spec:` line of their own. `/idea` no longer writes private paths on a card.
 - Work landed with an older kit skips these checks. By hand: in a shared project, copy `project-checks/feature-landing.sh` to `scripts/` and run it in CI with the full history.
-- **Each client app has a folder named after exactly its platform,** such as `clients/macos/`, `clients/iphone/` or `clients/ipad/`. `/scaffold` has the parts `macos`, `iphone` and `ipad` in place of `apple`. The layout check accepts any plain lowercase name and refuses `apple`, `mobile`, `desktop` and `native`.
-- By hand: a project with several parts copies the new `check-layout.sh` to `scripts/`. One with `clients/apple/` also runs `git mv clients/apple clients/macos` and changes every path in `agent-kit.json` and the other files that name it. `project-checks/client-folders.sh` finds what is left at the start of a session and in `/check-update`. Until a project copies the new script, its old one accepts `clients/apple/` and refuses `clients/macos/`.
 - The safety check of Codex, Grok and Antigravity no longer leaves a small file in the temporary folder when a busy computer cuts it off. That file could hold messages you had typed, readable by your own user only.
 - **On GitHub, a merge no longer reports a failure after it worked.** The kit asked `gh` for a field it does not have, so every merge ended with an error and `hold` never worked. The hourly merge now also asks the host again when a merge command fails, and finishes a request that did merge. If the host gives no answer, the next run settles it.
 - In a shared project, a slice with a local ID such as `12.1` can merge into the integration branch of its item. It was refused there too.
