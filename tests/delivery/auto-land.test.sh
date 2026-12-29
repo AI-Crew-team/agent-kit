@@ -86,7 +86,7 @@ cmd="$1"; shift
 case "$cmd" in
   info) cat "$fix/info.json" ;;
   list) cat "$fix/list" ;;
-  snapshot) n="${1##*/}"; [ ! -e "$fix/warn" ] || { rm -f "$fix/warn"; echo "warning: the host is slow today" >&2; }; cat "$fix/snap-$n.json" || exit 2 ;;
+  snapshot) n="${1##*/}"; [ ! -e "$fix/down" ] || { echo "host: no answer" >&2; exit 1; }; [ ! -e "$fix/warn" ] || { rm -f "$fix/warn"; echo "warning: the host is slow today" >&2; }; cat "$fix/snap-$n.json" || exit 2 ;;
   merge)
     mode="$(cat "$fix/merge-mode" 2>/dev/null || echo merged)"
     case "$mode" in fail) echo "host refused: boom" >&2; exit 1 ;; silent) exit 1 ;; queued-fail) jq '.queued = true' "$fix/snap-${1##*/}.json" >"$fix/t" && mv "$fix/t" "$fix/snap-${1##*/}.json"; echo "host: cannot read the state" >&2; exit 1 ;; queued) echo queued; exit 0 ;; esac
@@ -98,6 +98,7 @@ case "$cmd" in
     new="$(printf '%s\n\n%s\n' "$title" "$msg" | git --git-dir="$o" commit-tree "$(git --git-dir="$o" rev-parse "$head^{tree}")" -p "$(git --git-dir="$o" rev-parse refs/heads/develop)")"
     git --git-dir="$o" update-ref refs/heads/develop "$new"
     jq --arg c "$new" '.state = "merged" | .merge_commit = $c' "$snapf" >"$snapf.t" && mv "$snapf.t" "$snapf"
+    [ "$mode" != merged-down ] || { touch "$fix/down"; echo "host: no answer" >&2; exit 1; }
     [ "$mode" != merged-fail ] || { echo "host: cannot read the state" >&2; exit 1; }
     echo "merged $new" ;;
   *) exit 3 ;;
@@ -589,6 +590,13 @@ echo merged-fail >"$FIX/merge-mode"; BEFORE="$(dev_tip)"
 run; check "merged, then failed: exit" 0 "$rc"; NEW="$(dev_tip)"
 merged_ok "merged, then failed"
 [ ! -s "$P/.git/agent-kit/auto-land-pending.tsv" ] || { echo "  merged, then failed: a pending row is left"; fails=$((fails+1)); }
+# Nor can the host be asked again: the run reports it, and the next one finishes the request.
+mkproj latedown
+echo merged-down >"$FIX/merge-mode"; BEFORE="$(dev_tip)"
+run; check "merged, host down: exit" "$EXIT_FAILED" "$rc"
+eq "merged, host down: the row stays" 1 "$(wc -l <"$P/.git/agent-kit/auto-land-pending.tsv" | tr -d ' ')"
+rm "$FIX/down"; NEW="$(dev_tip)"
+run; check "merged, host back: exit" 0 "$rc"; merged_ok "merged, host back"
 mkproj latequeue
 echo queued-fail >"$FIX/merge-mode"
 run; check "queued, then failed: exit" 0 "$rc"; eq "queued, then failed: the line" "latequeue $CR1: queued" "$out"

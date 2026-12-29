@@ -669,7 +669,8 @@ finish_pending() {
 }
 
 # landed_anyway WORKFLOW: `merge` failed, but the host may have merged or queued the request before that. Then the host's word
-# counts, because a merged request is never listed again and its last steps would be skipped. Exit 1 when it did neither.
+# counts, because a merged request is never listed again and its last steps would be skipped. Exit 1 when it did neither, with
+# the pending row dropped. When the host gives no answer the row stays, and the next run settles it.
 landed_anyway() {
   local snap
   run_split "$(kit_tool "$CODE_HOST")" snapshot "$R_URL" || return 1
@@ -677,7 +678,7 @@ landed_anyway() {
   if [ "$(jq -r '.state // empty' <<<"$snap" 2>/dev/null)" = "$STATE_MERGED" ]; then
     finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$1" "$(jq -r '.merge_commit // empty' <<<"$snap")"
   elif [ "$(jq -r '.queued // false' <<<"$snap" 2>/dev/null)" = true ]; then emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_QUEUED" ""
-  else return 1; fi
+  else pending_drop "$R_URL"; return 1; fi
 }
 
 # land_request: the request may merge (R_* say what it is): merge it, or say so in a dry run.
@@ -692,7 +693,7 @@ land_request() {
   last="$(awk 'NF { l = $0 } END { print l }' <<<"$out")"
   if [ "$rc" -ne 0 ]; then
     if landed_anyway "$kind"; then return 0; fi
-    pending_drop "$R_URL"; FAILED=1; WAIT="$(first_line <<<"$last")"; [ -n "$WAIT" ] || WAIT="$REASON_SILENT_FAIL"
+    FAILED=1; WAIT="$(first_line <<<"$last")"; [ -n "$WAIT" ] || WAIT="$REASON_SILENT_FAIL"
     emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$WAIT"; return 0
   fi
   case "$last" in
