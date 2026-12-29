@@ -56,7 +56,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       IMAGE: ${{ matrix.image }}
       ARCH: ${{ matrix.arch }}
@@ -82,26 +82,28 @@ jobs:
           retention-days: 3
 
   suites:
-    name: suites ${{ matrix.image }}
+    name: suites ${{ matrix.image }} ${{ matrix.part }}
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[suites]')
     strategy:
       fail-fast: false
       matrix:
         image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45']
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       IMAGE: ${{ matrix.image }}
+      PART: ${{ matrix.part }}
     steps:
       - name: Name this job's report
-        run: echo "JOB=suites-${IMAGE/:/-}-x86_64" >>"$GITHUB_ENV"
+        run: echo "JOB=suites-${IMAGE/:/-}-x86_64-$PART" >>"$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      - name: Every suite in the image, as a normal user
-        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/suites.sh "$IMAGE"
+      - name: A third of the suites in the image, as a normal user
+        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/suites.sh "$IMAGE" "$PART"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
