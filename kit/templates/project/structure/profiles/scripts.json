@@ -2,7 +2,7 @@
   "name": "scripts",
   "status": "proven",
   "summary": "Tools and scripts, not an app.",
-  "languages": ["shell", "javascript", "typescript", "python", "perl", "ruby", "powershell", "go", "swift", "sql", "css", "html"],
+  "languages": ["shell", "javascript", "typescript", "python", "perl", "ruby", "powershell", "go", "swift", "sql", "css", "html", "graphql"],
   "builds": ["package.json"],
   "modules": [],
   "familyRoots": [],

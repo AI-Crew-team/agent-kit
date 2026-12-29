@@ -29,7 +29,7 @@ Left out of everything: files with a generated marker in the first 10 lines (`Co
 | `folder-size`, `folder-size-tests` | A folder holds more than 12 source files. Tests and helpers count. Go profiles count production files and `_test.go` files apart |
 | `family-name` | A folder is named `misc`, `other`, `others`, `util`, `utils`, `utilities`, `helper`, `helpers`, `common` or `stuff`, or is a numbered partition (`part2`, `batch_3`, `2024`, or siblings such as `tasks1` and `tasks2`). `v1` and `v2` pass |
 | `family-depth` | Folders go more than two levels below a family root of the profile. `__tests__`, `testdata` and `fixtures` do not count |
-| `module-layer` | In a strict module, something sits beside the layers, the entry file and `__tests__`. In a loose area that already has a layer folder, another folder sits beside the layers |
+| `module-layer` | In a strict module, something sits beside the layers, the entry file, `__tests__` and the files the profile allows there. In a loose area that already has a layer folder, another folder sits beside the layers |
 | `module-entry` | A strict module has no entry file |
 | `test-place` | A test file is outside the places its profile allows |
 | `no-profile`, `unknown-profile` | A root with source has no profile, or names one that does not exist |
@@ -50,9 +50,9 @@ A family folder with one source file in it is a warning, never a finding.
 
 | Profile | For | Status |
 |---|---|---|
-| `vue` | A Vue app with strict modules in `src/modules/<area>/{domain,data,ui}` and `index.ts` | proven |
+| `vue` | A Vue app with strict modules in `src/modules/<area>/{domain,data,ui}` and `index.ts`. `routes.ts` may stand beside them, for lazy routes | proven |
 | `astro-worker` | An Astro site with a worker | proven |
-| `go-server`, `go-command` | Go with areas in `internal/<area>/{domain,app,adapters}` | proven |
+| `go-server`, `go-command` | Go with areas in `internal/<area>/{domain,app,adapters}`. CSS and JavaScript pass, for pages embedded with `go:embed` | proven |
 | `swift-macos` | A macOS app, areas in `Sources/<Target>/<area>/{domain,data,ui}` | proven |
 | `swift-ios`, `swift-shared` | An iPhone or iPad app, or a Swift package several apps share | unproven |
 | `android`, `winui`, `gtk4`, `python`, `rust` | Those platforms | unproven |
@@ -135,7 +135,7 @@ It covers that exact folder, under a Go profile only. Each ceiling equals the nu
 | `summary` | One sentence |
 | `languages` | Accepted languages, besides shell and HTML |
 | `builds` | Accepted build file names, `*.csproj` style allowed |
-| `modules` | `{path, layers, strict, entry, except}`. `path` is the pattern of an area folder below the root, with `*` for one folder and `**` for any number |
+| `modules` | `{path, layers, strict, entry, except}` and optionally `beside`, file names allowed next to a strict entry. `path` is the pattern of an area folder below the root, with `*` for one folder and `**` for any number |
 | `familyRoots` | Patterns of the folders where families start |
 | `routes` | `{path, extensions, privatePrefix}` for folders whose route files are not counted |
 | `fixed` | `{path, packageChain}` for folders whose name a framework fixes |

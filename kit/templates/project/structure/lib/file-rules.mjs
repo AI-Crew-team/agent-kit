@@ -15,7 +15,8 @@ export const isBuildFile = (path) => BUILD_FILES.some((pattern) => matchesName(n
 
 function strictArea(cases, module, area, folders) {
   const layers = module.layers.join(JOIN);
-  const allowed = `an area holds ${layers}, ${module.entry} and ${TESTS_FOLDER}`;
+  const beside = [module.entry, ...(module.beside ?? [])];
+  const allowed = `an area holds ${layers}, ${beside.join(JOIN)} and ${TESTS_FOLDER}`;
   for (const child of area.children) {
     const name = nameOf(child);
     if (module.layers.includes(name) || name === TESTS_FOLDER) continue;
@@ -23,7 +24,7 @@ function strictArea(cases, module, area, folders) {
   }
   for (const file of area.direct) {
     const name = nameOf(file.path);
-    if (name === module.entry) continue;
+    if (beside.includes(name)) continue;
     addCase(cases, Rule.MODULE_LAYER, file.path, [file], `a file ${name} beside the layers`, allowed, LAYER_REMEDY);
   }
   if (!area.direct.some((file) => nameOf(file.path) === module.entry)) {

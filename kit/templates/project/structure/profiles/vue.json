@@ -4,7 +4,7 @@
   "summary": "A Vue web app with strict modules.",
   "languages": ["typescript", "javascript", "vue", "css", "graphql"],
   "builds": ["package.json"],
-  "modules": [{"path": "src/modules/*", "layers": ["domain", "data", "ui"], "strict": true, "entry": "index.ts", "except": []}],
+  "modules": [{"path": "src/modules/*", "layers": ["domain", "data", "ui"], "strict": true, "entry": "index.ts", "except": [], "beside": ["routes.ts"]}],
   "familyRoots": ["src/modules/*/domain", "src/modules/*/data", "src/modules/*/ui", "src/components/ui", "src/lib"],
   "routes": [],
   "fixed": [],
