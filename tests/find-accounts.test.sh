@@ -312,7 +312,10 @@ if [ -n "$interactive" ]; then
   skipped_before="$(snapshot "$home/.claude")$(snapshot "$home/.claude-skip")$(snapshot "$home/.codex-skip")$(snapshot "$home/.claude-rules")"
   pick_open bash "$source_dir/agent-kit"
   tick claude-keep codex-main
-  pick_keys '\r'; pick_wait "$MOVE_QUESTION"; pick_keys 'y\r'; pick_close
+  pick_keys '\r'; pick_wait "$MOVE_QUESTION"; pick_keys 'y\r'
+  # A first start goes on to the list of accounts, which waits for a key.
+  pick_wait "$CHOOSE_TITLE"; pick_keys '\033'; pick_close
+  contains "5 a first start goes on to the list of accounts" "$CHOOSE_TITLE" "$picked"
   [ "$(account_names)" = "claude-keep codex-main " ] || fail "3 some rows: accounts are '$(account_names)'"
   [ "$skipped_before" = "$(snapshot "$home/.claude")$(snapshot "$home/.claude-skip")$(snapshot "$home/.codex-skip")$(snapshot "$home/.claude-rules")" ] ||
     fail "3 some rows: a folder that was not chosen changed"
