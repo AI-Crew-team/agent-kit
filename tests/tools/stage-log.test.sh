@@ -851,7 +851,7 @@ nolog="$tmp/fields/other.jsonl"; unset AGENT_KIT_MACHINE
 "$sl" --profile "$prof" --log "$nolog" >/dev/null 2>&1
 mach="$(jq -r 'select(.agent_id == "ff1") | .machine' "$nolog")"
 matches "default machine is 8 hex characters" "^[0-9a-f]{$MACHINE_DEFAULT_CHARS}\$" "$mach"
-want_mach="$(printf '%s' "$(hostname -s | tr '[:upper:]' '[:lower:]')" | shasum -a "$SHA_BITS" | cut -c1-"$MACHINE_DEFAULT_CHARS")"
+want_mach="$(printf '%s' "$({ hostname -s 2>/dev/null || uname -n | cut -d. -f1; } | tr '[:upper:]' '[:lower:]')" | shasum -a "$SHA_BITS" | cut -c1-"$MACHINE_DEFAULT_CHARS")"
 check "default machine is the hashed host name" "$want_mach" "$mach"
 export AGENT_KIT_MACHINE="$MACHINE_OVERRIDE_A"
 
