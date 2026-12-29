@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fill } from "../settings.mjs";
+import { canonicalString, fill } from "../settings.mjs";
 
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
@@ -64,6 +64,7 @@ const KEY_FUNCTIONS = new Set(["t", "$t", "te", "tm", "rt"]);
 const TEXT_ATTRIBUTES = new Set(["aria-label", "placeholder", "title", "alt", "label"]);
 const CONDITION_DIRECTIVES = new Set(["if", "else-if", "show"]);
 const TEXT_DIRECTIVES = new Set(["text", "html"]);
+const TRANSLATE_DIRECTIVE = "t";
 const STYLING_ATTRIBUTES = new Set(["class", "style"]);
 const AND_OR_FIELD = "right";
 const TYPE_FIELDS = new Set(["typeAnnotation", "typeParameters", "typeArguments", "returnType"]);
@@ -111,6 +112,45 @@ const collapse = (value) => value.replace(WHITESPACE_RUN, SPACE).trim();
 const kebab = (name) => name.replace(UPPER_LETTER, (letter) => MINUS + letter.toLowerCase());
 const isNode = (value) => !!value && typeof value.type === "string";
 
+const isFixedString = (node) => node.type === Js.STRING || (node.type === Js.TEMPLATE && node.expressions.length === 0);
+
+// The fixed strings under a node, in source order.
+function fixedStrings(node, found = []) {
+  if (isFixedString(node)) found.push(node);
+  else {
+    for (const value of Object.values(node)) {
+      for (const child of Array.isArray(value) ? value : [value]) if (isNode(child)) fixedStrings(child, found);
+    }
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+/** The tokens joined, each fixed string as one word in one spelling. */
+function respelled(code, tokens, strings) {
+  const words = [];
+  let done = 0;
+  for (const token of tokens) {
+    if (token.start < done) continue;
+    const string = strings.find((node) => node.start === token.start);
+    done = string ? string.end : token.end;
+    const word = code.slice(token.start, done);
+    words.push(string ? canonicalString(word) : word);
+  }
+  return words.join(SPACE);
+}
+
+/** The source of a node as a key holds it: fixed strings in one spelling. */
+function keySource(parsed, node) {
+  let text = EMPTY;
+  let done = node.start;
+  for (const string of parsed.strings) {
+    if (string.start < done || string.end > node.end) continue;
+    text += parsed.code.slice(done, string.start) + canonicalString(parsed.code.slice(string.start, string.end));
+    done = string.end;
+  }
+  return collapse(text + parsed.code.slice(done, node.end));
+}
+
 /** The expression or statements of a piece of template code, with its tokens joined so that spacing does not matter. */
 function parseCode(compiler, source, { open = OPEN_PAREN, close = CLOSE_PAREN, statements = false } = {}) {
   const attempts = statements ? [[open, close], [EMPTY, EMPTY]] : [[open, close]];
@@ -120,10 +160,11 @@ function parseCode(compiler, source, { open = OPEN_PAREN, close = CLOSE_PAREN, s
     try {
       const file = compiler.babelParse(code, BABEL_OPTIONS);
       const inner = file.tokens.filter((token) => token.start >= head.length && token.end <= head.length + source.length);
-      const normalised = inner.map((token) => code.slice(token.start, token.end)).join(SPACE);
+      const strings = fixedStrings(file.program);
+      const normalised = respelled(code, inner, strings);
       const [first] = file.program.body;
       const wrapped = head !== EMPTY && first.type === Js.EXPRESSION_STATEMENT;
-      return { root: wrapped ? first.expression : file.program, code, normalised };
+      return { root: wrapped ? first.expression : file.program, code, normalised, strings };
     } catch (error) {
       failure = error;
     }
@@ -146,8 +187,6 @@ function calleeName(callee) {
 }
 
 const isKeyCall = (node, keys) => keys.has(calleeName(node.callee));
-const isFixedString = (node) => node.type === Js.STRING || (node.type === Js.TEMPLATE && node.expressions.length === 0);
-
 function isPlainCondition(node, keys) {
   if (node.type === Js.UNARY) return node.operator === NOT && isPath(node.argument);
   if (!CALLS.has(node.type)) return isPath(node);
@@ -238,14 +277,14 @@ function templateChecker(compiler, file, keys) {
     for (const node of new Set([...shown, ...literals(parsed.root, keys)])) {
       if (styling.has(node)) continue;
       const value = written(parsed, node);
-      add(shown.has(node) ? shownAs : Kind.LITERAL, loc, value, [parsed.normalised, value]);
+      add(shown.has(node) ? shownAs : Kind.LITERAL, loc, value, [parsed.normalised, keySource(parsed, node)]);
     }
   };
 
   const directive = (prop) => {
     const { name, arg, exp, loc } = prop;
     if (arg && !arg.isStatic) values(parseCode(compiler, arg.content), loc);
-    if (!exp) return;
+    if (!exp || name === TRANSLATE_DIRECTIVE) return;
     const source = exp.content;
     if (name === Directive.FOR) {
       const parts = source.match(FOR_PARTS);

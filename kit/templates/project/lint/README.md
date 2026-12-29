@@ -17,7 +17,7 @@ node lint/code-checks.mjs vue-template --update-baseline
 
 4. Run both without options in CI, with the full history (`GIT_DEPTH: 0` on GitLab, `fetch-depth: 0` on GitHub).
 
-The kit's project checks `code-literals` and `vue-template` report a project that does not run them.
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by `|| true`, `|| :` or `; true`, one that `echo` or `printf` only prints, and one in a GitLab job with `allow_failure: true`. `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
 node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
@@ -32,11 +32,13 @@ Every file under `ROOT` that git tracks or would add. Left out: folders named `n
 | Files | `literals` does |
 |---|---|
 | JavaScript, TypeScript, JSX, the script of `.vue` files | runs the rule in the linter of the nearest folder that has an oxlint or ESLint config; see below for files with none |
-| Python (`.py` or a Python shebang) | the same rule; dict literal keys and docstrings are allowed |
+| Python (`.py` or a Python shebang) | the same rule; dict literal keys, docstrings and the names listed below are allowed |
 | Shell (`.sh` or a `sh` or `bash` shebang) | numbers only |
 | Go and every other language | **not covered** |
 
 `vue-template` reads every `.vue` file.
+
+Files that your ESLint config ignores are not checked. The run passes and names them: `note: N file(s) ignored by the ESLint config were not checked: ...` (the first five).
 
 A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only the copied `lint/` folder is then skipped.
 
@@ -44,7 +46,7 @@ The linter has to be able to read each file it gets. ESLint needs a TypeScript p
 
 ## The baseline
 
-`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` hold the cases the project had when it adopted a check. A case is its rule and its value or expression. Only the total for each case counts, so moving or renaming a file passes.
+`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` hold the cases the project had when it adopted a check. A case is its rule and its value or expression. The kind of quotes is not part of it (`'a'`, `"a"` and a template without placeholders are one case), so a formatter changes nothing; a number counts as written. Only the total for each case counts, so moving or renaming a file passes.
 
 - One more case than the baseline allows fails, and the report names the files that grew.
 - One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.
@@ -65,11 +67,11 @@ All optional, under `code_checks` in `agent-kit.json`, or the same object in a f
 }
 ```
 
-`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions. `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint.
+`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions (in Python it adds to `_`, `gettext` and `ngettext`). `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint.
 
 ## Disable comments
 
-Under ESLint they are ignored: the findings show anyway. oxlint cannot be told to ignore them, so there the check reports each `eslint-disable` or `oxlint-disable` comment that is blanket or names `no-literal-values` (rule `disabled`). These never go into a baseline: remove the comment or exclude the file. For oxlint only the `ignorePatterns` of the config itself are kept, not those of a config it `extends`.
+Under ESLint they are ignored: the findings show anyway. oxlint cannot be told to ignore them, so there the check reports each `eslint-disable` or `oxlint-disable` comment that is blanket or names `no-literal-values` (rule `disabled`). A block comment is read to its end, and `-- description` ends its rule list. These never go into a baseline: remove the comment or exclude the file. For oxlint only the `ignorePatterns` of the config itself are kept, not those of a config it `extends`.
 
 ## The `no-literal-values` rule
 
@@ -81,12 +83,15 @@ Allowed where it stands:
 
 - `0`, `1`, `-1`, the empty string, `true`, `false`, `null`
 - import and export sources, `import()`, directives such as `"use strict"`
+- names that a tool reads from the source: everything in `import.meta.glob(...)`; the first argument of `require`, `vi.mock`, `vi.doMock`, `vi.importActual`, `vi.importMock` and `jest.mock`; the first argument of `new URL(x, import.meta.url)`; the arguments of `toMatchInlineSnapshot` and `toThrowErrorMatchingInlineSnapshot`
 - object, class and interface keys that are not computed
 - `typeof x === "..."`
 - the title of `describe`, `it`, `test` and `suite`, with their forms such as `.only`, `.each(...)` and `test.step`
 - the first argument of `t`, `$t`, `te`, `tm` or `rt`: an i18n key
 - TypeScript types and `enum` member values
 - other JSX attributes, such as `className` and `type`
+
+In Python, as well as the values above that exist there: `__all__` entries, `Literal[...]`, string annotations, and the first argument of `_`, `gettext`, `ngettext` (both messages) and of your `keyFunctions`. An f-string with any literal part is a value. A capitalised name does not cover what is inside a `lambda` body. In shell, a constant statement (`readonly`, `declare -r`, `local -r`, `NAME=value`) allows its own numbers, not those of the next statement on the line.
 
 Options: `{ "text": false }` allows strings with whitespace again. `{ "keyFunctions": ["tr"] }` replaces the list of i18n functions.
 
@@ -109,4 +114,4 @@ It uses the project's own Vue 3 compiler, and cannot check a template in another
 
 In a bound `:class` or `:style` a string that names a style is allowed, as in a static `class`: the value itself, a branch of `? :`, the right side of `&&`, `||` or `??`, an array item and an object value. A string that is compared (`{ on: tab === 'open' }`) or passed to a call is still a `literal`, and so is a number.
 
-Allowed: punctuation and symbols alone, the digits 0 and 1 alone, `0`, `1`, `-1`, `""`, booleans, `null`, i18n keys (also as the argument of a key function in a condition), object keys, and fixed values of other attributes (`type="button"`).
+Allowed: punctuation and symbols alone, the digits 0 and 1 alone, `0`, `1`, `-1`, `""`, booleans, `null`, i18n keys (also as the argument of a key function in a condition), the value of `v-t`, object keys, and fixed values of other attributes (`type="button"`).

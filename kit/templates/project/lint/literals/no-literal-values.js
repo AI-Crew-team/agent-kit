@@ -27,6 +27,13 @@ const LITERAL_TEXT =
   "Hard-coded value {{value}}: name it as an UPPER_CASE const (or a frozen PascalCase enum object), or for text a person reads use an i18n key.";
 const TypeOf = Object.freeze({ BIGINT: "bigint", BOOLEAN: "boolean", NUMBER: "number", STRING: "string" });
 
+// calls whose first argument is the path of a module
+const MODULE_PATH_CALLS = new Set(["require", "vi.mock", "vi.doMock", "vi.importActual", "vi.importMock", "jest.mock"]);
+const SNAPSHOT_MATCHERS = new Set(["toMatchInlineSnapshot", "toThrowErrorMatchingInlineSnapshot"]);
+const URL_CLASS = "URL";
+const NAME_JOIN = ".";
+const Meta = Object.freeze({ GLOB: "glob", URL: "url" });
+
 const Node = Object.freeze({
   ARROW: "ArrowFunctionExpression",
   BINARY: "BinaryExpression",
@@ -40,6 +47,8 @@ const Node = Object.freeze({
   IDENTIFIER: "Identifier",
   LITERAL: "Literal",
   MEMBER: "MemberExpression",
+  META_PROPERTY: "MetaProperty",
+  NEW: "NewExpression",
   IMPORT_DECLARATION: "ImportDeclaration",
   IMPORT_EXPRESSION: "ImportExpression",
   JSX_ATTRIBUTE: "JSXAttribute",
@@ -121,6 +130,29 @@ function calleeName(callee) {
   return callee.type === Node.MEMBER ? propertyName(callee) : "";
 }
 
+const isImportMeta = (node, name) =>
+  node.type === Node.MEMBER && node.object.type === Node.META_PROPERTY && propertyName(node) === name;
+
+function dottedName(callee) {
+  if (callee.type === Node.IDENTIFIER) return callee.name;
+  if (callee.type !== Node.MEMBER || callee.object.type !== Node.IDENTIFIER) return "";
+  return [callee.object.name, propertyName(callee)].join(NAME_JOIN);
+}
+
+// A bundler, a test runner or a snapshot tool reads this from the source, so a constant in its place would break it.
+function isReadFromSource(node) {
+  const p = node.parent;
+  if (p.type === Node.CALL && p.arguments[0] === node && MODULE_PATH_CALLS.has(dottedName(p.callee))) return true;
+  if (p.type === Node.CALL && p.arguments.includes(node) && SNAPSHOT_MATCHERS.has(calleeName(p.callee))) return true;
+  if (p.type === Node.NEW && p.arguments[0] === node && p.callee.name === URL_CLASS) {
+    return !!p.arguments[1] && isImportMeta(p.arguments[1], Meta.URL);
+  }
+  for (let child = node, cur = p; cur && !FUNCTION_NODES.has(cur.type); child = cur, cur = cur.parent) {
+    if (cur.type === Node.CALL && cur.callee !== child && isImportMeta(cur.callee, Meta.GLOB)) return true;
+  }
+  return false;
+}
+
 function isKey(node, keyFunctions) {
   let cur = node;
   while (cur.parent && cur.parent.type === Node.CONDITIONAL && cur.parent.test !== cur) cur = cur.parent;
@@ -159,7 +191,7 @@ function isStructural(node) {
     const other = p.left === node ? p.right : p.left;
     if (other.type === Node.UNARY && other.operator === TYPEOF) return true;
   }
-  return isTestTitle(node) || isTypePosition(node);
+  return isTestTitle(node) || isTypePosition(node) || isReadFromSource(node);
 }
 
 // Text a person reads has whitespace and something besides it; a separator such as "\n" or " " is a value.

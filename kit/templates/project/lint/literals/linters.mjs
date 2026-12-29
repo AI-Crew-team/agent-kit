@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CannotRun, fill, globSource, isObject } from "../settings.mjs";
+import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted } from "../settings.mjs";
 
 const ENCODING = "utf8";
 const PLUGIN_FILE = fileURLToPath(new URL("./plugin.js", import.meta.url));
@@ -72,8 +72,13 @@ const ALL_SCRIPTS = Object.freeze(["**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue}"]);
 const NEGATION = "!";
 const TRAILING_SLASH = /\/$/;
 const SLASH = "/";
-const DISABLE_COMMENT = /(?:\/\/|\/\*)[ \t]*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])([^\n]*)/g;
-const COMMENT_END = /\*\/[\s\S]*$|(?:^|\s)--(?:\s[\s\S]*)?$/;
+// a line comment, or a block comment read to its end; each with its rule list
+const RULE_LIST = Object.freeze({ line: "lineRules", block: "blockRules" });
+const DISABLE_COMMENT =
+  /\/\/[ \t]*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<lineRules>[^\n]*)|\/\*\s*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<blockRules>[\s\S]*?)\*\//g;
+const DESCRIPTION = /(?:^|\s)--(?:\s[\s\S]*)?$/;
+const WHITESPACE_RUN = /\s+/g;
+const TEMPLATE_GAP = "${…}";
 const RULE_LIST_GAP = /[,\s]+/;
 const NEWLINE = "\n";
 const PATH_END = "(?:/|$)";
@@ -229,7 +234,9 @@ function report(setup, args, temp) {
 function keyOf(message) {
   const named = message.match(NAMED_MESSAGE);
   if (named) return NAMED_KEY + named[1];
-  return message.match(VALUE_MESSAGE)?.[1] ?? message;
+  const value = message.match(VALUE_MESSAGE)?.[1];
+  if (value === undefined) return message;
+  return isQuoted(value) && !value.includes(TEMPLATE_GAP) ? canonicalString(value) : value;
 }
 
 const finding = (root, setup, file, line, message) => ({
@@ -252,7 +259,7 @@ function eslintConfig(config, options) {
   });
 }
 
-function runEslint(root, setup, files, options, temp) {
+function runEslint(root, setup, files, options, temp, ignored) {
   const config = join(temp, ESLINT_CONFIG_NAME);
   writeFileSync(config, eslintConfig(setup.config, options));
   const found = [];
@@ -266,7 +273,10 @@ function runEslint(root, setup, files, options, temp) {
       const file = relative(setup.folder, filePath);
       for (const { fatal, ruleId, message, line } of messages) {
         if (fatal) throw new CannotRun(fill(MESSAGES.PARSE, { command: name, file, reason: message }));
-        if (!ruleId && message.startsWith(IGNORED_MESSAGE) && !LEGITIMATE_IGNORE.test(message)) unlinted.push(file);
+        if (!ruleId && message.startsWith(IGNORED_MESSAGE)) {
+          if (LEGITIMATE_IGNORE.test(message)) ignored.push(posix(relative(root, filePath)));
+          else unlinted.push(file);
+        }
         if (ruleId === ESLINT_RULE_ID) found.push(finding(root, setup, filePath, line, message));
       }
     }
@@ -300,9 +310,9 @@ function ignoredBy(patterns) {
 function disabledIn(root, setup, file) {
   const source = readFileSync(resolve(setup.folder, file), ENCODING);
   return [...source.matchAll(DISABLE_COMMENT)].flatMap((match) => {
-    const rules = match[1].replace(COMMENT_END, EMPTY).trim();
+    const rules = (match.groups[RULE_LIST.line] ?? match.groups[RULE_LIST.block]).replace(DESCRIPTION, EMPTY).trim();
     if (rules && !rules.split(RULE_LIST_GAP).some((name) => name.endsWith(RULE))) return [];
-    const comment = match[0].trim();
+    const comment = match[0].replace(WHITESPACE_RUN, SPACE).trim();
     return [{
       rule: DISABLED_RULE,
       key: comment,
@@ -342,14 +352,16 @@ function runOxlint(root, setup, files, options, temp) {
   return found.concat(files.filter((file) => !ignored(file)).flatMap((file) => disabledIn(root, setup, file)));
 }
 
-/** The findings in the JavaScript, TypeScript and Vue files (paths relative to root). */
+/** The findings in the JavaScript, TypeScript and Vue files, and the files ESLint ignored (paths relative to root). */
 export function lintScripts(root, files, { override, options }) {
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
+  const ignored = [];
   try {
-    return [...group(root, files, override)].flatMap(([setup, own]) => {
+    const found = [...group(root, files, override)].flatMap(([setup, own]) => {
       const run = setup.kind === Linter.OXLINT ? runOxlint : runEslint;
-      return run(root, setup, own, options, temp);
+      return run(root, setup, own, options, temp, ignored);
     });
+    return { found, ignored };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

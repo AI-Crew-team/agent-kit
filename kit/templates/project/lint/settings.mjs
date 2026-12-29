@@ -34,6 +34,20 @@ export const Type = Object.freeze({ BOOLEAN: "boolean", STRINGS: "strings", COMM
 /** The check could not run: exit 2, never a pass. */
 export class CannotRun extends Error {}
 
+const QUOTE_MARK = '"';
+const ESCAPED_QUOTE = '\\"';
+const QUOTE_MARKS = Object.freeze(new Set(["'", '"', "`"]));
+const STRING_ESCAPE = /\\([\s\S])/g;
+const DOUBLE_QUOTE = /"/g;
+
+export const isQuoted = (source) => source.length > 1 && QUOTE_MARKS.has(source[0]) && source.endsWith(source[0]);
+
+/** A quoted string or a template without placeholders in one spelling, so that a formatter changes no key. */
+export function canonicalString(source) {
+  const plain = source.slice(1, -1).replace(STRING_ESCAPE, (escape, char) => (QUOTE_MARKS.has(char) ? char : escape));
+  return QUOTE_MARK + plain.replace(DOUBLE_QUOTE, ESCAPED_QUOTE) + QUOTE_MARK;
+}
+
 export const fill = (template, values) => template.replace(PLACEHOLDER, (whole, name) => values[name] ?? whole);
 
 export const isObject = (value) => !!value && typeof value === TypeOf.OBJECT && !Array.isArray(value);

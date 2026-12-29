@@ -25,10 +25,12 @@ const LIST_FILES = Object.freeze(["ls-files", "-z", "--cached", "--others", "--e
 const IN_FOLDER = "-C";
 const NUL = "\0";
 const LABEL_JOIN = ": ";
+const LIST_JOIN = ", ";
+const NAMED_FILES = 5;
 const KEY_PATH_JOIN = ".";
 const BASE_KEY = Object.freeze(["base"]);
 const DEV_BRANCH_KEY = Object.freeze(["environments", "dev", "branch"]);
-const ScanFlag = Object.freeze({ JSON: "--json", NO_TEXT: "--no-text", END: "--" });
+const ScanFlag = Object.freeze({ JSON: "--json", NO_TEXT: "--no-text", KEY: "--key=", END: "--" });
 const Rule = Object.freeze({ STALE: "stale-baseline", GROWTH: "baseline-growth" });
 const PYTHON = "python3";
 const PYTHON_SCAN = fileURLToPath(new URL("./literals/literals.py", import.meta.url));
@@ -71,6 +73,7 @@ const MESSAGES = Object.freeze({
   REFUSED: "{file} was not changed: it only goes down. Fix the findings above.",
   CANNOT: "code-checks cannot run: {reason}",
   CLEAN: "{name}: clean",
+  IGNORED: "{count} file(s) ignored by the ESLint config were not checked: {files}",
 });
 
 const posix = (path) => path.split(sep).join(SLASH);
@@ -129,8 +132,9 @@ function languageOf(root, file) {
   return Object.values(Language).find((language) => SHEBANGS[language].test(line));
 }
 
-function scan(root, language, files, text) {
-  const flags = [PYTHON_SCAN, Scan[language], ScanFlag.JSON, ...(text ? [] : [ScanFlag.NO_TEXT]), ScanFlag.END];
+function scan(root, language, files, { text, keyFunctions = [] }) {
+  const options = [...(text ? [] : [ScanFlag.NO_TEXT]), ...keyFunctions.map((name) => ScanFlag.KEY + name)];
+  const flags = [PYTHON_SCAN, Scan[language], ScanFlag.JSON, ...options, ScanFlag.END];
   const found = [];
   for (let at = 0; at < files.length; at += BATCH_FILES) {
     const result = spawnSync(PYTHON, [...flags, ...files.slice(at, at + BATCH_FILES)], {
@@ -160,12 +164,20 @@ function literalFindings(root, files, settings) {
   for (const file of files) byLanguage[languageOf(root, file)]?.push(file);
   const options = keyFunctions ? { text, keyFunctions } : { text };
   const scripts = byLanguage[Language.SCRIPT];
-  const found = scripts.length ? lintScripts(root, scripts, { override: linter, options }) : [];
-  return found.concat([Language.PYTHON, Language.SHELL].flatMap((language) => scan(root, language, byLanguage[language], text)));
+  const linted = scripts.length ? lintScripts(root, scripts, { override: linter, options }) : { found: [], ignored: [] };
+  const scanned = [Language.PYTHON, Language.SHELL].flatMap((language) =>
+    scan(root, language, byLanguage[language], { text, keyFunctions }));
+  return { found: linted.found.concat(scanned), notes: ignoredNotes(linted.ignored) };
+}
+
+function ignoredNotes(files) {
+  if (!files.length) return [];
+  const named = [...files].sort().slice(0, NAMED_FILES).join(LIST_JOIN);
+  return [fill(MESSAGES.IGNORED, { count: files.length, files: named })];
 }
 
 function templateFindings(root, files, { keyFunctions }) {
-  return files.filter((file) => VUE_FILES.test(file)).flatMap((file) => {
+  const found = files.filter((file) => VUE_FILES.test(file)).flatMap((file) => {
     const full = join(root, file);
     let found;
     try {
@@ -181,6 +193,7 @@ function templateFindings(root, files, { keyFunctions }) {
       message: one.message,
     }));
   });
+  return { found, notes: [] };
 }
 
 const CHECKS = Object.freeze({
@@ -214,7 +227,9 @@ function run(args) {
   const { project, settings } = loadSettings({ root, key: SETTINGS_KEY, schema: SCHEMA, configFile: given.config });
   const own = settings[check.section] ?? {};
   const baseline = readBaseline(root, check.baseline, BASELINE_FIELDS);
-  const found = check.findings(root, projectFiles(root, own.exclude ?? []), own).sort(byPlace);
+  const result = check.findings(root, projectFiles(root, own.exclude ?? []), own);
+  const found = result.found.sort(byPlace);
+  const notes = result.notes.map((text) => fill(MESSAGES.NOTE, { text }));
   const cases = found.filter((item) => !NEVER_BASELINED.has(item.rule));
   const never = found.filter((item) => NEVER_BASELINED.has(item.rule));
   const { grown, stale } = compare(cases, baseline?.entries ?? [], BASELINE_FIELDS);
@@ -229,18 +244,18 @@ function run(args) {
       const known = !isNew.has(item) && !NEVER_BASELINED.has(item.rule);
       return known ? fill(MESSAGES.LISTED, { line: lineOf(item) }) : lineOf(item);
     });
-    return { lines: listed, code: EXIT_CLEAN };
+    return { lines: [...listed, ...notes], code: EXIT_CLEAN };
   }
   if (given.update) {
     if (baseline && grown.length) {
-      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: check.baseline })], code: EXIT_FINDINGS };
+      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: check.baseline }), ...notes], code: EXIT_FINDINGS };
     }
     const count = writeBaseline(root, check.baseline, cases, BASELINE_FIELDS);
     const written = fill(MESSAGES.WRITTEN, { file: check.baseline, count });
-    return { lines: [...never.map((item) => lineOf(item)), written], code: never.length ? EXIT_FINDINGS : EXIT_CLEAN };
+    const code = never.length ? EXIT_FINDINGS : EXIT_CLEAN;
+    return { lines: [...never.map((item) => lineOf(item)), written, ...notes], code };
   }
 
-  const notes = [];
   if (baseline) {
     const values = (item, now, allowed) => ({ key: item.key, now, allowed });
     for (const { item, now, allowed } of stale) {

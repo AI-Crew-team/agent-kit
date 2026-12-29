@@ -5,4 +5,10 @@
 set -uo pipefail
 source "$(dirname "$0")/lib/code-check-wired.sh"
 readonly APPLIES='^([^/]+/){0,2}(package\.json|\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s|\.eslintrc(\.[a-z]+)?|pyproject\.toml|requirements[^/]*\.txt|setup\.py)$'
-report "$1" literals "$APPLIES" "hard-coded values"
+readonly LEGACY_ESLINT='(^|/)\.eslintrc(\.[a-z]+)?$'
+readonly USABLE_CONFIG='(^|/)(\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s)$'
+first_step=""
+if project_files "$1" | grep -qE "$LEGACY_ESLINT" && ! project_files "$1" | grep -qE "$USABLE_CONFIG"; then
+  first_step="The runner cannot use a .eslintrc file: add oxlint or a flat ESLint config first."
+fi
+report "$1" literals "$APPLIES" "hard-coded values" "$first_step"
