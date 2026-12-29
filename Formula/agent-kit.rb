@@ -6,8 +6,8 @@ class AgentKit < Formula
   desc "Teach your coding agents how you work"
   homepage "https://github.com/AI-Crew-team/agent-kit"
   url "https://github.com/AI-Crew-team/agent-kit.git",
-      tag:      "v0.0.5",
-      revision: "65d99c3ed83d66c70d6402910c5a0270034c8171"
+      tag:      "v0.0.6",
+      revision: "d6b8095e3854402d1ee991df51e9431dd61fbd5a"
   license "MIT"
 
   depends_on "gitleaks"
