@@ -114,6 +114,13 @@ readonly TASK_NAMES="check test lint format up"
 readonly PM_NPM="npm"
 readonly MUTATION_OFF="off"
 readonly MUTATION_READY="ready"
+readonly FEATURE_DOCS_PRIVATE="private" FEATURE_DOCS_SHARED="shared"
+readonly APPROVERS_PATTERN='^[1-9][0-9]*(,[1-9][0-9]*)*$'
+readonly APPROVER_ID_PATTERN='^[1-9][0-9]*$'
+readonly FEATURE_DOCS_NEEDS_COMMITTED="feature_docs shared needs the committed layout: a private layout promises no tracked changes, and shared docs are committed under docs/features/. Set up the committed layout first (/scaffold, adapt, layout committed), or keep feature_docs private."
+readonly FEATURE_DOCS_NO_APPROVERS="Warning: feature_docs is shared and feature_docs_approvers is not set, so publication cannot be verified on another machine until it is set."
+readonly FEATURE_DOCS_REMOVED="feature_docs_approvers is removed: it applies to shared feature docs only."
+readonly FEATURE_DOCS_SWITCH_NOTE="Open items finish in the mode they started in. Switching neither publishes nor deletes any file."
 readonly LAYOUT_PRIVATE="private"
 readonly LAYOUT_COMMITTED="committed"
 readonly ANSWER_YES="yes"
@@ -153,6 +160,7 @@ scaffold.sh: make a new project, or adapt an existing one, from an answers file.
 
 Usage
   scaffold.sh --answers FILE [--generator-files FILE] [--stage generate] [--yes] [--create-remote] [--tracker-setup]
+  scaffold.sh --feature-docs private|shared [--approvers ID,ID] [--yes]
   scaffold.sh --help
 
 With no action flag it prints its plan and changes nothing.
@@ -169,7 +177,18 @@ Flags
                           deletion). Plain git protects nothing. A failed protect exits 1 and the repository stays; a rerun
                           only protects. Works without --yes, after the local steps are finished.
   --tracker-setup         run the tracker's one-time setup (scripts/tracker.sh setup-labels). Same rules as --create-remote.
+  --feature-docs VALUE    change where an existing project keeps feature specs and plans: private or shared. It needs no
+                          answers file, runs inside the project and takes only --approvers and --yes. See "Switching feature docs".
+  --approvers ID,ID       with --feature-docs shared: the numeric code-host user IDs whose approval of a docs request counts.
   --help                  this text.
+
+Switching feature docs (--feature-docs)
+  It finds the adapter as the kit does: AGENT_KIT_PROJECT, else agent-kit.json at the repository's top folder, else
+  private/agent-kit.json of the main checkout. It changes only feature_docs and feature_docs_approvers, keeps the key order and
+  writes what jq writes. Without --yes it prints what would change and writes nothing. With --yes it writes and commits nothing.
+  shared without --approvers keeps the approvers the adapter has. A switch from shared to private removes them.
+  It refuses (exit 2) shared for a private adapter, a symlinked adapter, a file that is not one JSON object, and an unknown
+  feature_docs value or approver list. Open items finish in the mode they started in. Switching publishes and deletes nothing.
 
 The two calls (new mode)
   1. scaffold.sh --answers FILE --yes --stage generate        steps target, generator, answers; prints the stored paths.
@@ -313,6 +332,13 @@ Answers file, new mode: one JSON object. Every field must be present, except the
   mutation_test      the command that runs the project's tests once. Becomes mutation.test.
   mutation_install   the command that installs and sets up the mutation tool. Run once, in the project folder.
   mutation_install_ok  yes, once the person agreed to that install. Anything else refuses on and ready.
+  feature_docs       optional: private or shared. Where feature specs and plans live. private keeps them under private/features/
+                     on each machine (the default when absent, and for all existing projects). shared commits them under
+                     docs/features/ so everyone with repository access can read them. Becomes feature_docs in agent-kit.json.
+  feature_docs_approvers  optional, only with feature_docs shared: a non-empty JSON array of positive integer host user IDs
+                     whose approval is required before a spec is published to the shared location. Becomes
+                     feature_docs_approvers in agent-kit.json. Without it an approval cannot be verified on another machine,
+                     and the plan and the hand-over warn.
 
 Answers file, adapt mode: "mode": "adapt" and these fields, all present. The fields generator, platform, package_manager and
 test_file are refused.
@@ -336,6 +362,10 @@ test_file are refused.
   mutation, mutation_*  as above.
   lookups            as above.
   auto_merge         optional, as in new mode. No answer keeps what an existing agent-kit.json says, and on keeps an object there.
+  feature_docs       optional, as in new mode. No answer keeps what an existing agent-kit.json says. private or shared.
+  feature_docs_approvers  optional, as in new mode. Only with feature_docs shared. Non-empty array of positive integers.
+                     No answer keeps what an existing agent-kit.json says. private removes the approvers of an adapter that
+                     said shared. The private layout refuses shared (exit 2).
   migrate_old_keys   optional. yes lets the script remove tracker.set_status and tracker.release_items from an existing
                      agent-kit.json, once the person said yes to the playback. Any other value keeps them.
 
@@ -356,8 +386,65 @@ Exit codes
 HELP
 }
 
+# ---- switching where feature docs live -------------------------------------------------------------------------------------
+# feature_docs_says MODE HAS_APPROVERS(0|1) REMOVED(0|1): the plan and hand-over lines. An empty MODE says nothing.
+feature_docs_says() {
+  case "$1" in
+    "$FEATURE_DOCS_SHARED")
+      say "Feature docs: shared, committed under docs/features/ for everyone with repository access. In a public repository anyone can read them, including from history after removal."
+      [ "$2" = 1 ] || say "$FEATURE_DOCS_NO_APPROVERS" ;;
+    "$FEATURE_DOCS_PRIVATE") say "Feature docs: private, kept on this machine under private/features/." ;;
+  esac
+  if [ "$3" = 1 ]; then say "$FEATURE_DOCS_REMOVED"; fi
+}
+
+# feature_docs_valid_approvers FILE: the file has no approvers, or a non-empty list of positive integers.
+feature_docs_valid_approvers() {
+  jq -e --arg re "$APPROVER_ID_PATTERN" '(has("feature_docs_approvers") | not) or (.feature_docs_approvers
+    | type == "array" and length > 0 and all(.[]; type == "number" and (tostring | test($re))))' "$1" >/dev/null
+}
+
+migrate_feature_docs() {   # migrate_feature_docs VALUE APPROVERS_GIVEN(0|1) APPROVERS YES(0|1)
+  local value="$1" given="$2" list="$3" write="$4" top path current approvers=null next removed=0 has=0
+  case "$value" in "$FEATURE_DOCS_PRIVATE"|"$FEATURE_DOCS_SHARED") ;; *) die "--feature-docs takes $FEATURE_DOCS_PRIVATE or $FEATURE_DOCS_SHARED" ;; esac
+  if [ "$given" = 1 ]; then
+    [ "$value" = "$FEATURE_DOCS_SHARED" ] || die "--approvers goes with --feature-docs $FEATURE_DOCS_SHARED"
+    [[ "$list" =~ $APPROVERS_PATTERN ]] || die "--approvers takes numeric code-host user IDs, comma separated"
+    approvers="[$list]"
+  fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run this inside the project's git repository"
+  [ ! -L "$top/agent-kit.json" ] || die "$top/agent-kit.json is a symlink, so I will not change it"
+  # shellcheck source=/dev/null
+  path="$(set +eu; . "$kit_bin/lib.sh"; project_config)"
+  [ -n "$path" ] || die "this project has no agent-kit.json. Set it up with /scaffold first."
+  [ ! -L "$path" ] || die "$path is a symlink, so I will not change it"
+  if [ "$value" = "$FEATURE_DOCS_SHARED" ] && ! [ "$path" -ef "$top/agent-kit.json" ]; then die "$FEATURE_DOCS_NEEDS_COMMITTED"; fi
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$path" >/dev/null 2>&1 || die "$path is not one JSON object, so I will not change it"
+  current="$(jq -r --arg p "$FEATURE_DOCS_PRIVATE" --arg s "$FEATURE_DOCS_SHARED" \
+    'if has("feature_docs") | not then "" elif .feature_docs == $p or .feature_docs == $s then .feature_docs else "?" end' "$path")"
+  [ "$current" != "?" ] || die "$path has an unknown feature_docs value. Fix it first."
+  if [ "$value" = "$FEATURE_DOCS_SHARED" ] && [ "$given" = 0 ]; then
+    feature_docs_valid_approvers "$path" || die "$path has a feature_docs_approvers that is not a list of numeric user IDs. Give --approvers."
+  fi
+  if [ "$value" = "$FEATURE_DOCS_PRIVATE" ] && [ "$current" = "$FEATURE_DOCS_SHARED" ] && jq -e 'has("feature_docs_approvers")' "$path" >/dev/null; then removed=1; fi
+  next="$(mktemp "${TMPDIR:-/tmp}/scaffold-fd.XXXXXX")"
+  # shellcheck disable=SC2064  # the path is fixed now
+  trap "rm -f '$next'" EXIT
+  jq --arg v "$value" --argjson ap "$approvers" --argjson removed "$removed" \
+    '.feature_docs = $v | if $ap != null then .feature_docs_approvers = $ap elif $removed == 1 then del(.feature_docs_approvers) else . end' "$path" >"$next"
+  if jq -e 'has("feature_docs_approvers")' "$next" >/dev/null; then has=1; fi
+  say "Adapter: $path"
+  feature_docs_says "$value" "$has" "$removed"
+  say "$FEATURE_DOCS_SWITCH_NOTE"
+  if [ "$(jq -S -c . "$path")" = "$(jq -S -c . "$next")" ]; then say "The adapter already says this, so nothing changes."; return 0; fi
+  if [ "$write" != 1 ]; then say "Nothing has been changed. Run again with --yes to write it."; return 0; fi
+  cat "$next" >"$path"   # keeps the file's permissions
+  say "Updated feature_docs in $path. Nothing was committed."
+}
+
 # ---- arguments ------------------------------------------------------------------------------------------------------------
 answers=""; gfiles=""; stage=""; yes=0; do_remote=0; do_tracker=0
+switch_docs=0; switch_value=""; approvers_given=0; approvers_list=""
 if [ $# -eq 0 ]; then help_text >&2; exit "$EXIT_REFUSAL"; fi
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -366,11 +453,19 @@ while [ $# -gt 0 ]; do
     --generator-files) [ $# -ge "$FLAG_AND_VALUE" ] || die "--generator-files needs a file"; gfiles="$2"; shift "$FLAG_AND_VALUE" ;;
     --stage) [ $# -ge "$FLAG_AND_VALUE" ] || die "--stage needs a value"; [ "$2" = "$STAGE_GENERATE" ] || die "--stage takes only: generate"; stage="$2"; shift "$FLAG_AND_VALUE" ;;
     --yes) yes=1; shift ;;
+    --feature-docs) [ $# -ge "$FLAG_AND_VALUE" ] || die "--feature-docs needs $FEATURE_DOCS_PRIVATE or $FEATURE_DOCS_SHARED"; switch_docs=1; switch_value="$2"; shift "$FLAG_AND_VALUE" ;;
+    --approvers) [ $# -ge "$FLAG_AND_VALUE" ] || die "--approvers needs a list of user IDs"; approvers_given=1; approvers_list="$2"; shift "$FLAG_AND_VALUE" ;;
     --create-remote) do_remote=1; shift ;;
     --tracker-setup) do_tracker=1; shift ;;
     *) die "unknown argument '$1'. Run with --help." ;;
   esac
 done
+if [ "$switch_docs" = 1 ]; then
+  if [ -n "$answers$gfiles$stage" ] || [ "$do_remote" = 1 ] || [ "$do_tracker" = 1 ]; then die "--feature-docs goes only with --approvers and --yes"; fi
+  migrate_feature_docs "$switch_value" "$approvers_given" "$approvers_list" "$yes"
+  exit 0
+fi
+[ "$approvers_given" = 0 ] || die "--approvers goes with --feature-docs"
 [ -n "$answers" ] || die "I need --answers FILE. Run with --help."
 [ -f "$answers" ] || die "the answers file '$answers' does not exist"
 answers="$(cd -- "$(dirname -- "$answers")" && pwd)/$(basename -- "$answers")"
@@ -481,6 +576,25 @@ own_machine=0; if [ "$hosting" = "$HOSTING_OWN" ]; then own_machine=1; fi
 # auto_merge is optional in both modes. No answer leaves the key alone, and a missing key means the hourly merge is off.
 auto_merge="$(jq -r --arg no "$AUTO_MERGE_UNSET" 'if has("auto_merge") then (.auto_merge | if type == "string" then . else "?" end) else $no end' "$answers")"
 case "$auto_merge" in "$AUTO_MERGE_UNSET"|"$AUTO_MERGE_ON"|"$AUTO_MERGE_OFF") ;; *) die "the field \`auto_merge\` must be $AUTO_MERGE_ON or $AUTO_MERGE_OFF" ;; esac
+# feature_docs is optional in both modes; when present it must be a non-empty valid value.
+if jq -e 'has("feature_docs")' "$answers" >/dev/null; then
+  jq -e '.feature_docs | type == "string" and length > 0' "$answers" >/dev/null ||
+    die "the field \`feature_docs\` must be $FEATURE_DOCS_PRIVATE or $FEATURE_DOCS_SHARED"
+  feature_docs="$(jq -r '.feature_docs' "$answers")"
+  case "$feature_docs" in
+    "$FEATURE_DOCS_PRIVATE"|"$FEATURE_DOCS_SHARED") ;;
+    *) die "the field \`feature_docs\` must be $FEATURE_DOCS_PRIVATE or $FEATURE_DOCS_SHARED" ;;
+  esac
+else
+  feature_docs=""
+fi
+# feature_docs_approvers: optional array of positive integers (host user IDs), only valid with feature_docs: shared
+if jq -e 'has("feature_docs_approvers")' "$answers" >/dev/null; then
+  [ "$feature_docs" = "$FEATURE_DOCS_SHARED" ] ||
+    die "the field \`feature_docs_approvers\` needs the field \`feature_docs\` set to $FEATURE_DOCS_SHARED"
+  feature_docs_valid_approvers "$answers" ||
+    die "the field \`feature_docs_approvers\` must be a non-empty list of positive integer host user IDs"
+fi
 adapt_tag_kind="" flat_lint=""
 if [ "$mode" = "$MODE_ADAPT" ]; then
   # tag_format (and tag_format_text for own) is optional in adapt mode: it sets the pipeline's tag filter. No answer is the default format.
@@ -500,6 +614,14 @@ if [ "$mode" = "$MODE_ADAPT" ]; then
     eval "v=\$A_$f"; [ -n "$v" ] || die "the field \`$f\` is empty"
   done
   case "$A_layout" in committed|private) ;; *) die "layout must be committed or private" ;; esac
+  adapter_now="$A_target/agent-kit.json"
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then adapter_now="$A_target/private/agent-kit.json"; fi
+  docs_now="$feature_docs"
+  if [ -z "$docs_now" ] && [ -f "$adapter_now" ]; then
+    docs_now="$(jq -r '.feature_docs // "" | tostring' "$adapter_now" 2>/dev/null || true)"
+    case "$docs_now" in ""|"$FEATURE_DOCS_PRIVATE"|"$FEATURE_DOCS_SHARED") ;; *) die "$adapter_now has an unknown feature_docs value. Fix it, or give the field \`feature_docs\`." ;; esac
+  fi
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ] && [ "$docs_now" = "$FEATURE_DOCS_SHARED" ]; then die "$FEATURE_DOCS_NEEDS_COMMITTED"; fi
 else
   nonempty="goal generator check"
   if [ "$str_fields" = "$STR_FIELDS_PARTS" ]; then nonempty="goal"; fi
@@ -734,6 +856,7 @@ print_plan() {
   say "  CLAUDE.md           one line that points Claude at AGENTS.md"
   say "  README.md           what the project is and what each file is for"
   say "  agent-kit.json      the commands the delivery flow runs: check, start the app, track items"
+  feature_docs_says "$feature_docs" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")" 0
   say "  .gitignore          what git leaves out, including your private notes"
   say "  private/            your private notes and work files. Git ignores this folder."
   if [ "$tracker_name" = "" ]; then say "  scripts/tracker.sh      files and reads the project's items"; fi
@@ -771,6 +894,20 @@ print_plan() {
   say "To start, run the script again with --yes --stage generate."
 }
 
+# The plan runs before adapt_layout, so it finds the adapter itself. adapter_now and docs_now come from the answers check.
+adapt_plan_feature_docs() {
+  local has removed=0 had=0 was=""
+  has="$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")"
+  if [ -f "$adapter_now" ]; then
+    was="$(jq -r '.feature_docs // ""' "$adapter_now" 2>/dev/null || true)"
+    if jq -e 'has("feature_docs_approvers")' "$adapter_now" >/dev/null 2>&1; then had=1; fi
+  fi
+  if [ "$had" = 1 ]; then
+    if [ "$feature_docs" = "$FEATURE_DOCS_PRIVATE" ] && [ "$was" = "$FEATURE_DOCS_SHARED" ]; then removed=1; else has=1; fi
+  fi
+  feature_docs_says "$docs_now" "$has" "$removed"
+}
+
 print_plan_adapt() {
   say "This is the plan for adapting '$A_name'. Nothing has been changed."
   say ""
@@ -805,6 +942,7 @@ print_plan_adapt() {
   if [ "$auto_merge" = "$AUTO_MERGE_ON" ]; then hourly=1
   elif [ "$auto_merge" = "$AUTO_MERGE_UNSET" ] && auto_merge_on "$target/$ak_rel"; then hourly=1
   fi
+  adapt_plan_feature_docs
   auto_merge_says "$hourly" "$A_dev_branch" "$A_prod_branch"
   say "It ends with doctor --project and shows every line that is not ok."
   say ""
@@ -1165,6 +1303,7 @@ write_agent_kit_json() {
      --arg sd "$(own_cmd smoke "$ENV_DEV")" --arg sp "$(own_cmd smoke "$ENV_PROD")" \
      --arg da "$dev_address" --arg pa "$prod_address" --arg tfo "$TAG_FORMAT_OWN" \
      --arg am "$auto_merge" --arg amoff "$AUTO_MERGE_OFF" --arg amon "$AUTO_MERGE_ON" --argjson amkey "$AUTO_MERGE_JSON" --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" \
+     --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
      --arg sw "$(write_switch)" \
      "$WRITE_SWITCH_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
       | (if $own == "1" then .name = $name | .environments.dev.deploy = $dd | .environments.prod.deploy = $pd | .smoke = $sd | .smoke_prod = $sp else . end)
@@ -1174,7 +1313,10 @@ write_agent_kit_json() {
       | if $agent == null then .tracker.name = $tn | .tracker.writes = $wr | .tracker.moments = $mo
         else .tracker = ($agent + {name: $tn, writes: $wr, moments: $mo}) end
       | (if $tkey != "" then .tracker.project = $tkey else . end)
-      | (if $tmcp != "" then .tracker.mcp_server = $tmcp else . end) | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
+      | (if $tmcp != "" then .tracker.mcp_server = $tmcp else . end)
+      | (if $fd != "" then .feature_docs = $fd else . end)
+      | (if $fda != null then .feature_docs_approvers = $fda else . end)
+      | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
 }
 
 write_mcp_json() {
@@ -1703,6 +1845,8 @@ adapt_ak_candidate() {
     --arg dd "$(own_cmd deploy "$ENV_DEV")" --arg pd "$(own_cmd deploy "$ENV_PROD")" \
     --arg sd "$(own_cmd smoke "$ENV_DEV")" --arg sp "$(own_cmd smoke "$ENV_PROD")" \
     --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" --arg am "$auto_merge" --arg amon "$AUTO_MERGE_ON" --arg amoff "$AUTO_MERGE_OFF" --argjson amkey "$AUTO_MERGE_JSON" \
+    --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
+    --arg fdp "$FEATURE_DOCS_PRIVATE" --arg fds "$FEATURE_DOCS_SHARED" \
     --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" "$WRITE_SWITCH_JQ"'
     $t[0] as $t | $a[0] as $an
     | def pfx: if type != "string" then .
@@ -1745,6 +1889,9 @@ adapt_ak_candidate() {
     | .risk_paths //= [] | .critical_modules //= []
     | .code_host //= ($t.code_host | map_values(pfx))
     | (if $am == $amoff then .auto_merge = false elif $am == $amon and (.auto_merge | type) != "object" then .auto_merge = $amkey else . end)
+    | (if (($fd | type) == "string" and $fd != "") then .feature_docs = $fd else . end)
+    | (if $fda != null then .feature_docs_approvers = $fda else . end)
+    | (if $fd == $fdp and $ex.feature_docs == $fds then del(.feature_docs_approvers) else . end)
     | switched($sw)' >"$cand/ak"
 }
 
@@ -1874,6 +2021,9 @@ adapt_kit_files() {
     say "Made the branch $KIT_BRANCH from $orig."
   fi
   say "Adding the kit's files."
+  if jq -e 'has("feature_docs_approvers")' "$target/$ak_rel" >/dev/null 2>&1 && ! jq -e 'has("feature_docs_approvers")' "$cand/ak" >/dev/null; then
+    st_update '.approvers_removed = true'
+  fi
   adapt_put "$cand/ak" "$target/$ak_rel"
   adapt_put "$cand/instr" "$target/$instr_rel"
   if [ -f "$cand/claude" ]; then adapt_put "$cand/claude" "$target/CLAUDE.md"; fi
@@ -1951,6 +2101,8 @@ adapt_handover() {
       fi
     fi
   done < <(adapt_scripts)
+  feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
+    "$(jq 'if .approvers_removed then 1 else 0 end' "$STATE")"
   auto_merge_says "$(auto_merge_on "$ak" && echo 1 || echo 0)" "$A_dev_branch" "$A_prod_branch"
   if [ -n "$tracker_adapter" ] && [ -f "$target/$scripts_rel/tracker.sh" ] && ! grep -qw move "$target/$scripts_rel/tracker.sh" &&
      jq -e '[.tracker.moments[]? | strings | select(test("tracker\\.sh move"))] | length > 0' "$ak" >/dev/null; then
@@ -2396,6 +2548,7 @@ if [ "$yes" = 1 ]; then
   step_check_commit
   say "The project is ready in $target, on the branch develop."
   hosting_handover
+  feature_docs_says "$feature_docs" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")" 0
   auto_merge_says "$(auto_merge_on "$target/agent-kit.json" && echo 1 || echo 0)" develop main
   if [ "$signin_google" = 1 ] && [ "$google_client" = "$GOOGLE_MISSING" ]; then say "$GOOGLE_OFF_LINE"; fi
   analytics_handover

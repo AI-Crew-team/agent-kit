@@ -96,7 +96,7 @@ if [ -f "$skill" ]; then
   has "$skill" 'money figures' "step 5: no money figures"
   has "$skill" 'real people' "step 5: no real people's names"
   hasfix "$skill" 'private/' "step 5: nothing from a private/ folder"
-  has "$skill" 'by path only' "step 5: a file under private/ is named by path only"
+  has "$skill" 'Never send a private path' "step 5: keep local paths off the card"
   # 6. files with tracker.new under the write mode
   has "$skill" 'write mode' "step 6: follows the project's write mode"
   hasfix "$skill" '`ask`' "step 6: names the ask mode"

@@ -23,6 +23,7 @@
 #   It also refuses (exit 1) when the branch name gives an item id, the base is the dev branch (environments.dev.branch,
 #   default main) and `may-merge <id>` does not pass: `code-host: merge: the merge waits: <line>`, or `code-host: merge:
 #   <text>` for an `After:` line that cannot be used. With `--record` the gate asks the same of the record's folder and its exit 3 is passed on.
+#   In a project with shared feature docs both forms also ask `feature-docs landing` (kit-docs/feature-landing.md).
 #   Otherwise it removes the option and runs the driver's `merge`. The empty `--message` refusal holds for both forms.
 # Open records the request it makes
 #   When `find` showed no open request of the current branch before `open` and `open` then prints a link, the front door
@@ -62,6 +63,7 @@ readonly ORIGIN_OTHER=other
 readonly LINK_RE='^https?://'
 readonly VERDICT_TOOL=playtest-verdict
 readonly MAY_MERGE=may-merge
+readonly FEATURE_DOCS_TOOL=feature-docs KEY_FEATURE_DOCS=.feature_docs FEATURE_DOCS_SHARED=shared LOCAL_CHILD_BRANCH='^[^/]+/[A-Za-z0-9-]+\.[0-9]+-'
 readonly MERGE_WAITS=1
 readonly KEY_DEV_BRANCH=.environments.dev.branch
 readonly DEFAULT_DEV_BRANCH=main
@@ -130,6 +132,25 @@ after_gate() {
   exit "$EXIT_REFUSED"
 }
 
+# shared_docs_gate SNAPSHOT HEAD: in a project with shared feature docs, asks the check that auto-land asks. HEAD is the commit
+# the owner's word covers.
+shared_docs_gate() {
+  local id out branch
+  [ -n "$(project_key "$KEY_FEATURE_DOCS")" ] || return 0
+  branch="$(jq -r "$KEY_BRANCH // empty" <<<"$1")"
+  id="$(item_from_name "$branch")" || {
+    # A local child (`12.1`) has no card, so nothing of it can be published or checked.
+    if [ "$(project_key "$KEY_FEATURE_DOCS")" = "$FEATURE_DOCS_SHARED" ] && [[ "$branch" =~ $LOCAL_CHILD_BRANCH ]]; then
+      echo "code-host: merge: $branch names a local child item. With shared feature docs, file it in the tracker and use that ID" >&2
+      exit "$EXIT_REFUSED"
+    fi
+    return 0
+  }
+  out="$("$(kit_tool "$FEATURE_DOCS_TOOL")" landing "$id" --owner-head "$2" <<<"$1" 2>&1)" && return 0
+  echo "code-host: merge: $out" >&2
+  exit "$EXIT_REFUSED"
+}
+
 # merge_gate ARGS...: the gate for `merge`; sets MERGE_ARGS to the arguments without --record or --outside-workflow, or exits.
 merge_gate() {
   local record="" outside="" cr="" expected="" snap head base ref out rc branch
@@ -171,6 +192,7 @@ merge_gate() {
     [ -z "$base" ] || set -- "$@" --base "$base"
     require_reviewed "$expected" "$@" || exit "$EXIT_REFUSED"
     after_gate "$branch" "$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+    shared_docs_gate "$snap" "$expected"
     MERGE_ARGS+=(--expected-head "$expected")
     return 0
   fi
@@ -192,6 +214,7 @@ merge_gate() {
   rc=0; out="$("$(kit_tool "$VERDICT_TOOL")" "$@" "$record" 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { printf '%s\n' "$out" >&2; exit "$rc"; }
   after_gate "$(jq -r "$KEY_BRANCH // empty" <<<"$snap")" "$base"
+  shared_docs_gate "$snap" "$head"
   MERGE_ARGS+=(--expected-head "$head")
   [ -z "$out" ] || printf '%s\n' "$out" >&2
   return 0

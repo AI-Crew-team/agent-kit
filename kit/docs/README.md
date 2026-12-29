@@ -9,6 +9,11 @@ People start at the [README](https://github.com/AI-Crew-team/agent-kit#readme) a
 | Read | When |
 |---|---|
 | [stages.md](stages.md) | You run or change `/planning`, `/build`, `/playtest` or `/release`. The contract of the four steps; it wins over a skill that is shorter |
+| [feature-docs.md](feature-docs.md) | The project shares its specs and plans (`feature_docs: shared`), or you choose whether it should |
+| [feature-format.md](feature-format.md) | You write a shared spec and plan |
+| [feature-approval.md](feature-approval.md) | You ask for, give or check the approval of a docs request |
+| [feature-slices.md](feature-slices.md) | You report a slice of a shared item, or put the slices together |
+| [feature-landing.md](feature-landing.md) | A shared item waits to land, or an older kit is in use |
 | [finish-line.md](finish-line.md) | You found something outside the change you work on, and must fix, file or note it |
 | [blast-radius.md](blast-radius.md) | You judge what a change can damage outside its diff, or whether a revert undoes it (section 9) |
 | [schema-migrations.md](schema-migrations.md) | The change alters a database schema that is in use |

@@ -12,6 +12,8 @@ metadata:
 
 # Build
 
+When `agent-kit.json` says `feature_docs: shared`, read `kit-docs/feature-docs.md` first. Run `kit-bin/stages/feature-docs start <N> <docs request>` before intake, for XS and S too, and use the integration branch it writes into the handoff. In step 5, after the dev branch is in, run its `cleanup` and commit the removal before the last check and review.
+
 ## Codex
 
 Start with `$build` and the same arguments. The agent config folder is `${CODEX_HOME:-$HOME/.codex}`; resolve its `kit-bin` and `kit-docs` links from there. Paths in this skill are relative to the folder that holds its `SKILL.md`. In handoffs, give the next skill as `$name`, and use a fresh session when a step calls for a fresh context.

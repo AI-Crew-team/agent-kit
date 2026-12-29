@@ -123,6 +123,22 @@ The answers field `mutation` holds `on`, `ready` (b) or `off`.
 - `on` and `ready` need the stack row's `mutation_tool`, `mutation_reader`, `mutation_test` and `mutation_install` ([stacks.md](stacks.md)). A row without them gets only `off`, and so does a stack found by a lookup. Say why in the question: the kit has no vetted mutation tool for that stack.
 - The tool is a new dependency of the project. Name it, say why, and wait for a yes. On yes, copy the four fields into the answers file with `jq` and set `mutation_install_ok` to `yes`. On no, store `off`.
 
+## Feature docs
+
+One question, in both modes: "Where should feature specs and plans live? Private: keep them on this machine under private/features/. Shared: commit them under docs/features/ for everyone with repository access." Say with it that anyone can read shared files in a public repository, including from history after they are removed.
+
+- **a)** Private. **Recommended**
+- **b)** Shared.
+- **c)** I'm not sure.
+
+> **Recommended: a**, because nothing leaves this machine, and you can switch later.
+
+The answers field `feature_docs` holds `private` or `shared`. Every new interactive setup needs a choice: "I'm not sure" gets the explanation and the question again, never a silent default. When the project already has an answer, show it and keep it unless the person changes it.
+
+Shared needs the committed layout. A private layout promises no tracked changes, and the script refuses the two together. When the person wants shared and chose the private layout, offer the committed layout first, and go back to that question on a yes. On a no, keep `private`. Never commit a private configuration.
+
+On `shared`, ask one more: "Whose approval of a docs request counts?" It takes numeric code-host user IDs (`feature_docs_approvers`, a list of positive integers). `gh api users/<login> --jq .id` prints one on GitHub, `glab api "users?username=<name>"` on GitLab. With none, leave the field out and say that publication cannot be verified on another machine until `feature_docs_approvers` is set.
+
 ## Hosting
 
 One question, in the git flow step, before the tag format: "Where will the app run?"
