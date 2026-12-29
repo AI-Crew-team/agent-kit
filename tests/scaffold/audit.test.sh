@@ -18,6 +18,8 @@
 #     prints a "kept:" or "reverted:" line with its id.
 #   no or unknown subcommand: exit 2, usage on stderr; --help: exit 0, names scan and fix.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../lib/old-gitleaks.sh
+source "$src/tests/lib/old-gitleaks.sh"
 readonly EXIT_OK=0 EXIT_USAGE=2
 readonly NODE_SUPPORTED=99 GO_SUPPORTED=99
 readonly ID_COLS="1,2" COLS=4
@@ -41,6 +43,7 @@ unset AGENT_KIT_PROJECT CLAUDE_CONFIG_DIR AGENT_KIT_AUDIT_REPLACE_CMD
 printf '[user]\n\tname = Test User\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n' >"$tmp/gitconfig"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"
 export AGENT_KIT_AUDIT_VULN_CMD="true"
+export AGENT_KIT_PACKAGE_LIB="$tmp/no-package"
 
 au="$src/kit/skills/scaffold/scripts/audit.sh"
 eol="$src/kit/skills/scaffold/references/eol.json"
@@ -175,6 +178,25 @@ grep -qi gitleaks <<<"$(text_of "$tech" secret-in-repo)" || { echo "  technical 
 grep -qi lockfile <<<"$(text_of "$tech" no-lockfile)" || { echo "  technical no-lockfile text does not name the lockfile"; fails=$((fails+1)); }
 re="$(text_of "$tech" replace-eslint)"
 { grep -qi eslint <<<"$re" && grep -qi oxlint <<<"$re"; } || { echo "  technical replace-eslint text does not name eslint and oxlint"; fails=$((fails+1)); }
+
+# --- which gitleaks the secret check runs: the kit's (packaged, else on PATH) where the skill can reach the kit's lib.sh
+real_gitleaks="$(type -P gitleaks)"
+path_without_gitleaks "$tmp/nogl"
+mkdir -p "$tmp/package/bin" "$tmp/profile/skills" "$tmp/alone"
+printf '#!/bin/sh\necho "$@" >>"%s"\nexec "%s" "$@"\n' "$tmp/log/packaged" "$real_gitleaks" >"$tmp/package/bin/gitleaks"; chmod +x "$tmp/package/bin/gitleaks"
+ln -s "$src/kit/skills/scaffold" "$tmp/profile/skills/scaffold"
+cp -R "$src/kit/skills/scaffold" "$tmp/alone/scaffold"
+base_web packaged; printf 'aws_access_key_id = AKIA%s\naws_secret_access_key = %s\n' "$SECRET_KEY_PART" "$SECRET_VALUE_PART" >"$r/config.txt"; commit_all
+kit_au="$au"
+for au in "$kit_au" "$tmp/profile/skills/scaffold/scripts/audit.sh"; do
+  : >"$tmp/log/packaged"
+  AGENT_KIT_PACKAGE_LIB="$tmp/package" PATH="$tmp/nogl" crit "the packaged gitleaks ($au)" secret-in-repo
+  [ -s "$tmp/log/packaged" ] || { echo "  $au: the packaged gitleaks was not run"; fails=$((fails+1)); }
+done
+au="$tmp/alone/scaffold/scripts/audit.sh"
+crit "the skill without the kit uses PATH" secret-in-repo
+PATH="$tmp/nogl" crit "no gitleaks is no finding"
+au="$kit_au"
 
 # --- fix
 STUB_REPLACE="$tmp/replace.sh"
