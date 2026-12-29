@@ -7,7 +7,7 @@
 #   proof (a field of bin/public-docs.json) is the path of the record of a tool's or system's run. A tool's record must name the system it ran on.
 #   A system with byToolRuns (Mac) has no record of its own: it rests on the records of the tools.
 # Generated blocks: tools, systems, accounts, skills, skill-gaps, hooks, denied.
-# DIR holds README.md, docs/ and the launcher `agent-kit`; default the repo root. --draft counts every kit skill as public.
+# DIR holds README.md, docs/ and the launcher `agent-kit`; default the repo root. docs/features/ holds plans, not public pages, and is left out. --draft counts every kit skill as public.
 # The kit and bin/public-docs.json are always the ones of this repo. See public-docs.mjs for the rules.
 # Exit: 0 fine, 1 a problem in the data or the pages (listed on stderr as path:line: text), 2 wrong usage.
 readonly SCRIPT=public-docs.mjs
