@@ -1,0 +1,671 @@
+[
+ {
+  "id": "if-ok-name",
+  "template": "<p v-if=\"ready\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-path",
+  "template": "<p v-if=\"a.b.c\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-optional-path",
+  "template": "<p v-if=\"a?.b\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-call",
+  "template": "<p v-if=\"isSeparator(entry)\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-call-none",
+  "template": "<p v-if=\"can()\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-call-path",
+  "template": "<p v-if=\"store.isOpen(item.id, other?.b)\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-not-name",
+  "template": "<p v-if=\"!ready\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-not-path",
+  "template": "<p v-if=\"!a.b\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "if-ok-not-optional",
+  "template": "<p v-if=\"!a?.b\">{{ x }}</p>",
+  "findings": []
+ },
+ {
+  "id": "show-and-else-ok",
+  "template": "<p v-if=\"a\" /><p v-else-if=\"isB(c)\" /><p v-else /><p v-show=\"!d\" />",
+  "findings": []
+ },
+ {
+  "id": "condition-only-in-conditions",
+  "template": "<b :disabled=\"a === b\" :open=\"c && d\" :n=\"e.length > 0\" />",
+  "findings": []
+ },
+ {
+  "id": "if-bad-strict",
+  "template": "<p v-if=\"a.kind === Kind.X\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-loose",
+  "template": "<p v-if=\"a == b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-not-equal",
+  "template": "<p v-if=\"a !== b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-greater",
+  "template": "<p v-if=\"a.length > 0\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-less",
+  "template": "<p v-if=\"a &lt; b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-and",
+  "template": "<p v-if=\"a &amp;&amp; b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-and-raw",
+  "template": "<p v-if=\"a && b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-or",
+  "template": "<p v-if=\"a || b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-nullish",
+  "template": "<p v-if=\"a ?? b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-ternary",
+  "template": "<p v-if=\"a ? b : c\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-sum",
+  "template": "<p v-if=\"a + b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-minus",
+  "template": "<p v-if=\"a - 1\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-negate",
+  "template": "<p v-if=\"-a\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-double-not",
+  "template": "<p v-if=\"!!x\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-not-call",
+  "template": "<p v-if=\"!isX(y)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-not-group",
+  "template": "<p v-if=\"!(a && b)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-in",
+  "template": "<p v-if=\"k in obj\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-instanceof",
+  "template": "<p v-if=\"a instanceof B\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-typeof",
+  "template": "<p v-if=\"typeof a\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-assign",
+  "template": "<p v-if=\"a = b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-compare",
+  "template": "<p v-if=\"isX(a === b)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-and",
+  "template": "<p v-if=\"isX(a && b)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-not",
+  "template": "<p v-if=\"isX(!y)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-ternary",
+  "template": "<p v-if=\"isX(a ? b : c)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-literal",
+  "template": "<p v-if=\"hasRole('admin')\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-arg-number",
+  "template": "<p v-if=\"atLeast(30)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-compare-literal",
+  "template": "<p v-if=\"a === 'x'\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-compare-number",
+  "template": "<p v-if=\"a > 30\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-call-then-compare",
+  "template": "<p v-if=\"count(a) > b\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "if-bad-array-includes",
+  "template": "<p v-if=\"['a', 'b'].includes(kind)\" />",
+  "findings": [
+   "condition"
+  ],
+  "loose": true
+ },
+ {
+  "id": "else-if-bad",
+  "template": "<p v-if=\"a\" /><p v-else-if=\"b &amp;&amp; c\" />",
+  "findings": [
+   "condition"
+  ]
+ },
+ {
+  "id": "show-bad",
+  "template": "<p v-show=\"a === b\" />",
+  "findings": [
+   "condition"
+  ]
+ },
+ {
+  "id": "template-tag-bad",
+  "template": "<template v-if=\"a || b\"><p /></template>",
+  "findings": [
+   "condition"
+  ]
+ },
+ {
+  "id": "nested-slot-bad",
+  "template": "<List><template #row=\"{ item }\"><p v-for=\"x in item.rows\" :key=\"x\" v-show=\"x &amp;&amp; item\" /></template></List>",
+  "findings": [
+   "condition"
+  ]
+ },
+ {
+  "id": "multiline-bad",
+  "template": "<p\n  v-if=\"\n    a &amp;&amp;\n    b\n  \"\n/>",
+  "findings": [
+   "condition"
+  ]
+ },
+ {
+  "id": "text-word",
+  "template": "<p>Hello</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-non-latin",
+  "template": "<p>Привет</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-number",
+  "template": "<p>42</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-ten",
+  "template": "<p>10</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-entity-letter",
+  "template": "<p>&#72;&#105;</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-beside-interpolation",
+  "template": "<p>{{ count }} items</p>",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-root-text",
+  "template": "Hello",
+  "findings": [
+   "raw-text"
+  ]
+ },
+ {
+  "id": "text-symbols",
+  "template": "<p>· : — | / ( ) &nbsp; &copy;</p><p>{{ a }} / {{ b }}: {{ c }}%</p>",
+  "findings": []
+ },
+ {
+  "id": "text-zero-one",
+  "template": "<p>0</p><p>1</p>",
+  "findings": []
+ },
+ {
+  "id": "text-comment",
+  "template": "<!-- Hello there --><p>{{ name }}</p>",
+  "findings": []
+ },
+ {
+  "id": "interpolated-text",
+  "template": "<p>{{ 'Hello' }}</p>",
+  "findings": [
+   "raw-text|literal"
+  ]
+ },
+ {
+  "id": "interpolated-concat",
+  "template": "<p>{{ 'Hello ' + name }}</p>",
+  "findings": [
+   "raw-text|literal"
+  ]
+ },
+ {
+  "id": "interpolated-template",
+  "template": "<p>{{ `Hi ${name}` }}</p>",
+  "findings": [
+   "raw-text|literal"
+  ]
+ },
+ {
+  "id": "interpolated-key",
+  "template": "<p>{{ t('a.b') }} {{ $t('c.d') }} {{ i18n.global.t('e.f') }}</p>",
+  "findings": []
+ },
+ {
+  "id": "attr-static-aria-label",
+  "template": "<b aria-label=\"Open menu\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-bound-aria-label",
+  "template": "<b :aria-label=\"'Open'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-static-placeholder",
+  "template": "<b placeholder=\"Open menu\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-bound-placeholder",
+  "template": "<b :placeholder=\"'Open'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-static-title",
+  "template": "<b title=\"Open menu\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-bound-title",
+  "template": "<b :title=\"'Open'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-static-alt",
+  "template": "<b alt=\"Open menu\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-bound-alt",
+  "template": "<b :alt=\"'Open'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-static-label",
+  "template": "<b label=\"Open menu\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-bound-label",
+  "template": "<b :label=\"'Open'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-digits",
+  "template": "<b title=\"42\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-long-bind",
+  "template": "<b v-bind:title=\"'Hi'\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-template",
+  "template": "<b :label=\"`Hi ${n}`\" />",
+  "findings": [
+   "raw-attribute"
+  ]
+ },
+ {
+  "id": "attr-ternary",
+  "template": "<img :alt=\"ok ? 'Yes' : 'No'\" />",
+  "findings": [
+   "raw-attribute"
+  ],
+  "repeat": true
+ },
+ {
+  "id": "attr-fallback",
+  "template": "<b :title=\"name || 'Unknown'\" />",
+  "findings": [
+   "raw-attribute|literal"
+  ]
+ },
+ {
+  "id": "attr-key-fallback",
+  "template": "<b :title=\"t('a.b', 'Fallback text')\" />",
+  "findings": [
+   "raw-attribute|literal"
+  ]
+ },
+ {
+  "id": "attr-fine",
+  "template": "<b :title=\"t('k')\" :alt=\"title\" :label=\"item.label\" alt=\"\" title=\"·\" placeholder=\":\" />",
+  "findings": []
+ },
+ {
+  "id": "attr-non-text",
+  "template": "<b class=\"a b\" type=\"button\" to=\"/home\" data-testid=\"main row\" role=\"dialog\" name=\"n\" />",
+  "findings": []
+ },
+ {
+  "id": "literal-number",
+  "template": "<b :size=\"12\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-string",
+  "template": "<b :variant=\"'primary'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-handler",
+  "template": "<b @click=\"go('settings')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-handler-long",
+  "template": "<b v-on:click=\"n = n + 2\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-handler-two",
+  "template": "<b @click=\"mode = 'edit'; save()\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-interpolation",
+  "template": "<p>{{ format(x, 2) }}</p>",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-for-number",
+  "template": "<p v-for=\"n in 10\" :key=\"n\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-for-array",
+  "template": "<p v-for=\"x in ['aa', 'bb']\" :key=\"x\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-style",
+  "template": "<b :style=\"{ width: '10px' }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-class-array",
+  "template": "<b :class=\"['big', x]\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-bind-object",
+  "template": "<b v-bind=\"{ role: 'button' }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-key-template",
+  "template": "<p v-for=\"r in rows\" :key=\"`row-${r.id}`\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-dynamic-is",
+  "template": "<component :is=\"'div'\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-key-params",
+  "template": "<p>{{ t('a.b', { count: 30 }) }}</p>",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "literal-not-key-function",
+  "template": "<p>{{ translate('a.b') }}</p>",
+  "findings": [
+   "raw-text|literal"
+  ]
+ },
+ {
+  "id": "literal-exempt",
+  "template": "<b :a=\"0\" :b=\"1\" :c=\"-1\" :d=\"true\" :e=\"false\" :f=\"null\" :g=\"''\" :h=\"x\" @click=\"count++\" />",
+  "findings": []
+ },
+ {
+  "id": "literal-object-keys",
+  "template": "<b :class=\"{ active: on, 'is open': open }\" :style=\"{ '--gap': gap }\" />",
+  "findings": []
+ },
+ {
+  "id": "literal-static-non-text",
+  "template": "<b size=\"12\" variant=\"primary\" />",
+  "findings": []
+ },
+ {
+  "id": "for-names",
+  "template": "<p v-for=\"(item, i) in list.items\" :key=\"item.id\" />",
+  "findings": []
+ }
+]
