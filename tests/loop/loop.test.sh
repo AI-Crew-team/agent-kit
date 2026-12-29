@@ -1417,8 +1417,8 @@ s_toolsearch() {
   local k kd
   for k in 1 "$CALL_THIRD" "$CALL_FOURTH" "$CALL_FIFTH"; do
     kd="$(sed -n "${k}p" "$STUB_DIR/kinds")"
-    toolset "$STUB_DIR/call-$k.argv" | tr ' ' '\n' | grep -qx ToolSearch || { bad "toolsearch: the $kd session (call $k) has --tools '$(toolset "$STUB_DIR/call-$k.argv")', no ToolSearch"; fails=$((fails+1)); }
-    toolset "$STUB_DIR/call-$k.argv" | tr ' ' '\n' | grep -qx Bash || { bad "toolsearch: the $kd session (call $k) lost Bash from --tools"; fails=$((fails+1)); }
+    grep -qw ToolSearch <<<"$(toolset "$STUB_DIR/call-$k.argv")" || { bad "toolsearch: the $kd session (call $k) has --tools '$(toolset "$STUB_DIR/call-$k.argv")', no ToolSearch"; fails=$((fails+1)); }
+    grep -qw Bash <<<"$(toolset "$STUB_DIR/call-$k.argv")" || { bad "toolsearch: the $kd session (call $k) lost Bash from --tools"; fails=$((fails+1)); }
   done
 }
 
