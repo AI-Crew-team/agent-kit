@@ -1,6 +1,6 @@
 # agent-kit
 
-> **v0.0.4 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
+> **v0.0.5 is an internal test version.** The [changelog](CHANGELOG.md) says what has been tried.
 
 agent-kit is a free set of plain files for working with coding agents. It adds three things:
 
@@ -101,7 +101,7 @@ It installs for your user only and needs no administrator rights. The [guide](do
 
 ### After the install
 
-The kit lists the coding tools it finds and asks which ones to set up. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
+The kit lists the settings folders your coding tools already use, such as `~/.claude` and `~/.claude-work`, and asks which ones to set up. A tool with no folder yet is offered as a new account. After that, `agent-kit` starts a session. The [guide](docs/guide.md) takes you through a first change.
 
 ## What you still decide
 

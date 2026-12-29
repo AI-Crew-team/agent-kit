@@ -109,7 +109,7 @@ In T3 Code's settings, add another provider for that tool and put the printed fo
 ### First start
 
 1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
-2. The kit lists the coding tools it finds. All of them are ticked: press Enter to keep them all, or untick one with Space first. It connects each of them to the brain in `~/brain`, and makes an empty one if you have none. For another choice, see [Choose a brain](#choose-a-brain) before you start.
+2. The kit lists the settings folders your coding tools already use, and offers a new account to a tool that has none. All rows are ticked: press Enter to keep them all, or untick one with Space first. It connects each account to the brain in `~/brain`, and makes an empty one if you have none. A folder that has the kit already keeps its brain. For another choice, see [Choose a brain](#choose-a-brain) before you start. [Folders you already have](#folders-you-already-have) says what is found.
 3. With Homebrew, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
 4. Pick an account, and log in to your tool when it asks.
 5. In Codex and Grok, turn the kit's check on. The install names this step too:
@@ -255,7 +255,7 @@ You choose when you add the account:
 
 The examples use Claude Code. For another tool, start the name with `codex`, `grok` or `antigravity`.
 
-**If you installed with Homebrew and have not started the kit yet,** `agent-kit add` as your first command makes only the account you name, with the brain you choose. A bare `agent-kit` would instead connect every tool you pick to `~/brain`. The install script does that as part of installing. To change the choice afterwards, see [Change an account's brain](#change-an-accounts-brain).
+**If you installed with Homebrew and have not started the kit yet,** `agent-kit add` as your first command makes only the account you name, with the brain you choose. A bare `agent-kit` would instead connect every account you pick to `~/brain`, except a folder that has the kit already. The install script does that as part of installing. To change the choice afterwards, see [Change an account's brain](#change-an-accounts-brain).
 
 ### Example 1: make a new brain
 
@@ -318,17 +318,34 @@ The settings folder, your login and both brains stay. If the account has its own
 
 ## Accounts
 
-An account is one coding tool plus one settings folder, under one name: the tool, a hyphen and a word of yours, such as `claude-work`. Two accounts of the same tool have separate logins, settings and histories. The first install makes one account for each tool you chose: `claude-main`, `codex-main` and so on.
+An account is one coding tool plus one settings folder, under one name: the tool, a hyphen and a word of yours, such as `claude-work`. Two accounts of the same tool have separate logins, settings and histories. The first start makes one account for each row you keep in its list.
 
 | Type | What happens |
 |---|---|
 | `agent-kit` | Lists your accounts, with the cursor on the one you last used in this project. Enter starts it. See [the list](#the-list) |
 | `agent-kit claude-work` | Starts that account. Words after the name go to the tool |
 | `agent-kit claude` | Starts your only Claude Code account, or lists them if there are several |
-| `agent-kit add claude-work` | Adds an account in a new folder, `~/.claude-work` |
+| `agent-kit add` | Lists the settings folders you have that are no account yet, and adds the ones you keep ticked |
+| `agent-kit add claude-work` | Adds an account in the folder `~/.claude-work`, new or existing |
 | `agent-kit add claude-old --folder ~/.claude` | Adds a folder you already have. You stay logged in |
 | `agent-kit add claude-client --brain ~/client-brain` | Adds an account connected to the brain in that folder, new or existing. `--no-brain` gives it none. See [Choose a brain](#choose-a-brain) |
 | `agent-kit accounts` | Lists your accounts and starts nothing |
+
+### Folders you already have
+
+The kit looks in each tool's usual folder, `~/.claude`, `~/.codex`, `~/.gemini` and `~/.grok`. It also looks in folders named like `~/.claude-work`, `~/.codex-work` and `~/.grok-work`, and in the folder that `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME` names. A folder counts when it holds settings, a login, sessions or the kit. Only file names are looked at, plus the kit's own manifest.
+
+The account is named after the folder: `~/.claude-work` becomes `claude-work`. The usual folder becomes `claude-main`, or `claude-default` when `~/.claude-main` exists or the name is taken. Adding a folder keeps its place, your login, sessions, settings and rules. When the folder has its own `CLAUDE.md` or `AGENTS.md`, the kit asks before it moves your text.
+
+For a folder whose name can't be an account name, or one kept somewhere else, the kit prints the command that adds it. Put your own word in place of `NAME`:
+
+```sh
+agent-kit add claude-NAME --folder ~/.claude-My_Work
+```
+
+A tool that is not installed is left out, and the kit says so. If one account can't be added, the others still are, and the failed names are listed at the end.
+
+When folders are still waiting, `agent-kit` and `agent-kit accounts` say how many. Type `agent-kit add` to choose from them.
 
 ### The list
 
@@ -361,7 +378,7 @@ agent-kit update
 This moves every account to the newest version and brings in the rules you added to your brain. On Windows with the package, it can't get a newer version: download the newer package, as under [Windows](#windows). Sessions that are already open keep the old version until you start a new one. When a newer version is out, `agent-kit` says so above your list of accounts, for every tool:
 
 ```
-v0.0.4 is out (you have v0.0.3). Run: agent-kit update
+v0.0.5 is out (you have v0.0.4). Run: agent-kit update
 ```
 
 It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.

@@ -57,3 +57,58 @@ snapshot() {
   (cd "$1" && find . -print | LC_ALL=C sort && find . -type f -exec cksum {} + | LC_ALL=C sort -k3 &&
     find . -type l -exec sh -c 'for l; do echo "$l -> $(readlink "$l")"; done' sh {} + | LC_ALL=C sort)
 }
+
+# --- a terminal for the list picker -----------------------------------------------------------------------------------
+readonly PICK_WAIT_TENTHS=300 KEY_PAUSE=0.5 PICK_ENDED=PICK-EXIT=
+PICK_END_TENTHS=$PICK_WAIT_TENTHS   # a suite raises it when the command has a lot to do after its last key
+
+# script(1) gives the command a terminal. The two flavours take different arguments.
+pty() {   # pty SCRIPT-FILE
+  if script --version 2>/dev/null | grep -q util-linux; then script -qec "bash '$1'" /dev/null
+  else script -q /dev/null bash "$1"; fi
+}
+has_pty() {
+  command -v script >/dev/null 2>&1 || return 1
+  printf 'if { : </dev/tty; } 2>/dev/null; then echo PTY-OK; fi\n' >"$tmp/probe.sh"
+  pty "$tmp/probe.sh" </dev/null 2>/dev/null | grep -q PTY-OK
+}
+# pick_open COMMAND...: starts it on a terminal, in $tmp/proj. Then pick_wait, pick_keys and pick_close.
+pick_open() {
+  { printf 'cd %q\n' "$tmp/proj"; printf '%q ' "$@"; printf '\necho %s$?\n' "$PICK_ENDED"; } >"$tmp/pick.sh"
+  rm -f "$tmp/keys"; mkfifo "$tmp/keys"; : >"$tmp/pick.out"
+  pty "$tmp/pick.sh" <"$tmp/keys" >"$tmp/pick.out" 2>&1 &
+  pick_pid=$!
+  exec 3>"$tmp/keys"
+}
+# pick_wait TEXT: until TEXT shows, or the command has ended.
+pick_wait() {
+  local i
+  for ((i = 0; i < PICK_WAIT_TENTHS; i++)); do
+    ! grep -q -e "$1" -e "$PICK_ENDED" "$tmp/pick.out" || break
+    sleep 0.1
+  done
+  sleep "$KEY_PAUSE"   # the list is drawn before the terminal is in key mode on a slow machine
+}
+# Nothing is sent to a command that has ended: the closed pipe would kill the suite.
+pick_keys() { grep -q "$PICK_ENDED" "$tmp/pick.out" || printf '%b' "$1" >&3 2>/dev/null; }
+# Sets picked to everything the terminal showed.
+pick_close() {
+  local i
+  for ((i = 0; i < PICK_END_TENTHS; i++)); do
+    ! grep -q "$PICK_ENDED" "$tmp/pick.out" || break
+    sleep 0.1
+  done
+  grep -q "$PICK_ENDED" "$tmp/pick.out" || { fail "the command on the terminal did not end"; kill "$pick_pid" 2>/dev/null; }
+  exec 3>&-
+  wait "$pick_pid" 2>/dev/null
+  # shellcheck disable=SC2034  # the suites read it
+  picked="$(tr -d '\r' <"$tmp/pick.out")"
+}
+# pick_with WAIT-TEXT KEYS ARGS...: starts agent-kit from $source_dir, sends KEYS once WAIT-TEXT shows. Sets picked.
+pick_with() {
+  local wait_for="$1" keys="$2"; shift 2
+  pick_open bash "${source_dir:?}/agent-kit" "$@"
+  pick_wait "$wait_for"
+  pick_keys "$keys"
+  pick_close
+}
