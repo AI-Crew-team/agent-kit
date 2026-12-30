@@ -3,8 +3,9 @@
 # command: exit 1, an unknown flag: exit 126), hide a finding behind `gitleaks:allow` unless told not to, really read the
 # --source file, and write a JSON report in gitleaks' shape. `protect --staged` reads the staged lines and, like the real
 # one, ends with 0 and an ERR line when git fails.
-# Flavours: 8.16.0 (no --ignore-gitleaks-allow, no --gitleaks-ignore-path), 8.18.4 (has both, and applies a
-# .gitleaksignore of the current folder; the stand-in takes any such file as ignoring everything), 8.10.0 (no --no-banner).
+# Flavours: 8.16.0 (no --ignore-gitleaks-allow, no --gitleaks-ignore-path), 8.18.4 (has both, applies a .gitleaksignore of
+# the current folder, which the stand-in takes as ignoring everything, and `detect` reads a file 10000 bytes at a time, so
+# that a finding across two reads is lost; `protect` does not cut), 8.10.0 (no --no-banner).
 
 # old_gitleaks_make DIR FLAVOUR: DIR/gitleaks. Each call adds "cwd-entries=N ARGS" to DIR/log.
 old_gitleaks_make() {
@@ -87,17 +88,23 @@ if os.path.isdir(source):
 else:
     files = [source]
 allow_counts = "--ignore-gitleaks-allow" not in opts
+PIECE = 10000 if flavour == "8.18.4" else 0
 found = []
 for path in files:
     with open(path, "rb") as handle:
-        lines = handle.read().decode("utf-8", "replace").split("\n")
-    for number, line in enumerate(lines):
-        if allow_counts and "gitleaks:allow" in line:
-            continue
-        for rule, regex in rules:
-            if re.search(regex, line):
-                found.append({"RuleID": rule, "StartLine": number, "EndLine": number, "File": path,
-                              "Match": "REDACTED", "Secret": "REDACTED"})
+        data = handle.read()
+    size = PIECE or max(len(data), 1)
+    before = 0
+    for start in range(0, len(data), size):
+        lines = data[start:start + size].decode("utf-8", "replace").split("\n")
+        for number, line in enumerate(lines, before):
+            if allow_counts and "gitleaks:allow" in line:
+                continue
+            for rule, regex in rules:
+                if re.search(regex, line):
+                    found.append({"RuleID": rule, "StartLine": number, "EndLine": number, "File": path,
+                                  "Match": "REDACTED", "Secret": "REDACTED"})
+        before += len(lines) - 1
 if flavour == "8.18.4":
     ignore = opt("--gitleaks-ignore-path", "-i", ".")
     if os.path.isdir(ignore):

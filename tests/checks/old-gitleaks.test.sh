@@ -7,8 +7,10 @@ source "$(dirname "$0")/../lib/lib.sh"
 # shellcheck source=../lib/old-gitleaks.sh
 source "$src/tests/lib/old-gitleaks.sh"
 readonly EXIT_OK=0 EXIT_HIT=1 EXIT_CANNOT=2 NOT_DEFINED=99
-readonly FIXED_ARGS=2 AFTER_ALLOW=3 LAST_LINE=4
-readonly NEEDED_VERSION=8.16
+readonly FIXED_ARGS=2 AFTER_ALLOW=3 LAST_LINE=4 PROBE_AND_TWO_SCANS=3
+readonly NEEDED_VERSION=8.16 NEEDED_NEWER=8.22.1
+# filler in front of a token so that it lies across the end of a read of 10000 bytes: scan-text puts 40000 in front
+readonly BEFORE_BOUNDARY=9980
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP PIPE
@@ -84,13 +86,28 @@ old_release() {   # old_release LABEL FOLDER-WITH-gitleaks
     run "$path" "$tmp/hostile" title relative
   check "$label, the GITLEAKS_CONFIG variables" "$EXIT_HIT" "$rc"
 }
-for flavour in 8.16.0 8.18.4; do
-  : >"$tmp/$flavour/log"
-  old_release "stand-in $flavour" "$tmp/$flavour"
-  scans="$(grep -F -- '--report-path' "$tmp/$flavour/log")"
-  [ -n "$scans" ] || fail "stand-in $flavour: no scan reached it"
-  eq "stand-in $flavour: every scan runs in an empty folder" "" "$(grep -v '^cwd-entries=0 ' <<<"$scans")"
+: >"$tmp/8.16.0/log"
+old_release "stand-in 8.16.0" "$tmp/8.16.0"
+scans="$(grep -F -- '--report-path' "$tmp/8.16.0/log")"
+[ -n "$scans" ] || fail "stand-in 8.16.0: no scan reached it"
+eq "stand-in 8.16.0: every scan runs in an empty folder" "" "$(grep -v '^cwd-entries=0 ' <<<"$scans")"
+# one probe for a call of scan-text, however many texts it has
+: >"$tmp/8.16.0/log"
+run "$tmp/8.16.0:$tmp/nogl" "$tmp/plain" title clean description clean
+check "8.16, two clean texts" "$EXIT_OK" "$rc"
+eq "8.16: one probe and one scan for each text" "$PROBE_AND_TWO_SCANS" "$(grep -c ' detect --no-git ' "$tmp/8.16.0/log")"
+
+# a release that reads in pieces loses a secret across two reads, so nothing it says counts
+text boundary "$(printf '%*s' "$BEFORE_BOUNDARY" '' | tr ' ' .) $fake_secret"$'\n'
+for name in boundary clean first; do
+  run "$tmp/8.18.4:$tmp/nogl" "$tmp/plain" title "$name"; check "reads in pieces, $name" "$EXIT_CANNOT" "$rc"
+  eq "reads in pieces, $name: no result" "" "$out"
+  contains "reads in pieces, $name: says why" "reads a file in pieces" "$err"
+  contains "reads in pieces, $name: says what to install" "$NEEDED_NEWER" "$err"
 done
+helper "$tmp/no-package" "$PATH" gitleaks_can_scan "$tmp/8.16.0/gitleaks"; check "8.16 can scan" "$EXIT_OK" "$rc"
+helper "$tmp/no-package" "$PATH" gitleaks_can_scan "$new_gitleaks"; check "a new one can scan" "$EXIT_OK" "$rc"
+helper "$tmp/no-package" "$PATH" gitleaks_can_scan "$tmp/8.18.4/gitleaks"; [ "$rc" -ne 0 ] || fail "a reader in pieces can scan"
 if [ -n "${AGENT_KIT_TEST_OLD_GITLEAKS:-}" ]; then
   mkdir -p "$tmp/real"; ln -s "$AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real/gitleaks"
   old_release "real $AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real"
@@ -119,6 +136,8 @@ staged_release() {   # staged_release LABEL PATH
 : >"$tmp/8.16.0/log"
 staged_release "stand-in 8.16.0" "$tmp/8.16.0:$tmp/nogl"
 grep -q 'protect --staged' "$tmp/8.16.0/log" || fail "8.16 is not asked through protect"
+# `protect` does not cut the diff, so a release that reads files in pieces still checks staged files
+staged_release "stand-in 8.18.4" "$tmp/8.18.4:$tmp/nogl"
 [ -z "${AGENT_KIT_TEST_OLD_GITLEAKS:-}" ] || staged_release "real $AGENT_KIT_TEST_OLD_GITLEAKS" "$tmp/real:$tmp/nogl"
 : >"$tmp/pkg/log"
 AGENT_KIT_PACKAGE_LIB="$tmp/pkg" staged_release "packaged" "$tmp/nogl"

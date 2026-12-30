@@ -166,7 +166,7 @@ for t in "${REQUIRED_TOOLS[@]}"; do
 done
 if [ -z "$missing" ]; then ok "tools: jq shasum git gitleaks"; else bad "tools missing:$missing (macOS: brew install$missing; Linux: your package manager, see docs/new-machine.md; ask the owner first)"; fi
 if [ -n "$scanner" ] && ! gitleaks_can_scan "$scanner"; then
-  bad "gitleaks is too old to scan a text, or does not run: $scanner. It needs 8.16 or newer."
+  bad "gitleaks cannot be used: $scanner. It is too old, reads a file in pieces and can miss a secret, or does not run. Install gitleaks 8.16, or 8.22.1 or newer."
 fi
 if jq -e -s 'length == 1 and (.[0] | type == "object")' "$budgets" >/dev/null 2>&1; then ok "budgets: ${budgets#"$kit"/}"; else bad "budgets file unreadable: $budgets"; budgets="$NO_BUDGETS"; fi
 

@@ -6,6 +6,7 @@
 # Secrets: gitleaks with its default rules. A `gitleaks:allow` comment, a repo's .gitleaks.toml or .gitleaksignore and the
 #   GITLEAKS_CONFIG variables do not count. This pass always runs.
 #   A gitleaks before 8.19 has no `stdin` command: `detect` then reads a copy of the text. 8.16 is the oldest that works.
+#   A release whose `detect` reads in pieces can lose a secret, so one probe per call refuses it (exit 2; lib.sh).
 #   gitleaks guesses a file type from the bytes at the start and skips, without a word, what looks like a program or an
 #   archive. So every text gets blank lines in front that reach past every file signature, and a marker line behind it that
 #   gitleaks must report: no marker, and the text counts as not read (exit 2).
@@ -29,13 +30,11 @@ readonly PHRASES_CLEAN=40   # not 0: a phrase pass that never ran must not pass 
 readonly INDEX_FILE="$HOME/.config/agent-kit/brain-denylists.txt"
 readonly SCANNER=gitleaks
 readonly OLDEST_SCANNER=8.16
+readonly ADVISED_SCANNER=8.22.1
 readonly PAIR=2
 # Further than the last signature gitleaks knows (ISO 9660, at byte 32773). A multiple of 10000, the read size of early 8.x,
 # so that their chunks of the text stay where they were.
 readonly PAD_LINES=40000
-# `detect` of 8.18 guesses the type at every read of 10000 bytes, and leaves the rest of the file when one looks like a
-# program. Half a read more in front, so that the text does not start one.
-readonly OLD_PAD_LINES=5000
 readonly MARKER='#scan-text-read-proof#'
 readonly MARKER_RULE=scan-text-read-proof
 readonly UNREAD=unread
@@ -54,7 +53,6 @@ trap 'exit "$EXIT_CANNOT"' INT TERM HUP
 printf '[extend]\nuseDefault = true\n[[rules]]\nid = "%s"\nregex = "%s"\n' "$MARKER_RULE" "$MARKER" >"$work/gitleaks.toml" \
   || die "could not write the scanner's settings"
 mkdir "$work/empty" || die "no temporary folder"
-perl -e 'print "\n" x shift' "$OLD_PAD_LINES" >"$work/old-pad" || die "could not write the blank lines in front of a text"
 perl -e 'print "\n" x shift' "$PAD_LINES" >"$work/pad" || die "could not write the blank lines in front of a text"
 
 hit=0
@@ -76,15 +74,16 @@ secrets() {
     || die "could not prepare the text of $1"
   if [ "$old" -eq 0 ]; then
     scan stdin --gitleaks-ignore-path "$work" --ignore-gitleaks-allow <"$work/scanned"
-    scanned || gitleaks_has_command "$program" stdin || old=1
+    if ! scanned && ! gitleaks_has_command "$program" stdin; then
+      gitleaks_can_scan "$program" || die "$SCANNER cannot be used: $program. It is too old, or reads a file in pieces and \
+can miss a secret. Install $SCANNER $OLDEST_SCANNER, or $ADVISED_SCANNER or newer."
+      old=1
+    fi
   fi
   if [ "$old" -eq 1 ]; then
     # 8.16 cannot be told to ignore an allow comment, so the copy that is scanned holds none.
-    cat "$work/old-pad" "$work/scanned" | perl -pe 's/gitleaks:allow/gitleaks allow/g' >"$work/unallowed" || die "could not prepare the text of $1"
+    perl -pe 's/gitleaks:allow/gitleaks allow/g' "$work/scanned" >"$work/unallowed" || die "could not prepare the text of $1"
     scan detect --no-git --source "$work/unallowed" </dev/null
-    if ! scanned && gitleaks_has_command "$program" detect && ! gitleaks_can_scan "$program"; then
-      die "$SCANNER is too old to scan a text: $program. It needs $OLDEST_SCANNER or newer."
-    fi
   fi
   scanned || die "$SCANNER failed (exit $code)"
   # A line counts from where the marker was found, which undoes the blank lines and the count from 0 of early 8.x.

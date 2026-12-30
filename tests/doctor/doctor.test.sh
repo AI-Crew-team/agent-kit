@@ -37,11 +37,13 @@ export AGENT_KIT_PACKAGE_LIB="$tmp/no-package"
 out="$(doc)"; check "clean kit" 0 $?
 # gitleaks: the packaged one counts, and one too old to scan a text is a failure
 path_without_gitleaks "$tmp/nogl"
-old_gitleaks_make "$tmp/gl-packaged/bin" 8.18.4; old_gitleaks_make "$tmp/gl-old" 8.16.0; old_gitleaks_make "$tmp/gl-ancient" 8.10.0
+old_gitleaks_make "$tmp/gl-packaged/bin" 8.16.0; old_gitleaks_make "$tmp/gl-pieces" 8.18.4; old_gitleaks_make "$tmp/gl-old" 8.16.0; old_gitleaks_make "$tmp/gl-ancient" 8.10.0
 out="$(PATH="$tmp/nogl" doc)"; check "no gitleaks anywhere" 1 $?; contains "no gitleaks anywhere" "tools missing: gitleaks" "$out"
 out="$(AGENT_KIT_PACKAGE_LIB="$tmp/gl-packaged" PATH="$tmp/nogl" doc)"; check "gitleaks only from the package" 0 $?
 lacks "gitleaks only from the package" "tools missing" "$out"
 out="$(PATH="$tmp/gl-old:$tmp/nogl" doc)"; check "gitleaks 8.16 is enough" 0 $?; lacks "gitleaks 8.16 is enough" "too old" "$out"
+out="$(PATH="$tmp/gl-pieces:$tmp/nogl" doc)"; check "a gitleaks that reads in pieces" 1 $?
+contains "a gitleaks that reads in pieces is a FAIL that says so" "reads a file in pieces" "$(grep -E '^ *FAIL .*gitleaks' <<<"$out")"
 out="$(PATH="$tmp/gl-ancient:$tmp/nogl" doc)"; check "gitleaks 8.10 is too old" 1 $?
 contains "gitleaks 8.10 is a FAIL that says so" "too old" "$(grep -E '^ *FAIL .*gitleaks' <<<"$out")"
 out="$(AGENT_KIT_PACKAGE_LIB="$tmp/gl-packaged" PATH="$tmp/gl-ancient:$tmp/nogl" doc)"; check "the packaged gitleaks is the one judged" 0 $?

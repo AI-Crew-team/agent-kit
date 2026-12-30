@@ -17,9 +17,24 @@ gitleaks_program() {
   if [ -f "$packaged" ] && [ -x "$packaged" ]; then printf '%s\n' "$packaged"; else type -P gitleaks; fi
 }
 gitleaks_has_command() { "$1" "$2" --help </dev/null >/dev/null 2>&1; }   # gitleaks_has_command PROGRAM NAME
-# Whether kit-bin/checks/scan-text can use PROGRAM: through `stdin` (8.19 on), else through `detect` with the flags
-# that came by 8.16.
-gitleaks_can_scan() { gitleaks_has_command "$1" stdin || "$1" detect --no-banner --help </dev/null >/dev/null 2>&1; }
+# Whether kit-bin/checks/scan-text can use PROGRAM: through `stdin`, else through `detect` when that reads a file whole.
+gitleaks_can_scan() { gitleaks_has_command "$1" stdin || gitleaks_reads_whole "$1"; }
+# Some releases without `stdin` (8.18.1 on) have a `detect` that reads 10000 bytes at a time and loses a secret across two
+# reads. Version texts vary between builds, so a probe decides: one finding far longer than any read, which only a reader
+# that took the file whole reports. Also fails for a release without the flags the kit passes (before 8.16).
+readonly LIB_PROBE_OPEN='#probe-open#' LIB_PROBE_CLOSE='#probe-end#' LIB_PROBE_FILL=x
+readonly LIB_PROBE_LENGTH=1000000 LIB_PROBE_FOUND=42
+gitleaks_reads_whole() {   # gitleaks_reads_whole PROGRAM
+  local dir rc=0
+  dir="$(mktemp -d 2>/dev/null)" || return 1
+  printf '[[rules]]\nid = "probe"\nregex = "%s%s*%s"\n' "$LIB_PROBE_OPEN" "$LIB_PROBE_FILL" "$LIB_PROBE_CLOSE" >"$dir/rules.toml" &&
+    perl -e 'my ($open, $fill, $count, $close) = @ARGV; print $open, $fill x $count, $close, "\n"' \
+      "$LIB_PROBE_OPEN" "$LIB_PROBE_FILL" "$LIB_PROBE_LENGTH" "$LIB_PROBE_CLOSE" >"$dir/probe" &&
+    (cd "$dir" && exec "$1" detect --no-git --source "$dir/probe" --config "$dir/rules.toml" --no-banner --log-level error \
+      --redact --exit-code "$LIB_PROBE_FOUND") </dev/null >/dev/null 2>&1 || rc=$?
+  rm -rf "$dir"
+  [ "$rc" -eq "$LIB_PROBE_FOUND" ]
+}
 
 # Scans the staged changes of the repository in the current folder, and prints what gitleaks says to stderr. Releases
 # before 8.19 have no `git` command and do this as `protect`. Gitleaks ends with 0 when the git it runs fails, so an
