@@ -17,7 +17,7 @@ node scripts/lint/code-checks.mjs literals --update-baseline
 node scripts/lint/code-checks.mjs vue-template --update-baseline
 ```
 
-4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting). To put them in front of a command that is there, such as the `check` of `agent-kit.json`, wrap that command: `node scripts/lint/code-checks.mjs literals && ( <the command that is there> )`. Without `( )` a later command can hide the failure, and the project checks then report the call as missing.
+4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting). To put them in front of a command that is there, such as the `check` of `agent-kit.json`, wrap that command. As a JSON string holds it: `node scripts/lint/code-checks.mjs literals . && (\n<the command that is there>\n)`. In an existing project a person merges the change request that adopts them: it changes `check` in `agent-kit.json`. Without `( )` a later command can hide the failure, and the project checks then report the call as missing.
 
 A project that formats with oxfmt or prettier lists `scripts/lint/` in `.prettierignore`.
 

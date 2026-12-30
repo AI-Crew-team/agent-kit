@@ -10,8 +10,6 @@ readonly PRIVATE_DIR=private
 readonly SOURCE='\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|astro|svelte|css|scss|sass|less|html|htm|go|swift|kt|kts|java|cs|xaml|rs|py|pyi|rb|pl|pm|sh|bash|zsh|fish|ps1|psm1|psd1|sql|graphql|gql|proto|c|h|cpp|cc|cxx|hpp|hh|m|mm|vala|vapi|dart|php|lua|blp)$'
 # folders that have a profile without being named, directly under the project or a part
 readonly OWN_PROFILE_FOLDERS='(scripts|docs|contracts|\.[^/]+)/'
-# the call of the wrapper; the first group is the script, the second what ends the call
-readonly STRUCTURE_CALL="([^[:space:]\"'=\`(;&|]*check-structure\\.sh)[\"']?([[:space:]\"'),};&|]|\$)"
 
 dir="$1"
 [ ! -f "$dir/$KIT_REPO_MARKER" ] || exit "$EXIT_NOT_APPLICABLE"
@@ -56,12 +54,13 @@ call="bash scripts/structure/check-structure.sh"
 [ -z "$private" ] || call="bash \"$MAIN_WORKTREE/${private}scripts/structure/check-structure.sh\" --config \"$MAIN_WORKTREE/$PRIVATE_DIR/$ADAPTER_NAME\""
 if [ "$called" = 1 ]; then echo "The folder structure check has no profile for some source, so it cannot judge the folders."
 else echo "Nothing runs the folder structure check, so folders grow past their limit unnoticed."; fi
+echo "$PERSON_MERGES"
 [ "$called" = 1 ] || echo "Copy the kit's templates/project/structure/ to ${private}scripts/structure/ in the project (see the kit's docs/structure.md)."
 for name in ${bare[@]+"${bare[@]}"}; do
   if [ "$name" = - ]; then echo "Add to ${private}$ADAPTER_NAME: \"layout\": {\"profile\": \"<profile>\"}"
   else echo "Add to ${private}$ADAPTER_NAME: \"profile\": \"<profile>\" in parts.$name"; fi
 done
-[ "$called" = 1 ] || echo "Add to the front of \"check\" in ${private}$ADAPTER_NAME, with the command that is there wrapped in ( ): $call && ( <the command that is there> )"
+[ "$called" = 1 ] || echo "Add to the front of \"check\" in ${private}$ADAPTER_NAME, as a JSON string holds it: $(wrap_form "$call")"
 if [ -z "$private" ]; then echo "Then adopt today's cases and commit the baseline file it writes: $call --update-baseline"
 else echo "Then adopt today's cases: $call --update-baseline"; fi
 exit "$EXIT_MISSING"

@@ -122,6 +122,9 @@ readonly UPDATE_BASELINE="--update-baseline"
 # the code checks a project carries where they apply: the folder, the runner, its check names and their baselines
 readonly LINT_DIR="lint"
 readonly LINT_SCRIPT="code-checks.mjs"
+readonly WIRED_LIB="lib/wired.sh"
+# what wired.sh calls the folder structure check
+readonly STRUCTURE_KIND="structure"
 readonly LITERALS_CHECK="literals" VUE_CHECK="vue-template"
 readonly LITERALS_BASELINE="literals-baseline.json" VUE_BASELINE="vue-template-baseline.json"
 # the kit's own project checks that say whether a code check applies, below kit/bin
@@ -159,6 +162,10 @@ readonly WRITTEN_NEW="new"
 readonly WRITTEN_CHANGED="modified"
 # a mktemp pattern under private/: the content a file had before the kit changed it, until nothing will be undone
 readonly BACKUP_NAME="before.XXXXXX"
+# a mktemp pattern under private/: the kit branch's files, while a rerun reads them
+readonly BRANCH_COPY_NAME="branch.XXXXXX"
+# adapt_unsolved: the arguments before the names of the code checks
+readonly ARGS_BEFORE_NAMES=2
 readonly ROOT_DIR="/"
 readonly CLAUDE_MD="CLAUDE.md"
 readonly AGENTS_MD="AGENTS.md"
@@ -1463,14 +1470,16 @@ probe_code_checks() {
   if [ "$lint_literals" = 1 ] && ! probe_code_check "$LITERALS_CHECK" "$1"; then literals_runs=0 literals_reason="$code_check_reason"; fi
   if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason"; fi
 }
+# wired_sh FUNCTION ARGS...: a function of the project checks' wired.sh, in a shell of its own: it sets readonly names
+wired_sh() { bash -c 'set -u; source "$1"; shift; "$@"' _ "$kit_bin/$CODE_PROJECT_CHECKS/$WIRED_LIB" "$@"; }
 # unrun_says NAME REASON NEED: how to add a check that could not run
 unrun_says() {
   local baseline="" record
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
   record="node $scripts_rel/$LINT_DIR/$LINT_SCRIPT $1 .${baseline:+ --baseline $baseline} $UPDATE_BASELINE"
   say "  The $1 check is not in \`check\`, because it cannot run here: $2"
-  say "  To add it: $3, run \`$record\` in the project, and make the \`check\` command this, with the command that is there wrapped in ( ):"
-  say "    $(code_check_call "$scripts_rel" "$1" "$baseline") && ( <the command that is there> )"
+  say "  To add it: $3, run \`$record\` in the project, and make the \`check\` command this, written as a JSON string holds it:"
+  say "    $(wired_sh wrap_form "$(code_check_call "$scripts_rel" "$1" "$baseline")")"
 }
 code_checks_unrun_say() {
   if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "install oxlint as a development dependency (or fix what the line above names)"; fi
@@ -2191,13 +2200,16 @@ adapt_ak_candidate() {
 
 # adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
 adapt_check() {
-  local own plain settings="" calls=() n
+  local own settings="" calls=() n made
   own="$(jq -r .check "$answers")"
-  plain="${own//\"/}"
+  # read by the project checks' own rules: a mention is not a call
+  mkdir -p "$cand/own"; made="$cand/own/$ADAPTER_FILE"
+  jq -n --arg c "$own" '{check: $c}' >"$made"
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
-  [[ "$own" == *"$STRUCTURE_SCRIPT"* ]] || calls+=("$(structure_call "$scripts_rel" "$settings")")
+  wired_sh makes "$made" "$target" "$STRUCTURE_KIND" "$scripts_rel/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" ||
+    calls+=("$(structure_call "$scripts_rel" "$settings")")
   for n in $(code_checks); do
-    [[ "$plain" == *"$LINT_SCRIPT $n"* ]] && continue
+    if wired_sh makes "$made" "$target" "$n" "$scripts_rel/$LINT_DIR/$LINT_SCRIPT"; then continue; fi
     calls+=("$(code_check_call "$scripts_rel" "$n" "${settings:+$lp$(baseline_of "$n")}")")
   done
   if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
@@ -2422,7 +2434,7 @@ adapt_handover() {
     say "${ready}The kit's files are under private/, and CLAUDE.local.md holds the Task tracking section. Git ignores all of it, nothing is committed and no branch was made."
   elif [ -n "$(st_get branch)" ] && [ -n "$(st_get commit_sha)" ]; then
     say "${ready}The kit's files are in one commit ($(st_get commit_sha)) on the branch $KIT_BRANCH. Your branch $(st_get orig) is as it was."
-    say "To use them, review that commit and merge it: git merge $KIT_BRANCH, or open a pull request from $KIT_BRANCH."
+    say "To use them, a person merges it, because it changes \`check\` in agent-kit.json. Review that commit, then run git merge $KIT_BRANCH, or open a change request from $KIT_BRANCH and merge that yourself. The hourly merge is not for this one."
   else
     say "The project already has the kit's files as the answers describe, so nothing changed and no commit was made."
   fi
@@ -2639,19 +2651,53 @@ adapt_baselines() {
   if [ -n "$(st_get branch)" ]; then git add -A; adapt_exclude_copies; fi
   write_baselines "$scripts_rel" "$settings" || say "A check could not record today's cases. The lines above say why; the project's check fails until it can."
   if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
-  st_update '.unsolved = $u' --arg u "$(adapt_unsolved "$settings")"
+  # shellcheck disable=SC2046  # the names are single words
+  st_update '.unsolved = $u' --arg u "$(adapt_unsolved "$target" "$settings" $(code_checks))"
 }
 
-# adapt_unsolved SETTINGS: what the new calls still report with the baselines written, so no baseline can hold it
+# adapt_unsolved DIR SETTINGS NAME...: what the calls of the structure check and of the code checks NAME still report in DIR
+# with the baselines written, so no baseline can hold it
 adapt_unsolved() {
-  local name call out rc calls=()
-  calls+=("$(structure_call "$scripts_rel" "$1")")
-  for name in $(code_checks); do calls+=("$(code_check_call "$scripts_rel" "$name" "${1:+$lp$(baseline_of "$name")}")"); done
+  local dir="$1" settings="$2" name call out rc calls=()
+  shift "$ARGS_BEFORE_NAMES"
+  calls+=("$(structure_call "$scripts_rel" "$settings")")
+  for name in "$@"; do calls+=("$(code_check_call "$scripts_rel" "$name" "${settings:+$lp$(baseline_of "$name")}")"); done
   for call in "${calls[@]}"; do
     rc=0
-    out="$(sh -c "$call" 2>&1)" || rc=$?
+    out="$(cd "$dir" && sh -c "$call" 2>&1)" || rc=$?
     [ "$rc" = 0 ] || printf '%s\n' "$out" | grep -E '^(check-structure|code-checks)[: ]' || printf '%s failed (exit %s)\n' "$call" "$rc"
   done
+}
+# branch_copy DIR: the files of the kit's branch in DIR, a repository of its own, with the project's installed libraries
+branch_copy() {
+  local lib
+  GIT_INDEX_FILE="$1.index" git read-tree "$KIT_BRANCH"
+  GIT_INDEX_FILE="$1.index" git checkout-index -q -a --prefix="$1/"
+  rm -f "$1.index"
+  git -C "$1" init -q
+  git -C "$1" add -A -f
+  while IFS= read -r lib; do
+    lib="${lib#"$target"/}"
+    if [ -d "$1/$(dirname "$lib")" ] && [ ! -e "$1/$lib" ]; then ln -s "$target/$lib" "$1/$lib"; fi
+  done < <(find "$target" -path "$target/private" -prune -o -name node_modules -type d -print -prune)
+}
+# adapt_unsolved_now: a rerun reads what no baseline can hold from the project as it is: the work tree, where its adapter
+# makes the structure check's call, else the kit's branch
+adapt_unsolved_now() {
+  local dir="$target" settings="" name names=()
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  if ! wired_sh makes "$target/$ak_rel" "$target" "$STRUCTURE_KIND" ""; then
+    st_update '.unsolved = ""'
+    git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1 || return 0
+    branch_tree="$(mktemp -d "$target/private/$BRANCH_COPY_NAME")"
+    branch_copy "$branch_tree"
+    dir="$branch_tree"
+  fi
+  for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
+    if calls_check "$dir/$ak_rel" "$name"; then names+=("$name"); fi
+  done
+  st_update '.unsolved = $u' --arg u "$(adapt_unsolved "$dir" "$settings" ${names[@]+"${names[@]}"})"
+  if [ -n "$branch_tree" ]; then rm -rf "${branch_tree:?}"; branch_tree=""; fi
 }
 # unsolved_says: the end of the hand-over when the check cannot pass yet
 unsolved_says() {
@@ -2693,7 +2739,8 @@ adapt_commit() {
 
 adapt_main() {
   pipe_dir="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
-  trap 'rm -rf "${cand:-}" "$pipe_dir"' EXIT
+  branch_tree=""
+  trap 'rm -rf "${cand:-}" "$pipe_dir" ${branch_tree:+"$branch_tree" "$branch_tree.index"}' EXIT
   if [ "$yes" = 0 ]; then print_plan_adapt; exit 0; fi
   adapt_check_target
   adapt_layout
@@ -2706,7 +2753,11 @@ adapt_main() {
   adapt_answers
   if st_has commit; then
     say "This project is already adapted: every step is recorded in $state_project."
-    if [ -n "$(st_get branch)" ]; then say "The kit's files are on the branch $KIT_BRANCH. Merge it to use them: git merge $KIT_BRANCH."; fi
+    adapt_unsolved_now
+    if [ -n "$(st_get unsolved)" ]; then unsolved_says; fi
+    if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
+      say "The kit's files are on the branch $KIT_BRANCH. To use them, a person merges it: git merge $KIT_BRANCH."
+    fi
     exit 0
   fi
   adapt_resume_check

@@ -42,6 +42,26 @@ readonly MAIN_WORKTREE='$(git rev-parse --path-format=absolute --git-common-dir)
 readonly MAIN_MARK=@main
 # options with which a call checks nothing
 readonly NOT_A_CHECK='--(update-baseline|list)'
+# the call of the folder structure wrapper; the first group is the script, the second what ends the call
+readonly STRUCTURE_CALL="([^[:space:]\"'=\`(;&|]*check-structure\\.sh)[\"']?([[:space:]\"'),};&|]|\$)"
+# what may stand before a command on its line: indent, a YAML list item or key, a quote, a Makefile prefix, a bracket
+readonly LEAD='^[[:space:]]*(-[[:space:]]+)?((run|script|entry|cmd):[[:space:]]*)?["'"'"']?[@-]?[({[:space:]]*'
+# the call stands in the condition of an if or of a loop; the group after LEAD's and the word before is the keyword
+readonly CONDITION="${LEAD}((then|else|do)[[:space:]]+)?(if|elif|while|until)[[:space:]]"
+# the keyword's group in CONDITION
+readonly KEYWORD_GROUP=6
+# the call is negated
+readonly NEGATED="${LEAD}((then|else|do|if|elif|while|until)[[:space:]]+)?![[:space:]]"
+readonly END_OF_IF='(^|[;[:space:]])fi([;&|)}[:space:]]|$)'
+readonly OTHER_BRANCH='(^|[;[:space:]])(else|elif)([;[:space:]]|$)'
+# an exit that fails whatever ran before it: `$?` is 0 after a negated call
+readonly EXITS_FAILING='(^|[;{[:space:]])(exit|return)[[:space:]]+([1-9][0-9]*|"?\$[A-Za-z_{])'
+# a script that is about to be copied counts as there
+coming_script=""
+# the words that stand for the project's own command in a printed step
+readonly OWN_COMMAND='<the command that is there>'
+# adopting a check changes the adapter, or what CI runs
+readonly PERSON_MERGES="A person merges the change request that adopts the check."
 
 # project_files DIR: tracked and untracked files git does not ignore, without dependencies
 project_files() { git -C "$1" ls-files --cached --others --exclude-standard 2>/dev/null | grep -vE '(^|/)node_modules/'; }
@@ -84,12 +104,20 @@ without_tolerated_steps() {
     END { flush() }'
 }
 
-# commands FILE: the lines of a file that runs things, a command that goes on to the next line joined to it, without
-# comments and without the Makefile lines whose `-` prefix ignores a failure
+# wrap_form CALL: CALL in front of the project's own command, as the text of a JSON string. The line break before the closing
+# bracket keeps it closed after a command that ends in a comment.
+wrap_form() {
+  local call
+  call="$(jq -rn --arg c "$1" '$c | tojson[1:-1]')"
+  printf '%s && (\\n%s\\n)' "$call" "$OWN_COMMAND"
+}
+
+# commands FILE [INDEX]: the lines of a file that runs things, a command that goes on to the next line joined to it, without
+# comments and without the Makefile lines whose `-` prefix ignores a failure. Of a package.json, the script number INDEX.
 commands() {
   local ignored='^$'
   [ "${1##*/}" != Makefile ] || ignored="$IGNORED_RECIPE"
-  if [ "${1##*/}" = "$PACKAGE_JSON" ]; then jq -r '.scripts // {} | .[] | strings' "$1" 2>/dev/null
+  if [ "${1##*/}" = "$PACKAGE_JSON" ]; then jq -r --argjson i "$2" '[.scripts // {} | .[] | strings][$i]' "$1" 2>/dev/null
   elif [ "${1##*/}" = "$ADAPTER_NAME" ]; then jq -r '.check // "" | strings' "$1" 2>/dev/null
   elif [[ "$1" =~ $GITLAB_FILES ]]; then without_allowed_failures <"$1"
   elif [[ "$1" =~ $GITHUB_FILES ]]; then without_tolerated_jobs <"$1" | without_tolerated_steps
@@ -135,15 +163,47 @@ lost() {
     }'
 }
 
+# loses_by_grammar CLAUSE SEGMENT AFTER: the shell drops the failure of the call because of where it stands: `! CALL`, the
+# condition of a loop, or of an `if` that does not exit with a failure when the call fails. CLAUSE is what is before the call
+# since the last `;` or new line, SEGMENT since the last operator. An `if !` whose `fi` is not in sight counts as kept.
+loses_by_grammar() {
+  local keyword="" negated="" then_branch
+  [[ "$1" =~ $CONDITION ]] && keyword="${BASH_REMATCH[KEYWORD_GROUP]}"
+  [[ "$2" =~ $NEGATED ]] && negated=1
+  case "$keyword" in
+    while | until) return 0 ;;
+    "") [ -n "$negated" ]; return ;;
+  esac
+  [ -n "$negated" ] || return 0
+  [[ "$3" =~ $END_OF_IF ]] || return 1
+  then_branch="${3%%"${BASH_REMATCH[0]}"*}"
+  if [[ "$then_branch" =~ $OTHER_BRANCH ]]; then then_branch="${then_branch%%"${BASH_REMATCH[0]}"*}"; fi
+  ! [[ "$then_branch" =~ $EXITS_FAILING ]]
+}
+
+# script_there SCRIPT BASE: the script a call names is a file, seen from BASE, or one about to be copied
+script_there() {
+  case "${1#./}" in "$coming_script" | "$MAIN_MARK/$coming_script") [ -z "$coming_script" ] || return 0 ;; esac
+  case "$1" in
+    /*) [ -f "$1" ] ;;
+    "$MAIN_MARK"/*) [ -f "$(main_of "$2")/${1#*/}" ] ;;
+    *) [ -f "$2/$1" ] ;;
+  esac
+}
+
 # runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
-  local line rest script call="$3" words before after command strict=""
+  local line rest script call="$3" words before after command strict="" at count
   local -a texts=()
   case "${1##*/}" in
     # the adapter's check is one command for `sh -c`: its lines belong together
     "$ADAPTER_NAME") strict=1; line="$(commands "$1")"; texts=("$line") ;;
+    # and so is each script of package.json
+    "$PACKAGE_JSON")
+      strict=1
+      count="$(jq -r '[.scripts // {} | .[] | strings] | length' "$1" 2>/dev/null)"
+      for ((at = 0; at < ${count:-0}; at++)); do line="$(commands "$1" "$at")"; texts+=("$line"); done ;;
     *)
-      [ "${1##*/}" != "$PACKAGE_JSON" ] || strict=1
       while IFS= read -r line || [ -n "$line" ]; do texts+=("$line"); done < <(commands "$1") ;;
   esac
   for line in ${texts[@]+"${texts[@]}"}; do
@@ -159,14 +219,20 @@ runs() {
       [[ "$command" =~ $NOT_A_CHECK ]] && continue
       if [ -z "$strict" ] && [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]]; then continue; fi
       lost "$after" "$strict" && continue
-      case "$script" in
-        /*) [ -f "$script" ] && return 0 ;;
-        "$MAIN_MARK"/*) [ -f "$(main_of "$2")/${script#*/}" ] && return 0 ;;
-        *) [ -f "$2/$script" ] && return 0 ;;
-      esac
+      loses_by_grammar "${before##*[;$LINE_BREAK]}" "${before##*[;&|$LINE_BREAK]}" "$after" && continue
+      script_there "$script" "$2" && return 0
     done
   done
   return 1
+}
+
+# makes FILE BASE KIND COMING: runs(), for the call of KIND (structure, or the name of a code check), with the script COMING,
+# which is about to be copied, counted as there
+makes() {
+  local pattern="$STRUCTURE_CALL"
+  [ "$3" = structure ] || pattern="$(code_call "$3")"
+  coming_script="$4"
+  runs "$1" "$2" "$pattern"
 }
 
 # wired DIR CALL_PATTERN: some file that runs things, or an adapter's check, makes the call
@@ -203,9 +269,11 @@ report() {
   echo "Nothing runs the $name code check, so $4 pass unnoticed."
   [ -z "${6:-}" ] || echo "$6"
   [ -z "${5:-}" ] || echo "$5"
+  echo "$PERSON_MERGES"
   echo "Copy the kit's templates/project/lint/ to scripts/lint/ in the project (see its README.md)."
   echo "Adopt today's cases: node scripts/lint/code-checks.mjs $name . --update-baseline"
   echo "Commit the baseline file it writes."
   echo "Then add this command to CI and the commit hook: node scripts/lint/code-checks.mjs $name ."
+  echo "In front of a command that is there, such as \"check\" in $ADAPTER_NAME, as a JSON string holds it: $(wrap_form "node scripts/lint/code-checks.mjs $name .")"
   exit "$EXIT_MISSING"
 }
