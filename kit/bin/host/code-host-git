@@ -43,7 +43,7 @@ case "$1" in
   pipeline)
     [ -n "${2:-}" ] || die "usage: pipeline REF"
     echo '{"state":"none","url":"","sha":""}' ;;
-  item|find|list|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch)
+  item|find|list|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch|merged)
     echo "code-host-git: this host has no change requests or items ($1)" >&2; exit "$EXIT_NONE" ;;
   *) die "unknown command '$1'" ;;
 esac
