@@ -12,6 +12,7 @@
 - **On GitHub, a merge no longer reports a failure after it worked.** The kit asked `gh` for a field it does not have, so every merge ended with an error and `hold` never worked. The hourly merge now also asks the host again when a merge command fails, and finishes a request that did merge. If the host gives no answer, the next run settles it.
 - In a shared project, a slice with a local ID such as `12.1` can merge into the integration branch of its item. It was refused there too.
 - Adapting an existing project: the plan now says the hourly merge is on when the project already turned it on. It said off.
+- Checks that wait for each other now run in the order they started. Before, a session that ran many short checks could keep getting the lock back while another waited. A check started by an older kit can still go first.
 
 ## v0.0.6
 
