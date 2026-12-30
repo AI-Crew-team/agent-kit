@@ -193,6 +193,9 @@ message() {
   step "$name enforce" "node scripts/lint/code-checks\.mjs $check_name \.([^ a-z-]| [^-]|$)"
   matches "$name: the last step names CI" '(^|[^A-Za-z])CI([^A-Za-z]|$)' "$out"
   matches "$name: and the commit hook" 'commit hook' "$out"
+  # \n is two characters: the form is the text of a JSON string
+  contains "$name: in front of a command that is there, wrapped" \
+    "node scripts/lint/code-checks.mjs $check_name . && (\n<the command that is there>\n)" "$out"
 }
 message "$LITERALS" literals
 message "$TEMPLATE" vue-template
@@ -316,6 +319,27 @@ counted "a GitHub job after the one that runs it continues on error" .github/wor
 counted "&& a command with a pipe" scripts/check.sh "$RUN_LITERALS && echo ok | cat"
 counted "|| exit with the quoted status" scripts/check.sh "$RUN_LITERALS || exit \"\$?\""
 counted "|| exit with the status" scripts/check.sh "$RUN_LITERALS || exit \$?"
+# --- a failure lost through the shell's grammar, in both code checks ----------------------------------------------------------
+readonly NL=$'\n'
+# grammar NAME CALL: which commands around CALL keep its failure, in the adapter's check and in a script
+grammar() {
+  local name="$1" call="$2" command
+  local lost=("if $call; then true; fi" "if $call${NL}then${NL}  true${NL}fi" "while $call; do break; done"
+    "until $call; do break; done" "! $call" "if ! $call; then echo failed; fi")
+  local kept=("if ! $call; then exit 1; fi" "if ! $call; then${NL}  echo failed${NL}  exit 1${NL}fi")
+  for command in "${lost[@]}"; do
+    base; put agent-kit.json "$(adapter_json "$command")"; want "adapter: $command" "$name" "$EXIT_MISSING"
+    base; put scripts/check.sh "$command"; want "script: $command" "$name" "$EXIT_MISSING"
+  done
+  for command in "${kept[@]}"; do
+    base; put agent-kit.json "$(adapter_json "$command")"; want "adapter: $command" "$name" "$EXIT_DONE"
+    base; put scripts/check.sh "$command"; want "script: $command" "$name" "$EXIT_DONE"
+  done
+  base; put package.json "$(jq -cn --arg c "$call${NL}true" '{scripts: {lint: $c}}')"
+  want "a package.json script, another command on the next line" "$name" "$EXIT_MISSING"
+}
+grammar "$LITERALS" "$RUN_LITERALS"
+grammar "$TEMPLATE" "$RUN_TEMPLATE"
 
 # --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
 # the matching files sort before the filler, so a search that stops at its first match leaves the listing still writing

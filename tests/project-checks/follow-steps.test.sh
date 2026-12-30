@@ -2,7 +2,8 @@
 # The fix lines of the three project checks, followed word for word on a project with files of its own in scripts/ and in
 # scripts/lint/, in either order, end with a passing check and passing project checks: in a fresh project, and in one with old
 # findings of each kind (a folder past the limit, a value written in place, logic in a v-if). The folders to copy and the
-# commands are read from the lines the checks print. With AGENT_KIT_TEST_NODE_MODULES the real oxlint and Vue compiler are
+# commands are read from the lines the checks print, and the wrap of a command that is there is taken as printed, as the text
+# of a JSON string. Every place that shows the wrap shows the same one. With AGENT_KIT_TEST_NODE_MODULES the real oxlint and Vue compiler are
 # used, run by their paths; without it the fakes, which see no value and no v-if in a .ts or .vue file.
 # reads: kit/project-checks kit/templates/project
 # shellcheck source=../scaffold-checks/lib/adapt.sh
@@ -14,6 +15,11 @@ readonly PILE_FOLDER=src/shared/util LIMIT=12
 readonly OWN_SCRIPTS=4
 # the group of the copy step's pattern that holds the folder to copy to
 readonly TO_GROUP=2
+# the wrap as every place shows it: \n is two characters, as they stand in a JSON string
+readonly PLACEHOLDER='<the command that is there>'
+readonly WRAP=' && (\n<the command that is there>\n)'
+# a printed form: from the call to the bracket that closes the wrap
+readonly FORM_PATTERN='(bash|node) .*<the command that is there>[^)]*\)'
 
 real="${AGENT_KIT_TEST_NODE_MODULES:-}"
 if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
@@ -57,20 +63,23 @@ old_cases_kept() {
 set_check() { jq --arg c "$1" '.check = $c' "$P/agent-kit.json" >"$tmp/adapter" && cp "$tmp/adapter" "$P/agent-kit.json"; }
 # follow NAME: does what the fix lines of the check say
 follow() {
-  local said line update="" from="" to="" call
+  local said line update="" from="" to="" call form="" escaped decoded
   said="$("$RUNNER" "$P" --only "$1" 2>&1)"
   while IFS= read -r line; do
     if [[ "$line" =~ templates/project/([a-z]+)/\ to\ ([^ ]+/) ]]; then from="${BASH_REMATCH[1]}" to="${BASH_REMATCH[TO_GROUP]}"; fi
     case "$line" in *"$UPDATE_FLAG"*) update="${line##*: }" ;; esac
+    if [[ "$line" =~ $FORM_PATTERN ]]; then form="${BASH_REMATCH[0]}"; fi
   done <<<"$said"
   [ -n "$from" ] && [ -n "$update" ] || { fail "$1: no folder to copy or no baseline command in: $said"; return; }
   mkdir -p "$P/$to"; cp -R "$TPL/$from/." "$P/$to"
   (cd "$P" && bash -c "$update") >"$tmp/step.log" 2>&1 || fail "$1: '$update' failed: $(head -c "$SHOWN_BYTES" "$tmp/step.log")"
   call="${update%"$UPDATE_FLAG"}"
-  if grep -q 'front of "check"' <<<"$said"; then
-    # in front of the command that is there, wrapped only when the lines show it
-    if grep -qE '&& *\(' <<<"$(tr '\n' ' ' <<<"$said")"; then set_check "$call &&"$'\n'"("$'\n'"$(key .check)"$'\n'")"
-    else set_check "$call && $(key .check)"; fi
+  if [[ "$said" == *"$PLACEHOLDER"* ]]; then
+    # only the placeholder is replaced, by the command that is there as a JSON string holds it
+    escaped="$(jq -cn --arg c "$(key .check)" '$c')"; escaped="${escaped#\"}"; escaped="${escaped%\"}"
+    decoded="$(printf '"%s"' "${form/"$PLACEHOLDER"/"$escaped"}" | jq -r . 2>&1)" ||
+      fail "$1: the printed form is not the text of a JSON string: '$form'"
+    set_check "$decoded"
   else
     printf '%s\n' "$call" >>"$P/$HOOK"
   fi
@@ -97,6 +106,15 @@ for order in first last; do
   done
 done
 
+# a command that ends in a comment: the printed wrap still closes, and keeps both failures
+project comment 'make check # the build'
+for name in "${CHECKS[@]}"; do follow "$name"; done
+green "an own check that ends in a comment"
+pile "$((LIMIT + 1))"; git -C "$P" add -A
+run_check
+[ "$rc" != "$EXIT_DONE" ] || fail "an own check that ends in a comment: a folder past the limit passes"
+matches "an own check that ends in a comment: it fails for the folder" "folder-size $PILE_FOLDER" "$out"
+
 # an old command of several: the step as printed keeps the structure check's failure
 project several 'make check; make check'
 for name in "${CHECKS[@]}"; do follow "$name"; done
@@ -106,4 +124,35 @@ pile "$((LIMIT + 1))"; git -C "$P" add -A
 run_check
 [ "$rc" != "$EXIT_DONE" ] || fail "an own check of two commands: a folder past the limit passes"
 matches "an own check of two commands: it fails for the folder" "folder-size $PILE_FOLDER" "$out"
+
+# --- every place that shows the wrap shows the same one -----------------------------------------------------------------------
+# the request that adopts the checks changes agent-kit.json, so a person merges it: it never lands by itself
+readonly PERSON_MERGES='[Pp]erson[a-z ]* merges|[Mm]erged by a person'
+readonly BY_ITSELF='(lands|merges) by itself'
+# by_hand LABEL TEXT: TEXT, a note about adopting in an existing project, says so
+by_hand() {
+  matches "$1: a person merges the adopting request" "$PERSON_MERGES" "$2"
+  no_ "$1: it promises no landing by itself" grep -qE -- "$BY_ITSELF" <<<"$2"
+}
+# agrees LABEL TEXT: TEXT shows the wrap, and no line of it shows another
+agrees() {
+  local line
+  [[ "$2" == *"$PLACEHOLDER"* ]] || { fail "$1: it does not show the wrap"; return; }
+  while IFS= read -r line; do
+    [[ "$line" != *"$PLACEHOLDER"* || "$line" == *"$WRAP"* ]] || fail "$1: another form: $(head -c "$SHOWN_BYTES" <<<"$line")"
+  done <<<"$2"
+}
+# every_note FUNCTION: FUNCTION LABEL TEXT for each place that speaks of adopting in an existing project
+every_note() {
+  local name
+  for name in "${CHECKS[@]}"; do "$1" "$name's lines" "$("$RUNNER" "$P" --only "$name" 2>&1)"; done
+  "$1" structure.md "$(<"$src/kit/docs/structure.md")"
+  "$1" "the lint README" "$(<"$TPL/lint/README.md")"
+  for name in "${CHECKS[@]}"; do
+    "$1" "the changelog's By hand line for $name" "$(grep -E "^- By hand:.*project-checks/(code/)?$name\.sh" "$src/CHANGELOG.md" | head -n 1)"
+  done
+}
+project shown 'make check'
+every_note agrees
+every_note by_hand
 exit "$fails"

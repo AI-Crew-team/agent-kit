@@ -107,7 +107,40 @@ base "$(with_check "$CALL && make check || true")"; want "the whole chain is thr
 base "$(with_check "$CALL && (make check; make check)")"; want "the old commands wrapped" "$EXIT_DONE"
 base "$(with_check "$CALL &&"$'\n'"("$'\n'"make check; make check # both"$'\n'")")"; want "wrapped over several lines" "$EXIT_DONE"
 base; run
-matches "the step that adds the call shows the old command wrapped" 'check-structure\.sh[^&]*&& *\(' "$(tr '\n' ' ' <<<"$out")"
+# \n is two characters: the form is the text of a JSON string
+readonly WRAP=' && (\n<the command that is there>\n)'
+contains "the step that adds the call shows the old command wrapped" "$CALL$WRAP" "$out"
+# the private call holds quotes, which a JSON string holds escaped
+private_base; run
+form="$(grep -oE 'bash .*<the command that is there>[^)]*\)' <<<"$out")"
+decoded="$(printf '"%s"' "$form" | jq -r . 2>/dev/null)"; check "private: the printed form is the text of a JSON string" 0 $?
+contains "private: decoded, it names the main worktree" 'bash "$(git rev-parse' "$decoded"
+
+# --- a failure lost through the shell's grammar ------------------------------------------------------------------------------
+readonly NL=$'\n'
+# script_json TEXT: a package.json whose one script is TEXT
+script_json() { jq -cn --arg c "$1" '{scripts: {lint: $c}}'; }
+# swallows LABEL COMMAND: neither the adapter's check nor a script counts it
+swallows() {
+  base "$(with_check "$2")"; want "$1, the adapter's check" "$EXIT_MISSING"
+  unwired "$1, a script" scripts/check.sh "$2"
+}
+# keeps LABEL COMMAND: both count it
+keeps() {
+  base "$(with_check "$2")"; want "$1, the adapter's check" "$EXIT_DONE"
+  counted "$1, a script" scripts/check.sh "$2"
+}
+swallows "an if on the call" "if $CALL; then true; fi"
+swallows "an if on the call, several lines" "if $CALL${NL}then${NL}  true${NL}fi"
+swallows "while" "while $CALL; do break; done"
+swallows "until" "until $CALL; do break; done"
+swallows "a negation" "! $CALL"
+swallows "if not, and nothing fails" "if ! $CALL; then echo failed; fi"
+unwired "a script line with the if only" scripts/check.sh "if $CALL; then" "  true" "fi"
+unwired "a package.json script, another command on the next line" package.json "$(script_json "$CALL${NL}true")"
+keeps "if not, then exit" "if ! $CALL; then exit 1; fi"
+keeps "if not, then exit, several lines" "if ! $CALL; then${NL}  echo failed${NL}  exit 1${NL}fi"
+counted "if not, a script that shows the end of the if later" scripts/check.sh "if ! $CALL; then" "  exit 1" "fi"
 
 # --- reads and never writes; shape -------------------------------------------------------------------------------------------
 listing() { find "$p" -path "$p/.git" -prune -o -type f -exec cksum {} + | LC_ALL=C sort; }
