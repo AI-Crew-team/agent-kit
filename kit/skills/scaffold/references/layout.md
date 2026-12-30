@@ -9,6 +9,7 @@ Fixed top-level names, so every project reads the same:
 - `server/`, `web/`, `site/`: one folder for each part. Several servers go under `services/<name>/`.
 - `clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`. The part names are `macos`, `iphone`, `ipad`, `android`, `windows` and `linux`. In [stacks.md](stacks.md), `macos` takes the SwiftUI Mac row, and `iphone` and `ipad` take the SwiftUI iOS row.
 - `contracts/`: the API schema (`api/`), the design tokens (`tokens/`) and the event names (`events.json`).
+- `packages/`: code that several apps share. `packages/apple/` is the Swift package several Apple apps use. The script writes none.
 - `docs/`, `scripts/` and `private/` as in every project, and a root `Taskfile.yml`.
 
 Each part keeps its own build tool and has its own `AGENTS.md`. The root one holds what is common. One `agent-kit.json` at the root has a `parts` map, and its `check` is `bash scripts/check-parts.sh`, which runs the check of every part a change touches. The root `Taskfile.yml` (go-task, Taskfile version 3) has `up`, `check`, `test`, `lint` and `format`, with the same names in every project. The script also writes `docs/adr/0001-project-shape.md`.

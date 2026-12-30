@@ -14,6 +14,8 @@
 # SKILL.md asks the product question and links references/analytics.md, which has three headings and the facts the build session
 #   decided. SKILL.md stays within 100 lines.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly PREVIEW_BYTES=300
 readonly NOT_TEXT_VALUE=3

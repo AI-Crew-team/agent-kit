@@ -6,7 +6,7 @@ import { join, matches, nameOf, parentOf, relativeTo, segmentsOf, SEP, within } 
 import { CHOICE_JOIN, LIST_JOIN, PACKAGE_FILE, RULES_DOC } from "./shared/names.mjs";
 import { fill } from "./shared/text.mjs";
 
-const ALWAYS_ACCEPTED = new Set([Language.SHELL, Language.HTML]);
+export const ALWAYS_ACCEPTED = new Set([Language.SHELL, Language.HTML]);
 const BUILD_FILES = ["go.mod", "Package.swift", "Cargo.toml", "pyproject.toml", "build.gradle", "build.gradle.kts", PACKAGE_FILE, "*.csproj"];
 const ANY_PREFIX = "*";
 const Message = Object.freeze({

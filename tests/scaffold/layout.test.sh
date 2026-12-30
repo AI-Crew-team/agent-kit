@@ -13,6 +13,10 @@
 #   `bash scripts/check-parts.sh`, docs/adr/0001-project-shape.md. One part, or per-part: today's flat path (per-part makes only
 #   the first part, records repo_layout in agent-kit.json and the hand-over names the other parts as to be scaffolded in their own repo).
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
+readonly MONO_FIRST='bash scripts/check-layout.sh && bash scripts/structure/check-structure.sh && '
+readonly MONO_LAST=' && bash scripts/check-parts.sh && bash scripts/check-tests.sh'
 readonly EXIT_USAGE=2
 readonly PREVIEW_BYTES=300
 readonly PREVIEW_PORT=4173
@@ -203,7 +207,10 @@ fi
 yes_ "mono: root agent-kit.json exists" test -f "$P/agent-kit.json"
 no_ "mono: no agent-kit.json in server/" test -e "$P/server/agent-kit.json"
 no_ "mono: no agent-kit.json in web/" test -e "$P/web/agent-kit.json"
-is "mono: check runs layout, parts and tests" "bash scripts/check-layout.sh && bash scripts/check-parts.sh && bash scripts/check-tests.sh" "$(k .check)"
+mono_check="$(k .check | tr '\n' ' ')"; mono_check="${mono_check% }"
+[[ "$mono_check" == "$MONO_FIRST"*"$MONO_LAST" ]] || bad "mono: check is not layout, structure, ..., parts, tests: $mono_check"
+contains "mono: check holds the literals check" 'node scripts/lint/code-checks.mjs literals' "$mono_check"
+contains "mono: check holds the Vue template check" 'node scripts/lint/code-checks.mjs vue-template' "$mono_check"
 yes_ "mono: scripts/check-tests.sh is the template's" cmp -s "$P/scripts/check-tests.sh" "$tpl/check-tests.sh"
 is "mono: parts server path" "server" "$(k .parts.server.path)"
 is "mono: parts web path" "web" "$(k .parts.web.path)"
@@ -295,7 +302,7 @@ if [ -f "$ref" ]; then
   lacks "layout.md: no clients/apple" "clients/apple" "$rt"
   contains "the architecture digest holds the sentence about clients/" "$CLIENT_SENTENCE" "$(cat "$src/kit/docs/digests/architecture.md")"
   for h in '## Folders' '## Layers' '## Import rule' '## Checks'; do grep -qxF "$h" "$ref" || bad "layout.md has no heading '$h'"; done
-  for w in server web site clients contracts services check-layout.sh check-parts.sh depguard no-restricted-imports domain adapters; do contains "layout.md names $w" "$w" "$rt"; done
+  for w in server web site clients contracts services packages/ check-layout.sh check-parts.sh depguard no-restricted-imports domain adapters; do contains "layout.md names $w" "$w" "$rt"; done
   matches "layout.md: a port only when a use case reaches something outside" 'port.*only when.*(outside)|only when a use case reaches something outside' "$rt"
   matches "layout.md: no interface for code with one implementation and no outside effect" 'no interface.*one implementation|one implementation.*no (outside )?effect' "$rt"
 else

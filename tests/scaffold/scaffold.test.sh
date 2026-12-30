@@ -36,9 +36,15 @@
 #     tests/scaffold/adapt.test.sh.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
-# shellcheck source=unwired-checks.sh
-source "$(dirname "$0")/unwired-checks.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
+# project_checks_pass LABEL DIR: every kit project check passes or does not apply
+project_checks_pass() {
+  local report
+  report="$("$src/kit/bin/checks/project-checks" "$2" 2>&1)" || { echo "  $1: $report"; fails=$((fails+1)); }
+}
 readonly EXIT_REFUSED=2
+readonly STRUCTURE_CALL='bash scripts/structure/check-structure.sh'
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly PREVIEW_PORT=4173
 readonly UNIT_SEPARATOR='\037'
@@ -230,8 +236,11 @@ local_checks() {
   is "$l: mutation" "$(mutation_want "$A")" "$(jq -S -c .mutation "$k" 2>&1)"
   yes_ "$l: the mutation-configured project check passes" bash "$src/kit/project-checks/mutation-configured.sh" "$P"
   for key in kind release; do is "$l: agent-kit.json has no $key" false "$(jq --arg k "$key" 'has($k)' "$k" 2>&1)"; done
-  want_check="( $(jq -r .check "$A") ) && scripts/check-tests.sh"
-  is "$l: check" "$want_check" "$(jq -r .check "$k" 2>&1)"
+  # the new checks come first (tests/scaffold-checks/ holds which), then the check as it was
+  want_check="( $(jq -r .check "$A") ) && scripts/check-tests.sh"; want_check="${want_check//$'\n'/ }"
+  got_check="$(jq -r .check "$k" 2>&1 | tr '\n' ' ')"; got_check="${got_check% }"
+  [[ "$got_check" == "$STRUCTURE_CALL"*"$want_check" ]] ||
+    { echo "  $l: check is not the structure check, then '$want_check': $got_check"; fails=$((fails+1)); }
   is "$l: test_paths" "$(jq -c .test_paths "$A")" "$(jq -c .test_paths "$k" 2>&1)"
   is "$l: runtime_paths" "$(jq -c .runtime_paths "$A")" "$(jq -c .runtime_paths "$k" 2>&1)"
   is "$l: preview" "$(jq -r .preview "$A")" "$(jq -r .preview "$k" 2>&1)"
@@ -247,7 +256,12 @@ local_checks() {
   for f in code-host.sh land.sh check-tests.sh; do yes_ "$l: scripts/$f is executable" test -x "$P/scripts/$f"; done
   yes_ "$l: scripts/land.sh is the template's" cmp -s "$P/scripts/land.sh" "$tpl/land.sh"
   yes_ "$l: scripts/check-tests.sh is the template's" cmp -s "$P/scripts/check-tests.sh" "$tpl/check-tests.sh"
-  for f in $(git -C "$P" ls-files -s -- scripts | awk '{print $1}'); do is "$l: scripts mode in git" "$GIT_EXEC_MODE" "$f"; done
+  # what a shell runs by its name is executable; the modules, settings and docs of the copied folders need not be
+  local mode f
+  while read -r mode _ _ f; do
+    [[ "$f" == *.sh || "$(git -C "$P" show ":$f" | head -n 1)" == '#!'* ]] || continue
+    is "$l: $f mode in git" "$GIT_EXEC_MODE" "$mode"
+  done < <(git -C "$P" ls-files -s -- scripts)
   # CLAUDE.md, .gitignore, nothing of private/ in the commit
   is "$l: CLAUDE.md" "@AGENTS.md" "$(cat "$P/CLAUDE.md" 2>&1)"
   for f in 'private/' '.worktrees/'; do

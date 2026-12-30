@@ -1,6 +1,6 @@
 # Folder structure check
 
-One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. No skill copies it for you yet.
+One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. `/scaffold` copies it to `scripts/structure/` (and lists that folder in `.prettierignore` when the project formats with oxfmt or prettier), puts the call in front of the project's `check` command, sets the profile and writes the baseline. In the private layout the folder is `private/scripts/structure/`, the settings are `private/agent-kit.json` and the baseline is `private/structure-baseline.json`. Only the main worktree holds `private/`, so the call names both files through `$(git rev-parse --path-format=absolute --git-common-dir)/..` and judges the worktree it runs in. All worktrees of a private layout share that one baseline: an `--update-baseline` in one changes it for the others. When the kit's own scripts would push an adapted project's `scripts/` past the limit, `/scaffold` lists those copies in `layout.exclude` as `vendored`.
 
 ```sh
 bash scripts/structure/check-structure.sh [DIR] [--config FILE] [--baseline FILE] [--base REF] [--update-baseline] [--list]
@@ -17,6 +17,8 @@ It reads names, modes and contents from git's index, so it judges what is staged
 | 2 | The check could not run: bad settings, no git, no Node, an unreadable baseline or an unknown option |
 
 A clean run prints nothing but lines that start with `note:`. `--list` prints every case, marks the baselined ones with `(baseline)`, adds the warnings and exits 0. Only `--update-baseline` writes a file.
+
+To add it by hand in front of a `check` command that is there, wrap that command. As a JSON string holds it: `bash scripts/structure/check-structure.sh && (\n<the command that is there>\n)`. The line break before the closing bracket keeps the wrap closed after a command that ends in a comment. In an existing project a person merges the change request that adopts the check: it changes `check` in `agent-kit.json`.
 
 ## What it judges
 
@@ -64,7 +66,7 @@ Unproven means the import check has not run on a real app. The folder rules hold
 
 Test places: `vue` and `astro-worker` want `__tests__/`, or `e2e/`, `tests/` or `test/` directly under the root. `scripts` and `js-service` want a folder below `tests/`, `test/` or `__tests__/`. Swift wants `Tests/` or a folder ending in `Tests` or `UITests`. Android tests stay out of `src/main`. C# tests go below a folder ending in `Tests`. Python tests go below `tests/` or `test/`. Go and Rust leave it to the toolchain.
 
-Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. The check suggests a profile for a root without one. It never picks one for you.
+Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. For a root without one, the check suggests a profile that covers the languages it finds. When none that fits the root does, it names what each one lacks. A root with `.vue` or `.astro` files fits that profile even when its `package.json` does not name the framework. It never picks one for you. `/scaffold` sets a profile when exactly one fits and asks otherwise.
 
 Tauri, Electron and Kotlin Multiplatform have no profile. Give the part one profile and register each foreign child folder in `layout.roots`.
 

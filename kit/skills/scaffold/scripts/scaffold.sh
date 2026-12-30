@@ -21,7 +21,7 @@ CLIENT_PARTS="macos iphone ipad android windows linux"
 PARTS_ALLOWED="server web site $CLIENT_PARTS"
 OLD_PART="apple"   # an older answers file may still hold it; the refusal names the parts that replace it
 PART_STR_REQUIRED="generator check test_file"
-PART_STR_OPTIONAL="package_manager preview preview_stop lint format up test"
+PART_STR_OPTIONAL="package_manager preview preview_stop lint format up test profile"
 PART_ARR_REQUIRED="needs test_paths runtime_paths"
 # Adapt mode: its own required fields, and the new-mode fields it refuses.
 ADAPT_STR_FIELDS="name target layout code_host dev_branch prod_branch dev_deploy prod_deploy check preview preview_stop smoke smoke_prod e2e tracker writes mutation"
@@ -108,8 +108,61 @@ readonly LAYOUT_ONE_REPO="one-repo" LAYOUT_PER_PART="per-part"
 readonly CLIENTS_DIR="clients" CONTRACTS_DIR="contracts" ADR_FILE="docs/adr/0001-project-shape.md" TASKFILE="Taskfile.yml"
 readonly ADR_DB_FILE="docs/adr/0002-database.md" ADR_API_FILE="docs/adr/0003-api-style.md"
 readonly ADR_DB_NUMBER=2 ADR_API_NUMBER=3
-readonly TASKFILE_VERSION="3" CHECK_PARTS_CMD="bash scripts/check-layout.sh && bash scripts/check-parts.sh && bash scripts/check-tests.sh"
+readonly TASKFILE_VERSION="3"
 readonly PART_SCRIPTS="check-parts.sh check-layout.sh"
+# the folder structure check a project carries: its folder below the scripts folder, its call and its baseline
+readonly STRUCTURE_DIR="structure"
+readonly STRUCTURE_SCRIPT="check-structure.sh"
+readonly STRUCTURE_BASELINE="structure-baseline.json"
+readonly LAYOUT_CHECK_CMD="bash scripts/check-layout.sh"
+readonly PARTS_CHECK_CMD="bash scripts/check-parts.sh && bash scripts/check-tests.sh"
+# joins the commands of a check, one per line, so that the kit's project checks read each call by itself
+readonly AND_LINE=$' &&\n'
+readonly UPDATE_BASELINE="--update-baseline"
+# the code checks a project carries where they apply: the folder, the runner, its check names and their baselines
+readonly LINT_DIR="lint"
+readonly LINT_SCRIPT="code-checks.mjs"
+readonly WIRED_LIB="lib/wired.sh"
+# how a code check that cannot run starts the line that names what to install
+readonly NEEDS_LINE="code-checks needs: "
+# a check's exit codes, how a line of a finding starts, and what check_run makes of them
+readonly CHECK_FOUND=1 CHECK_CANNOT=2
+readonly FINDING_LINE='^(check-structure|code-checks): '
+readonly CHECK_RAN=0 CHECK_LACKS=1 CHECK_BROKE=2
+# the structure check's name in a message
+readonly STRUCTURE_NAME="folder structure"
+# record_cases: the arguments before the command
+readonly ARGS_BEFORE_COMMAND=2
+# comm: leave out the lines that are in both files
+readonly COMM_NOT_IN_BOTH=-3
+# what a later run has to know of the code checks
+readonly CHECK_STATE="lint_literals lint_vue literals_runs vue_runs literals_reason literals_need vue_reason vue_need"
+# what wired.sh calls the folder structure check
+readonly STRUCTURE_KIND="structure"
+readonly LITERALS_CHECK="literals" VUE_CHECK="vue-template"
+readonly LITERALS_BASELINE="literals-baseline.json" VUE_BASELINE="vue-template-baseline.json"
+# the kit's own project checks that say whether a code check applies, below kit/bin
+readonly CODE_PROJECT_CHECKS="../project-checks/code"
+readonly LITERALS_PROJECT_CHECK="code-literals.sh" VUE_PROJECT_CHECK="vue-template.sh"
+readonly CHECK_NOT_APPLICABLE=2
+readonly ADAPTER_FILE="agent-kit.json"
+# the state file is written beside itself first and then moved into place
+readonly STATE_TMP_SUFFIX=.tmp
+# read by the candidates, never written by the kit-files step
+readonly PACKAGE_FILE="package.json"
+# the line that keeps the script's own files out of git on every branch
+readonly PRIVATE_IGNORE_LINE="private/"
+# what bin/checks/commit-hooks writes into the hooks folder
+readonly HOOK_FILES="commit-msg pre-push hook-scope.sh check-commits.sh check-branch.sh"
+readonly EXCLUDE_VENDORED="vendored"
+readonly COPIES_EXCLUDE_REASON="copied from agent-kit"
+# the formatters that read .prettierignore, and that file
+readonly FORMATTERS="oxfmt prettier" FORMAT_IGNORE=".prettierignore"
+# set where the files to judge are known
+lint_literals=0 lint_vue=0 literals_runs=1 vue_runs=1
+readonly FOLDER_SIZE_FINDING='^check-structure: folder-size[a-z-]* '
+# how a check command of the private layout names the main worktree from any linked one; wired.sh reads the same words
+readonly MAIN_WORKTREE='$(git rev-parse --path-format=absolute --git-common-dir)/..'
 readonly MONO_MIN_PARTS=2
 readonly TASK_NAMES="check test lint format up"
 readonly PM_NPM="npm"
@@ -127,7 +180,10 @@ readonly LAYOUT_COMMITTED="committed"
 readonly ANSWER_YES="yes"
 readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
 readonly FIELD_MUTATION_INSTALL_OK="mutation_install_ok"
-readonly WRITTEN_NEW="new"
+# a mktemp pattern under private/: the kit branch's files, while a rerun reads them
+readonly BRANCH_COPY_NAME="branch.XXXXXX"
+# adapt_unsolved: the arguments before the names of the code checks
+readonly ARGS_BEFORE_NAMES=2
 readonly ROOT_DIR="/"
 readonly CLAUDE_MD="CLAUDE.md"
 readonly AGENTS_MD="AGENTS.md"
@@ -225,6 +281,10 @@ Steps of adapt mode, in order, recorded the same way in <target>/private/scaffol
   commit          committed layout: one commit on the new branch kit-setup. Then the checked out branch comes back.
                   private layout: no commit. Both end with `doctor --project TARGET`, and show each line of it that is not ok.
 
+The folder structure check, both modes: scripts/structure/ (private/scripts/structure/ in the private layout) is copied
+whole and `check` calls it first. After the dependencies are installed, the cases it finds that day are written down and
+pass from then on: the file is committed, or stays in private/ in the private layout. One that exists already stays.
+
 Adapt mode never runs a generator or git init, and never deletes or empties anything. It refuses, exit 2, a target that is not a
 git repository (naming the repositories one level down), a committed layout on a repository with no commit ("make a first
 commit") and a committed layout on a working tree with uncommitted changes (naming the files).
@@ -267,6 +327,11 @@ Answers file, new mode: one JSON object. Every field must be present, except the
                      install, or a package.json edit with no package manager) and ignores .env. With pnpm, pnpm-workspace.yaml
                      keeps the install script of core-js, which comes with it, off. Other platforms: the hand-over says
                      "no PostHog code for <platform> yet". Stored.
+  profile            optional, flat project only: the structure profile of the folder structure check (kit/docs/structure.md),
+                     such as vue, go-server or scripts. With parts, each part_stacks entry takes its own. Without the field the
+                     profile is derived from the project's files when exactly one fits; none or several stops before a kit file
+                     is written (exit 2) and names them, and a run with the field added goes on. A project with no source gets
+                     none. Stored as layout.profile, or parts.<name>.profile.
   lint               optional, flat project only: the stack's lint command. The check runs it before the stack's check, so
                      a lint failure stops the check before the tests. A project with parts takes its lint in part_stacks.
   analytics_features optional, only with analytics on: a list from replay, flags, surveys and experiments. A feature not in the
@@ -288,7 +353,7 @@ Answers file, new mode: one JSON object. Every field must be present, except the
                      analytics on puts the PostHog code in web/ and the events in contracts/.
   part_stacks        needed with parts: an object from part name to that part's stack fields: generator, needs, check, test_file,
                      test_paths, runtime_paths (all needed) and package_manager, preview, preview_stop, lint, format, up, test
-                     (optional). Paths in test_paths and runtime_paths are relative to the part's folder.
+                     and profile (optional). Paths in test_paths and runtime_paths are relative to the part's folder.
   preview            command that starts the app and prints its address. Becomes preview.
   preview_stop       command that stops it. Becomes preview_stop.
   tracker            file, github, linear, jira, lanify, or agent:NAME (NAME is the tracker's name; show, size, create_slice, new and
@@ -350,6 +415,8 @@ test_file are refused.
   dev_deploy, prod_deploy  the deploy commands. An empty one, or the template's placeholder, stays a placeholder and is listed
                      in the hand-over as not set.
   check, test_paths, runtime_paths, preview, preview_stop  as above.
+  profile            optional, for a project without parts: as above. A profile agent-kit.json already names stays. With a
+                     parts map in agent-kit.json, name it there as parts.<name>.profile when it cannot be derived.
   smoke, smoke_prod, e2e  the commands, with the same rule for a placeholder.
   hosting, dev_address, prod_address  optional, as in new mode. With own-machine, an empty dev_deploy, prod_deploy, smoke or
                      smoke_prod (or the placeholder) becomes the scripts' command, a non-empty one stays, and the files
@@ -713,6 +780,7 @@ else
   case "$A_visibility" in private|public) ;; *) die "visibility must be private or public" ;; esac
   case "$A_design" in yes|no) ;; *) die "design must be yes or no" ;; esac
   validate_parts
+  if jq -e 'has("profile") and has("parts")' "$answers" >/dev/null; then die "the field \`profile\` belongs to a project in one flat folder. A project with parts gives each part its own profile in part_stacks."; fi
   # lint is optional and belongs to a flat project (parts carry their own lint line): it runs before the tests in the check.
   if jq -e 'has("lint") and (.lint | type) != "string"' "$answers" >/dev/null; then die "the field \`lint\` must be text"; fi
   if jq -e 'has("lint") and has("parts")' "$answers" >/dev/null; then die "the field \`lint\` belongs to a project in one flat folder. A project with parts gives each part its own lint line in part_stacks."; fi
@@ -725,6 +793,16 @@ else
     [[ "$A_account" =~ $GITLAB_GROUP_PATTERN ]] || die "account '$A_account' must be a group name (subgroups as group/subgroup), or me"
   fi
 fi
+# profile is optional: a shipped structure profile, for a flat project or for one part
+shipped_profiles=""
+for f in "$tpl/$STRUCTURE_DIR/profiles"/*.json; do f="${f##*/}"; shipped_profiles="$shipped_profiles${shipped_profiles:+ }${f%.json}"; done
+msg="$(jq -r --arg ok "$shipped_profiles" '($ok | split(" ")) as $known
+  | [ (select(has("profile")) | {field: "profile", value: .profile}),
+      (.part_stacks? | objects | to_entries[] | select(.value | type == "object" and has("profile"))
+       | {field: "profile of part_stacks.\(.key)", value: .value.profile}) ]
+  | map(select(.value as $v | ($v | type) != "string" or ($known | index([$v]) | not)))[0] // empty
+  | "the field `\(.field)` is \(.value | tojson), which is no profile. The profiles are: \($known | join(", "))"' "$answers")"
+[ -z "$msg" ] || die "$msg"
 # tracker_adapter is the kit's adapter for the tracker (a file under templates/project/trackers), empty for an agent: tracker.
 tracker_name="" tracker_text="" tracker_adapter="" tracker_template=""
 case "$A_tracker" in
@@ -782,7 +860,7 @@ if [ "$mode" = "$MODE_NEW" ] && jq -e 'has("parts")' "$answers" >/dev/null; then
     [ "$A_mutation" = "$MUTATION_OFF" ] || die "the field \`mutation\` must be $MUTATION_OFF with several parts in one repo: the mutation tool is set up for one part only"
     for f in $part_list; do case "$f" in web|site) preview_part="${preview_part:-$f}" ;; esac; done
     preview_part="${preview_part:-$first_part}"
-    jq --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --arg pp "$preview_part" --arg tp "$tpl_preview" --arg ts "$tpl_preview_stop" --arg chk "$CHECK_PARTS_CMD" '
+    jq --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --arg pp "$preview_part" --arg tp "$tpl_preview" --arg ts "$tpl_preview_stop" --arg chk "$PARTS_CHECK_CMD" '
       ($parts | split(" ")) as $names | ($cp | split(" ")) as $clients
       | def pth: . as $n | if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end;
       . as $x
@@ -797,7 +875,8 @@ if [ "$mode" = "$MODE_NEW" ] && jq -e 'has("parts")' "$answers" >/dev/null; then
       .part_stacks[$f] as $s
       | .generator = $s.generator | .needs = $s.needs | .check = $s.check | .test_file = $s.test_file
       | .test_paths = $s.test_paths | .runtime_paths = $s.runtime_paths
-      | .preview = ($s.preview // $tp) | .preview_stop = ($s.preview_stop // $ts)' "$answers" >"$eff"
+      | .preview = ($s.preview // $tp) | .preview_stop = ($s.preview_stop // $ts)
+      | if $s.profile != null then .profile = $s.profile else . end' "$answers" >"$eff"
   fi
   A_generator="$(jq -r .generator "$eff")"; A_check="$(jq -r .check "$eff")"
   A_preview="$(jq -r .preview "$eff")"; A_preview_stop="$(jq -r .preview_stop "$eff")"
@@ -861,11 +940,14 @@ print_plan() {
   say "  agent-kit.json      the commands the delivery flow runs: check, start the app, track items"
   feature_docs_says "$feature_docs" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")" 0
   say "  .gitignore          what git leaves out, including your private notes"
+  say "  .prettierignore     only when the project formats with oxfmt or prettier: the copied check folders"
   say "  private/            your private notes and work files. Git ignores this folder."
   if [ "$tracker_name" = "" ]; then say "  scripts/tracker.sh      files and reads the project's items"; fi
   say "  scripts/code-host.sh    how finished work reaches the code host"
   say "  scripts/land.sh         merges a finished item into develop"
   say "  scripts/check-tests.sh  refuses a test change that is not marked as one"
+  say "  scripts/structure/, structure-baseline.json  refuses a folder over 12 source files and other breaks of the folder structure"
+  say "  scripts/lint/, literals-baseline.json, vue-template-baseline.json  refuse values written in code and logic in Vue templates; each only for code it can read"
   if [ "$own_machine" = 1 ]; then
     say "  scripts/pipeline.sh, deploy.sh, smoke.sh  the steps a pipeline runs: check, deploy with Docker Compose, smoke test"
     say "  environments.dev and environments.prod in agent-kit.json get these deploy and smoke commands and the two addresses"
@@ -916,21 +998,27 @@ print_plan_adapt() {
   say ""
   say "Folder: $target. It is a git repository that already has a project, so the kit adds files and creates nothing new."
   say "It never deletes or overwrites a file of the project. These are the only files it writes:"
+  code_checks_of "$target"
   if [ "$own_machine" = 1 ]; then
     say "Hosting is $HOSTING_OWN: it also adds scripts/pipeline.sh, deploy.sh and smoke.sh, real deploy and smoke commands for the keys that hold a placeholder, and the two addresses."
     if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then plan_pipeline_line; fi
   fi
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
     say "  private/agent-kit.json   the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
-    say "  private/scripts/         the kit's scripts for the tracker, the code host and landing, only where the path does not exist"
+    say "  private/scripts/         the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
+    say "  private/structure-baseline.json  the folders that are over a limit today"
+    if lint_applies; then say "  private/scripts/lint/, private/*-baseline.json  the code checks for hard-coded values and Vue templates, and what they find today"; fi
     say "  CLAUDE.local.md          the Task tracking section, between two marker lines; the rest of the file stays as it is"
     say "  .git/info/exclude        the lines private/, .worktrees/ and CLAUDE.local.md, so git ignores all of it"
     say "Nothing is committed and no branch is made. The folder stays as it is for git."
   else
     say "  agent-kit.json           the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
-    say "  scripts/                 the kit's scripts for the tracker, the code host and landing, only where the path does not exist"
+    say "  scripts/                 the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
+    say "  structure-baseline.json  the folders that are over a limit today"
+    if lint_applies; then say "  scripts/lint/, *-baseline.json  the code checks for hard-coded values and Vue templates, and what they find today"; fi
     say "  AGENTS.md                the Task tracking section, between two marker lines; the rest of the file stays as it is (CLAUDE.md when there is no AGENTS.md)"
     say "  .gitignore               the lines private/ and .worktrees/"
+    if formats "$target"; then say "  .prettierignore          the copied check folders, so the project's formatter leaves them as they are"; fi
     say "  .git/info/exclude        the line private/, so git ignores the script's own answers and state on your branch"
   fi
   if [ "$A_mutation" != "$MUTATION_OFF" ]; then
@@ -939,7 +1027,7 @@ print_plan_adapt() {
   fi
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then
     say "It makes one commit on a new branch kit-setup, cut from the branch that is checked out now, and then returns to that branch. You merge kit-setup yourself."
-    say "Before it changes anything it refuses a working tree with uncommitted changes, and a repository with no commit. A rerun checks again, and stops when the branch or the files are not as it left them. When the mutation tool install fails, it undoes only what it can prove it made, goes back to your branch, and lists every other uncommitted path as left alone. It runs no git reset and no git clean."
+    say "Before it changes anything it refuses a symbolic link or an ignore rule in the way of a file it writes. It also refuses a working tree with uncommitted changes, and a repository with no commit. A rerun checks again, and stops when the branch or the files are not as it left them. A step that fails after its first write stops and undoes nothing: it lists the files it wrote and the branch it was on, and the same command goes on when those files are as it left them."
   fi
   local hourly=0
   if [ "$auto_merge" = "$AUTO_MERGE_ON" ]; then hourly=1
@@ -974,8 +1062,8 @@ adopt_state() {
 st_has() { [ -n "$STATE" ] && jq -e -s --arg s "$1" 'length == 1 and (.[0] | (.steps // []) | index($s) != null)' "$STATE" >/dev/null 2>&1; }
 st_update() {   # st_update FILTER [jq args]: rewrite the state file in one move
   local filter="$1"; shift
-  jq "$@" "$filter" "$STATE" >"$STATE.tmp"
-  mv "$STATE.tmp" "$STATE"
+  jq "$@" "$filter" "$STATE" >"$STATE$STATE_TMP_SUFFIX"
+  mv "$STATE$STATE_TMP_SUFFIX" "$STATE"
 }
 st_get() { jq -r --arg k "$1" '.[$k] | if . == null then empty else . end' "$STATE"; }
 st_done() { st_update '.steps |= (if index($s) then . else . + [$s] end)' --arg s "$1"; }
@@ -989,20 +1077,25 @@ finish() { st_done "$1"; hook "$1"; }
 
 # A rerun must use the answers the project was made with.
 check_same_answers() {
-  local k
+  local k same=.
   [ -f "$stored_answers" ] || return 0
   if st_has answers; then
-    if [ "$(jq -S . "$stored_answers")" != "$(jq -S . "$answers")" ]; then
+    # until the kit's files are written, a profile may still be added: the run stops there to ask for one
+    if ! st_has kit-files; then same='del(.profile) | if has("part_stacks") then .part_stacks |= map_values(del(.profile)) else . end'; fi
+    if [ "$(jq -S "$same" "$stored_answers")" != "$(jq -S "$same" "$answers")" ]; then
       k="$(jq -nr --slurpfile a "$answers" --slurpfile b "$stored_answers" \
         '[($a[0] | keys[]), ($b[0] | keys[])] | unique | map(select($a[0][.] != $b[0][.])) | .[0] // empty')"
       if [ "$mode" = "$MODE_ADAPT" ]; then
-        die "these answers differ from the ones this project was adapted with. The first difference is the field '$k'. Use the same answers, or delete $state_project and run again."
+        die "these answers differ from the ones this project was adapted with. The first difference is the field '$k'. Use the same answers, or delete $state_project and $stored_answers and run again."
       fi
       die "these answers differ from the ones this project was made with. The first difference is the field '$k'. Use the same answers, or start a new folder."
     fi
+    if ! st_has kit-files; then store_answers; fi
   fi
   return 0
 }
+# store_answers: keep the answers in the project. The file passed may be that very copy.
+store_answers() { [ "$answers" -ef "$stored_answers" ] || cp "$answers" "$stored_answers"; }
 
 # ---- the target folder ----------------------------------------------------------------------------------------------------
 phys() { (cd -P "$1" && pwd); }
@@ -1097,7 +1190,7 @@ step_generator() {
 step_answers() {
   if st_has answers; then return 0; fi
   mkdir -p "$target/private"
-  cp "$answers" "$stored_answers"
+  store_answers
   if [ "$STATE" = "$state_parent" ]; then mv "$state_parent" "$state_project"; STATE="$state_project"; fi
   finish answers
 }
@@ -1117,6 +1210,77 @@ check_generator_files() {
   jq -e 'type == "object"' "$gfiles" >/dev/null 2>&1 || die "the generator-files file must be one JSON object, from path to line"
   missing="$(jq -r --slurpfile m "$gfiles" '.generator_paths[] | select((($m[0][.] // "") | type != "string") or (($m[0][.] // "") | gsub("\\s"; "") == ""))' "$STATE")"
   [ -z "$missing" ] || die "the generator-files file has no line for: $(printf '%s' "$missing" | tr '\n' ' ')"
+}
+
+# ---- the structure profile ----------------------------------------------------------------------------------------------------
+# The profile of each root that needs one: {"<part name, or empty for a flat project>": "<profile>"}
+profiles_json="{}"
+
+# derive_profiles DIR SETTINGS_FILE GIVEN_JSON: profiles_json is GIVEN_JSON plus the one profile that fits each other root with
+# source. None or several fit: stop, naming them. DIR's git index is what is read.
+derive_profiles() {
+  local found unclear
+  command -v node >/dev/null 2>&1 || die "Node.js (node) is not on PATH, and the folder structure check needs it" "$EXIT_FAILED"
+  found="$(node "$here/suggest-profile.mjs" "$1" "$2")" || die "I cannot tell which structure profile fits this project. The line above says why." "$EXIT_FAILED"
+  unclear="$(jq -r --arg all "$shipped_profiles" '[ .[] | select((.profiles | length) != 1)
+    | (if .part == "" then "this project" else "the part `\(.part)`" end) as $what
+    | (if (.profiles | length) == 0
+       then "no profile that fits \($what) covers all its source (\(.short | map("\(.profile) lacks \(.lacks | join(", "))") | join("; ")))"
+       else "\(.profiles | join(" and ")) both fit \($what)" end) ] | join("; ")
+    | if . == "" then "" else "\(.). The profiles are: \($all | split(" ") | join(", "))" end' <<<"$found")"
+  [ -z "$unclear" ] || die "I cannot pick the structure profile by myself: $unclear. Add the field \`profile\` (top level, or part_stacks.<part>.profile; in adapt mode parts.<part>.profile in agent-kit.json) and run again. No kit file was written."
+  profiles_json="$(jq -c --argjson given "$3" '$given + (map({key: .part, value: .profiles[0]}) | from_entries)' <<<"$found")"
+}
+
+# new_profiles: the profiles of a new project, read before a kit file is written, through a git folder of its own
+new_profiles() {
+  local tmpd given
+  # beside the state file, not under TMPDIR: a new project writes nothing outside its own folder
+  tmpd="$(mktemp -d "$target/private/profile.XXXXXX")"
+  profile_tmp="$tmpd"
+  trap 'rm -rf "${profile_tmp:-}"; rm -f "${eff_tmp:-}"' EXIT
+  if [ "$mono" = 1 ]; then
+    given="$(jq -c '.part_stacks | with_entries(select(.value.profile != null) | .value = .value.profile)' "$answers")"
+    jq -c --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson given "$given" '($cp | split(" ")) as $clients
+      | {parts: (reduce .parts[] as $n ({}; .[$n] = ({path: (if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end)}
+          + (if $given[$n] != null then {profile: $given[$n]} else {} end))))}' "$answers" >"$tmpd/settings.json"
+  else
+    given="$(jq -c 'if .profile != null then {"": .profile} else {} end' "$eff")"
+    jq -c 'if .profile != null then {layout: {profile: .profile}} else {} end' "$eff" >"$tmpd/settings.json"
+  fi
+  (
+    export GIT_DIR="$tmpd/git" GIT_WORK_TREE="$target"
+    git init -q
+    printf 'node_modules/\n.venv/\nprivate/\n' >>"$GIT_DIR/info/exclude"
+    git add -A
+  )
+  GIT_DIR="$tmpd/git" GIT_WORK_TREE="$target" derive_profiles "$target" "$tmpd/settings.json" "$given"
+  rm -rf "${tmpd:?}"
+  profile_tmp=""
+}
+
+# adapt_profiles ADAPTER_FILE: the profiles an existing project is missing. A profile it names stays.
+adapt_profiles() {
+  local given answered settings="$cand/settings.json"
+  given="{}"
+  if [ -f "$1" ]; then cp "$1" "$settings"; else echo '{}' >"$settings"; fi
+  answered="$(jq -r '.profile // ""' "$answers")"
+  if [ -n "$answered" ]; then
+    jq -e '(.parts // {}) == {}' "$settings" >/dev/null || die "the field \`profile\` is for a project without parts. agent-kit.json has parts: name each profile as parts.<name>.profile there."
+    if jq -e '.layout.profile == null' "$settings" >/dev/null; then
+      jq --arg p "$answered" '.layout.profile = $p' "$settings" >"$settings.new" && mv "$settings.new" "$settings"
+      given="$(jq -cn --arg p "$answered" '{"": $p}')"
+    fi
+  fi
+  derive_profiles "$target" "$settings" "$given"
+}
+
+# profiles_says ADAPTER_FILE: the hand-over line that names the profiles
+profiles_says() {
+  local text
+  text="$(jq -r '[ (.layout.profile // empty | "\(.) (layout.profile)"), (.parts // {} | to_entries[] | select(.value.profile != null) | "\(.value.profile) (parts.\(.key))") ] | join(", ")' "$1")"
+  if [ -n "$text" ]; then say "Structure profile: $text. The folder structure check judges the folders by it."
+  else say "Structure profile: none yet, as there is no source to judge. Add one to agent-kit.json with the first source file."; fi
 }
 
 # ---- the kit's files ------------------------------------------------------------------------------------------------------
@@ -1141,6 +1305,20 @@ merge_ignore() {   # merge_ignore FILE: the template's lines, each once
     esac
   done <"$tpl/gitignore.txt"
 }
+
+# formats DIR: the package.json in DIR names a formatter that reads .prettierignore
+formats() {
+  jq -e --arg names "$FORMATTERS" '[.dependencies, .devDependencies | objects | keys[]] | any(IN($names | split(" ")[]))' \
+    "$1/package.json" >/dev/null 2>&1
+}
+# ignore_copies FILE: the copied check folders, which the project's formatter leaves as they are
+ignore_copies() {
+  local comment="# The checks copied from agent-kit" folder
+  for folder in "$STRUCTURE_DIR" $(if lint_applies; then echo "$LINT_DIR"; fi); do
+    add_ignore "$1" "$comment" "scripts/$folder/"; comment=""
+  done
+}
+ignore_says() { say "$FORMAT_IGNORE: the copied check folders are listed there, so the project's formatter leaves them as they are."; }
 
 merge_gitignore() {
   merge_ignore .gitignore
@@ -1207,17 +1385,18 @@ render_pipeline() {
   local dest="$1" dev="$2" prod="$3" kind="$4" installs="$5" l c
   local prod_ref="refs/heads/$prod'" dev_ref="refs/heads/$dev'" prod_q="$PIPE_DQ$prod$PIPE_DQ" dev_q="$PIPE_DQ$dev$PIPE_DQ"
   mkdir -p "$(dirname "$dest")"
+  # no outer quotes where l is replaced: bash 3.2 would write the inner quotes into the file
   while IFS= read -r l || [ -n "$l" ]; do
     if [ "$kind" != "$TAG_FORMAT_SEMVER" ]; then
-      l="${l//"$PIPE_TAG_COMMENT_SEMVER"/"$PIPE_TAG_COMMENT_DEFAULT"}"
-      l="${l//"$PIPE_TAG_GITHUB_SEMVER"/"$PIPE_TAG_GITHUB_DEFAULT"}"
-      l="${l//"$PIPE_TAG_GITLAB_SEMVER"/"$PIPE_TAG_GITLAB_DEFAULT"}"
+      l=${l//"$PIPE_TAG_COMMENT_SEMVER"/"$PIPE_TAG_COMMENT_DEFAULT"}
+      l=${l//"$PIPE_TAG_GITHUB_SEMVER"/"$PIPE_TAG_GITHUB_DEFAULT"}
+      l=${l//"$PIPE_TAG_GITLAB_SEMVER"/"$PIPE_TAG_GITLAB_DEFAULT"}
     fi
     case "$l" in
-      "#"*) l="${l//"$PIPE_DEV_WORD"/"$dev"}" ;;
+      "#"*) l=${l//"$PIPE_DEV_WORD"/"$dev"} ;;
       *)
-        l="${l//"$PIPE_PROD_GITHUB_REF"/"$prod_ref"}"; l="${l//"$PIPE_PROD_QUOTED"/"$prod_q"}"; l="${l//"$PIPE_PROD_LIST"/", $prod]"}"
-        l="${l//"$PIPE_DEV_GITHUB_REF"/"$dev_ref"}"; l="${l//"$PIPE_DEV_QUOTED"/"$dev_q"}"; l="${l//"$PIPE_DEV_LIST"/"[$dev,"}" ;;
+        l=${l//"$PIPE_PROD_GITHUB_REF"/"$prod_ref"}; l=${l//"$PIPE_PROD_QUOTED"/"$prod_q"}; l=${l//"$PIPE_PROD_LIST"/", $prod]"}
+        l=${l//"$PIPE_DEV_GITHUB_REF"/"$dev_ref"}; l=${l//"$PIPE_DEV_QUOTED"/"$dev_q"}; l=${l//"$PIPE_DEV_LIST"/"[$dev,"} ;;
     esac
     case "$l" in
       *"AGENT_KIT_RELEASE_BASE: origin/main") l="${l%main}$prod" ;;
@@ -1243,6 +1422,8 @@ copy_scripts() {
   esac
   cp "$tpl/land.sh" scripts/land.sh
   cp "$tpl/check-tests.sh" scripts/check-tests.sh
+  mkdir -p "scripts/$STRUCTURE_DIR"
+  cp -R "$tpl/$STRUCTURE_DIR/." "scripts/$STRUCTURE_DIR/"
   chmod "$MODE_EXECUTABLE" scripts/code-host.sh scripts/land.sh scripts/check-tests.sh
   if [ "$own_machine" = 1 ]; then
     for n in $PIPELINE_SCRIPTS; do cp "$tpl/$n" "scripts/$n"; chmod "$MODE_EXECUTABLE" "scripts/$n"; done
@@ -1250,6 +1431,15 @@ copy_scripts() {
     if [ -n "$n" ]; then render_pipeline "$n" "$PIPE_DEV_WORD" "$PIPE_PROD_WORD" "$TAG_FORMAT_SEMVER" "$(pipeline_installs)"; fi
   fi
   if [ -f scripts/tracker.sh ]; then chmod "$MODE_EXECUTABLE" scripts/tracker.sh; fi
+}
+
+# The code checks go in where they apply to what the generator made.
+copy_code_checks() {
+  git add -A
+  code_checks_of "$target"
+  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; fi
+  # a check that is there and cannot run stops here, before anything that a second run would not write alike
+  probe_code_checks "$target"
 }
 
 # The five tracker keys for a tracker with no adapter, as agent: lines. The wording is fixed; only the name changes.
@@ -1271,21 +1461,162 @@ mutation_json() {
               + {tool: .mutation_tool, reader: .mutation_reader, test: .mutation_test} end' "$answers"
 }
 
-# The check of a new project: the stack's own check, then the test rule.
-check_cmd() {
-  if [ "$mono" = 1 ]; then printf '%s' "$CHECK_PARTS_CMD"; return; fi
-  if [ -n "$flat_lint" ]; then printf '( %s ) &&\n( %s ) && scripts/check-tests.sh' "$flat_lint" "$A_check"; else printf '( %s ) && scripts/check-tests.sh' "$A_check"; fi
+# code_checks_of DIR: which code checks apply to the files git has in DIR, as the kit's own project checks decide; exit 2
+# is "does not apply". Sets lint_literals and lint_vue.
+code_checks_of() {
+  local rc=0
+  lint_literals=0 lint_vue=0 literals_runs=1 vue_runs=1
+  bash "$kit_bin/$CODE_PROJECT_CHECKS/$VUE_PROJECT_CHECK" "$1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = "$CHECK_NOT_APPLICABLE" ] || lint_vue=1
+  rc=0
+  bash "$kit_bin/$CODE_PROJECT_CHECKS/$LITERALS_PROJECT_CHECK" "$1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = "$CHECK_NOT_APPLICABLE" ] || lint_literals=1
+  # the copied lint/ folder has its own package.json, which makes the literals check apply too
+  if [ "$lint_vue" = 1 ] && [ "${A_layout:-}" != "$LAYOUT_PRIVATE" ]; then lint_literals=1; fi
 }
+lint_applies() { [ "$lint_literals" = 1 ] || [ "$lint_vue" = 1 ]; }
+# code_checks: the names of the checks that apply and can run, one per line
+code_checks() {
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 1 ]; then echo "$LITERALS_CHECK"; fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 1 ]; then echo "$VUE_CHECK"; fi
+}
+# The one place that runs one of the three checks and reads its exit code. "Could not run" never passes for "clean" or
+# "nothing to report": a check is left out only when its own "cannot run" code comes with what to install, and everything
+# else stops the run.
+# check_run DIR COMMAND...: runs COMMAND in DIR; its output is check_out, its exit code check_rc, what it lacks check_need.
+# Returns CHECK_RAN (it looked: clean, or findings), CHECK_LACKS or CHECK_BROKE.
+check_run() {
+  local dir="$1"
+  shift
+  check_rc=0
+  check_out="$(cd "$dir" && "$@" 2>&1)" || check_rc=$?
+  check_need="$(sed -n "s/^$NEEDS_LINE//p" <<<"$check_out")"
+  check_out="$(grep -v "^$NEEDS_LINE" <<<"$check_out")"
+  if [ "$check_rc" = 0 ]; then return "$CHECK_RAN"; fi
+  # a finding's line: without one, the exit code of a finding is a program that died
+  if [ "$check_rc" = "$CHECK_FOUND" ] && grep -qE "$FINDING_LINE" <<<"$check_out"; then return "$CHECK_RAN"; fi
+  if [ "$check_rc" = "$CHECK_CANNOT" ] && [ -n "$check_need" ]; then return "$CHECK_LACKS"; fi
+  return "$CHECK_BROKE"
+}
+# check_stops NAME: ends the run for the check NAME that check_run just ran
+check_stops() {
+  local next="Fix what it says, then run the same command again."
+  if [ -n "$check_need" ]; then next="Install $check_need, then run the same command again."; fi
+  if [ "$mode" != "$MODE_ADAPT" ]; then next="$next The folder is still there: $target"; fi
+  adapt_stop "the $1 check could not run (exit $check_rc):
+${check_out:-it printed nothing}
+$next"
+}
+# probe_code_check NAME DIR: run the kit's copy of the check on the project, with a throwaway baseline. 1 when a tool it
+# needs is missing: it is left out of `check`, and code_check_reason and code_check_need say why and what to install.
+probe_code_check() {
+  local tmpd ran=0 under="${TMPDIR:-/tmp}"
+  # a new project writes nothing outside its own folder
+  [ "$mode" = "$MODE_ADAPT" ] || under="$target/private"
+  tmpd="$(mktemp -d "$under/scaffold.XXXXXX")"
+  check_run "$2" node "$tpl/$LINT_DIR/$LINT_SCRIPT" "$1" . --baseline "$tmpd/$(baseline_of "$1")" "$UPDATE_BASELINE" || ran=$?
+  rm -rf "${tmpd:?}"
+  [ "$ran" != "$CHECK_BROKE" ] || check_stops "$1"
+  code_check_reason="$check_out" code_check_need="$check_need"
+  [ "$ran" = "$CHECK_RAN" ]
+}
+# probe_kit_view: the literals trial over the scripts the run would add, which a project that exists does not hold yet.
+# They are copied from the kit into a temporary folder; nothing of the project is.
+probe_kit_view() {
+  local view="$pipe_dir/view" n src
+  rm -rf "${view:?}"
+  mkdir -p "$view"
+  git -C "$view" init -q
+  while read -r n src; do
+    [ ! -e "$target/$n" ] || continue
+    mkdir -p "$view/$(dirname "$n")"
+    cp "$src" "$view/$n"
+  done < <(adapt_scripts)
+  probe_code_check "$LITERALS_CHECK" "$view"
+}
+# literals_trial DIR: the trial of the literals check, over the project and over what the run would add to it
+literals_trial() {
+  probe_code_check "$LITERALS_CHECK" "$1" || return 1
+  if [ "$mode" != "$MODE_ADAPT" ] || [ "$A_layout" != "$LAYOUT_COMMITTED" ]; then return 0; fi
+  probe_kit_view
+}
+probe_code_checks() {
+  if [ "$lint_literals" = 1 ] && ! literals_trial "$1"; then literals_runs=0 literals_reason="$code_check_reason" literals_need="$code_check_need"; fi
+  if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason" vue_need="$code_check_need"; fi
+}
+# wired_sh FUNCTION ARGS...: a function of the project checks' wired.sh, in a shell of its own: it sets readonly names
+wired_sh() { bash -c 'set -u; source "$1"; shift; "$@"' _ "$kit_bin/$CODE_PROJECT_CHECKS/$WIRED_LIB" "$@"; }
+# unrun_says NAME REASON NEED: how to add a check that is left out because NEED is not there
+unrun_says() {
+  local baseline="" record
+  if [ "${A_layout:-}" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
+  record="node $scripts_rel/$LINT_DIR/$LINT_SCRIPT $1 .${baseline:+ --baseline $baseline} $UPDATE_BASELINE"
+  say "  The $1 check is not in \`check\`, because it cannot run here: $2"
+  say "  To add it: install $3, run \`$record\` in the project, and make the \`check\` command this, written as a JSON string holds it:"
+  say "    $(wired_sh wrap_form "$(code_check_call "$scripts_rel" "$1" "$baseline")")"
+}
+# code_checks_unrun_say [DIR]: each check left out; with DIR, only one that the check of the adapter there does not call
+code_checks_unrun_say() {
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ] && ! adapter_calls "${1:-}" "$LITERALS_CHECK"; then
+    unrun_says "$LITERALS_CHECK" "$literals_reason" "$literals_need"
+  fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ] && ! adapter_calls "${1:-}" "$VUE_CHECK"; then
+    unrun_says "$VUE_CHECK" "$vue_reason" "$vue_need"
+  fi
+}
+# adapter_calls DIR NAME: the check of the adapter in DIR runs the code check NAME, by the project checks' own rules
+adapter_calls() { [ -n "$1" ] && wired_sh makes "$1/$ak_rel" "$1" "$2" ""; }
+baseline_of() { if [ "$1" = "$LITERALS_CHECK" ]; then echo "$LITERALS_BASELINE"; else echo "$VUE_BASELINE"; fi; }
+# code_check_call SCRIPTS_DIR NAME [BASELINE]: the command that runs one code check
+# A BASELINE is named only in the private layout, whose files the call finds in the main worktree.
+code_check_call() {
+  if [ -z "${3:-}" ]; then printf 'node %s/%s/%s %s .' "$1" "$LINT_DIR" "$LINT_SCRIPT" "$2"; return; fi
+  printf 'node %s %s . --baseline %s' "$(in_main "$1/$LINT_DIR/$LINT_SCRIPT")" "$2" "$(in_main "$3")"
+}
+
+
+# structure_call SCRIPTS_DIR [SETTINGS]: the command that runs the folder structure check; SETTINGS names the adapter it reads
+# when that is not agent-kit.json
+structure_call() {
+  if [ -z "${2:-}" ]; then printf 'bash %s/%s/%s' "$1" "$STRUCTURE_DIR" "$STRUCTURE_SCRIPT"; return; fi
+  printf 'bash %s --config %s' "$(in_main "$1/$STRUCTURE_DIR/$STRUCTURE_SCRIPT")" "$(in_main "$2")"
+}
+# in_main PATH: PATH below the main worktree, as a check command names it from any linked one. private/ is only there.
+in_main() { printf '"%s/%s"' "$MAIN_WORKTREE" "$1"; }
+
+# wrapped COMMAND: COMMAND as one command of a chain, whatever it holds; the closing line is its own, after a comment too
+wrapped() { printf '(\n%s\n)' "$1"; }
+
+# join_and COMMAND...: the commands as one, each on its own line
+join_and() {
+  local out="" c
+  for c in "$@"; do out="$out${out:+$AND_LINE}$c"; done
+  printf '%s' "$out"
+}
+
+# The check of a new project: the structure and code checks, then the stack's own check and the test rule. With parts, the layout rule
+# comes first and the parts and the tests last.
+check_cmd() {
+  local calls=() n
+  calls+=("$(structure_call scripts)")
+  for n in $(code_checks); do calls+=("$(code_check_call scripts "$n")"); done
+  if [ "$mono" = 1 ]; then join_and "$LAYOUT_CHECK_CMD" "${calls[@]}" "$PARTS_CHECK_CMD"; return; fi
+  if [ -n "$flat_lint" ]; then calls+=("$(wrapped "$flat_lint")"); fi
+  join_and "${calls[@]}" "$(wrapped "$A_check") && scripts/check-tests.sh"
+}
+# check_line: the check of a new project on one line, for the instructions
+check_line() { check_cmd | tr '\n' ' '; }
 
 # parts_json: the `parts` map of agent-kit.json for parts in one repo (path, check, test and runtime globs under the part's folder), else null
 parts_json() {
   if [ "$mono" != 1 ]; then echo null; return; fi
-  jq -c --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" '
+  jq -c --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson prof "$profiles_json" '
     ($parts | split(" ")) as $names | ($cp | split(" ")) as $clients | .part_stacks as $ps
     | def pth: . as $n | if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end;
     [ $names[] | . as $n | ($n | pth) as $d | {key: $n, value: ({path: $d, check: (if ($ps[$n].lint // "") != "" then "\($ps[$n].check) && \($ps[$n].lint)" else $ps[$n].check end)}
         + ([ "lint", "format", "up", "test" ] | map(select($ps[$n][.] != null and $ps[$n][.] != "") | {(.): $ps[$n][.]}) | add // {})
-        + {test_paths: [ $ps[$n].test_paths[] | "\($d)/\(.)" ], runtime_paths: [ $ps[$n].runtime_paths[] | "\($d)/\(.)" ]})} ]
+        + {test_paths: [ $ps[$n].test_paths[] | "\($d)/\(.)" ], runtime_paths: [ $ps[$n].runtime_paths[] | "\($d)/\(.)" ]})
+        + (if $prof[$n] != null then {profile: $prof[$n]} else {} end)} ]
     | from_entries' "$answers"
 }
 
@@ -1307,7 +1638,7 @@ write_agent_kit_json() {
      --arg da "$dev_address" --arg pa "$prod_address" --arg tfo "$TAG_FORMAT_OWN" \
      --arg am "$auto_merge" --arg amoff "$AUTO_MERGE_OFF" --arg amon "$AUTO_MERGE_ON" --argjson amkey "$AUTO_MERGE_JSON" --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" \
      --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
-     --arg sw "$(write_switch)" \
+     --arg sw "$(write_switch)" --argjson prof "$profiles_json" \
      "$WRITE_SWITCH_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
       | (if $own == "1" then .name = $name | .environments.dev.deploy = $dd | .environments.prod.deploy = $pd | .smoke = $sd | .smoke_prod = $sp else . end)
       | (if $da != "" then .environments.dev.address = $da else . end) | (if $pa != "" then .environments.prod.address = $pa else . end) | .test_paths = $tp | .runtime_paths = $rp | .risk_paths = [] | .preview = $pv | .preview_stop = $ps
@@ -1319,6 +1650,7 @@ write_agent_kit_json() {
       | (if $tmcp != "" then .tracker.mcp_server = $tmcp else . end)
       | (if $fd != "" then .feature_docs = $fd else . end)
       | (if $fda != null then .feature_docs_approvers = $fda else . end)
+      | (if $prof[""] != null then .layout.profile = $prof[""] else . end)
       | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
 }
 
@@ -1404,7 +1736,7 @@ expand_markers() {   # expand_markers: the text in $c, with each @@NAME@@ replac
     case "$name" in
       NAME) out="$out$A_name" ;;
       GOAL) out="$out$A_goal" ;;
-      CHECK) out="$out$(check_cmd)" ;;
+      CHECK) out="$out$(check_line)" ;;
       PREVIEW) out="$out$A_preview" ;;
       TRACKER) out="$out$tracker_text" ;;
       FILING) out="$out$filing" ;;
@@ -1475,7 +1807,11 @@ kit_entries() {   # key TAB shown path TAB line, for what the kit adds
   printf '%s\t%s\t%s\n' CLAUDE.md CLAUDE.md "One line that points Claude at AGENTS.md."
   printf '%s\t%s\t%s\n' README.md README.md "This file: what the project is and what each file is for."
   printf '%s\t%s\t%s\n' agent-kit.json agent-kit.json "The commands the delivery flow runs: check the code, start the app, track items."
-  printf '%s\t%s\t%s\n' scripts 'scripts/' "Small programs the flow uses to file items, upload code and check tests."
+  printf '%s\t%s\t%s\n' scripts 'scripts/' "Small programs the flow uses to file items, upload code and check tests and folders."
+  printf '%s\t%s\t%s\n' "$STRUCTURE_BASELINE" "$STRUCTURE_BASELINE" "The folders that were already over a limit when the project started. It may only shrink."
+  if [ "$lint_literals" = 1 ]; then printf '%s\t%s\t%s\n' "$LITERALS_BASELINE" "$LITERALS_BASELINE" "The values written in code when the project started. It may only shrink."; fi
+  if [ "$lint_vue" = 1 ]; then printf '%s\t%s\t%s\n' "$VUE_BASELINE" "$VUE_BASELINE" "The logic and text in Vue templates when the project started. It may only shrink."; fi
+  if formats .; then printf '%s\t%s\t%s\n' "$FORMAT_IGNORE" "$FORMAT_IGNORE" "What the formatter leaves as it is: the copied checks."; fi
   printf '%s\t%s\t%s\n' private 'private/' "Your private notes and work files. Git ignores this folder, so nothing in it is shared."
   if [ "$own_machine" = 1 ]; then
     case "$A_code_host" in
@@ -1610,15 +1946,20 @@ mono_analytics_files() {
 
 step_kit_files() {
   if st_has kit-files; then return 0; fi
+  new_profiles
   say "Adding the kit's files."
   if [ ! -d .git ]; then git init -q -b main; fi
   merge_gitignore
   copy_scripts
+  copy_code_checks
+  if formats "$target"; then touch "$FORMAT_IGNORE"; ignore_copies "$FORMAT_IGNORE"; fi
   if [ "$mono" = 1 ]; then mono_files; fi
   write_choice_adrs
   if [ "$web_analytics" = 1 ]; then
     if [ "$mono" = 1 ]; then mono_analytics_files; else web_analytics_files; fi
   fi
+  # kept for the hand-over, which a rerun prints without coming here again
+  st_update '.unrun_says = $t' --arg t "$(scripts_rel=scripts; code_checks_unrun_say)"
   write_agent_kit_json
   write_agents_md
   printf '@AGENTS.md\n' >CLAUDE.md
@@ -1679,11 +2020,42 @@ readme_complete() {
   done
 }
 
+# write_baselines SCRIPTS_DIR SETTINGS: record today's cases, once the dependencies are installed. SETTINGS is the adapter
+# when it is not agent-kit.json. A baseline that exists stays. A check that cannot run stops the run.
+write_baselines() {
+  local dir="${2%/*}" name file
+  [ -n "$2" ] || dir="."
+  if [ ! -f "$dir/$STRUCTURE_BASELINE" ]; then
+    say "Recording today's cases of the folder structure check."
+    # findings no baseline may hold are printed, and the check reports them again
+    record_cases "$STRUCTURE_NAME" "$dir/$STRUCTURE_BASELINE" bash "$1/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" ${2:+--config "$2"} "$UPDATE_BASELINE"
+  fi
+  for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
+    file="$dir/$(baseline_of "$name")"
+    if [ -f "$file" ] || ! wired_sh makes "${2:-$ADAPTER_FILE}" . "$name" ""; then continue; fi
+    say "Recording today's cases of the $name check."
+    record_cases "$name" "$file" node "$1/$LINT_DIR/$LINT_SCRIPT" "$name" . --baseline "$file" "$UPDATE_BASELINE"
+  done
+}
+# record_cases NAME BASELINE COMMAND...: one check writes its BASELINE
+record_cases() {
+  local name="$1" file="$2" ran=0
+  shift "$ARGS_BEFORE_COMMAND"
+  # a link that appeared during the run would take the write out of the project
+  if [ "$mode" = "$MODE_ADAPT" ] && [ -L "$file" ]; then adapt_stop "${file#./} is a symbolic link now, so the $name check does not write it."; fi
+  check_run . "$@" || ran=$?
+  if [ "$mode" = "$MODE_ADAPT" ] && [ -f "$file" ]; then adapt_note "$target/${file#./}"; fi
+  [ "$ran" = "$CHECK_RAN" ] || check_stops "$name"
+  [ -z "$check_out" ] || say "$check_out"
+}
+
 step_commit() {
   local subject
   if st_has commit; then return 0; fi
   if git rev-parse -q --verify HEAD >/dev/null 2>&1; then finish commit; return 0; fi
   say "Making the first commit on main."
+  git add -A
+  write_baselines scripts ""
   git add -A
   readme_complete
   git add README.md
@@ -1717,9 +2089,28 @@ step_check_commit() {
 # install_commit_hook: the kit's commit-msg and pre-push hooks in this repo (kit-bin/checks/commit-hooks). Never fatal: a repo whose hooks a
 # hook manager runs, or that has its own commit-msg hook, gets the line to add instead.
 install_commit_hook() {
-  local out
+  local out link
+  if [ "$mode" = "$MODE_ADAPT" ]; then
+    link="$(hook_link)"
+    if [ -n "$link" ]; then
+      say "The commit message hook is not installed: $link is a symbolic link, and installing would write through it."
+      return 0
+    fi
+  fi
   out="$("$kit_bin/checks/commit-hooks" repo . 2>&1)" || say "The commit message hook is not installed. $out"
   case "$out" in *"now has"*) say "Installed the commit message hook: git now refuses a message that is not Conventional Commits, and a push of a new branch not named <type>/<id>-<slug>." ;; esac
+}
+
+# hook_link: the first link among the hooks folder and the files the hooks installer writes there. With core.hooksPath set
+# the installer writes nothing, so there is none.
+hook_link() {
+  local hooks name at
+  [ -z "$(git config --get core.hooksPath || true)" ] || return 0
+  hooks="$(git rev-parse --git-path hooks)"
+  for name in "" $HOOK_FILES; do
+    at="$hooks${name:+/$name}"
+    if [ -L "$at" ]; then printf '%s' "$at"; return 0; fi
+  done
 }
 
 # ---- outward actions ------------------------------------------------------------------------------------------------------
@@ -1797,24 +2188,43 @@ step_tracker_setup() {
 KIT_BRANCH="kit-setup"
 cand=""
 pipe_dir=""
+# for the exit trap: the run reached its end, a refusal has said how to start over, the failed step is the tool's install
+adapt_ok="" adapt_told="" adapt_installing=""
 csrc=""   # where the candidates read the project's own files from: empty means the working tree
 KIT_SUBJECT="chore: add the kit's files (agent-kit.json, scripts and the Task tracking section)"
 # The subject before the kit took up Conventional Commits: a run killed right after its commit may have left it.
 KIT_SUBJECT_OLD="Add the kit's files: agent-kit.json, scripts and the Task tracking section"
 ak_rel="" scripts_rel="" instr_rel="" ign_abs=""
 
-adapt_layout() {
+# exclude_file: git's own ignore file of the project, which no commit holds
+exclude_file() {
   local ex
+  ex="$(cd "$target" && git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) printf '%s' "$ex" ;; *) printf '%s' "$target/$ex" ;; esac
+}
+
+adapt_layout() {
   lp=""; ak_rel="agent-kit.json"; scripts_rel="scripts"; ign_abs="$target/.gitignore"
   sizes_text="$(jq -r '.sizes | to_entries | map("`\(.key)` is \(.value)") | join(", ") | if . == "" then "none" else . end' "$answers")"
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
     lp="private/"; ak_rel=private/agent-kit.json; scripts_rel=private/scripts; instr_rel=CLAUDE.local.md
-    ex="$(cd "$target" && git rev-parse --git-path info/exclude)"
-    case "$ex" in /*) ign_abs="$ex" ;; *) ign_abs="$target/$ex" ;; esac
+    ign_abs="$(exclude_file)"
   elif [ -f "$target/AGENTS.md" ]; then instr_rel=AGENTS.md
   elif [ -f "$target/CLAUDE.md" ]; then instr_rel=CLAUDE.md
   else instr_rel=AGENTS.md
   fi
+}
+
+# private_needs_main: the calls of a private layout find private/ beside the common git folder, from any linked worktree
+private_needs_main() {
+  local common main
+  common="$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)"
+  [ "$(phys "$common/..")" != "$(phys "$target")" ] || return 0
+  main="$(git -C "$target" worktree list --porcelain | sed -n '1s/^worktree //p')"
+  if [ "$(phys "$main")" != "$(phys "$target")" ]; then
+    die "$target is a linked worktree, and the private layout keeps its files in the main one only. Run this in $main instead. Nothing was written."
+  fi
+  die "the git folder of $target lies outside it, and the private layout's calls look for private/ beside that folder. Choose the committed layout. Nothing was written."
 }
 
 adapt_check_target() {
@@ -1822,6 +2232,7 @@ adapt_check_target() {
   [ -d "$target" ] || die "the folder $target does not exist. Adapt mode works in a project that already exists."
   if top="$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)"; then
     [ "$top" = "$(phys "$target")" ] || die "$target is inside the git repository $top, not at its top. Give $top as the target."
+    if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then private_needs_main; fi
     return 0
   fi
   for d in "$target"/*/; do
@@ -1842,7 +2253,9 @@ adapt_ak_candidate() {
       die "$ak_rel is not one JSON object, so I cannot change it. Fix it or move it away, then run this again."
   fi
   if [ -n "$tracker_name" ]; then agent="$(agent_tracker_json)"; fi
+  adapt_profiles "$src"
   jq -n --argjson ex "$ex" --slurpfile t "$tpl/agent-kit.json" --slurpfile a "$answers" --arg lp "$lp" --argjson agent "$agent" \
+    --argjson prof "$profiles_json" --arg chk "$(adapt_check)" \
     --arg tn "$tracker_text" --argjson mutation "$(mutation_json)" --arg migrate "$(jq -r '.migrate_old_keys // ""' "$answers")" --arg since "$(date -u "$UTC_STAMP")" \
     --arg own "$own_machine" --arg da "$dev_address" --arg pa "$prod_address" --arg tk "$adapt_tag_kind" --arg tkt "$(jq -r '.tag_format_text // ""' "$answers")" --arg tkown "$TAG_FORMAT_OWN" \
     --arg dd "$(own_cmd deploy "$ENV_DEV")" --arg pd "$(own_cmd deploy "$ENV_PROD")" \
@@ -1850,7 +2263,8 @@ adapt_ak_candidate() {
     --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" --arg am "$auto_merge" --arg amon "$AUTO_MERGE_ON" --arg amoff "$AUTO_MERGE_OFF" --argjson amkey "$AUTO_MERGE_JSON" \
     --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
     --arg fdp "$FEATURE_DOCS_PRIVATE" --arg fds "$FEATURE_DOCS_SHARED" \
-    --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" "$WRITE_SWITCH_JQ"'
+    --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" \
+    "$WRITE_SWITCH_JQ"'
     $t[0] as $t | $a[0] as $an
     | def pfx: if type != "string" then .
         elif test("^" + $lead + "scripts/") then sub("^(?<a>" + $lead + ")scripts/"; .a + $lp + "scripts/")
@@ -1865,7 +2279,8 @@ adapt_ak_candidate() {
         | .name = $tn | .writes = $an.writes | .moments = $mo
         | (if ($an.sizes | length) > 0 then .sizes = $an.sizes else . end)) as $dt
     | $ex
-    | .check = $an.check
+    | .check = $chk
+    | reduce ($prof | to_entries[]) as $e (.; if $e.key == "" then .layout.profile = $e.value else .parts[$e.key].profile = $e.value end)
     | .test_paths = $an.test_paths | .runtime_paths = $an.runtime_paths
     | .environments = (.environments // $t.environments)
     | .environments.dev.branch = $an.dev_branch | .environments.prod.branch = $an.prod_branch
@@ -1896,6 +2311,24 @@ adapt_ak_candidate() {
     | (if $fda != null then .feature_docs_approvers = $fda else . end)
     | (if $fd == $fdp and $ex.feature_docs == $fds then del(.feature_docs_approvers) else . end)
     | switched($sw)' >"$cand/ak"
+}
+
+# adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
+adapt_check() {
+  local own settings="" calls=() n made
+  own="$(jq -r .check "$answers")"
+  # read by the project checks' own rules: a mention is not a call
+  mkdir -p "$cand/own"; made="$cand/own/$ADAPTER_FILE"
+  jq -n --arg c "$own" '{check: $c}' >"$made"
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  wired_sh makes "$made" "$target" "$STRUCTURE_KIND" "$scripts_rel/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" ||
+    calls+=("$(structure_call "$scripts_rel" "$settings")")
+  for n in $(code_checks); do
+    if wired_sh makes "$made" "$target" "$n" "$scripts_rel/$LINT_DIR/$LINT_SCRIPT"; then continue; fi
+    calls+=("$(code_check_call "$scripts_rel" "$n" "${settings:+$lp$(baseline_of "$n")}")")
+  done
+  if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
+  join_and "${calls[@]}" "$(wrapped "$own")"
 }
 
 # adapt_instr_candidate: the instructions file with the Task tracking section, new or replaced between its markers.
@@ -1937,12 +2370,25 @@ adapt_instr_candidate() {
 adapt_candidates() {
   local ign
   [ -n "$cand" ] || cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
+  code_checks_of "$target"
+  probe_code_checks "$target"
   adapt_ak_candidate
   adapt_instr_candidate
   ign="$ign_abs"; if [ -n "$csrc" ]; then ign="$csrc/.gitignore"; fi
   if [ -f "$ign" ]; then cp "$ign" "$cand/ign"; else : >"$cand/ign"; fi
   merge_ignore "$cand/ign"
+  rm -f "$cand/format"
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && formats "${csrc:-$target}"; then
+    if [ -f "${csrc:-$target}/$FORMAT_IGNORE" ]; then cp "${csrc:-$target}/$FORMAT_IGNORE" "$cand/format"; else : >"$cand/format"; fi
+    ignore_copies "$cand/format"
+  fi
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then add_ignore "$cand/ign" "# Claude's local instructions (agent-kit)" "CLAUDE.local.md"; fi
+}
+
+# adapt_folder NAME: a whole folder of the templates, one line per file
+adapt_folder() {
+  local f
+  (cd "$tpl" && find "$1" -type f | LC_ALL=C sort) | while IFS= read -r f; do printf '%s %s\n' "$scripts_rel/$f" "$tpl/$f"; done
 }
 
 adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is relative to the project
@@ -1950,6 +2396,8 @@ adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is
   printf '%s %s\n' "$scripts_rel/land.sh" "$tpl/land.sh"
   if [ -n "$tracker_adapter" ]; then printf '%s %s\n' "$scripts_rel/tracker.sh" "$tpl/$tracker_template"; fi
   printf '%s %s\n' "$scripts_rel/code-host.sh" "$tpl/code-hosts/$A_code_host.sh"
+  adapt_folder "$STRUCTURE_DIR"
+  if lint_applies; then adapt_folder "$LINT_DIR"; fi
   if [ "$own_machine" = 1 ]; then
     for n in $PIPELINE_SCRIPTS; do printf '%s %s\n' "$scripts_rel/$n" "$tpl/$n"; done
     # the pipeline file sits at the project root, so the private layout (which commits nothing) leaves it out
@@ -1961,18 +2409,235 @@ adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is
 }
 
 adapt_differs() { if [ -f "$2" ]; then ! cmp -s "$1" "$2"; else [ -s "$1" ]; fi; }   # adapt_differs CANDIDATE DEST
-adapt_put() { if adapt_differs "$1" "$2"; then mkdir -p "$(dirname "$2")"; cp "$1" "$2"; fi; }
+# Nothing the run wrote is ever removed or restored. What it wrote is kept in one record, path and hash: to print it when a
+# step fails, and to see on the next run that the files are as this one left them. In the committed layout `tree` also holds
+# every uncommitted path as the run left it.
+# adapt_note DEST: the run wrote DEST
+adapt_note() {
+  local rel="${1#"$target"/}"
+  st_update '.written[$p] = $h' --arg p "$rel" --arg h "$(adapt_hash "$1")"
+  adapt_bless "$rel"
+}
+# adapt_line_path LINE: the path of a line of adapt_tree
+adapt_line_path() { local p="${1:$PORCELAIN_PATH_START}"; printf '%s' "${p% *}"; }
+# adapt_bless PATH: the uncommitted state of PATH, and of no other path, is what the run left
+adapt_bless() {
+  local line others=""
+  [ -n "$(st_get tree)" ] || return 0
+  while IFS= read -r line; do
+    [ "$(adapt_line_path "$line")" = "$1" ] || others="$others$line"$'\n'
+  done <<<"$(st_get tree)"
+  st_update '.tree = $t' --arg t "$others$(adapt_tree "$1")"
+}
+# adapt_write SOURCE DEST
+adapt_write() {
+  mkdir -p "$(dirname "$2")"
+  cp "$1" "$2" || adapt_stop "I could not write ${2#"$target"/}."
+  adapt_note "$2"
+}
+adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }
+adapt_written() { jq -r '.written // {} | keys[]' "$STATE"; }
+# adapt_written_changed: the recorded paths that no longer hold what the run wrote
+adapt_written_changed() {
+  local p h
+  while IFS=$'\t' read -r p h; do
+    if [ -L "$target/$p" ] || [ ! -f "$target/$p" ] || [ "$(adapt_hash "$target/$p")" != "$h" ]; then printf '%s\n' "$p"; fi
+  done < <(jq -r '.written // {} | to_entries[] | [.key, .value] | @tsv' "$STATE")
+}
+# adapt_tree_changed: the paths whose uncommitted state is not the one the run recorded
+adapt_tree_changed() {
+  local line
+  comm "$COMM_NOT_IN_BOTH" <(st_get tree | grep . | LC_ALL=C sort) <(adapt_tree | LC_ALL=C sort) | while IFS= read -r line; do
+    adapt_line_path "${line#$'\t'}"
+    printf '\n'
+  done | LC_ALL=C sort -u
+}
+# adapt_start_over: the way out of a run that will not go on. A file that was there before the run keeps the owner's lines.
+adapt_start_over() {
+  local back="" wrote
+  wrote="$(adapt_written | sed 's/^/  - /')"
+  if [ -n "$(st_get branch)" ]; then
+    back="go back with git checkout $(printf '%q' "$(st_get orig)"), delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), "
+  fi
+  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either undo the changes named above or start over by hand: delete the files the run created and take out of the others only what it added, %sdelete %s and %s, and run this again.' "$back" "$state_project" "$stored_answers"
+  if [ -n "$wrote" ]; then printf ' The run wrote:\n%s' "$wrote"; fi
+}
+# adapt_refuse PATHS: the rerun or the commit will not build on paths it cannot place
+adapt_refuse() {
+  local kind=""
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then kind="uncommitted "; fi
+  adapt_told=1
+  die "a run of this script stopped partway, and these ${kind}paths are not as it left them:
+$(sed 's/^/  - /' <<<"$1")
+$(adapt_start_over)" "$EXIT_REFUSAL"
+}
+# adapt_expect: before the run stages anything on its branch, the work tree is as it left it
+adapt_expect() {
+  local changed
+  [ -n "$(st_get branch)" ] || return 0
+  changed="$(adapt_tree_changed)"
+  [ -z "$changed" ] || adapt_refuse "$changed"
+}
+# adapt_wrote_anything: this run, or the one it resumes, has written into the project and has not finished
+adapt_wrote_anything() {
+  [ "$mode" = "$MODE_ADAPT" ] && [ -n "$STATE" ] && ! st_has commit && { [ -n "$(st_get branch)" ] || [ -n "$(adapt_written)" ]; }
+}
+# adapt_stop MESSAGE [INSTALLING]: a step failed. Nothing more is changed: no delete, no restore, no reset, no checkout.
+# INSTALLING is 1 when the failed step is the mutation tool's install.
+adapt_stop() {
+  printf 'scaffold: %s\n' "$1" >&2
+  adapt_installing="${2:-}"
+  exit "$EXIT_FAILED"
+}
+adapt_stop_says() {
+  local branch
+  say ""
+  say "Nothing was undone. This run wrote these files:"
+  adapt_written | sed 's/^/  - /'
+  if [ -n "$adapt_installing" ] || { [ "$A_mutation" != "$MUTATION_OFF" ] && st_has mutation-tool; }; then
+    say "The mutation tool's install command may have changed more: git status shows it."
+  fi
+  branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true)"
+  if [ -z "$(st_get branch)" ]; then say "No branch was made: the project is on $branch, as before."
+  else
+    say "The project is on the branch $branch now; it was on $(st_get orig)."
+    if adapt_own_commit; then say "The kit's files are committed on $KIT_BRANCH; the run stopped after that commit."; fi
+  fi
+  say "To go on, run the same command again. It picks up where it stopped while these files are as the run left them, and refuses otherwise, saying how to start over."
+}
+# adapt_exit: the one exit trap of adapt mode. A run that does not reach its end after its first write says what it wrote,
+# once, unless a refusal has said how to start over. The exit code stays. bash 3.2 can report 0 for an unbound variable.
+adapt_exit() {
+  local rc=$?
+  [ "$BASH_SUBSHELL" = 0 ] || return "$rc"
+  set +e
+  if [ -z "$adapt_ok" ]; then
+    [ "$rc" != 0 ] || rc="$EXIT_FAILED"
+    if [ -z "$adapt_told" ] && adapt_wrote_anything; then adapt_stop_says >&2; fi
+  fi
+  rm -rf "${cand:-}" "$pipe_dir" ${branch_tree:+"$branch_tree" "$branch_tree.index"}
+  exit "$rc"
+}
+# adapt_done: the run reached its end
+adapt_done() { adapt_ok=1; exit 0; }
+# adapt_link REL: the first symbolic link on the way to REL, or REL itself. In the private layout private/ may be one.
+adapt_link() {
+  local rest="$1" at="" part
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    if [ "$rest" = "$part" ]; then rest=""; else rest="${rest#*/}"; fi
+    at="${at:+$at/}$part"
+    if [ "$A_layout" = "$LAYOUT_PRIVATE" ] && [ "$at/" = "$lp" ]; then continue; fi
+    if [ -L "$target/$at" ]; then printf '%s' "$at"; return 0; fi
+  done
+}
+# Every path adapt mode writes is named here, relative to the project, for the preflight and for a resumed run: the files of
+# the kit-files step, the baselines the checks record, and the script's own files. A name made by mktemp needs no entry.
+# adapt_files: the files of the kit-files step
+adapt_files() {
+  printf '%s\n' "$ak_rel" "$instr_rel" "$CLAUDE_MD" "${ign_abs#"$target"/}" "$FORMAT_IGNORE"
+  adapt_scripts | cut -d' ' -f1
+}
+adapt_baseline_files() {
+  local n
+  printf '%s\n' "$lp$STRUCTURE_BASELINE"
+  for n in $(code_checks); do printf '%s\n' "$lp$(baseline_of "$n")"; done
+}
+adapt_own_files() {
+  local state="${state_project#"$target"/}"
+  printf '%s\n' "$state" "$state$STATE_TMP_SUFFIX" "${stored_answers#"$target"/}"
+}
+# adapt_would_write REL: a run would write REL, one of adapt_files or of adapt_baseline_files
+adapt_would_write() {
+  case "$1" in
+    "$ak_rel") adapt_differs "$cand/ak" "$target/$1" ;;
+    "$instr_rel") adapt_differs "$cand/instr" "$target/$1" ;;
+    "$CLAUDE_MD") [ -f "$cand/claude" ] ;;
+    "${ign_abs#"$target"/}") adapt_differs "$cand/ign" "$ign_abs" ;;
+    "$FORMAT_IGNORE") [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$1" ;;
+    *) [ ! -e "$target/$1" ] ;;
+  esac
+}
+# adapt_destinations: the paths in the project that the run would write, and the ones it would commit even unchanged
+adapt_destinations() {
+  local rel
+  printf '%s\n' "$ak_rel"
+  adapt_baseline_files
+  while IFS= read -r rel; do
+    if [ "$rel" != "$ak_rel" ] && adapt_would_write "$rel"; then printf '%s\n' "$rel"; fi
+  done < <(adapt_files)
+}
+# adapt_check_kind REL: refused when a file stands where a folder is needed, or anything but a file where a file is
+adapt_check_kind() {
+  local rest="$1" at="" part
+  while [ "$rest" != "${rest#*/}" ]; do
+    part="${rest%%/*}" rest="${rest#*/}"
+    at="${at:+$at/}$part"
+    [ ! -e "$target/$at" ] || [ -d "$target/$at" ] || die "$at is a file, and the run needs a folder there. Nothing was written. Move it away, then run this again."
+  done
+  [ ! -e "$target/$1" ] || [ -f "$target/$1" ] || die "$1 is not a file, and the run keeps a file there. Nothing was written. Move it away, then run this again."
+}
+# adapt_check_paths: refused before the first write: a link that would take a write elsewhere, and in the committed layout an
+# ignore rule that would keep a file of the kit out of its commit
+adapt_check_paths() {
+  local rel link rule
+  while IFS= read -r rel; do
+    link="$(adapt_link "$rel")"
+    if [ -n "$link" ]; then
+      die "$link is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the project, then run this again."
+    fi
+  done < <(adapt_destinations; adapt_own_files)
+  # the kit's scripts too: one is copied only when nothing is there
+  while IFS= read -r rel; do adapt_check_kind "$rel"; done < <(adapt_destinations; adapt_scripts | cut -d' ' -f1; adapt_own_files)
+  [ "$A_layout" = "$LAYOUT_COMMITTED" ] || return 0
+  adapt_check_exclude
+  while IFS= read -r rel; do
+    if git -C "$target" check-ignore -q -- "$rel" 2>/dev/null; then
+      rule="$(git -C "$target" check-ignore -v -- "$rel")"
+      die "git ignores $rel, which the kit would commit. The rule: ${rule%%$'\t'*}. Nothing was written. Change the rule, or choose the private layout, which commits nothing."
+    fi
+  done < <(adapt_destinations)
+}
+# adapt_check_exclude: the committed layout adds its line to git's exclude file, never through a link
+adapt_check_exclude() {
+  local ex at
+  ex="$(exclude_file)"
+  [ ! -e "$ex" ] || [ -f "$ex" ] || die "$ex is not a file, and the run keeps a file there. Nothing was written. Move it away, then run this again."
+  if grep -qxF -- "$PRIVATE_IGNORE_LINE" "$ex" 2>/dev/null; then return 0; fi
+  for at in "$(dirname "$ex")" "$ex"; do
+    [ ! -L "$at" ] || die "$at is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the repository, then run this again."
+  done
+}
+# adapt_checks_record, adapt_checks_restore: which code checks apply, which were left out and why, for a later run
+adapt_checks_record() {
+  local name value record='{}'
+  for name in $CHECK_STATE; do
+    value="${!name:-}"
+    record="$(jq -c --arg k "$name" --arg v "$value" '.[$k] = $v' <<<"$record")"
+  done
+  st_update '.checks = $c' --argjson c "$record"
+}
+adapt_checks_restore() {
+  local name
+  jq -e -s 'length == 1 and (.[0] | has("checks"))' "$STATE" >/dev/null || return 0
+  for name in $CHECK_STATE; do printf -v "$name" '%s' "$(jq -r --arg k "$name" '.checks[$k]' "$STATE")"; done
+}
 
 adapt_changed() {   # true when a run would write anything
-  local n src
-  if adapt_differs "$cand/ak" "$target/$ak_rel"; then return 0; fi
-  if adapt_differs "$cand/instr" "$target/$instr_rel"; then return 0; fi
-  if [ -f "$cand/claude" ]; then return 0; fi
-  if adapt_differs "$cand/ign" "$ign_abs"; then return 0; fi
-  while read -r n src; do
-    if [ ! -e "$target/$n" ]; then return 0; fi
-  done < <(adapt_scripts)
+  local rel
+  while IFS= read -r rel; do
+    if adapt_would_write "$rel"; then return 0; fi
+  done < <(adapt_files; adapt_baseline_files)
   return 1
+}
+
+# adapt_check_own: with no state file, what lies where the script keeps its own files is the owner's. A copy of the answers
+# that are passed is no loss.
+adapt_check_own() {
+  local tmp="$state_project$STATE_TMP_SUFFIX" found=""
+  if [ -e "$stored_answers" ] && ! [ "$answers" -ef "$stored_answers" ] && ! cmp -s "$answers" "$stored_answers"; then found="$stored_answers"; fi
+  if [ -e "$tmp" ]; then found="$tmp"; fi
+  [ -z "$found" ] || die "$found is there, and no run of this script left a state file, so it may be yours, and the run would overwrite it. Nothing was written. Move it away, then run this again."
 }
 
 adapt_preflight() {
@@ -1981,11 +2646,15 @@ adapt_preflight() {
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then
     git -C "$target" rev-parse -q --verify HEAD >/dev/null 2>&1 ||
       die "this repository has no commit yet, and the committed layout makes its change on a branch cut from one. To go on, make a first commit, or choose the private layout, which commits nothing."
-    dirty="$(git -C "$target" status --porcelain 2>&1 | head -"$DIRTY_PATHS_SHOWN")"
+    dirty="$(git -C "$target" status --porcelain --untracked-files=all 2>&1 | head -"$DIRTY_PATHS_SHOWN")"
     [ -z "$dirty" ] || die "the working tree has uncommitted changes, and the kit's commit must hold only its own files. Commit or stash these, or choose the private layout, which commits nothing:
 $dirty"
   fi
+  # the checks' trial reads the adapter, so its kind is looked at first
+  adapt_check_kind "$ak_rel"
   adapt_candidates
+  adapt_check_paths
+  if [ -z "$STATE" ]; then adapt_check_own; fi
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && { adapt_changed || [ "$A_mutation" != "$MUTATION_OFF" ]; } &&
      git -C "$target" rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
     die "the branch $KIT_BRANCH already exists. Merge or delete it, then run this again."
@@ -2000,7 +2669,7 @@ adapt_answers() {
     jq -n --arg n "$A_name" --arg t "$target" --arg l "$A_layout" '{name: $n, target: $t, mode: "adapt", layout: $l, steps: []}' >"$STATE"
   fi
   if st_has answers; then return 0; fi
-  cp "$answers" "$stored_answers"
+  store_answers
   finish answers
 }
 
@@ -2008,15 +2677,18 @@ adapt_answers() {
 # script's own answers and state files ignored on the branch the person comes back to.
 adapt_exclude_private() {
   local ex
-  ex="$(git rev-parse --git-path info/exclude)"
-  mkdir -p "$(dirname "$ex")"; touch "$ex"
-  add_ignore "$ex" "# The kit's private folder (agent-kit)" "private/"
+  ex="$(exclude_file)"
+  mkdir -p "$(dirname "$ex")"
+  [ -e "$ex" ] || touch "$ex"
+  add_ignore "$ex" "# The kit's private folder (agent-kit)" "$PRIVATE_IGNORE_LINE"
 }
 
 adapt_kit_files() {
   local n src orig
   if st_has kit-files; then return 0; fi
   adapt_candidates
+  adapt_check_paths
+  adapt_checks_record
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && [ -z "$(st_get branch)" ] && { adapt_changed || [ "$A_mutation" != "$MUTATION_OFF" ]; }; then
     orig="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse HEAD)"
     git checkout -q -b "$KIT_BRANCH" || die "I could not make the branch $KIT_BRANCH" "$EXIT_FAILED"
@@ -2030,23 +2702,19 @@ adapt_kit_files() {
   adapt_put "$cand/ak" "$target/$ak_rel"
   adapt_put "$cand/instr" "$target/$instr_rel"
   if [ -f "$cand/claude" ]; then adapt_put "$cand/claude" "$target/CLAUDE.md"; fi
-  if [ -s "$cand/ign" ]; then mkdir -p "$(dirname "$ign_abs")"; adapt_put "$cand/ign" "$ign_abs"; fi
+  if [ -s "$cand/ign" ]; then adapt_put "$cand/ign" "$ign_abs"; fi
+  if [ -f "$cand/format" ]; then adapt_put "$cand/format" "$target/$FORMAT_IGNORE"; fi
   mkdir -p "$target/$scripts_rel"
   while read -r n src; do
-    if [ ! -e "$target/$n" ]; then mkdir -p "$(dirname "$target/$n")"; cp "$src" "$target/$n"; chmod "$MODE_EXECUTABLE" "$target/$n"; fi
+    if [ ! -e "$target/$n" ]; then
+      adapt_write "$src" "$target/$n"
+      case "$n" in *.sh) chmod "$MODE_EXECUTABLE" "$target/$n" ;; esac
+    fi
   done < <(adapt_scripts)
   if [ -n "$(st_get branch)" ]; then
-    adapt_record_written
     st_update '.tree = $t' --arg t "$(adapt_tree)"
   fi
   finish kit-files
-}
-
-# adapt_written_paths: every path, relative to the project, that the kit-files step writes in the committed layout.
-adapt_written_paths() {
-  local n src
-  { printf '%s\n' "$ak_rel" "$instr_rel" CLAUDE.md "${ign_abs#"$target"/}"
-    while read -r n src; do printf '%s\n' "$n"; done < <(adapt_scripts); } | awk '!seen[$0]++'
 }
 
 # adapt_hash FILE: the hash of the file's content
@@ -2055,30 +2723,15 @@ adapt_hash() { shasum <"$1" | cut -d' ' -f1; }
 # adapt_in_base REL FILE: true when the kit-setup base commit holds REL with exactly FILE's content
 adapt_in_base() { git cat-file -e "$(st_get base):$1" 2>/dev/null && cmp -s <(git show "$(st_get base):$1") "$2"; }
 
-# adapt_record_written: when the kit-files step has finished, the tree held only the files the script wrote (the preflight and
-# adapt_resume_check saw to that). Record each one's path, kind and content hash: a new file, or a tracked file whose original
-# content is in the base commit. The rollback undoes a path only while it still has this hash.
-adapt_record_written() {
-  local rel kind
-  st_update '.written = []'
-  while IFS= read -r rel; do
-    [ -f "$target/$rel" ] || continue
-    if git cat-file -e "$(st_get base):$rel" 2>/dev/null; then
-      if adapt_in_base "$rel" "$target/$rel"; then continue; fi
-      kind=modified
-    else kind=new; fi
-    st_update '.written += [{path: $p, kind: $k, hash: $h}]' --arg p "$rel" --arg k "$kind" --arg h "$(adapt_hash "$target/$rel")"
-  done < <(adapt_written_paths)
-}
-
 adapt_handover() {
-  local n src k tv v ak="$target/$ak_rel" lines first
+  local n src k tv v ak="$target/$ak_rel" lines first ready="Done. "
+  if [ -n "$(st_get unsolved)" ]; then ready=""; fi
   say ""
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
-    say "Done. The kit's files are under private/, and CLAUDE.local.md holds the Task tracking section. Git ignores all of it, nothing is committed and no branch was made."
+    say "${ready}The kit's files are under private/, and CLAUDE.local.md holds the Task tracking section. Git ignores all of it, nothing is committed and no branch was made."
   elif [ -n "$(st_get branch)" ] && [ -n "$(st_get commit_sha)" ]; then
-    say "Done. The kit's files are in one commit ($(st_get commit_sha)) on the branch $KIT_BRANCH. Your branch $(st_get orig) is as it was."
-    say "To use them, review that commit and merge it: git merge $KIT_BRANCH, or open a pull request from $KIT_BRANCH."
+    say "${ready}The kit's files are in one commit ($(st_get commit_sha)) on the branch $KIT_BRANCH. Your branch $(st_get orig) is as it was."
+    say "To use them, a person merges it, because it changes \`check\` in agent-kit.json. Review that commit, then run git merge $KIT_BRANCH, or open a change request from $KIT_BRANCH and merge that yourself. The hourly merge is not for this one."
   else
     say "The project already has the kit's files as the answers describe, so nothing changed and no commit was made."
   fi
@@ -2100,10 +2753,12 @@ adapt_handover() {
         first="$(printf '%s\n' "$lines" | grep '^-' | head -"$REMOVED_LINES_SHOWN" | sed 's/^/    /' || true)"
         say "  $n is left alone: it exists and differs from the kit's current template by $(printf '%s\n' "$lines" | grep -c '^+' || true) added and $(printf '%s\n' "$lines" | grep -c '^-' || true) removed lines.${first:+ The first of your lines it would remove:}"
         if [ -n "$first" ]; then say "$first"; fi
-        say "    To see the whole change: diff -u $target/$n $src"
+        say "    To see the whole change: diff -u $(printf '%q %q' "$target/$n" "$src")"
       fi
     fi
   done < <(adapt_scripts)
+  profiles_says "$ak"
+  code_checks_unrun_say "$target"
   feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
     "$(jq 'if .approvers_removed then 1 else 0 end' "$STATE")"
   auto_merge_says "$(auto_merge_on "$ak" && echo 1 || echo 0)" "$A_dev_branch" "$A_prod_branch"
@@ -2111,6 +2766,8 @@ adapt_handover() {
      jq -e '[.tracker.moments[]? | strings | select(test("tracker\\.sh move"))] | length > 0' "$ak" >/dev/null; then
     say "  $scripts_rel/tracker.sh has no move command, and the moments in agent-kit.json call \`$scripts_rel/tracker.sh move <N> <status>\`. Add that command, or change the moments."
   fi
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && formats "$target"; then ignore_says; fi
+  if [ -n "$(st_get unsolved)" ]; then unsolved_says; fi
 }
 
 adapt_doctor() {
@@ -2120,13 +2777,34 @@ adapt_doctor() {
   if [ "$rc" != 0 ]; then say "doctor reported a problem (exit $rc). The lines above say which."; fi
 }
 
-# adapt_tree: one line per uncommitted path of the working tree, with its status and a hash of its content.
+# adapt_status [PATH...]: git's status as NUL-ended entries "XY path", every untracked file among them whatever the project's
+# settings say, and names as they are. A rename or a copy gives an entry for each of its two names.
+adapt_status() {
+  local entry old
+  git --literal-pathspecs status --porcelain -z --untracked-files=all -- "$@" | while IFS= read -r -d '' entry; do
+    printf '%s\0' "$entry"
+    case "${entry:0:PORCELAIN_STATUS_LEN}" in *[RC]*) IFS= read -r -d '' old && printf '%s\0' "${entry:0:PORCELAIN_PATH_START}$old" ;; esac
+  done
+}
+# adapt_tree [PATH...]: one line per uncommitted path of the working tree, with its status and a hash of its content.
 adapt_tree() {
   local line p
-  git status --porcelain --untracked-files=all | while IFS= read -r line; do
+  adapt_status "$@" | while IFS= read -r -d '' line; do
     p="${line:$PORCELAIN_PATH_START}"
     if [ -f "$p" ]; then printf '%s %s %s\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p" "$(shasum <"$p" | cut -d' ' -f1)"; else printf '%s %s -\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p"; fi
   done
+}
+# adapt_record_installed ENTRY...: the paths whose status is none of the ENTRYs taken before the mutation tool's install
+adapt_record_installed() {
+  local entry was found paths=()
+  while IFS= read -r -d '' entry; do
+    found=""
+    for was in "$@"; do
+      if [ "$was" = "$entry" ]; then found=1; break; fi
+    done
+    [ -n "$found" ] || paths+=("./${entry:$PORCELAIN_PATH_START}")
+  done < <(adapt_status)
+  st_update '.installed = $p' --argjson p "$(jq -cn '$ARGS.positional' --args ${paths[@]+"${paths[@]}"})"
 }
 
 # adapt_own_commit: true when kit-setup is exactly one commit above its recorded base and that commit has the subject the script
@@ -2151,10 +2829,6 @@ adapt_branch_problem() {
   fi
 }
 
-adapt_start_over() {
-  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either fix what is described above or start over: delete the branch with git branch -D %s (only when it holds nothing you need), delete %s, and run this again.' "$KIT_BRANCH" "$state_project"
-}
-
 # adapt_prove_paths: a run killed inside the kit-files step recorded nothing it wrote. Every path the step writes that differs
 # from the base commit must be byte for byte what the script would write from the base commit's own files; anything else may hold
 # the owner's edit, and the script stops without building from it.
@@ -2162,9 +2836,10 @@ adapt_prove_paths() {
   local base bd rel n src bad="" keep_cand="$cand"
   base="$(st_get base)"
   bd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
-  for rel in "$ak_rel" "$instr_rel" CLAUDE.md .gitignore; do
+  # what the candidates are built from: the files of the kit-files step, and package.json
+  while IFS= read -r rel; do
     if git cat-file -e "$base:$rel" 2>/dev/null; then mkdir -p "$bd/$(dirname "$rel")"; git show "$base:$rel" >"$bd/$rel"; fi
-  done
+  done < <(adapt_files; printf '%s\n' "$PACKAGE_FILE")
   cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"; csrc="$bd"
   adapt_candidates
   csrc=""
@@ -2177,26 +2852,37 @@ adapt_prove_paths() {
   prove_one "$instr_rel" "$cand/instr"
   if [ "$instr_rel" != "$CLAUDE_MD" ]; then prove_one "$CLAUDE_MD" "$cand/claude"; fi
   prove_one "${ign_abs#"$target"/}" "$cand/ign"
+  prove_one "$FORMAT_IGNORE" "$cand/format"
   while read -r n src; do prove_one "$n" "$src"; done < <(adapt_scripts)
   rm -rf "$cand" "$bd"; cand="$keep_cand"
+  [ -z "$bad" ] || adapt_told=1
   [ -z "$bad" ] || die "an earlier run of this script stopped while it wrote the kit's files, and these paths differ from the commit it started from in a way I cannot prove I wrote: $bad. They may hold your edits, so I will not build on them. Your files were left alone and nothing was changed. $(adapt_start_over)" "$EXIT_REFUSAL"
 }
 
-# A rerun of a run that stopped after it made kit-setup: go on only when everything is as the script left it. Otherwise the kit's
-# commit would take the owner's changes along, or a rollback would wipe them.
+# A rerun of a run that stopped partway: go on only when everything is as the script left it. Otherwise the kit's commit
+# would take the owner's changes along.
 adapt_resume_check() {
-  local problem now bad="" line p n src allowed
-  [ -n "$(st_get branch)" ] || return 0
-  problem="$(adapt_branch_problem)"
-  [ -z "$problem" ] || die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and $problem. $(adapt_start_over)" "$EXIT_REFUSAL"
+  local problem
+  if [ -n "$(st_get branch)" ]; then
+    problem="$(adapt_branch_problem)"
+    [ -z "$problem" ] || adapt_told=1
+    [ -z "$problem" ] || die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and $problem. $(adapt_start_over)" "$EXIT_REFUSAL"
+    adapt_resume_tree
+  fi
+  problem="$(adapt_written_changed)"
+  [ -z "$problem" ] || adapt_refuse "$problem"
+}
+adapt_resume_tree() {
+  local now bad="" line p allowed
   now="$(adapt_tree)"
   if adapt_own_commit; then
     [ -n "$now" ] || return 0
   elif st_has kit-files; then
-    [ "$now" != "$(st_get tree)" ] || return 0
+    now="$(adapt_tree_changed)"
+    [ -z "$now" ] || adapt_refuse "$now"
+    return 0
   else
-    allowed=" $ak_rel $instr_rel CLAUDE.md ${ign_abs#"$target"/} "
-    while read -r n src; do allowed="$allowed$n "; done < <(adapt_scripts)
+    allowed=" $(adapt_files | tr '\n' ' ')"
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       p="${line:$PORCELAIN_PATH_START}"; p="${p% *}"
@@ -2204,72 +2890,156 @@ adapt_resume_check() {
     done <<<"$now"
     if [ -z "$bad" ]; then adapt_prove_paths; return 0; fi
   fi
-  die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and the working tree is not as it left it. These paths are uncommitted:
-$(git status --porcelain --untracked-files=all | head -"$DIRTY_PATHS_SHOWN")
-$(adapt_start_over)" "$EXIT_REFUSAL"
-}
-
-# The install failed in the committed layout. Undo only what the script can prove it made: a recorded path whose content still has
-# the recorded hash (a new file is removed, a tracked file gets its content back from the base commit). Every other uncommitted
-# path stays exactly as it is and is listed. Then go back to the original branch and delete kit-setup when it still points at its
-# base. It acts only when HEAD is on kit-setup and kit-setup is where the script left it. It runs no reset and no clean.
-adapt_rollback() {
-  local orig base problem p h k f left undone="" why
-  [ -n "$(st_get branch)" ] || return 0
-  base="$(st_get base)"
-  problem="$(adapt_branch_problem)"
-  if [ -z "$problem" ] && [ "$(git rev-parse HEAD)" != "$base" ]; then problem="the branch $KIT_BRANCH holds commits this script did not make"; fi
-  if [ -n "$problem" ]; then
-    say "I did not roll anything back: $problem. Your files and the branch are untouched. To start over by hand: put your work somewhere safe, delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), delete $state_project, and run this again." >&2
-    return 0
-  fi
-  orig="$(st_get orig)"
-  while IFS=$'\t' read -r p h k; do
-    f="$target/$p"
-    [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] || continue
-    if [ "$k" = "$WRITTEN_NEW" ]; then rm -f "$f"; rmdir "$(dirname "$f")" 2>/dev/null || true
-    else git show "$base:$p" >"$f"; fi
-    undone="${undone:+$undone, }$p"
-  done < <(jq -r '.written[]? | [.path, .hash, .kind] | @tsv' "$STATE")
-  left="$(git status --porcelain --untracked-files=all | cut -c4- | paste -sd, - | sed 's/,/, /g')"
-  if ! why="$(git checkout -q "$orig" 2>&1)"; then
-    say "I could not go back to $orig: $why" >&2
-    say "I changed nothing more. Left alone, exactly as they are: ${left:-nothing}. The branch $KIT_BRANCH and the state file stay, so you can look at them." >&2
-    return 0
-  fi
-  if [ "$(git rev-parse -q --verify "refs/heads/$KIT_BRANCH" 2>/dev/null || true)" = "$base" ]; then git branch -q -D "$KIT_BRANCH"; fi
-  st_update 'del(.branch, .orig, .base, .tree, .written) | .steps -= ["kit-files"]'
-  say "I undid only what I could prove I made${undone:+ ($undone)} and put the project back on $orig. I removed the branch $KIT_BRANCH. A rerun starts the kit's files again." >&2
-  if [ -n "$left" ]; then say "Left alone, exactly as they are: $left. The script did not make these, or they changed after it did, so it did not undo them." >&2; fi
+  adapt_refuse "$(adapt_tree | head -"$DIRTY_PATHS_SHOWN" | while IFS= read -r line; do adapt_line_path "$line"; printf '\n'; done)"
 }
 
 adapt_mutation_tool() {
+  local entry before=()
   if [ "$A_mutation" = "$MUTATION_OFF" ] || st_has mutation-tool; then return 0; fi
   say "Installing the mutation testing tool. Its output follows."
-  if ! sh -c "$mutation_install"; then
-    adapt_rollback
-    die "installing the mutation testing tool failed." "$EXIT_FAILED"
+  if [ -n "$(st_get branch)" ]; then
+    while IFS= read -r -d '' entry; do before+=("$entry"); done < <(adapt_status)
   fi
-  if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
+  sh -c "$mutation_install" || adapt_stop "installing the mutation testing tool failed." 1
+  if [ -n "$(st_get branch)" ]; then
+    adapt_record_installed ${before[@]+"${before[@]}"}
+    st_update '.tree = $t' --arg t "$(adapt_tree)"
+  fi
   finish mutation-tool
+}
+
+# adapt_exclude_copies: when the files the kit put into scripts/ itself push that folder past its limit, the structure
+# check leaves those copies out; the project's own files still count. Committed layout, after `git add`.
+adapt_exclude_copies() {
+  local list updated n src copies=()
+  check_run . bash "$scripts_rel/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" --list || check_stops "$STRUCTURE_NAME"
+  list="$check_out"
+  grep -qE -- "$FOLDER_SIZE_FINDING$scripts_rel: " <<<"$list" || return 0
+  while read -r n src; do
+    if [ "${n%/*}" = "$scripts_rel" ] && ! git cat-file -e "$(st_get base):$n" 2>/dev/null; then copies+=("$n"); fi
+  done < <(adapt_scripts)
+  [ "${#copies[@]}" -gt 0 ] || return 0
+  updated="$(jq --arg kind "$EXCLUDE_VENDORED" --arg reason "$COPIES_EXCLUDE_REASON" \
+    '.layout.exclude = ((.layout.exclude // []) + [$ARGS.positional[] | {path: ., kind: $kind, reason: $reason}])' \
+    "$ak_rel" --args "${copies[@]}")" || die "I could not add the exclusions to $ak_rel" "$EXIT_FAILED"
+  # pipe_dir, not cand: a resumed run has built no candidates
+  printf '%s\n' "$updated" >"$pipe_dir/excluded"
+  adapt_write "$pipe_dir/excluded" "$target/$ak_rel"
+  git add -- "$ak_rel"
+  adapt_bless "$ak_rel"
+  say "$scripts_rel/ would be over its limit with the kit's scripts, so the structure check leaves those copies out: ${copies[*]}."
+}
+
+# adapt_add: stage by name what the run wrote and what the tool's install changed, names taken as they are
+adapt_add() {
+  local path paths=() take=()
+  eval "paths=($(jq -r '(.written // {} | keys) + (.installed // []) | @sh' "$STATE"))"
+  for path in ${paths[@]+"${paths[@]}"}; do
+    # a deleted file that is still in the index is staged as deleted; one that is in neither place has nothing to stage
+    if [ -e "$path" ] || [ -L "$path" ] || git --literal-pathspecs ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+      take+=("$path")
+    fi
+  done
+  [ "${#take[@]}" -eq 0 ] || git --literal-pathspecs add -- "${take[@]}"
+}
+# adapt_stage: everything of the run on the run's branch, once the work tree is known to hold only what the run left
+adapt_stage() {
+  adapt_expect
+  adapt_add
+  st_update '.tree = $t' --arg t "$(adapt_tree)"
+}
+
+# adapt_baselines: today's cases of the checks. One that cannot run now stops the run.
+adapt_baselines() {
+  local settings=""
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  # a run that was killed right after its commit has recorded them already
+  if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then return 0; fi
+  if [ -n "$(st_get branch)" ]; then adapt_stage; adapt_exclude_copies; fi
+  write_baselines "$scripts_rel" "$settings"
+  # shellcheck disable=SC2046  # the names are single words
+  adapt_unsolved "$target" "$settings" $(code_checks)
+  st_update '.unsolved = $u' --arg u "$unsolved_found"
+}
+
+# adapt_unsolved DIR SETTINGS NAME...: unsolved_found is what the calls of the structure check and of the code checks NAME
+# still report in DIR with the baselines written, so no baseline can hold it. Not called in a subshell: it may stop the run.
+adapt_unsolved() {
+  local dir="$1" settings="$2" at calls=() names=()
+  shift "$ARGS_BEFORE_NAMES"
+  names=("$STRUCTURE_NAME" "$@")
+  calls+=("$(structure_call "$scripts_rel" "$settings")")
+  for at in "$@"; do calls+=("$(code_check_call "$scripts_rel" "$at" "${settings:+$lp$(baseline_of "$at")}")"); done
+  unsolved_found=""
+  for at in "${!calls[@]}"; do
+    check_run "$dir" sh -c "${calls[$at]}" || check_stops "${names[$at]}"
+    [ "$check_rc" = 0 ] || unsolved_found="$unsolved_found${unsolved_found:+$'\n'}$(grep -E "$FINDING_LINE" <<<"$check_out")"
+  done
+}
+# branch_copy DIR: the files of the kit's branch in DIR, a repository of its own, with the project's installed libraries
+branch_copy() {
+  local lib
+  GIT_INDEX_FILE="$1.index" git read-tree "$KIT_BRANCH"
+  GIT_INDEX_FILE="$1.index" git checkout-index -q -a --prefix="$1/"
+  rm -f "$1.index"
+  git -C "$1" init -q
+  git -C "$1" add -A -f
+  while IFS= read -r lib; do
+    lib="${lib#"$target"/}"
+    if [ -d "$1/$(dirname "$lib")" ] && [ ! -e "$1/$lib" ]; then ln -s "$target/$lib" "$1/$lib"; fi
+  done < <(find "$target" -path "$target/private" -prune -o -name node_modules -type d -print -prune)
+}
+# adapt_rerun_says: a rerun reads what no baseline can hold, and which checks are still left out, from the project as it
+# is: the work tree, where its adapter makes the structure check's call, else the kit's branch
+adapt_rerun_says() {
+  local dir="$target" settings="" name names=() read_it=1
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  if ! wired_sh makes "$target/$ak_rel" "$target" "$STRUCTURE_KIND" ""; then
+    st_update '.unsolved = ""'
+    if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
+      branch_tree="$(mktemp -d "$target/private/$BRANCH_COPY_NAME")"
+      branch_copy "$branch_tree"
+      dir="$branch_tree"
+    else
+      read_it=0
+    fi
+  fi
+  if [ "$read_it" = 1 ]; then
+    for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
+      if wired_sh makes "$dir/$ak_rel" "$dir" "$name" ""; then names+=("$name"); fi
+    done
+    adapt_unsolved "$dir" "$settings" ${names[@]+"${names[@]}"}
+    st_update '.unsolved = $u' --arg u "$unsolved_found"
+  fi
+  code_checks_unrun_say "$dir"
+  if [ -n "$branch_tree" ]; then rm -rf "${branch_tree:?}"; branch_tree=""; fi
+}
+# unsolved_says: the end of the hand-over when the check cannot pass yet
+unsolved_says() {
+  say ""
+  say "The project's check fails until these findings, which no baseline can hold, are solved:"
+  say "$(st_get unsolved)"
+  say "Solve each as its line says: move the files, or name their folder in layout.roots with a profile that covers them, or in layout.exclude, in $ak_rel (kit-docs/structure.md)."
 }
 
 adapt_commit() {
   local orig sha handover
   if st_has commit; then return 0; fi
   orig="$(st_get orig)"
+  adapt_baselines
   if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then
     # the script's own commit, made by a run that was killed right after it (adapt_resume_check proved it)
     st_update '.commit_sha = $s' --arg s "$(git rev-parse --short HEAD)"
   elif [ -n "$(st_get branch)" ]; then
-    git add -A
+    adapt_stage
     if git diff --cached --quiet; then
       git checkout -q "$orig"
       git branch -q -d "$KIT_BRANCH"
       st_update 'del(.branch)'
     else
       git commit -q -m "$KIT_SUBJECT" \
-        -m "Made by /scaffold in adapt mode. Nothing else in the project changed. Merge this branch to use the kit's flow."
+        -m "Made by /scaffold in adapt mode. Nothing else in the project changed. Merge this branch to use the kit's flow." ||
+        adapt_stop "the commit of the kit's files failed. The lines above say why."
       sha="$(git rev-parse --short HEAD)"
       st_update '.commit_sha = $s' --arg s "$sha"
     fi
@@ -2284,8 +3054,9 @@ adapt_commit() {
 
 adapt_main() {
   pipe_dir="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
-  trap 'rm -rf "${cand:-}" "$pipe_dir"' EXIT
-  if [ "$yes" = 0 ]; then print_plan_adapt; exit 0; fi
+  branch_tree=""
+  trap adapt_exit EXIT
+  if [ "$yes" = 0 ]; then print_plan_adapt; adapt_done; fi
   adapt_check_target
   adapt_layout
   if [ -f "$state_project" ]; then STATE="$state_project"; fi
@@ -2295,16 +3066,21 @@ adapt_main() {
   # A rerun that has no branch yet still checks the tree and the branch name before it touches anything.
   if [ -n "$STATE" ] && ! st_has commit && ! st_has kit-files && [ -z "$(st_get branch)" ] && [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then adapt_preflight; fi
   adapt_answers
+  adapt_checks_restore
   if st_has commit; then
     say "This project is already adapted: every step is recorded in $state_project."
-    if [ -n "$(st_get branch)" ]; then say "The kit's files are on the branch $KIT_BRANCH. Merge it to use them: git merge $KIT_BRANCH."; fi
-    exit 0
+    adapt_rerun_says
+    if [ -n "$(st_get unsolved)" ]; then unsolved_says; fi
+    if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
+      say "The kit's files are on the branch $KIT_BRANCH. To use them, a person merges it: git merge $KIT_BRANCH."
+    fi
+    adapt_done
   fi
   adapt_resume_check
   adapt_kit_files
   adapt_mutation_tool
   adapt_commit
-  exit 0
+  adapt_done
 }
 
 # hosting_handover: what the answers set up for deploy and smoke, and what is still to do
@@ -2395,7 +3171,7 @@ write_root_shape_section() {   # appended to the root AGENTS.md
   printf '\n## Project shape\n\nSeveral parts live in this one repo. Each part keeps its own build tool and has its own AGENTS.md with its commands and layer rules.\n\n'
   for p in $part_list; do printf -- '- `%s/`: %s\n' "$(part_path "$p")" "$(part_blurb "$p")"; done
   printf -- '- `%s/`: the API schema (`api/`), the design tokens (`tokens/`) and the event names. Clients regenerate their API code from it and fail on a difference.\n' "$CONTRACTS_DIR"
-  printf '\nThe task runner is `%s` at the root (go-task). It has `up`, `check`, `test`, `lint` and `format`, and each runs the part commands in the part folder. The root check is `%s`: the layout rule, the check of every part a change touches, then the test rule.\n' "$TASKFILE" "$CHECK_PARTS_CMD"
+  printf '\nThe task runner is `%s` at the root (go-task). It has `up`, `check`, `test`, `lint` and `format`, and each runs the part commands in the part folder. The root check is `%s`: the layout rule, the structure check, the check of every part a change touches, then the test rule.\n' "$TASKFILE" "$(check_line)"
   printf '\nImports go inward only in every module: domain imports nothing from the project, then app (or data) imports domain, then adapters (or ui) import the layers inside. `bash scripts/check-layout.sh` refuses a top-level folder outside these names and a module named differently between parts. The reasons are in `%s`.\n' "$ADR_FILE"
 }
 
@@ -2516,7 +3292,7 @@ layout_handover() {
   local p first=1
   [ -n "$part_list" ] || return 0
   if [ "$mono" = 1 ]; then
-    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $CHECK_PARTS_CMD."
+    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $(jq -r .check "$target/$ADAPTER_FILE" | tr '\n' ' ')."
     say "The browser tooling (.mcp.json) is not set up for parts in one repo yet."
   elif [ "$repo_layout" = "$LAYOUT_PER_PART" ]; then
     for p in $part_list; do
@@ -2558,6 +3334,9 @@ if [ "$yes" = 1 ]; then
   if [ "$signin_google" = 1 ] && [ "$google_client" = "$GOOGLE_MISSING" ]; then say "$GOOGLE_OFF_LINE"; fi
   analytics_handover
   layout_handover
+  profiles_says agent-kit.json
+  if formats "$target"; then ignore_says; fi
+  if [ -n "$(st_get unrun_says)" ]; then say "$(st_get unrun_says)"; fi
 fi
 
 if [ "$do_remote" = 1 ] || [ "$do_tracker" = 1 ]; then

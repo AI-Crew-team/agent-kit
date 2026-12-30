@@ -2,6 +2,8 @@
 # scaffold.sh records the database and API style choices as short ADRs in the new project, from the answers file's
 # database_reason / api_reason. No ADR when the field is absent. A stub generator keeps it offline; mktemp only.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_OK=0 PREVIEW_PORT=4173
 readonly DB_REASON="Chat messages are nested documents at high volume."
 readonly API_REASON="One web client, so plain REST is enough."

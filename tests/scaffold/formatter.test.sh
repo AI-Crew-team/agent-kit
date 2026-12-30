@@ -4,6 +4,8 @@
 #   Any other value, a reason with oxfmt, or a formatter on a platform other than web: exit 2 (a refusal) naming the field.
 # A stub generator and a trivial check keep it fast and offline; nothing is written outside a mktemp folder.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_REFUSED=2 PREVIEW_PORT=4173
 readonly REASON_TEXT="oxfmt does not format the Vue style block the way the fixture expects"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT

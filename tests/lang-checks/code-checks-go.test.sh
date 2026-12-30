@@ -414,4 +414,78 @@ stage
 out="$(cd "$R" && node lint/code-checks.mjs literals 2>"$tmp/stderr")"; rc=$?; err="$(<"$tmp/stderr")"; all="$out$err"
 clean "the copied folder in a Go project"
 [ -z "$(git -C "$R" status --porcelain --untracked-files=all | grep -v '^A ')" ] || fail "the check left files in the project: $(git -C "$R" status --porcelain)"
+# --- go is started only for Go that is source in the project -------------------------------------------------------------------
+# a go that records each start and what it is given: `go env GOROOT` names a folder whose go is a recorder too
+readonly GO_LOG="$tmp/go-starts" GO_GIVEN="$tmp/go-given"
+mkdir -p "$tmp/stub/bin" "$tmp/stub-root/bin"
+cat >"$tmp/stub/bin/go" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$GO_LOG"
+echo "$tmp/stub-root"
+STUB
+cat >"$tmp/stub-root/bin/go" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$GO_LOG"
+tr '\0' '\n' >>"$GO_GIVEN"
+echo '[]'
+STUB
+chmod +x "$tmp/stub/bin/go" "$tmp/stub-root/bin/go"
+# recorded RUNNER: the literals check of RUNNER, a path from the project, with the recording go
+recorded() {
+  : >"$GO_LOG"; : >"$GO_GIVEN"
+  out="$(cd "$R" && PATH="$tmp/stub/bin:$PATH" TMPDIR="$tmp/tmpdir" node "$1" literals . 2>"$tmp/stderr")"; rc=$?
+  err="$(<"$tmp/stderr")"; all="$out$err"
+}
+# not_started LABEL
+not_started() { [ ! -s "$GO_LOG" ] || fail "$1: go was started: $(tr '\n' ';' <"$GO_LOG")"; }
+# given LABEL PATH: go was given PATH to read
+given() { grep -qxF -- "$2" "$GO_GIVEN" || fail "$1: go was not given $2, but: $(tr '\n' ' ' <"$GO_GIVEN")"; }
+# not_given LABEL PATH
+not_given() { ! grep -qxF -- "$2" "$GO_GIVEN" || fail "$1: go was given $2"; }
+
+readonly COPY=scripts/lint KIT_LINT=kit/templates/project/lint
+readonly COPIED_GO="$COPY/literals/literals.go"
+new_repo shell-only
+mkdir -p "$R/scripts"; cp -R "$src/kit/templates/project/lint" "$R/$COPY"
+source_file run.sh <<'SH'
+echo hello
+SH
+stage
+recorded "$COPY/code-checks.mjs"
+clean "shell only, the copied folder"
+not_started "shell only, the copied folder"
+# a runner outside the project, as /scaffold tries one, on the same project
+recorded "$CHECK"
+clean "shell only, a runner outside the project"
+not_started "shell only, a runner outside the project"
+
+# with a Go file of its own, go reads that one, and none of the kit's
+source_file main.go <<'GO'
+package main
+
+func main() {}
+GO
+# a Go file of the project's own inside the copied folder is source like any other
+source_file "$COPY/own.go" <<'GO'
+package own
+GO
+stage
+recorded "$COPY/code-checks.mjs"
+clean "an own Go file"
+[ -s "$GO_LOG" ] || fail "an own Go file: go was not started"
+given "an own Go file" main.go
+given "an own Go file in the copied folder" "$COPY/own.go"
+not_given "an own Go file" "$COPIED_GO"
+
+# in the kit's own repository the folder is source, not a copy: its Go file is read
+new_repo kit-repo
+mkdir -p "$R/kit/templates/project" "$R/kit/project-checks"
+cp -R "$src/kit/templates/project/lint" "$R/$KIT_LINT"
+source_file kit/project-checks/comment-limit.sh <<'SH'
+echo limit
+SH
+stage
+recorded "$KIT_LINT/code-checks.mjs"
+clean "the kit's repository"
+given "the kit's repository" "$KIT_LINT/literals/literals.go"
 exit $((fails > 0))

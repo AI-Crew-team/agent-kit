@@ -110,6 +110,17 @@ want "vuln command runs in DIR" "$r" "$(cat "$tmp/log/vuln-cwd" 2>/dev/null)"
 export AGENT_KIT_AUDIT_VULN_CMD="exit 0"; crit "vuln command passes"
 export AGENT_KIT_AUDIT_VULN_CMD="true"
 
+# with no command injected the lockfile picks the tool. A version manager's shim of it, with no version set, is no tool
+unset AGENT_KIT_AUDIT_VULN_CMD
+mkdir -p "$tmp/shim" "$tmp/answers"
+printf '#!/bin/sh\necho "No version is set for shim: pnpm" >&2\nexit 1\n' >"$tmp/shim/pnpm"
+printf '#!/bin/sh\n[ "$1" != --version ] || exit 0\nexit 1\n' >"$tmp/answers/pnpm"
+chmod +x "$tmp/shim/pnpm" "$tmp/answers/pnpm"
+base_web vuln-shim
+PATH="$tmp/shim:$PATH" crit "a pnpm shim is a missing tool"
+PATH="$tmp/answers:$PATH" crit "a pnpm that answers and reports" vulnerable-dependency
+export AGENT_KIT_AUDIT_VULN_CMD="true"
+
 base_web secret
 printf 'aws_access_key_id = AKIA%s\naws_secret_access_key = %s\n' "$SECRET_KEY_PART" "$SECRET_VALUE_PART" >"$r/config.txt"; commit_all
 crit "secret-in-repo (tracked)" secret-in-repo

@@ -1,5 +1,6 @@
 // The code checks of a project, one command. See README.md.
 //   node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
+//     [--baseline FILE]
 // Exit codes: 0 clean, 1 findings, 2 cannot run. A check that could not look at everything never passes.
 import { spawnSync } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
@@ -9,7 +10,7 @@ import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./
 import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
 import { scanSwift } from "./literals/swift.mjs";
-import { CannotRun, fill, isString, loadSettings, matcher, PROJECT_FILE, Type } from "./settings.mjs";
+import { CannotRun, fill, isString, loadSettings, answers, matcher, Need, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
 const EXIT_CLEAN = 0;
@@ -107,13 +108,13 @@ const UNCOVERED_SHEBANGS = Object.freeze([
   ["Fish", /^#!.*\bfish\b/],
 ]);
 const Scan = Object.freeze({ python: "py", shell: "sh" });
-const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config" });
+const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config", BASELINE: "--baseline" });
 const SCHEMA = Object.freeze({
   literals: { exclude: Type.STRINGS, text: Type.BOOLEAN, keyFunctions: Type.STRINGS, linter: Type.COMMAND },
   vue_template: { exclude: Type.STRINGS, keyFunctions: Type.STRINGS },
 });
 const MESSAGES = Object.freeze({
-  USAGE: "usage: node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]",
+  USAGE: "usage: node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE] [--baseline FILE]",
   UNKNOWN_CHECK: "unknown check {name}",
   UNKNOWN_OPTION: "unknown option {name}",
   NO_VALUE: "{name} needs a value",
@@ -129,6 +130,7 @@ const MESSAGES = Object.freeze({
   WRITTEN: "{file}: {count} entries written",
   REFUSED: "{file} was not changed: it only goes down. Fix the findings above.",
   CANNOT: "code-checks cannot run: {reason}",
+  NEEDS: "code-checks needs: {need}",
   CLEAN: "{name}: clean",
   IGNORED: "{count} file(s) ignored by the ESLint config were not checked: {files}",
   NOT_COVERED_ONE: "not covered: {language} ({count} file)",
@@ -150,6 +152,7 @@ function parseArgs(args) {
     else if (arg === Option.LIST) given.list = true;
     else if (arg === Option.BASE) given.base = value(arg);
     else if (arg === Option.CONFIG) given.config = value(arg);
+    else if (arg === Option.BASELINE) given.baseline = value(arg);
     else if (arg.startsWith(FLAG_PREFIX)) throw new CannotRun(fill(MESSAGES.UNKNOWN_OPTION, { name: arg }));
     else given.positional.push(arg);
   }
@@ -205,15 +208,19 @@ function scan(root, language, files, { text, keyFunctions = [] }) {
       stdio: PIPE,
       maxBuffer: BUFFER,
     });
-    const failed = (reason) => new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }));
+    // asked after a failure only: a shim exits as a scan with findings does, and then writes no report
+    const failed = (reason) => {
+      const need = answers(PYTHON, undefined, { cwd: root }) ? undefined : Need.PYTHON;
+      return new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }), need);
+    };
     if (result.status !== EXIT_CLEAN && result.status !== EXIT_FINDINGS) {
-      throw failed(result.error?.message ?? result.stderr.trim().slice(-SHOWN_CHARS));
+      throw failed(spawnReason(result, SHOWN_CHARS));
     }
     let data;
     try {
       data = JSON.parse(result.stdout);
     } catch (error) {
-      throw failed(error.message);
+      throw failed(spawnReason(result, SHOWN_CHARS) || error.message);
     }
     for (const { file, line, key, message } of data) found.push({ rule: LITERAL_RULE, key, path: file, line, message });
   }
@@ -260,7 +267,7 @@ function templateFindings(root, files, { keyFunctions }) {
     try {
       found = checkTemplate(readFileSync(full, ENCODING), full, compilerFor(full), { keyFunctions });
     } catch (error) {
-      throw new CannotRun([file, error.message].join(LABEL_JOIN));
+      throw new CannotRun([file, error.message].join(LABEL_JOIN), error.need);
     }
     return found.map((one) => ({
       rule: one.kind,
@@ -303,7 +310,8 @@ function run(args) {
   }
   const { project, settings } = loadSettings({ root, key: SETTINGS_KEY, schema: SCHEMA, configFile: given.config });
   const own = settings[check.section] ?? {};
-  const baseline = readBaseline(root, check.baseline, BASELINE_FIELDS);
+  const baselineFile = given.baseline ? posix(relative(root, resolve(given.baseline))) : check.baseline;
+  const baseline = readBaseline(root, baselineFile, BASELINE_FIELDS);
   const result = check.findings(root, projectFiles(root, own.exclude ?? []), own);
   const found = result.found.sort(byPlace);
   const notes = result.notes.map((text) => fill(MESSAGES.NOTE, { text }));
@@ -325,10 +333,10 @@ function run(args) {
   }
   if (given.update) {
     if (baseline && grown.length) {
-      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: check.baseline }), ...notes], code: EXIT_FINDINGS };
+      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: baselineFile }), ...notes], code: EXIT_FINDINGS };
     }
-    const count = writeBaseline(root, check.baseline, cases, BASELINE_FIELDS);
-    const written = fill(MESSAGES.WRITTEN, { file: check.baseline, count });
+    const count = writeBaseline(root, baselineFile, cases, BASELINE_FIELDS);
+    const written = fill(MESSAGES.WRITTEN, { file: baselineFile, count });
     const code = never.length ? EXIT_FINDINGS : EXIT_CLEAN;
     return { lines: [...never.map((item) => lineOf(item)), written, ...notes], code };
   }
@@ -336,9 +344,9 @@ function run(args) {
   if (baseline) {
     const values = (item, now, allowed) => ({ key: item.key, now, allowed });
     for (const { item, now, allowed } of stale) {
-      lines.push(line(Rule.STALE, check.baseline, baseline.lineOf(item), fill(MESSAGES.STALE, values(item, now, allowed))));
+      lines.push(line(Rule.STALE, baselineFile, baseline.lineOf(item), fill(MESSAGES.STALE, values(item, now, allowed))));
     }
-    const base = baselineAtBase(root, check.baseline, BASELINE_FIELDS, {
+    const base = baselineAtBase(root, baselineFile, BASELINE_FIELDS, {
       base: given.base ?? setting(project, BASE_KEY),
       devBranch: setting(project, DEV_BRANCH_KEY),
     });
@@ -346,7 +354,7 @@ function run(args) {
     if (base.entries) {
       for (const { item, now, allowed } of growth(baseline.entries, base.entries, BASELINE_FIELDS)) {
         const message = fill(MESSAGES.GROWTH, { ...values(item, now, allowed), commit: base.commit });
-        lines.push(line(Rule.GROWTH, check.baseline, baseline.lineOf(item), message));
+        lines.push(line(Rule.GROWTH, baselineFile, baseline.lineOf(item), message));
       }
     }
   }
@@ -361,5 +369,6 @@ try {
 } catch (error) {
   const reason = error instanceof CannotRun ? error.message : error.stack;
   process.stderr.write(fill(MESSAGES.CANNOT, { reason }) + NEWLINE);
+  if (error.need) process.stderr.write(fill(MESSAGES.NEEDS, { need: error.need }) + NEWLINE);
   process.exitCode = EXIT_CANNOT;
 }

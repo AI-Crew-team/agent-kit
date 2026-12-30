@@ -35,9 +35,9 @@ for t in go golangci-lint pnpm node curl; do command -v "$t" >/dev/null 2>&1 || 
 part_entry() {
   local h="$1" gen; gen="$(val "$stacks" "$h" generator)"; gen="${gen//<name>/$PROOF_NAME}"
   jq -n --arg gen "$gen" --arg chk "$(val "$stacks" "$h" check)" --arg tf "$(val "$stacks" "$h" test_file)" --arg pm "$(val "$stacks" "$h" package_manager)" \
-    --arg pv "$(val "$stacks" "$h" preview)" --arg ps "$(val "$stacks" "$h" preview_stop)" \
+    --arg pv "$(val "$stacks" "$h" preview)" --arg ps "$(val "$stacks" "$h" preview_stop)" --arg prof "$(val "$stacks" "$h" profile)" \
     --argjson needs "$(val "$stacks" "$h" needs)" --argjson tp "$(val "$stacks" "$h" test_paths)" --argjson rp "$(val "$stacks" "$h" runtime_paths)" '
-    { generator: $gen, needs: $needs, check: $chk, test_file: $tf, test_paths: $tp, runtime_paths: $rp, package_manager: $pm, preview: $pv, preview_stop: $ps }'
+    { generator: $gen, profile: $prof, needs: $needs, check: $chk, test_file: $tf, test_paths: $tp, runtime_paths: $rp, package_manager: $pm, preview: $pv, preview_stop: $ps }'
 }
 t="$tmp/ws/$PROOF_NAME"; mkdir -p "$tmp/ws"
 jq -n --arg t "$t" --arg name "$PROOF_NAME" --argjson m "$moments" --argjson s "$(part_entry "$ROW_GO")" --argjson w "$(part_entry "$ROW_VUE")" '

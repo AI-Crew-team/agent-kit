@@ -7,7 +7,6 @@
     {"rule":"folder-size","path":"kit/bin/host","count":13},
     {"rule":"folder-size","path":"kit/bin/landing","count":17},
     {"rule":"folder-size","path":"kit/bin/stages","count":15},
-    {"rule":"folder-size","path":"kit/project-checks","count":13},
     {"rule":"folder-size","path":"kit/skills/playtest/scripts","count":16},
     {"rule":"folder-size","path":"tests/checks","count":22},
     {"rule":"folder-size","path":"tests/delivery","count":53},
@@ -15,10 +14,9 @@
     {"rule":"folder-size","path":"tests/install","count":30},
     {"rule":"folder-size","path":"tests/lib","count":18},
     {"rule":"folder-size","path":"tests/repo","count":20},
-    {"rule":"folder-size","path":"tests/scaffold","count":23},
+    {"rule":"folder-size","path":"tests/scaffold","count":22},
     {"rule":"folder-size","path":"tests/skills","count":20},
     {"rule":"folder-size","path":"tests/tools","count":18},
-    {"rule":"folder-size","path":"tests/tracker","count":19},
-    {"rule":"test-place","path":"kit/templates/project/lint/eslint","count":1}
+    {"rule":"folder-size","path":"tests/tracker","count":19}
   ]
 }

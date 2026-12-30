@@ -3,6 +3,8 @@
 # private layout's refusal of shared, and the --feature-docs switch of an existing adapter. Every project is made in a mktemp
 # folder. The kit is copied with a stub doctor, as in adapt.test.sh.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly APPROVERS_JSON='[101,202]'
 readonly APPROVERS_ARG='303,404'
@@ -57,8 +59,10 @@ adapt() {
       "release-checked": null, "released": null, "sent-back": null}
   }' | jq "${3:-.}" >"$A"
 }
-# merged: take kit-setup into the checked out branch and forget the run, so a new run starts over
-merged() { git -C "$P" merge -q kit-setup; git -C "$P" branch -q -d kit-setup; rm -f "$P/private/scaffold-state.json"; }
+# forget: the project forgets its run, state and answers, so a new run starts over
+forget() { rm -f "$P/private/scaffold-state.json" "$P/private/scaffold-answers.json"; }
+# merged: take kit-setup into the checked out branch and forget the run
+merged() { git -C "$P" merge -q kit-setup; git -C "$P" branch -q -d kit-setup; forget; }
 
 # ---- adapt mode ----
 repo shared; adapt shared committed ".feature_docs = \"shared\" | .feature_docs_approvers = $APPROVERS_JSON"
@@ -79,7 +83,7 @@ run "$tmp/cwd" --answers "$A" --yes
 check "rerun without the field" 0 "$rc"
 is "rerun keeps shared" '"shared"' "$(field "$P/agent-kit.json" .feature_docs)"
 is "rerun keeps approvers" "$APPROVERS_JSON" "$(field "$P/agent-kit.json" .feature_docs_approvers)"
-rm -f "$P/private/scaffold-state.json"
+forget
 
 adapt shared committed '.feature_docs = "private"'
 run "$tmp/cwd" --answers "$A"
@@ -133,7 +137,7 @@ contains "switch refusal offers the committed layout" "$NEEDS_COMMITTED" "$out"
 is "private adapter unchanged" '"private"' "$(field "$P/private/agent-kit.json" .feature_docs)"
 
 jq '.feature_docs = "shared"' "$P/private/agent-kit.json" >"$tmp/in/priv.ak"; cp "$tmp/in/priv.ak" "$P/private/agent-kit.json"
-rm -f "$P/private/scaffold-state.json"
+forget
 adapt priv private
 run "$tmp/cwd" --answers "$A" --yes
 check "private layout refuses a shared adapter" "$EXIT_USAGE" "$rc"

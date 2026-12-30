@@ -4,7 +4,7 @@
 # Python project file at the root or up to two folders down. Code in a language the check cannot read counts too and is
 # named. The kit's own repo does not apply.
 set -uo pipefail
-source "$(dirname "$0")/lib/code-check-wired.sh"
+source "$(dirname "$0")/lib/wired.sh"
 readonly APPLIES='^([^/]+/){0,2}(package\.json|\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s|\.eslintrc(\.[a-z]+)?|pyproject\.toml|requirements[^/]*\.txt|setup\.py)$'
 readonly LEGACY_ESLINT='(^|/)\.eslintrc(\.[a-z]+)?$'
 # folders the check leaves out

@@ -1,4 +1,5 @@
 // What every check of this folder shares: the settings of a project (agent-kit.json), path globs and messages.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -31,8 +32,39 @@ const WANTED = Object.freeze({
 
 export const Type = Object.freeze({ BOOLEAN: "boolean", STRINGS: "strings", COMMAND: "command" });
 
-/** The check could not run: exit 2, never a pass. */
-export class CannotRun extends Error {}
+/** What a check may lack, worded to follow "install". A caller reads it to tell a person what to add. */
+export const Need = Object.freeze({
+  GO: "the go command",
+  LINTER: "oxlint or ESLint, as a development dependency",
+  PYTHON: "python3",
+  VUE_COMPILER: "the Vue compiler, @vue/compiler-sfc, which the vue package brings",
+});
+
+const NO_SUCH_COMMAND = "ENOENT";
+
+/** `need` when a command could not be started because it is not there. One that is there and fails needs nothing installed. */
+export const needIfMissing = (error, need) => (error?.code === NO_SUCH_COMMAND ? need : undefined);
+
+const VERSION_ARGS = Object.freeze(["--version"]);
+const NO_STREAMS = "ignore";
+
+/**
+ * A tool is installed when its version call answers. A version manager's shim with no version set is on PATH and fails
+ * whatever it is asked, so the file alone says nothing. `options` are those of the spawn, its folder among them.
+ */
+export const answers = (command, args = VERSION_ARGS, options = {}) =>
+  spawnSync(command, args, { ...options, stdio: NO_STREAMS }).status === 0;
+
+/** Why a spawned program failed: what it wrote, else the spawn's own error, which a program that exits early hides behind. */
+export const spawnReason = (result, limit) => result.stderr?.trim().slice(-limit) || result.error?.message || "";
+
+/** The check could not run: exit 2, never a pass. `need` is set only when the thing is not there to run. */
+export class CannotRun extends Error {
+  constructor(message, need) {
+    super(message);
+    this.need = need;
+  }
+}
 
 const QUOTE_MARK = '"';
 const ESCAPED_QUOTE = '\\"';

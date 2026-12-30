@@ -32,7 +32,7 @@ export const BASELINE_RULES = new Set([
 
 const NAMES_SHOWN = 3;
 const BASELINED = " (baseline)";
-const CONTROL = /[\u0000-\u001f\u007f]/g;
+const CONTROL = /\p{Cc}/gu;
 const KEY_SEPARATOR = "\0";
 const Message = Object.freeze({
   MORE: " and {more} more",

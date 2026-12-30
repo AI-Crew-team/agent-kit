@@ -12,7 +12,8 @@ cmd="${AGENT_KIT_OXFMT:-$DEFAULT_COMMAND}"
 fail() { echo "prettier: $1"; exit "$EXIT_PRETTIER"; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 cp "$here/fixtures/sample.vue" "$tmp/sample.vue" || fail "the fixture is missing"
-if command -v "$cmd" >/dev/null 2>&1; then run=("$cmd")
+# installed means it answers its version call: a version manager's shim with no version set is on PATH and fails
+if command -v "$cmd" >/dev/null 2>&1 && "$cmd" --version >/dev/null 2>&1; then run=("$cmd")
 elif [ -z "${AGENT_KIT_OXFMT:-}" ] && command -v pnpm >/dev/null 2>&1 && pnpm exec "$cmd" --version >/dev/null 2>&1; then run=(pnpm exec "$cmd")
 else fail "$cmd not found"
 fi

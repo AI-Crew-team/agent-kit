@@ -6,21 +6,25 @@ The rest of this folder fails a project on values written in place (`literals`) 
 
 ## Add the checks to a project
 
-1. Copy this whole folder to the project's `lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
+`/scaffold` does this for a new or adapted project that has code the checks can read: it copies the folder to `scripts/lint/`, writes the baselines and puts the calls in the `check` command, behind the folder structure check. In the private layout the folder is `private/scripts/lint/`, and each call names the runner and its baseline through `$(git rev-parse --path-format=absolute --git-common-dir)/..`, the main worktree, because only that one holds `private/`. A check is left out only when a tool it needs is missing (`go`, `python3`, a linter or the Vue compiler; one on `PATH` that does not answer its version call, such as a version manager's shim with no version set, is missing), and the hand-over says how to add it. A tool that is there and fails or is killed stops the run, which names the check and the reason: a new project has no first commit yet, an existing one is not changed any further, and the same command finishes once the cause is gone. To do it by hand:
+
+1. Copy this whole folder to the project's `scripts/lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
 2. Have Node 22 or newer, git, `python3` for Python and shell files, and `go` for Go files (Swift needs no tool). The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
 3. Adopt today's cases, then commit the baseline files:
 
 ```sh
-node lint/code-checks.mjs literals --update-baseline
-node lint/code-checks.mjs vue-template --update-baseline
+node scripts/lint/code-checks.mjs literals --update-baseline
+node scripts/lint/code-checks.mjs vue-template --update-baseline
 ```
 
-4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting).
+4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting). To put them in front of a command that is there, such as the `check` of `agent-kit.json`, wrap that command. As a JSON string holds it: `node scripts/lint/code-checks.mjs literals . && (\n<the command that is there>\n)`. In an existing project a person merges the change request that adopts them: it changes `check` in `agent-kit.json`. Without `( )` a later command can hide the failure, and the project checks then report the call as missing.
 
-The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
+A project that formats with oxfmt or prettier lists `scripts/lint/` in `.prettierignore`.
+
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call counts in a file that runs things and in the `check` of `agent-kit.json` or `private/agent-kit.json`. A call that cannot fail does not count: one followed, in `check` or a `package.json` script, by another command behind `;` or on a new line, unless the two are chained by `&&` and `( )`; one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count); and one the shell never reaches: after `||` in the same list, or after an `exit` or `exec` that always runs. In a YAML file the lines of one block (`run: |`) count as one script, so an `exit` on an earlier line of it counts too; separate items of a GitLab `script:` list are read one by one. `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
-node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
+node scripts/lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE] [--baseline FILE]
 ```
 
 Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter, a file the linter did not lint or cannot parse, a linter that fails or gives no report, a bad setting or baseline. `--list` prints every case, marks the baselined ones and exits 0.
@@ -44,13 +48,13 @@ A run names each language it found and cannot read, also when it passes: `note: 
 
 Files that your ESLint config ignores are not checked. The run passes and names them: `note: N file(s) ignored by the ESLint config were not checked: ...` (the first five).
 
-A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only the copied `lint/` folder is then skipped.
+A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only copies of the kit's `lint/` and `structure/` folders are then skipped.
 
 The linter has to be able to read each file it gets. ESLint needs a TypeScript parser in its config for `.ts` files and a Vue parser for `.vue` files, and `eslint.config.ts` must load in Node. Where a folder has both configs, oxlint is used. A script without an extension (a `node` shebang) has to be matched by the ESLint config, or be excluded.
 
 ## The baseline
 
-`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` hold the cases the project had when it adopted a check. A case is its rule and its value or expression. The kind of quotes is not part of it (`'a'`, `"a"` and a template without placeholders are one case), so a formatter changes nothing; a number counts as written. Only the total for each case counts, so moving or renaming a file passes.
+`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` (or the file named with `--baseline`) hold the cases the project had when it adopted a check. A case is its rule and its value or expression. The kind of quotes is not part of it (`'a'`, `"a"` and a template without placeholders are one case), so a formatter changes nothing; a number counts as written. Only the total for each case counts, so moving or renaming a file passes.
 
 - One more case than the baseline allows fails, and the report names the files that grew.
 - One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.
@@ -71,7 +75,7 @@ All optional, under `code_checks` in `agent-kit.json`, or the same object in a f
 }
 ```
 
-`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions (in Python it adds to `_`, `gettext` and `ngettext`). `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint.
+`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions (in Python it adds to `_`, `gettext` and `ngettext`). `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint. A bare name that is not on `PATH` counts as a missing tool; a command written with a path that cannot be started is a wrong setting and stops the check.
 
 ## Disable comments
 
@@ -129,7 +133,7 @@ A number, a string with any literal part (`"\(a):\(b)"` too, `"\(a)"` not) or a 
 `vue-template` runs it. It also works on its own:
 
 ```sh
-node lint/vue/template-check.mjs [--json] FILE_OR_DIR...
+node scripts/lint/vue/template-check.mjs [--json] FILE_OR_DIR...
 ```
 
 It uses the project's own Vue 3 compiler, and cannot check a template in another language such as Pug, or a `<template src>` that is not there.

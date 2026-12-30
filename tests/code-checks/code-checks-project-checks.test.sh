@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# kit/project-checks/code-literals.sh and vue-template.sh: a project the check applies to must run
-# `code-checks.mjs <name>` from a file that really runs things, with the script at that path. Exit codes as
+# kit/project-checks/code/code-literals.sh and vue-template.sh: a project the check applies to must run
+# `code-checks.mjs <name>` from a file that really runs things or from the adapter's check, with the script at that path. Exit codes as
 # kit/project-checks/README.md: 0 done, 1 missing (the message gives the steps, baseline before CI), 2 does not apply.
 # Folders are made up. Also: the runner kit/bin/checks/project-checks and the CHANGELOG `By hand:` line.
 source "$(dirname "$0")/../lib/lib.sh"
@@ -10,9 +10,9 @@ readonly RUN_LITERALS='node lint/code-checks.mjs literals .' RUN_TEMPLATE='node 
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "${tmp:?}"' EXIT
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n' >"$tmp/gitconfig"
-checks="$src/kit/project-checks"
+checks="$src/kit/project-checks/code"
 for name in "$LITERALS" "$TEMPLATE"; do
-  [ -f "$checks/$name.sh" ] || { echo "  kit/project-checks/$name.sh is missing"; fails=$((fails+1)); }
+  [ -f "$checks/$name.sh" ] || { echo "  kit/project-checks/code/$name.sh is missing"; fails=$((fails+1)); }
 done
 
 p="$tmp/p"
@@ -153,6 +153,27 @@ fresh; put package.json '{}'; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "th
 fresh; put package.json '{}'; runner_script; put .gitlab-ci.yml '    - node tools/code-checks.mjs literals .'
 want "another path than the copied one" "$LITERALS" "$EXIT_MISSING"
 
+# --- a call in the adapter's check, where /scaffold puts it -------------------------------------------------------------------
+readonly PRIVATE_RUN='node private/scripts/lint/code-checks.mjs literals .'
+adapter_json() { jq -cn --arg c "$1" '{check: $c}'; }
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && make check")"
+want "the committed adapter's check" "$LITERALS" "$EXIT_DONE"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS || true")"
+want "the adapter's check throws the failure away" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS --update-baseline")"
+want "the adapter's check only writes the baseline" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && make check; make check")"
+want "a later command hides the failure" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && (make check; make check)")"
+want "the old commands wrapped" "$LITERALS" "$EXIT_DONE"
+# private_adapter CHECK: the private layout: the adapter and the runner below private/, which git ignores
+private_adapter() {
+  fresh; put package.json '{}'; put .gitignore 'private/'; runner_script private/scripts/lint
+  put private/agent-kit.json "$(adapter_json "$1")"
+}
+private_adapter "$PRIVATE_RUN && make check"; want "the private adapter's check" "$LITERALS" "$EXIT_DONE"
+private_adapter 'make check'; want "a private adapter that does not call it" "$LITERALS" "$EXIT_MISSING"
+
 # --- the message: what is wrong, then the steps, the baseline before CI ------------------------------------------------------
 # step LABEL TEXT: the first line after the previous step that holds TEXT; sets at
 step() {
@@ -166,12 +187,15 @@ message() {
   check "$name message exit" "$EXIT_MISSING" "$rc"
   contains "$name line 1 names the check" "$check_name" "$(head -n 1 <<<"$out")"
   at=1
-  step "$name copy" 'templates/project/lint'
-  step "$name adopt" "node lint/code-checks\.mjs $check_name \. --update-baseline"
+  step "$name copy" 'templates/project/lint/? .*scripts/lint/'
+  step "$name adopt" "node scripts/lint/code-checks\.mjs $check_name \. --update-baseline"
   step "$name commit" 'commit.*baseline|baseline.*commit'
-  step "$name enforce" "node lint/code-checks\.mjs $check_name \.([^ a-z-]| [^-]|$)"
+  step "$name enforce" "node scripts/lint/code-checks\.mjs $check_name \.([^ a-z-]| [^-]|$)"
   matches "$name: the last step names CI" '(^|[^A-Za-z])CI([^A-Za-z]|$)' "$out"
   matches "$name: and the commit hook" 'commit hook' "$out"
+  # \n is two characters: the form is the text of a JSON string
+  contains "$name: in front of a command that is there, wrapped" \
+    "node scripts/lint/code-checks.mjs $check_name . && (\n<the command that is there>\n)" "$out"
 }
 message "$LITERALS" literals
 message "$TEMPLATE" vue-template
@@ -183,7 +207,7 @@ for name in "$LITERALS" "$TEMPLATE"; do run "$name"; done
 [ "$before" = "$(listing)" ] || { echo "  a check changed the project"; fails=$((fails+1)); }
 
 changelog="$src/CHANGELOG.md"
-line="$(grep -E '^- (\*\*)?By hand:.*project-checks/' "$changelog" | grep -F "project-checks/$LITERALS.sh" | grep -F "project-checks/$TEMPLATE.sh" | head -n 1)"
+line="$(grep -E '^- (\*\*)?By hand:.*project-checks/' "$changelog" | grep -E "project-checks/(code/)?$LITERALS\.sh" | grep -E "project-checks/(code/)?$TEMPLATE\.sh" | head -n 1)"
 [ -n "$line" ] || { echo "  CHANGELOG.md has no line that begins 'By hand:' and names both checks"; fails=$((fails+1)); }
 for name in "$LITERALS" "$TEMPLATE"; do
   [ "$(sed -n 1p "$checks/$name.sh" 2>/dev/null)" = '#!/usr/bin/env bash' ] || { echo "  line 1 of $name.sh is not the bash shebang"; fails=$((fails+1)); }
@@ -295,6 +319,40 @@ counted "a GitHub job after the one that runs it continues on error" .github/wor
 counted "&& a command with a pipe" scripts/check.sh "$RUN_LITERALS && echo ok | cat"
 counted "|| exit with the quoted status" scripts/check.sh "$RUN_LITERALS || exit \"\$?\""
 counted "|| exit with the status" scripts/check.sh "$RUN_LITERALS || exit \$?"
+# --- a failure lost through the shell's grammar, in both code checks ----------------------------------------------------------
+readonly NL=$'\n'
+# grammar NAME CALL: which commands around CALL keep its failure, in the adapter's check and in a script
+grammar() {
+  local name="$1" call="$2" command
+  local lost=("if $call; then true; fi" "if $call${NL}then${NL}  true${NL}fi" "while $call; do break; done"
+    "until $call; do break; done" "! $call" "if ! $call; then echo failed; fi")
+  local kept=("if ! $call; then exit 1; fi" "if ! $call; then${NL}  echo failed${NL}  exit 1${NL}fi")
+  for command in "${lost[@]}"; do
+    base; put agent-kit.json "$(adapter_json "$command")"; want "adapter: $command" "$name" "$EXIT_MISSING"
+    base; put scripts/check.sh "$command"; want "script: $command" "$name" "$EXIT_MISSING"
+  done
+  for command in "${kept[@]}"; do
+    base; put agent-kit.json "$(adapter_json "$command")"; want "adapter: $command" "$name" "$EXIT_DONE"
+    base; put scripts/check.sh "$command"; want "script: $command" "$name" "$EXIT_DONE"
+  done
+  base; put package.json "$(jq -cn --arg c "$call${NL}true" '{scripts: {lint: $c}}')"
+  want "a package.json script, another command on the next line" "$name" "$EXIT_MISSING"
+}
+grammar "$LITERALS" "$RUN_LITERALS"
+grammar "$TEMPLATE" "$RUN_TEMPLATE"
+
+# --- a call that is never reached is no call ----------------------------------------------------------------------------------
+unwired "after || on its line" scripts/check.sh "true || $RUN_LITERALS"
+unwired "after an exit" scripts/check.sh "exit 0; $RUN_LITERALS"
+unwired "after an exit on its own line" scripts/check.sh "exit 0" "$RUN_LITERALS"
+unwired "after exec" scripts/check.sh "exec make check; $RUN_LITERALS"
+unwired "after exec on its own line" scripts/check.sh "exec make check" "$RUN_LITERALS"
+for command in "true || $RUN_LITERALS" "exit 0; $RUN_LITERALS" "exec make check && $RUN_LITERALS"; do
+  base; put agent-kit.json "$(adapter_json "$command")"; want "the adapter's check: $command" "$LITERALS" "$EXIT_MISSING"
+done
+counted "after && on its line" scripts/check.sh "make check && $RUN_LITERALS"
+counted "after an exit that may not run" scripts/check.sh "[ -f go.mod ] || exit 1" "$RUN_LITERALS"
+counted "after an exit inside an if" scripts/check.sh "if [ -z \"\$CI\" ]; then" "  exit 0" "fi" "$RUN_LITERALS"
 
 # --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
 # the matching files sort before the filler, so a search that stops at its first match leaves the listing still writing

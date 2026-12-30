@@ -18,6 +18,8 @@
 # The fakes: `glab` and a `gh` wrapper first on PATH log their calls; nothing is downloaded and no account is touched. The remote
 # is a bare repository in the case's own folder (the shared fake gh, and the fake glab here, make it under remotes/).
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_FAILED=1
 readonly EXIT_USAGE=2
 readonly MERGE_LEVEL_MAINTAINER=40

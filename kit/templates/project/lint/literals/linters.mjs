@@ -5,7 +5,8 @@ import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted } from "../settings.mjs";
+import { answers, CannotRun, canonicalString, fill, globSource, isObject, isQuoted, Need, needIfMissing, spawnReason } from "../settings.mjs";
+import { shippedByKit } from "./shipped.mjs";
 
 const ENCODING = "utf8";
 const PLUGIN_FILE = fileURLToPath(new URL("./plugin.js", import.meta.url));
@@ -26,8 +27,6 @@ const UNREADABLE_CONFIG = ".ts";
 const OXLINT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const BINARIES = Object.freeze(["node_modules", ".bin"]);
 const HIDDEN_PREFIX = ".";
-// The copied lint/ folder itself
-const OWN_FOLDER = fileURLToPath(new URL("../", import.meta.url));
 const NAMED_FILES = 5;
 const TEMP_PREFIX = "code-checks-";
 const ESLINT_CONFIG_NAME = "eslint.config.mjs";
@@ -119,15 +118,27 @@ function binaryFor(folder, name) {
 
 const isOxlint = (argv) => argv.some((part) => basename(part).startsWith(Linter.OXLINT));
 
-// The linter and config of one folder: oxlint where it has a config and can be run, else ESLint.
+// Whether the linter `name` on PATH runs when started in `folder`; asked once for each.
+const asked = new Map();
+function usable(name, folder) {
+  if (!onPath(name)) return false;
+  const key = [folder, name].join(NEWLINE);
+  if (!asked.has(key)) asked.set(key, answers(name, undefined, { cwd: folder, env: { ...process.env, ...LINTER_ENV } }));
+  return asked.get(key);
+}
+
+// The linter and config of one folder: oxlint where it has a config and can be run, else ESLint. `missing` when the folder
+// has a config and every linter on PATH for it fails to answer: no other linter stands in for it.
 function setupAt(folder, override) {
   const kinds = override ? [isOxlint(override) ? Linter.OXLINT : Linter.ESLINT] : [Linter.OXLINT, Linter.ESLINT];
   const found = kinds.flatMap((kind) => {
     const config = configIn(folder, kind);
     return config ? [{ kind, config, folder, command: override ?? [binaryFor(folder, kind)] }] : [];
   });
-  const runnable = found.find((setup) => override || setup.command[0] !== setup.kind || onPath(setup.kind));
-  return runnable ?? found.at(-1);
+  const runnable = found.find((setup) => override || setup.command[0] !== setup.kind || usable(setup.kind, folder));
+  if (runnable) return runnable;
+  // one that is nowhere on PATH is left to fail when it is started, which names it
+  return found.some((setup) => onPath(setup.kind)) ? { missing: true } : found.at(-1);
 }
 
 const onPath = (name) => (process.env.PATH ?? EMPTY).split(process.platform === WINDOWS ? PATH_LIST.win32 : PATH_LIST.other).some((at) => at && existsSync(join(at, name)));
@@ -154,7 +165,7 @@ function strayLinter(root, override) {
     const file = binaryUnder(root, kind);
     if (file) return bare(kind, [file]);
   }
-  const kind = kinds.find(onPath);
+  const kind = kinds.find((name) => usable(name, root));
   return kind && bare(kind, [kind]);
 }
 
@@ -162,6 +173,8 @@ function group(root, files, override) {
   const setups = new Map();
   const groups = new Map();
   const strays = [];
+  // files whose folder has a config and no linter for it
+  const blocked = [];
   const add = (setup, file) => {
     if (!groups.has(setup)) groups.set(setup, []);
     groups.get(setup).push(posix(relative(setup.folder, resolve(root, file))));
@@ -173,19 +186,17 @@ function group(root, files, override) {
       setup = setups.get(folder);
       if (setup) break;
     }
-    if (setup) add(setup, file);
+    if (setup?.missing) blocked.push(file);
+    else if (setup) add(setup, file);
     else strays.push(file);
   }
-  if (!strays.length) return groups;
-  const linter = strayLinter(root, override);
-  if (linter) {
-    for (const file of strays) add(linter, file);
-    return groups;
-  }
-  const foreign = strays.filter((file) => !resolve(root, file).startsWith(OWN_FOLDER));
+  const linter = strays.length ? strayLinter(root, override) : undefined;
+  if (linter) for (const file of strays) add(linter, file);
+  const unlinted = linter ? blocked : [...blocked, ...strays];
+  const foreign = unlinted.filter((file) => !shippedByKit(resolve(root, file), root));
   if (foreign.length) {
     const named = shown(foreign.slice(0, NAMED_FILES).join(LIST_JOIN));
-    throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }));
+    throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }), Need.LINTER);
   }
   return groups;
 }
@@ -218,7 +229,11 @@ function report(setup, args, temp) {
   });
   closeSync(out);
   const name = setup.command.join(SPACE);
-  if (result.error) throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: result.error.message }));
+  if (result.error) {
+    // only a bare name is looked up on PATH and can be missing: a path that cannot be started is a wrong setting
+    const need = basename(command) === command ? needIfMissing(result.error, command) : undefined;
+    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: spawnReason(result, SHOWN_CHARS) }), need);
+  }
   const text = readFileSync(file, ENCODING);
   const values = { command: name, folder: setup.folder, output: shown([result.stderr, text].join(NEWLINE)) };
   if (!OK_STATUS.has(result.status)) {

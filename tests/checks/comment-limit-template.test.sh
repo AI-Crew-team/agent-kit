@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# kit/templates/project/lint/eslint/: the comment-limit rule a project copies, its RuleTester test and a README; the
-# existing lint/ README points at the new folder. Text checks on the files, then (when node is on PATH) the rule file is loaded
+# kit/templates/project/lint/eslint/: the comment-limit rule a project copies and a README; the rule's RuleTester test
+# lies in tests/fixtures/, as a copied folder holds no test file. The existing lint/ README points at the folder. Text checks on the files, then (when node is on PATH) the rule file is loaded
 # and used. The part that lints code with the rule needs the `eslint` package: it runs when node can resolve it (NODE_PATH or the
 # folder tests are run from) and says "skipped" when it cannot. The rule file must hold no home path.
 source "$(dirname "$0")/../lib/lib.sh"
 d="$src/kit/templates/project/lint/eslint"
-rule="$d/comment-limit.js"; rtest="$d/comment-limit.test.js"; readme="$d/README.md"
+rule="$d/comment-limit.js"; rtest="$src/tests/fixtures/comment-limit/comment-limit.test.js"; readme="$d/README.md"
 for f in "$rule" "$rtest" "$readme"; do
   [ -f "$f" ] || { echo "  ${f#"$src"/} does not exist"; fails=$((fails+1)); }
 done
@@ -32,7 +32,7 @@ done
 
 # --- the test file ---------------------------------------------------------------------------------------------------------
 has "test uses RuleTester from eslint" "$rtest" "import[^;]*RuleTester[^;]*from 'eslint'"
-has "test imports the rule next to it" "$rtest" "from '[.]/comment-limit[.]js'"
+has "test imports the template's rule" "$rtest" "from '[./]*/kit/templates/project/lint/eslint/comment-limit[.]js'"
 has "test names the rule" "$rtest" "RULE_NAME = 'comment-limit'"
 has "test runs the rule" "$rtest" "[.]run\\(RULE_NAME"
 has "test has valid cases" "$rtest" 'valid:'
@@ -40,9 +40,9 @@ has "test has invalid cases" "$rtest" 'invalid:'
 
 # --- the README ---------------------------------------------------------------------------------------------------------------
 has "README gives the rule id" "$readme" 'local/comment-limit'
-has "README says how to run the RuleTester test" "$readme" 'RuleTester'
-has "README says the test runs with the project's own eslint" "$readme" 'own[^.]*eslint|eslint[^.]*own|(project|your).s[^.]*eslint'
-has "README names the test file" "$readme" 'comment-limit[.]test[.]js'
+hasnt "README points at no test file that is not there" "$readme" 'comment-limit[.]test[.]js'
+hasnt "the project check points at no test file that is not there" "$src/kit/project-checks/comment-limit.sh" 'comment-limit[.]test[.]js'
+[ ! -e "$d/comment-limit.test.js" ] || { echo "  the template folder still holds the test file"; fails=$((fails+1)); }
 has "README names the rule file" "$readme" 'comment-limit[.]js'
 has "README mentions oxlint" "$readme" 'oxlint'
 oxl="$(grep -i oxlint "$readme" 2>/dev/null || true)"

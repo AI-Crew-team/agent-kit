@@ -127,4 +127,32 @@ PATH="$plain_path" cannot "many stray files" stray/s01.js
 says_remedies "many stray files"
 grep -qw "$STRAYS" <<<"$err" || fail "many stray files: stderr does not say how many ($STRAYS): $err"
 ! grep -qF "stray/s$STRAYS.js" <<<"$err" || fail "many stray files: every file is listed"
+# --- the kit's copies, and the project's own files beside them ----------------------------------------------------------------
+# without a linter only the files the kit ships in scripts/lint/ and scripts/structure/ are skipped. The files come from the
+# template folders, so the program's list of them cannot go stale
+readonly COPIED=(lint structure) OWN_SOURCE='export const run = () => 4242;'
+new_repo shipped
+mkdir -p "$R/scripts"
+for folder in "${COPIED[@]}"; do cp -R "$src/kit/templates/project/$folder" "$R/scripts/$folder"; done
+put main.py 'x = 0'
+stage
+shipped() { out="$(cd "$R" && TMPDIR="$tmp/tmpdir" node scripts/lint/code-checks.mjs literals . 2>"$tmp/stderr")"; rc=$?; err="$(<"$tmp/stderr")"; all="$out"$'\n'"$err"; }
+shipped; clean "every file of both template folders is skipped"
+# own_file PATH: a file of the project's own there cannot be read without a linter
+own_file() {
+  put "$1" "$OWN_SOURCE"; stage
+  shipped; broken "own file $1" "$1"
+  git -C "$R" rm -q -f "$1"
+}
+while IFS= read -r folder; do own_file "$folder/own.js"; done < <(
+  cd "$R" && find scripts/lint scripts/structure -type d | LC_ALL=C sort
+)
+own_file scripts/lint/own.ts
+own_file scripts/structure/own.mjs
+own_file scripts/structure/own/nested.js
+# a name the kit ships in one folder is the project's own in another
+own_file scripts/structure/baseline.mjs
+own_file scripts/lint/check-structure.mjs
+own_file scripts/own.js
+
 exit $((fails > 0))
