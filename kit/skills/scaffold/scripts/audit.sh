@@ -35,7 +35,7 @@ EOL_FILE="$(cd "$(dirname "$0")" && pwd)/../references/eol.json"
 readonly EOL_FILE
 readonly PRUNE_DIRS="node_modules .git vendor dist build"
 readonly LAYOUT_PARTS="server web site clients contracts services"
-readonly LAYOUT_ALLOWED="server web site clients contracts services docs scripts private node_modules"
+readonly LAYOUT_ALLOWED="server web site clients contracts services packages docs scripts private node_modules"
 readonly LAYOUT_SHAPE="domain, app and adapters folders"
 readonly LAYOUT_SHAPE_DIRS="domain app adapters"
 

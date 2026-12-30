@@ -53,7 +53,7 @@ A deep module hides a lot of behaviour behind a small interface. When a module o
 
 ## Folders of a product
 
-One repo holds all parts by default, in fixed top-level names: `server/`, `web/`, `site/`, `clients/<platform>/`, `contracts/` and `services/<name>/` for further servers. `clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`. Each part keeps its own build tool and its own `AGENTS.md`. `contracts/` holds the API schema, the design tokens and the event names. A client regenerates its API code from `contracts/` in the pipeline and fails on a difference.
+One repo holds all parts by default, in fixed top-level names: `server/`, `web/`, `site/`, `clients/<platform>/`, `contracts/`, `services/<name>/` for further servers and `packages/` for code several apps share (`packages/apple/` is their Swift package). `clients/<platform>/`: one folder per client app, named after exactly the platform it runs on, for example `macos`, `iphone`, `ipad`, `android` or `windows`. Each part keeps its own build tool and its own `AGENTS.md`. `contracts/` holds the API schema, the design tokens and the event names. A client regenerates its API code from `contracts/` in the pipeline and fails on a difference.
 
 A product with one part gets a flat repo. A part moves to its own repo only when it has its own team, its own access rights, or must be published on its own.
 
