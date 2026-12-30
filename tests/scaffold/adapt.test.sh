@@ -53,7 +53,7 @@ readonly PREVIEW_PORT=4173
 readonly SIZES_JSON='{"XS":1,"S":2,"M":3,"L":5,"XL":8}'
 readonly CUSTOM_NESTED_JSON='[1, 2, 3]'
 readonly BAD_NUMBER=3
-readonly START_WAIT_POLLS=300
+readonly START_WAIT_POLLS=3000   # a busy computer can need minutes to get to the install
 readonly START_POLL_SECONDS=0.1
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT

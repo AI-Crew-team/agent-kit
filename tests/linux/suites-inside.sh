@@ -19,7 +19,7 @@ readonly APK_PACKAGES="bash git jq perl perl-utils curl ca-certificates lsof sql
 # They need pnpm, Go, Swift, Chromium or lefthook: about projects and about work on the kit, not the distribution. A full
 # run before a release has to run them on a machine that has these.
 readonly NEEDS_TOOLCHAINS='^tests/(scaffold/(analytics|stacks|layout-lint)|repo/release-gate-hook)\.test\.sh$'
-readonly NEEDS_GO='^tests/(scaffold-stacks/(go-build|no-go|stacks)|scaffold-stops/(complete-stop|printed|refusals|stop|untracked|wrong-kind)|scaffold-checks/(cannot-run-adapt|cannot-run-new|new-parts)|lang-checks/code-checks-go)\.test\.sh$'
+readonly NEEDS_GO='^tests/(scaffold-stacks/(go-build|no-go|stacks)|scaffold-stops/(complete-stop|printed|refusals|stop|untracked|wrong-kind)|scaffold-checks/(cannot-run-adapt|cannot-run-new|new-parts)|lang-checks/code-checks-(coverage|go))\.test\.sh$'
 # They ask mise for the eslint this repository pins.
 readonly NEEDS_ESLINT='^tests/(code-checks/code-checks-(eslint|files|repo|stray)|lang-checks/code-checks-shim|lint-rules/literal-rule-eslint)\.test\.sh$'
 # The bug-report service runs on our server, with a newer node than some distributions have.
