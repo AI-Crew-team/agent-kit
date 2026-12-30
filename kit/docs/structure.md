@@ -112,7 +112,7 @@ The check also reads the tree at the merge base of the base branch and `HEAD`, w
 
 The base is `--base`, else `base` in `agent-kit.json`, else `origin/<environments.dev.branch>`, else `origin/main`, without `origin/` when there is no such remote. In CI, fetch the full history (GitLab `GIT_DEPTH: "0"`, GitHub checkout `fetch-depth: 0`), or the run exits 2. On your own computer a missing base only prints a note.
 
-You can also rename the folder of a whole part or root. Change its path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most files of the folder must be renames.
+You can also rename the folder of a whole part or root, or move a flat repository into a new part. Change the path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most files of the folder must be renames.
 
 ## Go exceptions
 
@@ -122,7 +122,7 @@ A Go package is one compiler unit, and splitting it is not always right. A perso
 {"path":"server/internal/tasks/domain","reason":"one aggregate","production":30,"tests":23}
 ```
 
-It covers that exact folder, under a Go profile only. Each ceiling equals the number of files, or 12 when that side is within the limit. More files than the ceiling is a finding. Fewer is `stale-exception`, and `--update-baseline` lowers it. A package that was already over 12 at the base cannot get a higher ceiling than it had. A folder cannot be both an exception and a size violation.
+It covers that exact folder, under a Go profile only. Each ceiling equals the number of files, or 12 when that side is within the limit. More files than the ceiling is a finding. Fewer is `stale-exception`, and `--update-baseline` lowers it. A package that was already over 12 at the base cannot get a higher ceiling than it had, also after a rename, when most of its files are renames from the old folder. In the total above the limit, an excepted package counts at the base like any other case. Today it counts only its files that were in a case at the base, so you can split it, and its exception makes no room for other piles. A folder cannot be both an exception and a size violation.
 
 ## Add a profile
 

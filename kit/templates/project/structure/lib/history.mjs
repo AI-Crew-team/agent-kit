@@ -44,31 +44,42 @@ function placeBefore(was, rest) {
   return segmentsOf(was).slice(0, -segmentsOf(rest).length).join(SEP);
 }
 
+// the place most of these files were renamed from, or undefined; placeOf names the old place of one rename
+function renamedFrom(files, renames, placeOf) {
+  const votes = new Map();
+  for (const path of files) {
+    const was = renames.get(path);
+    if (was === undefined) continue;
+    const old = placeOf(was, path);
+    votes.set(old, (votes.get(old) ?? 0) + 1);
+  }
+  const [best] = [...votes].sort((a, b) => b[1] - a[1]);
+  return best && best[1] > files.length * MAJORITY ? best[0] : undefined;
+}
+
 // A part or root renamed together with its path in the settings has no file at the base: its place there is the folder
-// most of its files were renamed from. Returns [today's place, the place at the base] pairs.
+// most of its files were renamed from. The top folder holds every path, so from there only the names that now stand
+// in the new place left it.
 function movedRoots(settings, before, now, renames) {
   const registered = new Set([...settings.parts, ...settings.roots].map((root) => root.path));
   return [...registered].flatMap((path) => {
     if (path === TOP || before.some((entry) => within(entry.path, path))) return [];
-    const files = now.filter((entry) => within(entry.path, path));
-    const votes = new Map();
-    for (const file of files) {
-      const was = renames.get(file.path);
-      if (!was) continue;
-      const old = placeBefore(was, relativeTo(file.path, path));
-      if (old !== TOP && !registered.has(old)) votes.set(old, (votes.get(old) ?? 0) + 1);
-    }
-    const [best] = [...votes].sort((a, b) => b[1] - a[1]);
-    return best && best[1] > files.length * MAJORITY ? [[path, best[0]]] : [];
+    const files = now.map((entry) => entry.path).filter((file) => within(file, path));
+    const old = renamedFrom(files, renames, (was, file) => placeBefore(was, relativeTo(file, path)));
+    if (old === undefined || registered.has(old)) return [];
+    const names = new Set(files.map((file) => segmentsOf(relativeTo(file, path))[0]));
+    const left = old === TOP ? (was) => names.has(segmentsOf(was)[0]) : (was) => within(was, old);
+    return [{ path, old, left }];
   });
 }
 
 // the base tree and the renames with each moved root already at today's place, so both sides name a case alike
 function atTodaysPlaces(settings, snapshot, now, renames) {
-  const moved = movedRoots(settings, snapshot.entries, now, renames).sort((a, b) => b[1].length - a[1].length);
+  const moved = movedRoots(settings, snapshot.entries, now, renames).sort((a, b) => b.old.length - a.old.length);
+  const tracked = new Set(now.map((entry) => entry.path));
   const today = (path) => {
-    const pair = moved.find(([, old]) => within(path, old));
-    return pair ? join(pair[0], relativeTo(path, pair[1])) : path;
+    const root = !tracked.has(path) && moved.find(({ left }) => left(path));
+    return root ? join(root.path, relativeTo(path, root.old)) : path;
   };
   return {
     snapshot: { ...snapshot, entries: snapshot.entries.map((entry) => ({ ...entry, path: today(entry.path) })) },
@@ -76,11 +87,17 @@ function atTodaysPlaces(settings, snapshot, now, renames) {
   };
 }
 
+// where a file was at the base, or null when it is new
+const placeAtBase = (path, past, renames) => renames.get(path) ?? (past.sources.has(path) ? path : null);
+
+// the files in any case of a rule at the base
+const casedAtBase = (past, rule) => new Set([...past.cases.values()].filter((old) => old.rule === rule).flatMap((old) => old.files));
+
 // which of a case's files were not there before, in this case or another of its rule
 function fresh(found, past, renames) {
-  const members = new Set([...past.cases.values()].filter((old) => old.rule === found.rule).flatMap((old) => old.files));
+  const members = casedAtBase(past, found.rule);
   return found.files.filter((path) => {
-    const was = renames.get(path) ?? (past.sources.has(path) ? path : null);
+    const was = placeAtBase(path, past, renames);
     if (was === null) return true;
     return parentOf(was) !== parentOf(path) && !members.has(was);
   });
@@ -89,16 +106,22 @@ function fresh(found, past, renames) {
 function growth(current, past, renames, excepted) {
   const findings = [];
   const rules = new Map();
-  const excess = (found) => Math.max(0, found.count - floor(found.rule));
+  const excess = (rule, count) => Math.max(0, count - floor(rule));
   const tally = (rule) => {
     if (!rules.has(rule)) rules.set(rule, { now: 0, before: 0, grown: [], reported: false });
     return rules.get(rule);
   };
-  for (const [id, old] of past.cases) if (!excepted.has(id)) tally(old.rule).before += excess(old);
+  for (const old of past.cases.values()) tally(old.rule).before += excess(old.rule, old.count);
   for (const [id, found] of current.cases) {
-    if (excepted.has(id)) continue;
     const rule = tally(found.rule);
-    rule.now += excess(found);
+    // an excepted package adds only what it took from the cases of the base: its own growth is the ceiling's business
+    if (excepted.has(id)) {
+      const members = casedAtBase(past, found.rule);
+      const held = found.files.filter((path) => members.has(placeAtBase(path, past, renames)));
+      rule.now += excess(found.rule, held.length);
+      continue;
+    }
+    rule.now += excess(found.rule, found.count);
     const old = past.cases.get(id)?.count ?? floor(found.rule);
     if (found.count <= old) continue;
     rule.grown.push(found);
@@ -117,14 +140,25 @@ function growth(current, past, renames, excepted) {
   return findings;
 }
 
+const filesIn = (tree, folder) => [...tree.sources].filter((path) => parentOf(path) === folder);
+
+// the folder a package had at the base: its own, or when that held no file, the one it was renamed from
+function packageBefore(path, current, past, renames) {
+  if (filesIn(past, path).length) return path;
+  return renamedFrom(filesIn(current, path), renames, parentOf) ?? path;
+}
+
 // a side that was already over the limit keeps at most that ceiling
-function ceilings(stored, past) {
-  return stored.exceptions.flatMap((exception) => SIDES.flatMap(([side, rule]) => {
-    const old = past.cases.get(key(rule, exception.path))?.count;
-    if (old === undefined || exception[side] <= old) return [];
-    const raised = fill(Message.RAISED, { side, count: exception[side] });
-    return [finding(Rule.GROWTH, exception.path, raised, fill(Message.WAS, { count: old }), Message.NO_MORE)];
-  }));
+function ceilings(stored, current, past, renames) {
+  return stored.exceptions.flatMap((exception) => {
+    const before = packageBefore(exception.path, current, past, renames);
+    return SIDES.flatMap(([side, rule]) => {
+      const old = past.cases.get(key(rule, before))?.count;
+      if (old === undefined || exception[side] <= old) return [];
+      const raised = fill(Message.RAISED, { side, count: exception[side] });
+      return [finding(Rule.GROWTH, exception.path, raised, fill(Message.WAS, { count: old }), Message.NO_MORE)];
+    });
+  });
 }
 
 export function history(repository, options, settings, profiles, current, stored) {
@@ -137,7 +171,7 @@ export function history(repository, options, settings, profiles, current, stored
   const base = atTodaysPlaces(settings, repository.tree(merge), repository.index().entries, repository.renames(merge));
   const past = analyse(base.snapshot, settings, profiles);
   return {
-    findings: [...growth(current, past, base.renames, exceptedIds(stored)), ...ceilings(stored, past)],
+    findings: [...growth(current, past, base.renames, exceptedIds(stored)), ...ceilings(stored, current, past, base.renames)],
     unavailable: null,
   };
 }
