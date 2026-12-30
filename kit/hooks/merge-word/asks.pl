@@ -15,6 +15,9 @@
 # A name is REQUESTNO-<number> or link:<host/owner/repo>#<number>, the forms named_requests prints.
 #
 # The rules, all of which fail towards asking again:
+#   - A later message ends the approval of each request it names, unless it is a plain question about it or an order to
+#     merge it. One that holds back or points at the work and names none, one that picks, and one in another script end
+#     every approval (holds_back).
 #   - A question counts only in the fixed shape of QUESTION below: "Can I merge <requests>?", <requests> being links or
 #     #N. One such question as the last sentence, or numbered lines that are each one question.
 #   - A yes counts only as the whole answer (or its first sentence, with nothing after it that holds back), and only
@@ -23,6 +26,7 @@
 #     for nothing: the owner would read something else than the hook.
 use strict;
 use warnings;
+use Encode qw(decode);
 
 my $FIELD = "\x1f";
 my $LINE = "\x1e";
@@ -253,7 +257,7 @@ sub judge {
     if ($kind eq 'numbers') {
       my @n = sort { $a <=> $b } keys %$got;
       my $in_order = !grep { $n[$_] != $_ + 1 } 0 .. $#n;
-      return ([], [], 'unclear') if $q->{listed} || !$in_order || (@n != 1 && @n != @names);
+      return ([], [], 'unclear') if $q->{listed} || !$in_order || @n != @names;
       if (grep { !$got->{$_} } @n) {
         return ([], [], 'unclear') if grep { $got->{$_} } @n;
         @no = @names;
@@ -261,6 +265,42 @@ sub judge {
     } else { @yes = @names }
   }
   return (\@yes, \@no, '');
+}
+
+# --- a later message that holds back ----------------------------------------------------------------------------------
+
+# Words that put the work off or turn it down.
+my $HOLD = qr/\b(?:later|first|tomorrow|tonight|postpon\w*|delay\w*|defer\w*|close[sd]?|closing|reject\w*|redo|rework\w*|rebas\w*|wrong|broken|freeze|frozen|nein)\b|\bbad\s+idea\b|\bnot\s+happy\b|\b(?:don\x27?t|do\s+not)\s+do\b/;
+# "it" and "them", or "this" and "that" with nothing after them, mean the work that was just talked about.
+my $POINTS = qr/\b(?:it|them)\b|\b(?:this|that|these|those)\s*(?:,|$)/;
+my $PICK = qr/\b(?:only|just)\b/;
+# A question that asks how things are, not for a change.
+my $STATUS = qr/^\W*(?:(?:and|so|ok|okay|also|but|hey)\W+)*(?!(?:how|what)\s+(?:about|if)\b)(?:why|how|what|when|where|which|who|did|does|do|is|are|was|were|has|have)\b/;
+# An order to merge, with what it lists: the requests it names are approved by it, not held back.
+my $ORDER = qr/^\W*(?:(?:please|ok|okay|yes|sure|and|then|also)\W+)*(?:merge|ship|land)\b(?:[\s,&]*(?:(?:and|then|pr|mr|request|it|them|these|those|both|all)\b|[#!]?\d+))*/;
+# A branch or an item of a tracker: which request it belongs to is not known here.
+my $WORK = qr/\b(?:feat|fix|chore|docs|refactor|test|hotfix|bugfix|release)\/[\w.\/-]+|\b[a-z]{2,10}-\d+\b/;
+
+# What the message SAID does to the approvals before it: (1) when it ends them all, else (0, the request numbers it holds
+# back). ANSWERED: its first sentence was read as a yes, so only what follows is looked at.
+sub holds_back {
+  my ($said, $answered) = @_;
+  return 1 if decode('UTF-8', $said) =~ /(?=\p{L})\P{Latin}/;
+  (my $t = $said) =~ s/$REQUEST_URL/ #$3 /g;
+  $t =~ s/^[ \t]*\d{1,2}[.)](?=\s)//mg;
+  my @parts = split /((?:[?;]|!(?!\d)|(?<!\d)\.|\.(?!\d))+|\n+)/, $t;
+  my (%held, $all);
+  for (my $i = $answered ? 2 : 0; $i < @parts; $i += 2) {
+    my ($s, $end) = ($parts[$i], $parts[$i + 1] // '');
+    next if $end =~ /\?/ && $s =~ $STATUS;
+    $all = 1 if $s =~ $PICK || $s =~ $WORK;
+    my $rest = $s;
+    $rest =~ s/$ORDER// unless $s =~ $HOLD;
+    my @named = $rest =~ /(?:[#!]|(?<![\w.\/#!-]))(\d+)(?!\w|\.\d|%)/g;
+    $held{$_} = 1 for @named;
+    $all = 1 if !@named && ($rest =~ $HOLD || $rest =~ $POINTS);
+  }
+  return ($all ? 1 : 0, sort keys %held);
 }
 
 # --- the replay ------------------------------------------------------------------------------------------------------
@@ -274,7 +314,12 @@ for my $line (reverse @events) {
   next unless defined $text;
   s/$LINE/\n/g for $text, $ask //= '';
   my $said = plain($text);
-  if ($kind ne 'm') { last if takes_back($said); next }
+  if ($kind ne 'm') {
+    my ($all, @held) = holds_back($said, 0);
+    print join($FIELD, 'D', "$REQUEST$_"), "\n" for @held;
+    last if $all || takes_back($said);
+    next;
+  }
   last unless $text =~ /\S/;
   # The owner's latest words about a merge, for a refusal to quote.
   if ($latest && $said =~ /\bmerg/) {
@@ -302,6 +347,9 @@ for my $line (reverse @events) {
     print join($FIELD, 'C', $at, $ask_at, $cwd, $ask_cwd, "@named", $flat), "\n";
   }
   $latest = 0;
-  # A numbered answer says which question its "no" is for; every other message that holds back ends what came before it.
-  last if !$counted && takes_back($said);
+  # A numbered answer says which question its "no" is for; every other message that holds back ends what came before it,
+  # for the requests it names or for all. What the message itself approved is above and stays.
+  my ($all, @held) = $numbers ? (0) : holds_back($said, $answer ? 1 : 0);
+  print join($FIELD, 'D', "$REQUEST$_"), "\n" for @held;
+  last if $all || (!$counted && takes_back($said));
 }
