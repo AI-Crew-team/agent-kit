@@ -148,7 +148,7 @@ snap() {
 }
 # run ARGS...: auto-land in the project, output and errors together; sets rc.
 run() { out="$(cd "$P" && "$AL" "$@" 2>&1)"; rc=$?; }
-merge_calls() { /usr/bin/grep -c '^merge' "$FIX/calls.log" 2>/dev/null; true; }
+merge_calls() { /usr/bin/grep -c '^merge[[:space:]]' "$FIX/calls.log" 2>/dev/null; true; }
 dry() { run --dry-run; }   # a decision under --dry-run
 # decide NAME FILTER EXPECTED: snapshot FILTER, a dry run; the output holds EXPECTED and the exit code is 0.
 decide() { snap 1 "$2"; dry; check "$1" 0 "$rc"; contains "$1" "$3" "$out"; }
