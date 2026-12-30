@@ -56,6 +56,8 @@ readonly END_OF_IF='(^|[;[:space:]])fi([;&|)}[:space:]]|$)'
 readonly OTHER_BRANCH='(^|[;[:space:]])(else|elif)([;[:space:]]|$)'
 # an exit that fails whatever ran before it: `$?` is 0 after a negated call
 readonly EXITS_FAILING='(^|[;{[:space:]])(exit|return)[[:space:]]+([1-9][0-9]*|"?\$[A-Za-z_{])'
+# the shell files whose lines are one program, so that what an earlier line does holds for a later one
+readonly SHELL_FILES='(\.sh$|(^|/)\.husky/)'
 # a script that is about to be copied counts as there
 coming_script=""
 # the words that stand for the project's own command in a printed step
@@ -163,6 +165,64 @@ lost() {
     }'
 }
 
+# unreached TEXT: 0 when the shell never gets to a command that stands right after TEXT, or only by failing: an `exit` or an
+# `exec` of a program that always runs comes first, or a `||` of the same list. What an if, a loop, a case or a group holds
+# may not run, so it ends nothing. A here document is text, not commands.
+unreached() {
+  printf '%s' "$1" | awk -v pair="$OPERATOR_LENGTH" '
+    function fresh() { cond[depth] = 0; ored[depth] = 0; start = 1 }
+    function open_group() { depth++; fresh() }
+    function close_group() { if (depth > 0) depth--; start = 0 }
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      n = length(s); depth = 0; cases = 0; quote = ""; here = ""; joined = 0; fresh()
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1); two = substr(s, i, pair)
+        if (quote != "") { if (c == "\\" && quote == "\"") i++; else if (c == quote) quote = ""; continue }
+        if (c == " " || c == "\t") continue
+        if (two == "<<" && substr(s, i + pair, 1) != "<") {
+          rest = substr(s, i + pair); sub(/^-?[ \t]*["\047\\]?/, "", rest)
+          if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) here = substr(rest, 1, RLENGTH)
+          i++; start = 0; continue
+        }
+        if (c == "\n") {
+          while (here != "" && i < n) {
+            rest = substr(s, i + 1); end = index(rest, "\n")
+            line = end ? substr(rest, 1, end - 1) : rest
+            i += length(line) + (end ? 1 : 0)
+            sub(/^\t+/, "", line)
+            if (line == here) here = ""
+          }
+          if (!joined) fresh()
+          continue
+        }
+        joined = 0
+        if (two == "&&" || two == "||") { cond[depth] = 1; if (two == "||") ored[depth] = 1; start = 1; joined = 1; i++; continue }
+        if (c == ";" || c == "&") { fresh(); continue }
+        if (c == "|") { cond[depth] = 1; start = 1; joined = 1; continue }
+        if (c == "(") { if (!cases) open_group(); else start = 1; continue }
+        if (c == ")") { if (!cases) close_group(); else start = 1; continue }
+        if (c == "{" && substr(s, i + 1, 1) ~ /[ \t\n]/) { open_group(); continue }
+        if (c == "}" && substr(s, i - 1, 1) ~ /[ \t\n;]/) { close_group(); continue }
+        if (c == "\\") { i++; start = 0; continue }
+        if (c == "\"" || c == "\047") { quote = c; start = 0; continue }
+        if (!match(substr(s, i), /^[^ \t\n;&|(){}<>"\047\\]+/)) { start = 0; continue }
+        word = substr(s, i, RLENGTH); i += RLENGTH - 1
+        if (!start) continue
+        if (word ~ /^(then|do|else|elif|!)$/) { fresh(); continue }
+        if (word ~ /^(if|case|for|while|until|select)$/) { if (word == "case") cases++; open_group(); continue }
+        if (word ~ /^(fi|esac|done)$/) { if (word == "esac" && cases) cases--; close_group(); continue }
+        start = 0
+        if (depth > 0 || cond[depth]) continue
+        if (word == "exit") dead = 1
+        # an exec with only redirections goes on in the same shell
+        if (word == "exec" && substr(s, i + 1) !~ /^[ \t]*([0-9]*[<>]|[;&|\n]|$)/) dead = 1
+      }
+      for (d = 0; d <= depth; d++) if (ored[d]) dead = 1
+      exit !dead
+    }'
+}
+
 # loses_by_grammar CLAUSE SEGMENT AFTER: the shell drops the failure of the call because of where it stands: `! CALL`, the
 # condition of a loop, or of an `if` that does not exit with a failure when the call fails. CLAUSE is what is before the call
 # since the last `;` or new line, SEGMENT since the last operator. An `if !` whose `fi` is not in sight counts as kept.
@@ -193,7 +253,7 @@ script_there() {
 
 # runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
-  local line rest script call="$3" words before after command strict="" at count
+  local line rest script call="$3" words before after command strict="" at count earlier="" whole=""
   local -a texts=()
   case "${1##*/}" in
     # the adapter's check is one command for `sh -c`: its lines belong together
@@ -206,6 +266,7 @@ runs() {
     *)
       while IFS= read -r line || [ -n "$line" ]; do texts+=("$line"); done < <(commands "$1") ;;
   esac
+  [[ "$1" =~ $SHELL_FILES ]] && whole=1
   for line in ${texts[@]+"${texts[@]}"}; do
     line="${line//"$MAIN_WORKTREE"/$MAIN_MARK}"
     rest="$line"
@@ -218,10 +279,12 @@ runs() {
       [[ "$command" =~ $PRINTS ]] && continue
       [[ "$command" =~ $NOT_A_CHECK ]] && continue
       if [ -z "$strict" ] && [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]]; then continue; fi
+      unreached "$earlier$before" && continue
       lost "$after" "$strict" && continue
       loses_by_grammar "${before##*[;$LINE_BREAK]}" "${before##*[;&|$LINE_BREAK]}" "$after" && continue
       script_there "$script" "$2" && return 0
     done
+    [ -z "$whole" ] || earlier="$earlier$line$LINE_BREAK"
   done
   return 1
 }

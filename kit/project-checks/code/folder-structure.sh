@@ -38,11 +38,11 @@ needs_profile() {
 }
 
 bare=()
-if jq -e '.parts | type == "object" and length > 0' "$adapter" >/dev/null 2>&1; then
+if jq -e -s 'length == 1 and (.[0].parts | type == "object" and length > 0)' "$adapter" >/dev/null 2>&1; then
   while IFS=$'\t' read -r name path; do
     if needs_profile "$path"; then bare+=("$name"); fi
   done < <(jq -r '.parts | to_entries[] | select(.value.profile == null) | [.key, .value.path] | @tsv' "$adapter")
-elif ! jq -e '.layout.profile | type == "string"' "$adapter" >/dev/null 2>&1; then
+elif ! jq -e -s 'length == 1 and (.[0].layout.profile | type == "string")' "$adapter" >/dev/null 2>&1; then
   if has_source "$tracked"; then bare=(-); fi
 fi
 called=0
