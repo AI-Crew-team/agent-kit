@@ -156,6 +156,9 @@ readonly ANSWER_YES="yes"
 readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
 readonly FIELD_MUTATION_INSTALL_OK="mutation_install_ok"
 readonly WRITTEN_NEW="new"
+readonly WRITTEN_CHANGED="modified"
+# a mktemp pattern under private/: the content a file had before the kit changed it, until nothing will be undone
+readonly BACKUP_NAME="before.XXXXXX"
 readonly ROOT_DIR="/"
 readonly CLAUDE_MD="CLAUDE.md"
 readonly AGENTS_MD="AGENTS.md"
@@ -2279,7 +2282,44 @@ adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is
 }
 
 adapt_differs() { if [ -f "$2" ]; then ! cmp -s "$1" "$2"; else [ -s "$1" ]; fi; }   # adapt_differs CANDIDATE DEST
-adapt_put() { if adapt_differs "$1" "$2"; then mkdir -p "$(dirname "$2")"; cp "$1" "$2"; fi; }
+# What the kit-files step writes on the branch kit-setup is recorded as it is written, each file and each folder it makes.
+# The rollback undoes that record and nothing else: no list of names says what the run made.
+# adapt_make_dir DIR: DIR and its missing parents
+adapt_make_dir() {
+  local dir="$1" made=() one
+  while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do made+=("$dir"); dir="$(dirname "$dir")"; done
+  if [ -n "$(st_get branch)" ]; then
+    for one in ${made[@]+"${made[@]}"}; do st_update '.folders = ((.folders // []) + [$d] | unique)' --arg d "${one#"$target"/}"; done
+  fi
+  mkdir -p "$1"
+}
+# adapt_record SOURCE DEST: before SOURCE is written to DEST, note its hash and, for a file that is there, keep its content
+adapt_record() {
+  local rel="${2#"$target"/}" kind="$WRITTEN_NEW" backup=""
+  if jq -e --arg p "$rel" 'any(.written[]?; .path == $p)' "$STATE" >/dev/null; then
+    st_update '.written |= map(if .path == $p then .hash = $h else . end)' --arg p "$rel" --arg h "$(adapt_hash "$1")"
+    return 0
+  fi
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    kind="$WRITTEN_CHANGED"
+    backup="$(mktemp "$target/private/$BACKUP_NAME")"
+    cp "$2" "$backup" || die "I could not keep a copy of $rel, so I will not change it" "$EXIT_FAILED"
+  fi
+  st_update '.written += [{path: $p, kind: $k, hash: $h, backup: $b}]' \
+    --arg p "$rel" --arg k "$kind" --arg h "$(adapt_hash "$1")" --arg b "${backup#"$target"/}"
+}
+# adapt_write SOURCE DEST
+adapt_write() {
+  adapt_make_dir "$(dirname "$2")"
+  if [ -n "$(st_get branch)" ]; then adapt_record "$1" "$2"; fi
+  cp "$1" "$2"
+}
+adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }
+# adapt_drop_backups: the kept contents, once nothing will be undone any more
+adapt_drop_backups() {
+  local backup
+  while IFS= read -r backup; do [ -z "$backup" ] || rm -f "$target/$backup"; done < <(jq -r '.written[]?.backup // ""' "$STATE")
+}
 
 adapt_changed() {   # true when a run would write anything
   local n src
@@ -2353,27 +2393,19 @@ adapt_kit_files() {
   adapt_put "$cand/ak" "$target/$ak_rel"
   adapt_put "$cand/instr" "$target/$instr_rel"
   if [ -f "$cand/claude" ]; then adapt_put "$cand/claude" "$target/CLAUDE.md"; fi
-  if [ -s "$cand/ign" ]; then mkdir -p "$(dirname "$ign_abs")"; adapt_put "$cand/ign" "$ign_abs"; fi
+  if [ -s "$cand/ign" ]; then adapt_put "$cand/ign" "$ign_abs"; fi
   if [ -f "$cand/format" ]; then adapt_put "$cand/format" "$target/$FORMAT_IGNORE"; fi
-  mkdir -p "$target/$scripts_rel"
+  adapt_make_dir "$target/$scripts_rel"
   while read -r n src; do
     if [ ! -e "$target/$n" ]; then
-      mkdir -p "$(dirname "$target/$n")"; cp "$src" "$target/$n"
+      adapt_write "$src" "$target/$n"
       case "$n" in *.sh) chmod "$MODE_EXECUTABLE" "$target/$n" ;; esac
     fi
   done < <(adapt_scripts)
   if [ -n "$(st_get branch)" ]; then
-    adapt_record_written
     st_update '.tree = $t' --arg t "$(adapt_tree)"
   fi
   finish kit-files
-}
-
-# adapt_written_paths: every path, relative to the project, that the kit-files step writes in the committed layout.
-adapt_written_paths() {
-  local n src
-  { printf '%s\n' "$ak_rel" "$instr_rel" CLAUDE.md "${ign_abs#"$target"/}" "$FORMAT_IGNORE"
-    while read -r n src; do printf '%s\n' "$n"; done < <(adapt_scripts); } | awk '!seen[$0]++'
 }
 
 # adapt_hash FILE: the hash of the file's content
@@ -2381,22 +2413,6 @@ adapt_hash() { shasum <"$1" | cut -d' ' -f1; }
 
 # adapt_in_base REL FILE: true when the kit-setup base commit holds REL with exactly FILE's content
 adapt_in_base() { git cat-file -e "$(st_get base):$1" 2>/dev/null && cmp -s <(git show "$(st_get base):$1") "$2"; }
-
-# adapt_record_written: when the kit-files step has finished, the tree held only the files the script wrote (the preflight and
-# adapt_resume_check saw to that). Record each one's path, kind and content hash: a new file, or a tracked file whose original
-# content is in the base commit. The rollback undoes a path only while it still has this hash.
-adapt_record_written() {
-  local rel kind
-  st_update '.written = []'
-  while IFS= read -r rel; do
-    [ -f "$target/$rel" ] || continue
-    if git cat-file -e "$(st_get base):$rel" 2>/dev/null; then
-      if adapt_in_base "$rel" "$target/$rel"; then continue; fi
-      kind=modified
-    else kind=new; fi
-    st_update '.written += [{path: $p, kind: $k, hash: $h}]' --arg p "$rel" --arg k "$kind" --arg h "$(adapt_hash "$target/$rel")"
-  done < <(adapt_written_paths)
-}
 
 adapt_handover() {
   local n src k tv v ak="$target/$ak_rel" lines first ready="Done. "
@@ -2542,12 +2558,13 @@ $(git status --porcelain --untracked-files=all | head -"$DIRTY_PATHS_SHOWN")
 $(adapt_start_over)" "$EXIT_REFUSAL"
 }
 
-# The install failed in the committed layout. Undo only what the script can prove it made: a recorded path whose content still has
-# the recorded hash (a new file is removed, a tracked file gets its content back from the base commit). Every other uncommitted
-# path stays exactly as it is and is listed. Then go back to the original branch and delete kit-setup when it still points at its
-# base. It acts only when HEAD is on kit-setup and kit-setup is where the script left it. It runs no reset and no clean.
+# The install failed in the committed layout. Undo only the record of this run: a file whose content still has the recorded
+# hash (a new one is removed, a changed one gets its kept content back, tracked or not), then the folders the run made that are
+# empty. Every other path stays exactly as it is and is named. Then go back to the original branch and delete kit-setup when it
+# still points at its base. It acts only when HEAD is on kit-setup and kit-setup is where the script left it. It runs no reset
+# and no clean.
 adapt_rollback() {
-  local orig base problem p h k f dir left undone="" why
+  local orig base problem p h k b f dir left undone="" why kept=()
   [ -n "$(st_get branch)" ] || return 0
   base="$(st_get base)"
   problem="$(adapt_branch_problem)"
@@ -2557,25 +2574,29 @@ adapt_rollback() {
     return 0
   fi
   orig="$(st_get orig)"
-  while IFS=$'\t' read -r p h k; do
+  while IFS=$'\t' read -r p h k b; do
     f="$target/$p"
-    [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] || continue
-    if [ "$k" = "$WRITTEN_NEW" ]; then
-      rm -f "$f"
-      # and the folders that are empty now, up to the project's own
-      dir="$(dirname "$f")"
-      while [ "$dir" != "$target" ] && rmdir "$dir" 2>/dev/null; do dir="$(dirname "$dir")"; done
-    else git show "$base:$p" >"$f"; fi
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    # stopped before the write: the file still has its own content
+    if [ -n "$b" ] && cmp -s "$target/$b" "$f"; then continue; fi
+    if [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] && [ "$k" = "$WRITTEN_NEW" ]; then rm -f "$f"
+    elif [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] && [ -f "$target/$b" ]; then cp "$target/$b" "$f"
+    else kept+=("$p"); continue; fi
     undone="${undone:+$undone, }$p"
-  done < <(jq -r '.written[]? | [.path, .hash, .kind] | @tsv' "$STATE")
-  left="$(git status --porcelain --untracked-files=all | cut -c4- | paste -sd, - | sed 's/,/, /g')"
+  done < <(jq -r '.written[]? | [.path, .hash, .kind, .backup] | @tsv' "$STATE")
+  # the deepest first, so a parent is empty when its turn comes
+  while IFS= read -r dir; do
+    [ -z "$dir" ] || rmdir "$target/$dir" 2>/dev/null || true
+  done < <(jq -r '.folders[]?' "$STATE" | LC_ALL=C sort -r)
+  left="$({ git status --porcelain --untracked-files=all | cut -c4-; printf '%s\n' ${kept[@]+"${kept[@]}"}; } | awk 'NF && !seen[$0]++' | paste -sd, - | sed 's/,/, /g')"
   if ! why="$(git checkout -q "$orig" 2>&1)"; then
     say "I could not go back to $orig: $why" >&2
     say "I changed nothing more. Left alone, exactly as they are: ${left:-nothing}. The branch $KIT_BRANCH and the state file stay, so you can look at them." >&2
     return 0
   fi
   if [ "$(git rev-parse -q --verify "refs/heads/$KIT_BRANCH" 2>/dev/null || true)" = "$base" ]; then git branch -q -D "$KIT_BRANCH"; fi
-  st_update 'del(.branch, .orig, .base, .tree, .written) | .steps -= ["kit-files"]'
+  adapt_drop_backups
+  st_update 'del(.branch, .orig, .base, .tree, .written, .folders) | .steps -= ["kit-files"]'
   say "I undid only what I could prove I made${undone:+ ($undone)} and put the project back on $orig. I removed the branch $KIT_BRANCH. A rerun starts the kit's files again." >&2
   if [ -n "$left" ]; then say "Left alone, exactly as they are: $left. The script did not make these, or they changed after it did, so it did not undo them." >&2; fi
 }
@@ -2666,6 +2687,7 @@ adapt_commit() {
   handover="$(adapt_handover)"
   if [ -n "$(st_get branch)" ] && [ "$(git symbolic-ref -q --short HEAD 2>/dev/null || true)" = "$KIT_BRANCH" ]; then git checkout -q "$orig"; fi
   say "$handover"
+  adapt_drop_backups
   finish commit
 }
 
