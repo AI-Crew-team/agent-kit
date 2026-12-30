@@ -1,12 +1,15 @@
 # shellcheck shell=bash
-# Sourced by code-literals.sh and vue-template.sh: is `code-checks.mjs <name>` run by a file that runs things?
-# A text search, line by line: a call built in code, or reached through `cd`, is not seen and the check reports it missing.
-# Exit codes as ../README.md.
+# Sourced by code-literals.sh, vue-template.sh and folder-structure.sh: is a call of a copied check run by a file that runs
+# things, or by the `check` of the project's adapter? A text search, line by line: a call built in code, or reached through
+# `cd`, is not seen and the check reports it missing. Exit codes as ../../README.md.
 readonly EXIT_DONE=0
 readonly EXIT_MISSING=1
 readonly EXIT_NOT_APPLICABLE=2
 readonly KIT_REPO_MARKER=kit/project-checks/comment-limit.sh
 readonly PACKAGE_JSON=package.json
+# the adapters whose `check` runs things, relative to the project
+readonly ADAPTERS=('agent-kit.json' 'private/agent-kit.json')
+readonly ADAPTER_NAME=agent-kit.json
 # root and two levels down
 readonly MARKER_PATTERN='^([^/]+/){0,2}[^/]+$'
 # globs, expanded inside the project
@@ -77,6 +80,7 @@ commands() {
   local ignored='^$'
   [ "${1##*/}" != Makefile ] || ignored="$IGNORED_RECIPE"
   if [ "${1##*/}" = "$PACKAGE_JSON" ]; then jq -r '.scripts // {} | .[] | strings' "$1" 2>/dev/null
+  elif [ "${1##*/}" = "$ADAPTER_NAME" ]; then jq -r '.check // "" | strings' "$1" 2>/dev/null
   elif [[ "$1" =~ $GITLAB_FILES ]]; then without_allowed_failures <"$1"
   elif [[ "$1" =~ $GITHUB_FILES ]]; then without_tolerated_jobs <"$1" | without_tolerated_steps
   else cat "$1"; fi |
@@ -85,10 +89,14 @@ commands() {
     grep -vE "$ignored"
 }
 
-# runs FILE BASE NAME: FILE calls a `code-checks.mjs NAME` that exists, seen from BASE, and keeps its failure
+# code_call NAME: the pattern of a call of `code-checks.mjs NAME`; the first group is the script, the second what ends the call
+code_call() {
+  printf '%s' "([^[:space:]\"'=\`(;&|]*code-checks\\.mjs)[\"']?[[:space:]]+$1([[:space:]\"'),};&|]|\$)"
+}
+
+# runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
-  local line rest script call words before after command
-  call="([^[:space:]\"'=\`(;&|]*code-checks\\.mjs)[\"']?[[:space:]]+$3([[:space:]\"'),};&|]|\$)"
+  local line rest script call="$3" words before after command
   while IFS= read -r line || [ -n "$line" ]; do
     rest="$line"
     while [[ "$rest" =~ $call ]]; do
@@ -106,7 +114,7 @@ runs() {
   return 1
 }
 
-# wired DIR NAME
+# wired DIR CALL_PATTERN: some file that runs things, or an adapter's check, makes the call
 wired() {
   local dir="$1" file
   local -a files
@@ -122,17 +130,21 @@ wired() {
     if [ "${file##*/}" = "$PACKAGE_JSON" ]; then runs "$file" "${file%/*}" "$2" && return 0; fi
     runs "$file" "$dir" "$2" && return 0
   done
+  for file in "${ADAPTERS[@]}"; do
+    [ -f "$dir/$file" ] && runs "$dir/$file" "$dir" "$2" && return 0
+  done
   return 1
 }
 
-# report DIR NAME APPLIES_PATTERN WHAT_PASSES [FIRST_STEP [NOTE]]: the whole check; an empty pattern applies to any project
+# report DIR NAME APPLIES_PATTERN WHAT_PASSES [FIRST_STEP [NOTE]]: the whole check of a code check; an empty pattern applies to
+# any project
 report() {
   local dir="$1" name="$2" tracked
   [ ! -f "$dir/$KIT_REPO_MARKER" ] || exit "$EXIT_NOT_APPLICABLE"
   # a captured list: under pipefail, `grep -q` at the end of a pipe turns a match into a failure by SIGPIPE
   tracked="$(git -C "$dir" ls-files --cached 2>/dev/null | grep -vE '(^|/)node_modules/')"
   grep -qE "$3" <<<"$tracked" || exit "$EXIT_NOT_APPLICABLE"
-  wired "$dir" "$name" && exit "$EXIT_DONE"
+  wired "$dir" "$(code_call "$name")" && exit "$EXIT_DONE"
   echo "Nothing runs the $name code check, so $4 pass unnoticed."
   [ -z "${6:-}" ] || echo "$6"
   [ -z "${5:-}" ] || echo "$5"

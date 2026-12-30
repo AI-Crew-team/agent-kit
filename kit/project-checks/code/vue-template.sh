@@ -3,7 +3,7 @@
 # Applies to a project with a .vue file. Not to a Vue 2 project, nor to one whose templates are all in another language
 # than HTML (pug): the check cannot read them. The kit's own repo does not apply.
 set -uo pipefail
-source "$(dirname "$0")/lib/code-check-wired.sh"
+source "$(dirname "$0")/lib/wired.sh"
 readonly APPLIES='\.vue$'
 readonly PACKAGE_FILES='^([^/]+/){0,2}package\.json$'
 # the major version of each declared `vue`
