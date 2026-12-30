@@ -27,6 +27,7 @@
 # Most cases run the script from a copy of the kit whose bin/doctor is a stub (one real doctor takes about a minute); two cases at
 # the end run the real script and the real doctor.
 source "$(dirname "$0")/../lib/lib.sh"
+source "$(dirname "$0")/../lib/cases.sh"
 readonly EXIT_USAGE=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly SHIFT_LABEL_ARGS=2
@@ -1156,11 +1157,12 @@ lacks "9: doctor --project reports no failed project check" "FAIL project check"
 lacks "9: doctor --project ran the project checks on a project with an agent-kit.json" "project checks: 0 pass" "$(cat "$tmp/b/$c.doctor")"
 }
 
-# --- run every case at once: each has its own folders and logs; a failure line starts with two spaces ----------------------------
+# --- run the cases side by side, a few at a time (lib/cases.sh): each has its own folders and logs; a failure line starts with two spaces
 names=""; pids=""
 for f in $(compgen -A function | grep '^t_'); do
+  case_slot
   ( t_fn="$f"; "$t_fn"; : >"$tmp/res/$t_fn.done" ) >"$tmp/res/$f" 2>&1 &
-  pids="$pids $!"; names="$names $f"
+  pids="$pids $!"; names="$names $f"; case_pids="$case_pids $!"
 done
 for p in $pids; do wait "$p"; done
 for f in $names; do

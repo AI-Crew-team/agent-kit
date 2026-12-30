@@ -35,6 +35,7 @@
 #     agent: lines, plus writes and moments from the answers; never set_status or release_items. Adapt mode is tested in
 #     tests/scaffold/adapt.test.sh.
 source "$(dirname "$0")/../lib/lib.sh"
+source "$(dirname "$0")/../lib/cases.sh"
 readonly EXIT_REFUSED=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly PREVIEW_PORT=4173
@@ -1194,16 +1195,18 @@ run_order="$(jq -r '.steps[] | select(. == "install" or . == "mutation-tool" or 
 is "plan order: the plan lists the steps in the order they ran" "$run_order" "$plan_order"
 }
 
-# --- run every case at once: each has its own folders, logs and fake gh state; a failure line starts with two spaces ----------
+# --- run the cases side by side, a few at a time (lib/cases.sh): each has its own folders and logs; a failure line starts with two spaces
 steps_list="target generator answers kit-files install stack-check commit dev-branch check-commit remote-created pushed tracker-setup"
 names=""; pids=""
 for f in $(compgen -A function | grep '^t_'); do
+  case_slot
   ( "$f"; : >"$tmp/res/$f.done" ) >"$tmp/res/$f" 2>&1 &
-  pids="$pids $!"; names="$names $f"
+  pids="$pids $!"; names="$names $f"; case_pids="$case_pids $!"
 done
 for s in $steps_list; do
+  case_slot
   ( matrix_case "$s"; : >"$tmp/res/m-$s.done" ) >"$tmp/res/m-$s" 2>&1 &
-  pids="$pids $!"; names="$names m-$s"
+  pids="$pids $!"; names="$names m-$s"; case_pids="$case_pids $!"
 done
 for p in $pids; do wait "$p"; done
 for f in $names; do
