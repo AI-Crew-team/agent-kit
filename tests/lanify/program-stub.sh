@@ -6,7 +6,8 @@
 #   lanify_program_install MODE    writes $HOME/.local/bin/lanify, playing MODE.
 #   lanify_program_mode MODE       changes what the installed program plays.
 # Modes: off (v0.5.0, the folder is off, and `on` exits 0 and leaves it off), links (v0.5.0, off until `on KEY`), other (on for
-# another project), noproject (on, no project), unreadable (the folder list cannot be read), garbage (no JSON), old (a connector
+# another project), renamed (off until `on KEY`, then on under the project's present key),
+# noproject (on, no project), unreadable (the folder list cannot be read), garbage (no JSON), old (a connector
 # before v0.5.0: only a bare `on`), hang (answers nothing).
 # $lp_state/calls has one line for each call: the folder, a tab, the arguments. $lp_state/curl.log has one line for each curl.
 # While $lp_state/curl-fails is there, curl fails.
@@ -34,11 +35,12 @@ case "$*" in
       garbage) echo 'not the answer' ;;
       other) echo '{"on":true,"project":{"id":"project-2","key":"OTH"}}' ;;
       noproject) echo '{"on":true,"project":null}' ;;
-      *) if grep -qxF "$here" "$state/linked"; then echo '{"on":true,"project":{"id":"project-1","key":"LAN"}}'
+      *) key=LAN; [ "$mode" != renamed ] || key=NEW
+         if grep -qxF "$here" "$state/linked"; then echo '{"on":true,"project":{"id":"project-1","key":"'"$key"'"}}'
          else echo '{"on":false,"project":null}'; fi ;;
     esac ;;
   on | 'on '*)
-    if [ "$mode" = links ]; then echo "$here" >>"$state/linked"; echo 'Lanify is on for this folder.'
+    if [ "$mode" = links ] || [ "$mode" = renamed ]; then echo "$here" >>"$state/linked"; echo 'Lanify is on for this folder.'
     else echo 'Lanify has no token yet. Run the connect command from Lanify again on this computer.'; fi ;;
   *) usage ;;
 esac

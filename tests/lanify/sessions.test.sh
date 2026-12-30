@@ -12,6 +12,7 @@ readonly KEY=LAN
 readonly STATE_REL=".local/state/agent-kit/lanify-sessions/$KEY"
 readonly ON_CALL="on $KEY" BARE_ON=on
 readonly NOT_LINKED="NOT linked"
+readonly PRESENT_KEY=NEW   # what the stand-in answers in the mode renamed
 readonly PROGRAM_SAYS="Lanify is on for this folder."
 readonly LAYOUTS="committed private"
 readonly BAD_KEYS=("LAN; rm" "../x")
@@ -98,6 +99,20 @@ for layout in $LAYOUTS; do
   check "$layout: on, linked to another project" "$EXIT_NO" "$rc"
   contains "$layout: on, linked to another project says so" "$NOT_LINKED" "$all"
   contains "$layout: on, linked to another project names it" "OTH" "$all"
+
+  # a folder turned on by an older connector has no project, and a refused key leaves it so
+  reset; lanify_program_install noproject
+  ses "$layout: on, still no project" "$p" on
+  check "$layout: on, still no project" "$EXIT_NO" "$rc"
+  contains "$layout: on, still no project says so" "$NOT_LINKED" "$all"
+  [ -z "$success" ] || lacks "$layout: on, still no project claims no success" "$success" "$all"
+
+  # Lanify takes a project's former key and then names the present one
+  reset; lanify_program_install renamed
+  ses "$layout: on, a renamed key" "$p" on
+  check "$layout: on, a renamed key" 0 "$rc"
+  lacks "$layout: on, a renamed key" "$NOT_LINKED" "$all"
+  contains "$layout: on, a renamed key names the present one" "$PRESENT_KEY" "$all"
 
   reset; lanify_program_install old
   ses "$layout: on, old connector" "$p" on

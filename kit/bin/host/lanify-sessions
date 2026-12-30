@@ -19,7 +19,9 @@ readonly MAX_ARGS=2
 readonly CONNECT_URL=https://lanify.app/connect.sh
 readonly SAY_LINKED="This folder is linked to Lanify."
 readonly SAY_NOT_LINKED="This folder is NOT linked to Lanify."
-readonly SAY_OTHER_PROJECT="This folder is NOT linked to the project %s of agent-kit.json: Lanify shows its sessions in the project %s.\n"
+readonly SAY_OTHER_PROJECT="This folder is NOT linked to the project %s of agent-kit.json: Lanify shows its sessions in the project %s. If that is the project's new key, put it in agent-kit.json.\n"
+readonly SAY_NO_PROJECT="This folder is NOT linked to the project %s of agent-kit.json: Lanify is on here but names no project.\n"
+readonly SAY_RENAMED="This folder is linked to Lanify. The project %s of agent-kit.json has the key %s there now; put that in agent-kit.json.\n"
 readonly SAY_CANNOT_TELL="This version of the lanify program cannot tell whether the folder is linked."
 readonly SAY_NOT_THERE="The lanify program is not on this computer; run lanify-sessions connect first."
 readonly SAY_NOT_CONNECTED="not connected"
@@ -50,7 +52,7 @@ cmd_state() {
 }
 
 cmd_on() {
-  local before linked rc=0
+  local before was linked rc=0
   need_project
   before="$(lanify_program_state)"
   [ "$before" != "$LANIFY_MISSING" ] || die "$SAY_NOT_THERE" "$EXIT_FAILED"
@@ -61,12 +63,16 @@ cmd_on() {
     exit "$rc"
   fi
   # Its exit code proves nothing: a connector with no token says so and exits 0. The folder is read again.
-  "$LANIFY_PROGRAM" on "$KEY" </dev/null 2>&1
+  was="$(lanify_linked_key)"
+  "$LANIFY_PROGRAM" on "$KEY" </dev/null 2>&1 || rc=$?
   [ "$(lanify_program_state)" = "$LANIFY_ON" ] || { echo "$SAY_NOT_LINKED"; exit "$EXIT_FAILED"; }
   linked="$(lanify_linked_key)"
-  if [ -n "$linked" ] && [ "$(lanify_state_dir "$linked")" != "$(lanify_state_dir "$KEY")" ]; then
-    # A refused key leaves an earlier link in place, which is no success.
-    # shellcheck disable=SC2059  # SAY_OTHER_PROJECT is the format
+  # shellcheck disable=SC2059  # the SAY_ constants are the formats
+  if [ -z "$linked" ]; then printf "$SAY_NO_PROJECT" "$KEY"; exit "$EXIT_FAILED"
+  elif [ "$(lanify_state_dir "$linked")" != "$(lanify_state_dir "$KEY")" ]; then
+    # Lanify takes a former key and names the present one: then the link is new. A refused key or a missing token leaves
+    # an earlier link as it was, which is no success.
+    if [ "$rc" -eq 0 ] && [ "$linked" != "$was" ]; then printf "$SAY_RENAMED" "$KEY" "$linked"; return; fi
     printf "$SAY_OTHER_PROJECT" "$KEY" "$linked"; exit "$EXIT_FAILED"
   fi
   echo "$SAY_LINKED"
