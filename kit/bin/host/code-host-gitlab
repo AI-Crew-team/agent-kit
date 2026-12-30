@@ -10,7 +10,9 @@
 # `label CR add|remove NAME` adds or removes a label; GitLab creates a label on first use.
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # `open` asks GitLab to remove the source branch when the new request merges, unless the machine setting
-# `remove_merged_branches` is "none" or the branch is long-lived; a request that exists is left as it is.
+# `remove_merged_branches` is "none", the adapter is missing, unreadable or names no `environments.dev.branch` (one line on
+# stderr), or the branch is long-lived or brought back after a deletion (branch-cleanup.sh); a request that exists is left as
+# it is.
 # Never forces a push, deletes a branch itself, closes a merge request or skips a rule.
 set -euo pipefail
 
@@ -178,11 +180,14 @@ cmd_branch() {
 
 # source_may_go BRANCH: whether a new request asks GitLab to remove BRANCH after the merge. Any doubt is no.
 source_may_go() {
-  local default
+  local default why tip
   load_cleanup
   bc_allowed "$DRIVER_NAME" || return 1
   default="$(api "$P" | jq -r '.default_branch // empty')" || return 1
-  ! bc_long_lived "$1" "$default"
+  why="$(bc_doubt "$default")"
+  [ -z "$why" ] || { echo "$DRIVER_NAME: $why; the request is opened without source branch removal" >&2; return 1; }
+  tip="$(git rev-parse --verify --quiet "$LIB_HEADS_PREFIX$1")" || return 1
+  [ -n "$default" ] && ! bc_committed_broken "$tip" && ! bc_deleted_before "$1" "$tip" && ! bc_long_lived "$1" "$default"
 }
 
 cmd_snapshot() {

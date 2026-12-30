@@ -245,13 +245,14 @@ deleted feat/later "$later" "merged after the first run"; stays feat/old "still 
 out="$(run --branches --old-branches)"; check "--old-branches" 0 "$?"
 deleted feat/old "$old" "--old-branches"; branch_gone feat/oldwt "--old-branches"; branch_gone feat/9-oldsq "--old-branches"
 
-# what counts as merged after the baseline
+# what counts as merged after the baseline. The history is in time order: a merge is dated by the earliest commit on develop
+# that descends from the branch.
 mkrepo since; baseline "$T_BASE"
-work feat/mergedafter "$T_OLD"; merge feat/mergedafter "$T_NEW"
-work feat/exactly "$T_OLD"; merge feat/exactly "$T_BASE"
-work feat/mergedbefore "$T_OLD"; merge feat/mergedbefore "$T_OLD"
-work feat/10-squashafter "$T_OLD"; squash feat/10-squashafter "$T_NEW" "#$ITEM_AFTER"
 work feat/ffold "$T_OLD"; g merge -q --ff-only feat/ffold
+work feat/mergedbefore "$T_OLD"; merge feat/mergedbefore "$T_OLD"
+work feat/exactly "$T_OLD"; merge feat/exactly "$T_BASE"
+work feat/mergedafter "$T_OLD"; merge feat/mergedafter "$T_NEW"
+work feat/10-squashafter "$T_OLD"; squash feat/10-squashafter "$T_NEW" "#$ITEM_AFTER"
 work feat/ffnew "$T_NEW"; g merge -q --ff-only feat/ffnew
 out="$(run --branches)"; check "baseline rules" 0 "$?"
 branch_gone feat/mergedafter "the dev line took it after the baseline"
@@ -379,5 +380,123 @@ baseline "$T_BASE"; out="$(run --merged-into integ)"; branch_gone feat/slice-a "
 slices minone; baseline "$T_BASE"; echo "$SET_NONE" >"$settings"
 out="$(run --merged-into integ)"; stays feat/slice-a "slices with the setting none"; stays feat/slice-b "slices with the setting none"
 rm "$settings"; out="$(run --merged-into integ)"; branch_gone feat/slice-a "control: the setting removed"
+
+# --- in doubt nothing is deleted: the settings are missing, unreadable or name no dev branch ----------------------------------
+# Committed copies with a dev branch exist in every case; only the file in use counts.
+readonly BROKEN='not json {' NO_DEV='{"environments": {"prod": {"branch": "main"}}}'
+readonly SAY_NO_SETTINGS="there is no agent-kit.json" SAY_UNREADABLE="cannot be read" SAY_NO_DEV="names no environments.dev.branch"
+readonly SAY_BROUGHT_BACK="brought back" SAY_NO_DEFAULT="default branch cannot be found out"
+both_kept() {   # both_kept NAME LABEL: local and on origin
+  branch_kept "$1" "$2"
+  [ -n "$(remote_sha "$1")" ] || { echo "  $2: the remote branch $1 is gone"; fails=$((fails+1)); }
+}
+both_gone() { branch_gone "$1" "$2"; same "$2: the remote branch $1 too" "" "$(remote_sha "$1")"; }
+ready() {   # ready NAME...: each merged into develop, pushed, and proven by the host
+  local n
+  for n in "$@"; do merged "$n"; done
+  with_origin main "$@"
+  for n in "$@"; do host_says_merged "$n"; done
+}
+in_doubt() {   # in_doubt LABEL SAY FILE-CONTENT: an empty content removes the file
+  hosted "doubt-$1"; baseline "$BASELINE_ANCIENT"; ready feat/x
+  if [ -n "$3" ]; then printf '%s\n' "$3" >"$repo/agent-kit.json"; else rm "$repo/agent-kit.json"; fi
+  local mode
+  for mode in "$OPT_BRANCHES" "$OPT_BRANCHES $OPT_OLD" "--landed" "--landed $OPT_OLD" "--merged-into develop"; do
+    out="$(run $mode)"; check "$1 $mode" 0 "$?"; both_kept feat/x "$1, $mode"
+    lacks "$1 $mode: nothing claimed" "$SAY_DEL" "$out"
+  done
+  err="$(run_err --branches)"; one_line "$1" "$err"; contains "$1: says why" "$2" "$err"
+  out="$(run --branches --dry-run)"; contains "$1: dry run keeps it" "$SAY_KEPT feat/x: " "$out"
+  contains "$1: dry run says why" "$2" "$out"; lacks "$1: dry run would delete nothing" "$SAY_WOULD_ANY" "$out"
+  absent "$1: no log" "$(log_file)"
+  g checkout -q -- agent-kit.json; run --branches >/dev/null
+  both_gone feat/x "$1: control, with the settings back"
+}
+in_doubt missing "$SAY_NO_SETTINGS" ""
+in_doubt unreadable "$SAY_UNREADABLE" "$BROKEN"
+in_doubt nodev "$SAY_NO_DEV" "$NO_DEV"
+
+# with no cleanup yet, a run in doubt records no baseline; without an adapter it says nothing either
+hosted fresh-nodev; ready feat/x; echo "$NO_DEV" >"$repo/agent-kit.json"
+one_line "no baseline yet, no dev branch" "$(run_err --branches)"
+absent "a run in doubt records no baseline" "$(since_file)"; both_kept feat/x "no baseline yet, no dev branch"
+hosted fresh-missing; ready feat/x; rm "$repo/agent-kit.json"
+same "no adapter and no cleanup yet: silent" "" "$(run --branches)"
+absent "without an adapter no baseline is recorded" "$(since_file)"; both_kept feat/x "no adapter, no cleanup yet"
+contains "no adapter, no cleanup yet: dry run says why" "$SAY_NO_SETTINGS" "$(run --branches --dry-run)"
+
+# a copy committed on main that cannot be read
+hosted brokenmain; baseline "$BASELINE_ANCIENT"; ready feat/x
+g checkout -q main; echo "$BROKEN" >"$repo/agent-kit.json"; g commit -qam broken; g checkout -q develop
+run --branches >/dev/null; both_kept feat/x "a broken copy on main"
+contains "a broken copy on main: says why" "$SAY_UNREADABLE" "$(run --branches --dry-run)"
+
+# a dev branch that only a copy committed on another branch names
+readonly OTHER_DEV='{"environments": {"dev": {"branch": "integration"}}}'
+hosted committed; baseline "$BASELINE_ANCIENT"; ready integration feat/control
+g checkout -q -b side; echo "$OTHER_DEV" >"$repo/agent-kit.json"; g commit -qam side; g checkout -q develop
+run --branches >/dev/null; both_gone feat/control "committed names: control"; both_kept integration "a dev branch a committed copy names"
+
+# --- never deleted, whatever the settings say (the long-lived names, environments and the remote's default: above) -------------
+readonly PLAN_ADAPTER='{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}, "planning": {"branch": "plans"}, "code_host": {"driver": "bash \"$HOST_STUB\""}}'
+hosted never "$PLAN_ADAPTER"; baseline "$BASELINE_ANCIENT"; ready plans feat/checkedout feat/control
+g worktree add -q "$(wt checkedout)" feat/checkedout
+run --branches "$OPT_OLD" >/dev/null
+both_gone feat/control "control"; both_kept plans "a fixed planning branch"; both_kept feat/checkedout "a checked-out branch"
+
+# --merged-into leaves the fixed planning branch too
+mkrepo planslices "$PLAN_ADAPTER"; baseline "$BASELINE_ANCIENT"; iw="$tmp/planslices-integ"
+g worktree add -q -b integ "$iw" develop
+for n in plans feat/slice; do
+  g worktree add -q -b "$n" "$tmp/scratch" integ; echo "$n" >"$tmp/scratch/${n//\//_}.txt"; git -C "$tmp/scratch" add -A
+  at "$T_NEW" git -C "$tmp/scratch" commit -q -m "$n"; g worktree remove "$tmp/scratch"
+  at "$T_NEW" git -C "$iw" merge -q --no-ff -m "Merge $n into integ" "$n"
+done
+export HOST_DIR="$tmp/planslices.host"; mkdir -p "$HOST_DIR"
+run --merged-into integ >/dev/null; branch_gone feat/slice "planning slices: control"; branch_kept plans "--merged-into: a fixed planning branch"
+
+# the remote's default branch with no host to name it and no origin/HEAD; unreachable, nothing goes
+mkrepo plaindefault; baseline "$BASELINE_ANCIENT"; merged trunk; merged feat/control
+bare="$repo.git"; git init -q --bare -b trunk "$bare"; g remote add origin "$bare"; g push -q origin develop trunk feat/control
+g remote set-url origin "$tmp/no-such.git"; run --branches >/dev/null
+branch_kept feat/control "an unknown default branch"
+contains "an unknown default branch: says why" "$SAY_NO_DEFAULT" "$(run --branches --dry-run)"
+g remote set-url origin "$bare"; run --branches >/dev/null
+branch_gone feat/control "plain default: control"; branch_kept trunk "the remote's default branch"
+
+# --- a branch brought back stays -----------------------------------------------------------------------------------------------
+hosted back; baseline "$BASELINE_ANCIENT"; ready feat/r; r="$(sha_of feat/r)"
+run --branches >/dev/null; both_gone feat/r "brought back: deleted first"
+g branch feat/r "$r"; g push -q origin "$r:refs/heads/feat/r"
+for mode in "$OPT_BRANCHES" "$OPT_BRANCHES $OPT_OLD"; do run $mode >/dev/null; both_kept feat/r "brought back, $mode"; done
+out="$(run --branches --dry-run)"; contains "brought back: dry run keeps it" "$SAY_KEPT feat/r: " "$out"
+contains "brought back: dry run says why" "$SAY_BROUGHT_BACK" "$out"
+# only a local deletion keeps the local branch; a logged remote deletion keeps the remote one
+hosted backr; baseline "$BASELINE_ANCIENT"; ready feat/g; mkdir -p "$(state_dir)"
+printf '%s\tremote\tfeat/g\t%s\n' "$ISO_NEW" "$(sha_of feat/g)" >"$(log_file)"
+run --branches >/dev/null; branch_gone feat/g "a remote deletion does not keep the local branch"
+[ -n "$(remote_sha feat/g)" ] || { echo "  a remote branch brought back is gone"; fails=$((fails+1)); }
+# a delete that failed leaves no mark
+hosted failed; baseline "$BASELINE_ANCIENT"; ready feat/f
+: >"$repo/.git/refs/heads/feat/f.lock"; run --branches >/dev/null; both_kept feat/f "a delete that failed"
+rm "$repo/.git/refs/heads/feat/f.lock"; run --branches >/dev/null; both_gone feat/f "the next run deletes it"
+
+# --- a merge keeps its date after a pull into a stale branch ---------------------------------------------------------------------
+mkrepo stale; baseline "$T_BASE"; work feat/before "$T_OLD"; with_origin main feat/before
+behind="$(g rev-parse develop)"; merge feat/before "$T_OLD"; g push -q origin develop
+g reset -q --hard "$behind"; at "$T_NEW" g commit -q --allow-empty -m local
+at "$T_NEW" g merge -q --no-ff -m "Merge origin/develop" origin/develop; g push -q origin develop
+run --branches >/dev/null; both_kept feat/before "merged before the baseline, then pulled"
+run --branches "$OPT_OLD" >/dev/null; branch_gone feat/before "control: --old-branches"
+
+mkrepo stalei; baseline "$T_BASE"; iw="$tmp/stalei-integ"
+g worktree add -q -b integ "$iw" develop; g worktree add -q -b feat/slice "$tmp/scratch" integ
+echo s >"$tmp/scratch/s.txt"; git -C "$tmp/scratch" add -A; at "$T_OLD" git -C "$tmp/scratch" commit -q -m slice; g worktree remove "$tmp/scratch"
+g worktree add -q -b host-integ "$tmp/scratch" integ
+at "$T_OLD" git -C "$tmp/scratch" merge -q --no-ff -m "Merge slice into integ" feat/slice; g worktree remove "$tmp/scratch"
+at "$T_NEW" git -C "$iw" commit -q --allow-empty -m local
+at "$T_NEW" git -C "$iw" merge -q --no-ff -m "Merge the host's integ" host-integ; g branch -q -D host-integ
+run --merged-into integ >/dev/null; branch_kept feat/slice "a slice merged before the baseline, then pulled"
+baseline "$BASELINE_ANCIENT"; run --merged-into integ >/dev/null; branch_gone feat/slice "control: an older baseline"
 
 exit "$fails"

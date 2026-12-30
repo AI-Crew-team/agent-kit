@@ -9,8 +9,10 @@
 # `pipeline REF` prints {state, url, sha} for the newest workflow run on the branch REF.
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # After `merge` reports merged, the request's head branch is deleted on origin, unless the machine setting
-# `remove_merged_branches` is "none" or the branch must stay: another repository's, long-lived, protected, with an open request
-# into or from it, or not at the merged commit. The push has a lease on that commit; a failure is one line on stderr.
+# `remove_merged_branches` is "none" or the branch must stay: the adapter is missing, unreadable or names no
+# `environments.dev.branch`; another repository's, long-lived, protected, with an open request into or from it, checked out
+# in a worktree here, brought back after a deletion, or not at the merged commit (branch-cleanup.sh). The push has a lease on
+# that commit; a failure is one line on stderr.
 # Never forces a push, closes a pull request or merges with --admin, and deletes no other branch.
 set -euo pipefail
 
@@ -193,7 +195,7 @@ cmd_branch() {
 # delete_head SHA: the merged request's head branch on origin, while it is still at SHA. Run in a subshell: a failure ends
 # only this step.
 delete_head() {
-  local expected="$1" facts name of_repo default tip err
+  local expected="$1" facts name of_repo default why tip err
   load_cleanup
   bc_allowed "$DRIVER_NAME" || return 0
   of_repo="$HOST/$REPO"
@@ -204,11 +206,21 @@ delete_head() {
   origin
   # A link to another repository's request says nothing about the branches of origin.
   [ "$(tr '[:upper:]' '[:lower:]' <<<"$HOST/$REPO")" = "$(tr '[:upper:]' '[:lower:]' <<<"$of_repo")" ] || return 0
-  default="$(api_or_missing "repos/$REPO" | jq -r '.default_branch // empty')" || return 0
-  ! bc_long_lived "$name" "$default" || return 0
-  [ "$(host_protected "$name")" = false ] && [ "$(host_open "$name")" = false ] || return 0
   tip="$(bc_remote_sha "$name")" || die "cannot reach origin; the remote branch $name stays" "$EXIT_FAILED"
   [ -n "$tip" ] || return 0
+  default="$(api_or_missing "repos/$REPO" | jq -r '.default_branch // empty')" || return 0
+  why="$(bc_doubt "$default")"
+  [ -z "$why" ] || die "$why; the remote branch $name stays" "$EXIT_FAILED"
+  [ -n "$default" ] || die "the default branch is unknown; the remote branch $name stays" "$EXIT_FAILED"
+  # The settings committed on the merged commit count too, so that commit has to be here.
+  git cat-file -e "$expected^{commit}" 2>/dev/null && ! bc_committed_broken "$expected" ||
+    die "the merged commit or its agent-kit.json cannot be read; the remote branch $name stays" "$EXIT_FAILED"
+  bc_load_names "$expected"
+  ! bc_long_lived "$name" "$default" || return 0
+  # Checked out here: a later sweep takes it with the local branch. Deleted before: it was brought back.
+  ! bc_held_by "$name" >/dev/null || return 0
+  ! bc_deleted_before "$name" "$expected" || return 0
+  [ "$(host_protected "$name")" = false ] && [ "$(host_open "$name")" = false ] || return 0
   [ "$tip" = "$expected" ] || die "the remote branch $name moved after the merged commit; it stays" "$EXIT_FAILED"
   bc_log_ready || die "cannot write $(bc_log_file); the remote branch $name stays" "$EXIT_FAILED"
   err="$(bc_delete_remote "$name" "$expected")" || die "could not delete the remote branch $name ($err)" "$EXIT_FAILED"

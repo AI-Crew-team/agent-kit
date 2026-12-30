@@ -1329,9 +1329,11 @@ noadapter
 
 # --- the landed branch goes at once (sweep --branches after the landing) ------------------------------------------------------------
 readonly BASELINE_ANCIENT=1 LANDED_GONE_SAY="deleted branch feature/$ITEM_MAIN-x"
+# A branch is deleted only where the settings name the dev branch.
+readonly DEV_ADAPTER='{"environments": {"dev": {"branch": "develop"}}}'
 ran_before() { mkdir -p "$repo/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$repo/.git/agent-kit/branch-cleanup.since"; }
 branch_gone() { ! g show-ref -q --verify "refs/heads/$2" || { echo "  $1: branch $2 is still there"; fails=$((fails+1)); }; }
-noadapter
+adapter "$DEV_ADAPTER"
 mkrepo gone-ff; ran_before; work "$ITEM_MAIN"; advance d1.txt one
 out="$(DIR="$(wt $ITEM_MAIN)" cu develop)"; rc=$?; check "branch after an ff landing" 0 "$rc"
 branch_gone "ff landing" "feature/$ITEM_MAIN-x"; contains "ff landing: says so" "$LANDED_GONE_SAY" "$out"
@@ -1344,7 +1346,7 @@ branch_kept "--keep-worktree: its worktree still holds it" "feature/$ITEM_MAIN-x
 mkrepo gone-noland; ran_before; work "$ITEM_MAIN"
 out="$(DIR="$(wt $ITEM_MAIN)" cu develop --no-land)"; branch_kept "--no-land" "feature/$ITEM_MAIN-x"
 # a branch pass that cannot reach the host never fails the landing
-mkrepo gone-fail; ran_before; work "$ITEM_MAIN"; adapter '{"code_host": {"driver": "false"}}'
+mkrepo gone-fail; ran_before; work "$ITEM_MAIN"; adapter '{"environments": {"dev": {"branch": "develop"}}, "code_host": {"driver": "false"}}'
 out="$(DIR="$(wt $ITEM_MAIN)" cu develop)"; rc=$?; check "the branch pass fails, the landing does not" 0 "$rc"
 contains "it still says landed" "catch-up: landed feature/$ITEM_MAIN-x into develop" "$out"
 branch_kept "an unreachable host keeps it" "feature/$ITEM_MAIN-x"

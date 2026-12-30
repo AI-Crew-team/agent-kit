@@ -65,10 +65,16 @@
 #   Merged branches. --landed, --branches (that pass alone, no worktree removed) and --merged-into delete a short-lived
 #   local branch with proof of merge: the --landed or --merged-into test above, or the code host saying a request from it
 #   into the dev branch merged at exactly its current commit (`code-host branch NAME`). No proof, and it stays; so does a
-#   branch with no work of its own. Never deleted: main, master, develop, dev, release, release/*, production, prod,
-#   staging, the dev branch, a branch named in `environments`, the remote's default branch, a protected branch, one with an
-#   open request into or from it, one a worktree has checked out (or is rebasing or bisecting). A host that cannot answer
-#   keeps every branch, one line on stderr. The branch of the same name on origin goes too, only with the host's proof,
+#   branch with no work of its own.
+#   No branch at all is deleted, in any mode, unless the adapter is there, can be read and names `environments.dev.branch`
+#   (the fallback to main above is not used for deleting), or when a copy of it committed at main or at the remote's default
+#   branch cannot be read, or that default branch cannot be found out: --dry-run names each branch with that reason, and a run
+#   says it in one line on stderr (not where there is no adapter and no cleanup ever ran). Never deleted, whatever the settings: main, master, develop, dev, release, release/*, production, prod,
+#   staging, a branch the adapter names in `environments` or as a fixed `planning.branch` (also as committed at the tip of
+#   any local or origin branch), the remote's default branch, a protected branch, one with an open request into or from it,
+#   one a worktree has checked out (or is rebasing or bisecting), one this pass already deleted at the same commit (brought
+#   back, so it stays). A merge is dated by the earliest commit of the dev branch that descends from the branch. A host that
+#   cannot answer keeps every branch, one line on stderr. The branch of the same name on origin goes too, only with the host's proof,
 #   while its tip is still that commit (a push with a lease); a failure is one line on stderr and changes no exit code.
 #   Branches merged before the first run of this pass in a repository stay (<git common dir>/agent-kit/branch-cleanup.since
 #   records when that was): --old-branches, for a person, takes them too; with --dry-run it lists them. Every deletion is
@@ -79,7 +85,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,79p'
+readonly HELP_LINES='2,85p'
 readonly OPTION_WORDS=2
 readonly STATE_DIR=agent-kit
 readonly STARTED_FILE=started.tsv
@@ -118,8 +124,10 @@ readonly WHY_OPEN="a change request into or from it is open"
 readonly WHY_AFTER_MERGE="it has commits its merged request does not hold"
 readonly WHY_CHECKED_OUT="checked out in"
 readonly WHY_OLD="merged before this repository's first cleanup; sweep --landed --old-branches takes it"
+readonly WHY_DELETED_BEFORE="the kit deleted it at this commit before, so it was brought back and stays"
+readonly WHY_NO_DEFAULT="the remote's default branch cannot be found out"
+readonly WHY_TIP_SETTINGS="the agent-kit.json committed on it cannot be read"
 readonly PLAN_NO_REMOTE=0 PLAN_REMOTE=1
-readonly HALVES=2
 readonly WHY_OUTSIDE="it is not in a folder where sessions make worktrees"
 readonly WHY_WINDOWS="no worktree is removed on Windows: whether a process uses one cannot be established"
 # own_work reads a branch's reflog, newest entry first: `sha TAB message`. It prints `made` (the newest move is work done on the
@@ -217,8 +225,7 @@ fi
 [ -n "$prods" ] || exit 0
 
 tmp="$(mktemp -d)"
-real() { ( cd "$1" 2>/dev/null && pwd -P ); }
-here_top="$(real "$(git rev-parse --show-toplevel)")"
+here_top="$(bc_real "$(git rev-parse --show-toplevel)")"
 
 # Ids that a commit reachable from a prod ref lists in a Refs trailer.
 : >"$tmp/released"
@@ -292,7 +299,7 @@ landings_of() {
 # its landing has a later tip and stays, the safe side); and no file the branch changed since the merge base differs between
 # the landing and H. One diff lists the branch's files, one lists the files that differ from the landing; the sets must not meet.
 squash_landed() {
-  local h="$1" name="${2#"$HEADS_PREFIX"}" rest id sha tip base at
+  local h="$1" name="${2#"$HEADS_PREFIX"}" rest id sha tip base at r
   SQUASH_AT=""
   [ -n "$2" ] || return 1
   rest="${name#*/}"
@@ -312,7 +319,10 @@ squash_landed() {
     # No file the branch changed differs from the landing (git quotes an odd name the same way in both lists).
     [ -z "$(comm "$COMM_COMMON" "$tmp/branchfiles" "$tmp/differing")" ] || continue
     at="$(git show -s --format=%ct "$sha" 2>/dev/null)"
-    if [ -z "$SQUASH_AT" ] || [ "$at" -lt "$SQUASH_AT" ]; then SQUASH_AT="$at"; fi
+    while IFS= read -r r; do
+      [ -z "$r" ] || at="$(earliest "$at" "$(earliest_after "$sha" "$r")")"
+    done <<<"$prods"
+    SQUASH_AT="$(earliest "$SQUASH_AT" "$at")"
   done <<<"$(landings_of "$id" "$tip")"
   [ -n "$SQUASH_AT" ]
 }
@@ -429,8 +439,8 @@ flush() {
   local was_first="$first"; first=0
   [ "$was_first" -eq 0 ] || return 0
   [ -d "$path" ] || return 0
-  local rp; rp="$(real "$path")"
-  [ "$rp" != "$here_top" ] && [ "$rp" != "$(real "$main")" ] || return 0
+  local rp; rp="$(bc_real "$path")"
+  [ "$rp" != "$here_top" ] && [ "$rp" != "$(bc_real "$main")" ] || return 0
   if [ -n "$into" ] && [ "$branch" = "$HEADS_PREFIX$into" ]; then return 0; fi
   # A worktree at a commit of the dev branch's own line is another item just cut from it, never a merged slice.
   if [ -n "$into" ] && [ -s "$tmp/devline" ] && grep -qxF "$head" "$tmp/devline"; then return 0; fi
@@ -464,76 +474,29 @@ flush
 [ "$nlisted" -eq 0 ] || echo "Nothing was removed: $WT_SETTING_KEY stops it in $(wt_settings_file). To remove one: git worktree remove <path>. To turn removal on: remove that key or set it to $WT_REMOVE_ALL."
 
 # ---- merged branches ----------------------------------------------------------------------------------------------------
-# held_add GITDIR PATH: the branches that the state files of one worktree name: HEAD, and a rebase or bisect in progress,
-# which leave HEAD detached.
-held_add() {
-  local gd="$1" where="$2" f line
-  for f in "$gd/HEAD" "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name" "$gd/rebase-merge/update-refs" "$gd/BISECT_START"; do
-    [ -f "$f" ] || continue
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line#ref: }"
-      case "$f:$line" in
-        "$gd/BISECT_START:"*) printf '%s\t%s\n' "${line#"$HEADS_PREFIX"}" "$where" ;;
-        *:"$HEADS_PREFIX"*) printf '%s\t%s\n' "${line#"$HEADS_PREFIX"}" "$where" ;;
-      esac
-    done <"$f"
-  done
+# earliest_after H TIP: the earliest committer time of the commits of TIP that descend from H; nothing when there is none.
+# A later merge (a pull into a stale branch) moves the first-parent line, so only the earliest one is safe: an error can
+# only make a merge look older.
+earliest_after() {
+  git log --ancestry-path --format=%ct "$1..$2" 2>/dev/null | awk 'NR == 1 || $1 + 0 < m { m = $1 + 0 } END { if (NR) print m }'
 }
 
-# held_list: `branch TAB path` for every branch a worktree has; a dry run leaves out the worktrees it would remove.
-held_list() {
-  local line where="" gd back
-  {
-    git worktree list --porcelain | while IFS= read -r line; do
-      case "$line" in
-        "worktree "*) where="$(real "${line#worktree }")" || where="${line#worktree }" ;;
-        "branch $HEADS_PREFIX"*) printf '%s\t%s\n' "${line#"branch $HEADS_PREFIX"}" "$where" ;;
-      esac
-    done
-    held_add "$common" "$(real "$main")"
-    for gd in "$common"/worktrees/*; do
-      [ -d "$gd" ] || continue
-      back=""; [ ! -f "$gd/gitdir" ] || IFS= read -r back <"$gd/gitdir"
-      back="${back%/.git}"
-      held_add "$gd" "$(real "$back" || echo "$back")"
-    done
-  } | FREED="$tmp/freed" awk -F'\t' 'BEGIN { while ((getline p < ENVIRON["FREED"]) > 0) freed[p] = 1 } !($2 in freed)'
+# earliest A B: the smaller of two times; either may be empty.
+earliest() {
+  if [ -z "$2" ] || { [ -n "$1" ] && [ "$1" -le "$2" ]; }; then echo "$1"; else echo "$2"; fi
 }
 
-# held_by NAME: prints the folder of a worktree that has branch NAME.
-# awk reads it all: an early exit would end the writer with a broken pipe, which pipefail reads as "not held".
-held_by() { held_list | WANT="$1" awk -F'\t' '$1 == ENVIRON["WANT"] && !found { print $2; found = 1 } END { exit found ? 0 : 1 }'; }
-
-# dev_took_at H: the committer time of the first commit on a dev ref's first-parent line that holds H; the earliest of the refs.
+# dev_took_at H: when a dev ref first had H: the earliest commit that descends from it, or H itself when it is on a
+# first-parent line (a fast-forward); the earliest of the refs.
 dev_took_at() {
-  local h="$1" r low high mid at best=""
+  local h="$1" r best=""
   while IFS= read -r r; do
     [ -n "$r" ] && git merge-base --is-ancestor "$h" "$r" 2>/dev/null || continue
     if git rev-list --first-parent "$r" 2>/dev/null | grep -xF -- "$h" >/dev/null; then
-      at="$(git show -s --format=%ct "$h")"
-    else
-      git rev-list --first-parent --reverse "$h..$r" >"$tmp/line" 2>/dev/null
-      low=1; high="$(grep -c . "$tmp/line")"
-      [ "$high" -gt 0 ] || continue
-      while [ "$low" -lt "$high" ]; do
-        mid=$(((low + high) / HALVES))
-        if git merge-base --is-ancestor "$h" "$(sed -n "${mid}p" "$tmp/line")" 2>/dev/null; then high="$mid"; else low=$((mid + 1)); fi
-      done
-      at="$(git show -s --format=%ct "$(sed -n "${low}p" "$tmp/line")")"
+      best="$(earliest "$best" "$(git show -s --format=%ct "$h")")"
     fi
-    if [ -z "$best" ] || [ "$at" -lt "$best" ]; then best="$at"; fi
+    best="$(earliest "$best" "$(earliest_after "$h" "$r")")"
   done <<<"$prods"
-  echo "$best"
-}
-
-# slice_merged_at H: the time of the oldest merge of BRANCH (--merged-into) that brought H in.
-slice_merged_at() {
-  local m p1 p2 at best=""
-  while read -r m p1 p2; do
-    git merge-base --is-ancestor "$1" "$p2" 2>/dev/null && ! git merge-base --is-ancestor "$1" "$p1" 2>/dev/null || continue
-    at="$(git show -s --format=%ct "$m")"
-    if [ -z "$best" ] || [ "$at" -lt "$best" ]; then best="$at"; fi
-  done <"$tmp/intomerges"
   echo "$best"
 }
 
@@ -542,7 +505,7 @@ git_proof() {
   MERGED_AT=""
   if [ -n "$into" ]; then
     [ "$(own_work "$2")" = made ] && ! grep -qxF "$1" "$tmp/devline" && landed_in_prod "$1" || return 1
-    MERGED_AT="$(slice_merged_at "$1")"
+    MERGED_AT="$(earliest_after "$1" "$into")"
   else
     merged_in_dev "$1" "$2" || return 1
     if in_dev "$1"; then MERGED_AT="$(dev_took_at "$1")"; else MERGED_AT="$SQUASH_AT"; fi
@@ -579,7 +542,7 @@ host_facts() {
   host_ask "$TOOL_CODE_HOST_BRANCH" "$1" || return 0
   jq -e "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
-  out="$(jq -r --arg sha "$2" --arg dev "${dev:-$LIB_DEFAULT_BRANCH}" '
+  out="$(jq -r --arg sha "$2" --arg dev "$dev" '
     [.merged[] | select(.base == $dev)] as $in | [$in[] | select(.head == $sha)] as $same
     | [(.protected | tostring), (.open | tostring), (if ($same | length) > 0 then "1" else "0" end),
        ([$same[] | .merged_at | try fromdateiso8601 catch empty] | min // "-" | tostring),
@@ -607,6 +570,30 @@ read_baseline() {
   [[ "$since" =~ $EPOCH_PATTERN ]] || since="$now"
 }
 
+# settle_doubt: once the host has named its default branch, or has not, what else stops every deletion.
+settle_doubt() {
+  [ "$settled" -eq 0 ] && [ -z "$doubt" ] || return 0
+  settled=1
+  if [ -z "$default_branch" ] && ! default_branch="$(bc_origin_default)"; then doubt="$WHY_NO_DEFAULT"; return 0; fi
+  doubt="$(bc_doubt "$default_branch")"
+}
+
+# stays_in_doubt NAME: with the settings in doubt every branch stays, proven or not: without them there is no dev branch to
+# judge a merge by. Exit 1 when there is no doubt, or the machine setting is the reason.
+stays_in_doubt() {
+  [ -n "$doubt" ] && [ "$allowed" -eq 1 ] || return 1
+  doubted=1
+  [ "$dry" -eq 0 ] || echo "kept branch $1: $doubt"
+}
+
+# say_doubt: the one line for a run that kept branches over the settings. A repository with no adapter where no cleanup ever
+# ran is not the kit's, and stays silent.
+say_doubt() {
+  [ "$dry" -eq 0 ] && [ "$doubted" -eq 1 ] || return 0
+  [ -n "$(project_config)" ] || [ -f "$common/$STATE_DIR/$SINCE_FILE" ] || return 0
+  echo "sweep: $doubt; $BC_KEPT_TEXT" >&2
+}
+
 # plan_branches: $tmp/plan holds `name sha remote` for each branch to delete; a dry run prints why a merged one stays.
 plan_branches() {
   local ref sha name proof holder why
@@ -616,13 +603,20 @@ plan_branches() {
     name="${ref#"$HEADS_PREFIX"}"
     [ "$name" != "$into" ] || continue
     ! bc_long_lived "$name" "$default_branch" || continue
-    holder="$(held_by "$name")" || holder=""
+    if bc_deleted_before "$name" "$sha" "$BC_KIND_LOCAL"; then
+      [ "$dry" -eq 0 ] || echo "kept branch $name: $WHY_DELETED_BEFORE"
+      continue
+    fi
+    holder="$(bc_held_by "$name" "$tmp/freed")" || holder=""
     [ "$dry" -eq 1 ] || [ -z "$holder" ] || continue
+    ! stays_in_doubt "$name" || continue
     proof=0; ! git_proof "$sha" "$ref" || proof=1
     # --merged-into takes its own proof only.
     [ -z "$into" ] || [ "$proof" -eq 1 ] || continue
     host_start
+    settle_doubt
     ! bc_long_lived "$name" "$default_branch" || continue
+    ! stays_in_doubt "$name" || continue
     host_facts "$name" "$sha"
     if [ -z "$into" ] && [ "$HOST_PROOF" -eq 1 ]; then proof=1; fi
     if [ "$proof" -eq 0 ]; then
@@ -631,6 +625,7 @@ plan_branches() {
     fi
     why=""
     if [ "$allowed" -eq 0 ]; then why="$BRANCH_SETTING_KEY is $WT_REMOVE_NONE in $(wt_settings_file)"
+    elif bc_committed_broken "$ref" || bc_committed_broken "$ORIGIN_REFS_PREFIX$name"; then why="$WHY_TIP_SETTINGS"
     elif [ "$PROTECTED" = true ]; then why="$WHY_PROTECTED"
     elif [ "$OPEN" = true ]; then why="$WHY_OPEN"
     elif [ -n "$holder" ]; then why="$WHY_CHECKED_OUT $holder"
@@ -652,6 +647,10 @@ remote_cleanup() {
     echo "sweep: could not reach $LIB_ORIGIN; the remote branch $1 stays" >&2; return 0
   fi
   [ "$tip" = "$2" ] || return 0
+  if bc_deleted_before "$1" "$2" "$BC_KIND_REMOTE"; then
+    [ "$dry" -eq 0 ] || echo "kept remote branch $1: $WHY_DELETED_BEFORE"
+    return 0
+  fi
   if [ "$dry" -eq 1 ]; then echo "would delete remote branch $1 (${2:0:$LIB_SHORT_SHA})"; return 0; fi
   if err="$(bc_delete_remote "$1" "$2")"; then echo "deleted remote branch $1 (${2:0:$LIB_SHORT_SHA})"
   else echo "sweep: could not delete the remote branch $1 ($err)" >&2; fi
@@ -664,7 +663,7 @@ delete_branches() {
       echo "would delete branch $name (${sha:0:$LIB_SHORT_SHA})"
     else
       # Looked at again: another session may have checked it out since.
-      ! held_by "$name" >/dev/null || continue
+      ! bc_held_by "$name" "$tmp/freed" >/dev/null || continue
       bc_log_ready || { echo "sweep: cannot write $(bc_log_file); the branch $name stays" >&2; continue; }
       # The ref comes first, so a squash-merged tip keeps a name.
       git update-ref "$KEPT_REF_PREFIX$name/$sha" "$sha" 2>/dev/null || { echo "sweep: cannot keep the commit of $name; the branch stays" >&2; continue; }
@@ -684,9 +683,13 @@ if [ "$landed" -eq 1 ] || [ -n "$into" ]; then
   allowed=1; bc_allowed sweep || allowed=0
   # With "none" only a dry run looks: it names what stays.
   if [ "$allowed" -eq 1 ] || [ "$dry" -eq 1 ]; then
-    host_state="$HOST_UNASKED"; default_branch=""
-    if [ "$allowed" -eq 1 ]; then read_baseline; else since="$(date +%s)"; fi
+    default_branch=""; settled=0; doubted=0
+    # With the adapter in doubt nothing can be deleted, so no host is asked.
+    doubt="$(bc_doubt)"
+    host_state="$HOST_UNASKED"; [ -z "$doubt" ] || host_state="$HOST_NONE"
+    if [ "$allowed" -eq 1 ] && [ -z "$doubt" ]; then read_baseline; else since="$(date +%s)"; fi
     plan_branches
+    say_doubt
     if [ "$host_state" != "$HOST_FAILED" ]; then delete_branches
     elif [ "$dry" -eq 1 ]; then
       while read -r name _ <&3; do echo "kept branch $name: $WHY_NO_ANSWER"; done 3<"$tmp/plan"

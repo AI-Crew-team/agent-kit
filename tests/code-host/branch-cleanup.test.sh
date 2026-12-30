@@ -68,6 +68,10 @@ if [ "${1:-}" = api ]; then
     head: {ref: .headRefName, sha: .headRefOid, repo: {full_name: (if .isCrossRepository then "fork/r" else "o/r" end)}},
     base: {ref: .baseRefName, repo: {full_name: "o/r"}}, merge_commit_sha: (.mergeCommit.oid // null)}]'
   case "$path" in
+    graphql)   # where a request stands, merge queue included
+      n=""; for kv in ${q[@]+"${q[@]}"}; do case "$kv" in number=*) n="${kv#number=}" ;; esac; done
+      out "$(jq -c --arg n "$n" '{data: {repository: {pullRequest: (.[] | select((.number | tostring) == $n)
+        | {id: "PR", state, mergeCommit, isInMergeQueue, autoMergeRequest})}}}' "$STATE/prs.json")" ;;
     repos/o/r) out '{"default_branch":"main","full_name":"o/r","owner":{"login":"o"}}' ;;
     repos/o/r/branches/*/protection) n="${path#repos/o/r/branches/}"; n="${n%/protection}"; protected "$n" || missing; out '{}' ;;
     repos/o/r/rules/branches/*) n="${path#repos/o/r/rules/branches/}"; if protected "$n"; then out '[{"type":"deletion"}]'; else out '[]'; fi ;;
@@ -242,6 +246,20 @@ for n in $LONG_SOURCES; do   # a fresh repository each: `release` and `release/1
   contains "gitlab open from $n: a request was made" "source_branch=$n" "$(tr '\037' '\n' <"$STATE/calls")"
   ! asks_removal || { echo "  gitlab open from $n: a long-lived source must not be removed"; fails=$((fails+1)); }
 done
+# in doubt, a new request asks for no removal
+readonly BROKEN_GL='not json {' NO_DEV_GL='{"environments": {"prod": {"branch": "main"}}}'
+i=0
+for content in "" "$BROKEN_GL" "$NO_DEV_GL"; do
+  i=$((i + 1)); reset; newrepo "gl-doubt$i" "git@gitlab.example.com:$GL_PATH.git"
+  if [ -n "$content" ]; then printf '%s\n' "$content" >"$R/agent-kit.json"; else rm "$R/agent-kit.json"; fi
+  opened "feat/doubt$i" develop; check "gitlab open, doubt [$content]" 0 "$rc"
+  ! asks_removal || { echo "  gitlab open, doubt [$content]: asks for removal"; fails=$((fails+1)); }
+done
+reset; newrepo gl-plan "git@gitlab.example.com:$GL_PATH.git"
+printf '%s\n' '{"environments": {"dev": {"branch": "develop"}}, "planning": {"branch": "plans"}}' >"$R/agent-kit.json"
+opened plans develop; check "gitlab open from a planning branch" 0 "$rc"
+! asks_removal || { echo "  gitlab open: a fixed planning branch is removed"; fails=$((fails+1)); }
+
 reset; pr "$PR_OPEN" OPEN feat/gl4 "$H1" develop; opened feat/gl4 develop; check "gitlab open, one already open" 0 "$rc"
 ! grep -q "remove_source_branch" "$STATE/calls" || { echo "  gitlab open: an existing request is changed"; fails=$((fails+1)); }
 
@@ -269,6 +287,20 @@ prepare; echo "$SETTING_NONE" >"$settings"; merge_pr; check "none" 0 "$rc"; kept
 prepare; echo "$B" >"$STATE/protected"; merge_pr; check "protected" 0 "$rc"; kept_remote "$HEAD_SHA" protected
 prepare; pr "$PR_STACKED" OPEN feat/child "$H2" "$B"; merge_pr; check "stacked" 0 "$rc"; kept_remote "$HEAD_SHA" "a request stacked on the head"
 prepare; pr "$PR_STACKED" OPEN "$B" "$HEAD_SHA" main; merge_pr; check "second request" 0 "$rc"; kept_remote "$HEAD_SHA" "another open request from the head"
+# in doubt the head stays: the settings are missing, unreadable or name no dev branch, though committed copies are good
+readonly BROKEN='not json {' NO_DEV='{"environments": {"prod": {"branch": "main"}}}'
+readonly PLANNING='{"environments": {"dev": {"branch": "develop"}}, "planning": {"branch": "plans"}}'
+settings_file() { if [ -n "$1" ]; then printf '%s\n' "$1" >"$R/agent-kit.json"; else rm "$R/agent-kit.json"; fi; }
+for content in "" "$BROKEN" "$NO_DEV"; do
+  prepare; settings_file "$content"; merge_pr; check "doubt [$content]" 0 "$rc"
+  same "doubt [$content]: stdout" "$MERGED_LINE" "$out"; kept_remote "$HEAD_SHA" "doubt [$content]"
+  same "doubt [$content]: one line" "$ONE_LINE" "$(grep -c "$B" <<<"$err")"
+done
+prepare; git -C "$R" worktree add -q "$tmp/held$m" "$B"; merge_pr; kept_remote "$HEAD_SHA" "a checked-out branch"
+prepare plans; settings_file "$PLANNING"; merge_pr; kept_remote "$HEAD_SHA" "a fixed planning branch"
+prepare; mkdir -p "$R/.git/agent-kit"; printf '%s\tremote\t%s\t%s\n' "$ISO" "$B" "$HEAD_SHA" >"$R/.git/agent-kit/deleted-branches.tsv"
+merge_pr; kept_remote "$HEAD_SHA" "a branch brought back"
+
 for n in develop qa; do
   BASE=main; prepare "$n"; unset BASE
   [ "$n" = develop ] || git -C "$R" push -q origin "$HEAD_SHA:refs/heads/$n" 2>/dev/null

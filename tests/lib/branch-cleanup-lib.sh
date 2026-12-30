@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# Sourced: the suites read these names and set tmp and src; run_err keeps stderr alone on purpose.
+# shellcheck disable=SC2034,SC2154,SC2069
 # Fixtures for the branch cleanup suites: throwaway repositories, a stub code-host driver that answers `branch NAME` from
 # files, and the baseline file. Sourced after lib.sh; needs $tmp. Repositories, branches and links are made up.
 readonly T_OLD=1700000000      # before every controlled baseline
@@ -106,9 +108,9 @@ case "$cmd" in
   *) exit 3 ;;
 esac
 STUB
-hosted() {   # hosted NAME: mkrepo with the stub host; sets HOST_DIR
+hosted() {   # hosted NAME [ADAPTER-JSON]: mkrepo with the stub host; sets HOST_DIR
   export HOST_DIR="$tmp/$1.host"; mkdir -p "$HOST_DIR"; : >"$HOST_DIR/calls"
-  mkrepo "$1" "$ADAPTER_HOST"
+  mkrepo "$1" "${2:-$ADAPTER_HOST}"
 }
 # answer NAME PROTECTED OPEN [HEAD BASE MERGED_AT]
 answer() {

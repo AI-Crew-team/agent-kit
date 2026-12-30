@@ -16,7 +16,7 @@ k=kit
 
 # nothing says branches stay any more
 for f in "$k/rules/AGENTS.global.md" "$k/templates/project/AGENTS.md" "$k/skills/auto-ship/SKILL.md" "$k/skills/build/SKILL.md" \
-         docs/reference/refusals.md bin/public-docs.json; do
+         "$k/skills/playtest/SKILL.md" "$k/skills/release/SKILL.md" docs/reference/refusals.md bin/public-docs.json; do
   hasnt "$f: no 'branches stay'" "$OLD_WORDS" "$(flat "$f")"
 done
 hasnt "land.sh template: the branch no longer stays" 'the branch stays' "$(flat "$k/templates/project/land.sh")"
@@ -30,6 +30,13 @@ grep -qF -- "$RESTORE_RE" <<<"$docs" || { echo "  docs: no restore command '$RES
 has "new-machine.md: the setting" "$SETTING" "$(flat "$k/docs/new-machine.md")"
 has "driver contract: the branch command" '\| *`branch NAME`' "$(cat "$k/docs/code-host-driver.md")"
 has "CHANGELOG has its line" "$SETTING|merged[^.]{0,$GAP}branch[^.]{0,$GAP}(delet|remov)" "$(awk '/^## /{n++} n==1' CHANGELOG.md)"
+
+# a project whose settings name no dev branch has nothing deleted, and the words around deletion say so
+for f in "$k/README.md" "$k/docs/new-machine.md" "$k/docs/project-adapter.md" "$k/docs/stages.md" docs/reference/commands.md \
+         "$k/templates/project/AGENTS.md" "$k/rules/AGENTS.global.md" "$k/skills/playtest/SKILL.md" "$k/skills/build/SKILL.md" \
+         "$k/skills/auto-ship/SKILL.md"; do
+  has "$f: the dev branch is needed" "(names?( a| no)?|no) (\`environments\.dev\.branch\`|dev branch)" "$(flat "$f")"
+done
 
 # --old-branches is for a person: no hook, skill or script passes it
 passers="$(grep -rlF -- "$OPT_OLD" "$k/hooks" "$k/skills" "$k/bin/landing/auto-land" "$k/bin/landing/catch-up" "$k/templates" 2>/dev/null | grep -v '/test\.sh$' || true)"
