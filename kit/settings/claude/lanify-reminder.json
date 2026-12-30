@@ -1,0 +1,3 @@
+{"hooks": {
+  "SessionStart": [{"hooks": [{"type": "command", "command": "bash @KIT@/hooks/lanify-reminder/run.sh claude", "timeout": 5}]}]
+}}

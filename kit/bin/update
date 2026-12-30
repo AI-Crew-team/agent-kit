@@ -160,15 +160,17 @@ take_out() {   # take_out COPY-DIR
 # The hand-over failed: every entry that can run again goes back. A release that died halfway may have moved the home's
 # link to the kit, so a command whose script is now missing stays out, and the person is told.
 put_back() {
-  local n name hash file f cmd orig runs script
+  local n name hash file f cmd orig runs script held
   [ -n "$handover" ] || return 0
   while IFS="$(printf '\t')" read -r n name hash; do
     file="$(settings_path "$profile" "$name")"; orig="$handover/$n.orig"
     cmp -s "$orig" "$file" && continue   # not written after all
     runs=1
+    held="$(commands_of "$(jq --arg f "$name" '[.[] | select(.file == $f)]' "$handover/removed" 2>/dev/null || echo "$EMPTY_LIST")")"
     while IFS= read -r cmd; do
+      [ -n "$cmd" ] || continue
       script="$(hook_script "$cmd")" && [ -f "$script" ] || runs=0
-    done < <(commands_of "$(jq --arg f "$name" '[.[] | select(.file == $f)]' "$handover/removed" 2>/dev/null || echo "$EMPTY_LIST")")
+    done <<<"$held"
     if [ "$runs" -eq 1 ] && [ "$(file_hash "$file")" = "$hash" ] &&
       { if [ -f "$file" ]; then replace_file "$orig" "$file"; else cp -p "$orig" "$file"; fi; }; then
       echo "update: the install failed; put the kit's hook back in $file" >&2
@@ -176,8 +178,10 @@ put_back() {
         edit_manifest "$f" --slurpfile r "$handover/removed" --arg file "$name" \
           '.settings = ((.settings // []) + [$r[0][] | select(.file == $file)] | unique)' || true
       done < <(manifests)
-    else
+    elif [[ "$held" == *"$LIB_GUARD_RUN"* || "$held" == *"$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN"* ]]; then
       echo "update: the install failed and could not put the kit's hook back in $file: $target runs without the kit's guard; run update again" >&2
+    else
+      echo "update: the install failed and could not put the kit's hook back in $file; run update again" >&2
     fi
   done <"$handover/files"
   rm -rf "$handover"; handover=""

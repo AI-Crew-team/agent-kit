@@ -1,3 +1,6 @@
 {"agent-kit-guard": {
   "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "bash '@KIT@/hooks/command-guard/run.sh' antigravity", "timeout": 60}]}]
+},
+"agent-kit-lanify": {
+  "SessionStart": [{"type": "command", "command": "bash '@KIT@/hooks/lanify-reminder/run.sh' antigravity", "timeout": 5}]
 }}

@@ -83,6 +83,7 @@ The lists are made from the kit's own files.
 | --- | --- | --- |
 | `empty-search` | That a search with no results may have skipped hidden, ignored or linked files. | `AGENT_KIT_EMPTY_SEARCH=off` |
 | `update-check` | At the start of a session, that a newer version of the kit is out or that an update needs a step from you. Turning it off also hides the line `agent-kit` shows. | `AGENT_KIT_UPDATE_CHECK=off` |
+| `lanify-reminder` | At the start of a session, that this folder of a Lanify project is not linked to its board, with the command that links it. At most once a week, until you link it or say no. | `AGENT_KIT_LANIFY_REMINDER=off` |
 
 ### Works in the background
 

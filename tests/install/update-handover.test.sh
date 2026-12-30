@@ -28,7 +28,7 @@ git -C "$repo" config user.email t@example.com; git -C "$repo" config user.name 
 git -C "$repo" remote add origin "$remote"
 cp -R "$kit" "$repo/kit"
 old="$repo/kit"
-rm -rf "$old/hooks/command-guard" "$old/settings/codex" "$old/settings/grok"
+rm -rf "$old/hooks/command-guard" "$old/hooks/lanify-reminder" "$old/settings/codex" "$old/settings/grok"
 mkdir -p "$old/hooks/agy-guard"; echo 'echo "{}"' >"$old/hooks/agy-guard/run.sh"
 jq -n --arg c "bash '@KIT@/hooks/agy-guard/run.sh'" \
   '{"agent-kit-guard": {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $c}]}]}}' >"$old/settings/antigravity/hooks.json"

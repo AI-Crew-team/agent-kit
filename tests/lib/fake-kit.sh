@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2154  # kit and brain are shared with the suites that source this file; src is lib.sh's
-# A made-up kit for the suites of the install targets: the real bin and guard hooks, fake rules, skills and deny list.
+# A made-up kit for the suites of the install targets: the real bin, guard hooks and session reminder, fake rules, skills and deny list.
 # Source it after lib.sh. fake_kit KIT BRAIN makes both folders.
 readonly FAKE_META='metadata:\n  origin: own\n  licence: own\n  share: yes\n'
 readonly -a GUARD_HOOKS=(command-guard agy-guard merge-word push-guard kill-guard bg-job)
@@ -14,7 +14,7 @@ fake_kit() {   # fake_kit KIT BRAIN
   local k="$1" b="$2" h
   mkdir -p "$k/bin" "$k/rules" "$k/agents" "$k/docs" "$k/settings/claude" "$k/hooks" "$b/skills"
   cp -R "$src"/kit/bin/. "$k/bin/"; cp "$src/kit/tiers.json" "$src/kit/budgets.json" "$src/kit/models.json" "$k/"
-  for h in "${GUARD_HOOKS[@]}"; do [ ! -d "$src/kit/hooks/$h" ] || cp -R "$src/kit/hooks/$h" "$k/hooks/"; done
+  for h in "${GUARD_HOOKS[@]}" lanify-reminder; do [ ! -d "$src/kit/hooks/$h" ] || cp -R "$src/kit/hooks/$h" "$k/hooks/"; done
   # doctor runs every hook's test.sh; the real ones have their own suites
   for h in "$k"/hooks/*/; do [ ! -f "$h/test.sh" ] || echo 'exit 0' >"$h/test.sh"; done
   for h in grok codex antigravity; do [ ! -d "$src/kit/settings/$h" ] || cp -R "$src/kit/settings/$h" "$k/settings/"; done

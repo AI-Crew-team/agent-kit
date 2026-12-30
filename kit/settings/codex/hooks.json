@@ -1,3 +1,4 @@
 {"hooks": {
-  "PreToolUse": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/command-guard/run.sh' codex", "timeout": 60, "onFailure": "block"}]}]
+  "PreToolUse": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/command-guard/run.sh' codex", "timeout": 60, "onFailure": "block"}]}],
+  "SessionStart": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/lanify-reminder/run.sh' codex", "timeout": 5}]}]
 }}

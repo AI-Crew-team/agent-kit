@@ -38,11 +38,12 @@ connect() {   # connect TARGET: what `lanify setup` leaves in $home
       merge "$home/config/mcp_config.json" "$SERVER_JQ" ;;
   esac
 }
-places() { jq -r '.hooks | to_entries[] | .key as $e | .value | to_entries[] | select(.value.hooks | any(.command // "" | contains("/lanify"))) | "\($e) \(.key)"' "$1"; }
+readonly CONNECTOR_CALL="/lanify' hook "   # the connector's command; the kit's lanify-reminder hook is no entry of it
+places() { jq -r --arg c "$CONNECTOR_CALL" '.hooks | to_entries[] | .key as $e | .value | to_entries[] | select(.value.hooks | any(.command // "" | contains($c))) | "\($e) \(.key)"' "$1"; }
 theirs() {   # theirs TARGET: every entry of the connector as it stands now
   case "$1" in
-    claude) jq -cS '[.hooks | to_entries[] | .key as $e | .value[] | select(.hooks | any(.command | contains("/lanify"))) | [$e, .]]' "$home/settings.json"; cat "$home/.claude.json" ;;
-    codex) places "$home/hooks.json"; jq -cS '[.hooks[][] | select(.hooks | any(.command | contains("/lanify")))]' "$home/hooks.json"; toml ;;
+    claude) jq -cS --arg c "$CONNECTOR_CALL" '[.hooks | to_entries[] | .key as $e | .value[] | select(.hooks | any(.command | contains($c))) | [$e, .]]' "$home/settings.json"; cat "$home/.claude.json" ;;
+    codex) places "$home/hooks.json"; jq -cS --arg c "$CONNECTOR_CALL" '[.hooks[][] | select(.hooks | any(.command | contains($c)))]' "$home/hooks.json"; toml ;;
     grok) cat "$home/hooks/lanify.json"; toml ;;
     antigravity) jq -cS '.lanify' "$home/config/hooks.json"; cat "$home/config/mcp_config.json" ;;
   esac
