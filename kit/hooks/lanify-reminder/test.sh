@@ -67,7 +67,7 @@ run() {
 silent() { run "$@"; [ -z "$out" ] || fail "$1: want nothing, got: $out"; }
 line_of() {   # line_of TOOL: the line the person sees, from out
   case "$1" in
-    antigravity) jq -r '.injectSteps[0].systemMessage.systemMessage.metadata.user_markdown // empty' <<<"$out" 2>/dev/null ;;
+    antigravity) jq -r '.injectSteps[0].systemMessage.metadata.user_markdown // empty' <<<"$out" 2>/dev/null ;;
     *) jq -r '.systemMessage // empty' <<<"$out" 2>/dev/null ;;
   esac
 }
@@ -80,8 +80,7 @@ shaped() {
       and .hookSpecificOutput.hookEventName == "SessionStart"' ;;
     grok) filter='keys == ["systemMessage"]' ;;
     antigravity) filter='(keys == ["injectSteps"]) and (.injectSteps | length == 1) and (.injectSteps[0] | keys == ["systemMessage"])
-      and (.injectSteps[0].systemMessage | keys == ["systemMessage"])
-      and (.injectSteps[0].systemMessage.systemMessage | (keys == ["metadata", "systemMessage"]) and (.metadata | keys == ["user_markdown"]))' ;;
+      and (.injectSteps[0].systemMessage | (keys == ["metadata", "systemMessage"]) and (.metadata | keys == ["user_markdown"]))' ;;
   esac
   jq -e "$filter" >/dev/null 2>&1 <<<"$out" || fail "$1: wrong fields: ${out:-nothing}"
   jq -e --argjson b "$BLOCKING" '[.. | objects | keys[]] - $b == [.. | objects | keys[]]' >/dev/null 2>&1 <<<"$out" || fail "$1: a blocking field, or nothing: ${out:-nothing}"
@@ -89,7 +88,7 @@ shaped() {
 context_of() {   # context_of TOOL: what the model is told; grok gets nothing
   case "$1" in
     claude | codex) jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null ;;
-    antigravity) jq -r '.injectSteps[0].systemMessage.systemMessage.systemMessage // empty' <<<"$out" 2>/dev/null ;;
+    antigravity) jq -r '.injectSteps[0].systemMessage.systemMessage // empty' <<<"$out" 2>/dev/null ;;
   esac
 }
 shown_ago() { mkdir -p "$state"; echo "$(($(date +%s) - $1 * DAY_SECONDS))" >"$state/shown"; }

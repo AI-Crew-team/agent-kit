@@ -5,8 +5,8 @@
 source "$(dirname "$0")/../lib/lib.sh"
 # shellcheck source=../fixtures/scaffold/lint-tools.sh
 source "$src/tests/fixtures/scaffold/lint-tools.sh"
-# shellcheck source=../lib/lanify-program-stub.sh
-source "$src/tests/lib/lanify-program-stub.sh"
+# shellcheck source=program-stub.sh
+source "$src/tests/lanify/program-stub.sh"
 readonly KEY=LAN
 readonly ON_CALL="on $KEY"
 readonly PREVIEW_PORT=4173

@@ -3,8 +3,8 @@
 # A temp HOME, a stand-in for the connector's program and for curl; the real ones and any server are never touched.
 # Every case runs for a committed agent-kit.json and for private/agent-kit.json, and leaves `git status` clean.
 source "$(dirname "$0")/../lib/lib.sh"
-# shellcheck source=../lib/lanify-program-stub.sh
-source "$src/tests/lib/lanify-program-stub.sh"
+# shellcheck source=program-stub.sh
+source "$src/tests/lanify/program-stub.sh"
 readonly EXIT_NO=1 EXIT_USAGE=2
 readonly HANG_LIMIT_MS=3000
 readonly NAMED_ARGS=2   # the label and the folder
@@ -92,6 +92,12 @@ for layout in $LAYOUTS; do
   contains "$layout: on that stays off shows the program's answer" "no token yet" "$all"
   [ -z "$success" ] || lacks "$layout: on that stays off claims no success" "$success" "$all"
   is "$layout: on that stays off, one call" "$ON_CALL" "$(lanify_program_ons)"
+
+  reset; lanify_program_install other
+  ses "$layout: on, linked to another project" "$p" on
+  check "$layout: on, linked to another project" "$EXIT_NO" "$rc"
+  contains "$layout: on, linked to another project says so" "$NOT_LINKED" "$all"
+  contains "$layout: on, linked to another project names it" "OTH" "$all"
 
   reset; lanify_program_install old
   ses "$layout: on, old connector" "$p" on

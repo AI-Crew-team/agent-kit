@@ -5,7 +5,7 @@
 #   state    prints one word and asks no server: other (not a Lanify project, or Windows), declined, missing (no
 #            ~/.local/bin/lanify), old (a connector that cannot say), unknown (no usable answer in time), on or off.
 #   on       runs `lanify on KEY` with the project's key (a plain `lanify on` for an old connector), shows its answer and
-#            says whether the folder is linked. Takes back an earlier no. Exit 1 when the folder is not linked.
+#            says whether the folder is linked. Takes back an earlier no. Exit 1 when the folder is not linked to it.
 #   no       records that you do not want this project's sessions in Lanify, which stops the reminder.
 #   connect  runs the public connect command of Lanify. Nothing else runs it.
 # The key is `tracker.project` of agent-kit.json. A no and the times of the reminder stay on this computer, under
@@ -19,6 +19,7 @@ readonly MAX_ARGS=2
 readonly CONNECT_URL=https://lanify.app/connect.sh
 readonly SAY_LINKED="This folder is linked to Lanify."
 readonly SAY_NOT_LINKED="This folder is NOT linked to Lanify."
+readonly SAY_OTHER_PROJECT="This folder is NOT linked to the project %s of agent-kit.json: Lanify shows its sessions in the project %s.\n"
 readonly SAY_CANNOT_TELL="This version of the lanify program cannot tell whether the folder is linked."
 readonly SAY_NOT_THERE="The lanify program is not on this computer; run lanify-sessions connect first."
 readonly SAY_NOT_CONNECTED="not connected"
@@ -49,7 +50,7 @@ cmd_state() {
 }
 
 cmd_on() {
-  local before rc=0
+  local before linked rc=0
   need_project
   before="$(lanify_program_state)"
   [ "$before" != "$LANIFY_MISSING" ] || die "$SAY_NOT_THERE" "$EXIT_FAILED"
@@ -62,6 +63,12 @@ cmd_on() {
   # Its exit code proves nothing: a connector with no token says so and exits 0. The folder is read again.
   "$LANIFY_PROGRAM" on "$KEY" </dev/null 2>&1
   [ "$(lanify_program_state)" = "$LANIFY_ON" ] || { echo "$SAY_NOT_LINKED"; exit "$EXIT_FAILED"; }
+  linked="$(lanify_linked_key)"
+  if [ -n "$linked" ] && [ "$(lanify_state_dir "$linked")" != "$(lanify_state_dir "$KEY")" ]; then
+    # A refused key leaves an earlier link in place, which is no success.
+    # shellcheck disable=SC2059  # SAY_OTHER_PROJECT is the format
+    printf "$SAY_OTHER_PROJECT" "$KEY" "$linked"; exit "$EXIT_FAILED"
+  fi
   echo "$SAY_LINKED"
 }
 

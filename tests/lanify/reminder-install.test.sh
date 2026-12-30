@@ -3,8 +3,8 @@
 # installed command says the line, a second install adds nothing, uninstall takes it out and keeps the person's own hook.
 # Throwaway homes under mktemp, one for each tool, checked side by side; never a real profile.
 source "$(dirname "$0")/../lib/lib.sh"
-# shellcheck source=../lib/lanify-program-stub.sh
-source "$src/tests/lib/lanify-program-stub.sh"
+# shellcheck source=program-stub.sh
+source "$src/tests/lanify/program-stub.sh"
 readonly KEY=LAN
 readonly TOOLS="claude codex grok antigravity"
 readonly GUARD_LIMIT_S=60

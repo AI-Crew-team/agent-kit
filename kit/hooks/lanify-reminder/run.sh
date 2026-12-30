@@ -16,9 +16,12 @@ readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly REMIND_AFTER_SECONDS=604800   # 7 days
 readonly EPOCH_RE='^[1-9][0-9]{0,17}$'   # no leading zero, which bash would read as octal
 readonly LINE_START="Sessions of this project do not show on the Lanify board."
-readonly LINE_LINK="To show them, run in this folder: ~/.local/bin/lanify on"
-readonly LINE_CONNECT="To show them, first connect this computer: curl -fsSL https://lanify.app/connect.sh | sh. Then run in this folder: ~/.local/bin/lanify on"
-readonly LINE_NO="To say no and stop this reminder: bash"
+# shellcheck disable=SC2016  # the backticks mark a command for the reader, so that no full stop is copied with it
+readonly LINE_LINK='To show them, run in this folder: `~/.local/bin/lanify on'
+# shellcheck disable=SC2016
+readonly LINE_CONNECT='To show them, first connect this computer: `curl -fsSL https://lanify.app/connect.sh | sh`. Then run in this folder: `~/.local/bin/lanify on'
+# shellcheck disable=SC2016
+readonly LINE_NO='To say no and stop this reminder: `bash'
 
 here="$(cd -P "$(dirname "$0")" && pwd)"
 kit="$(cd -P "$here/../.." && pwd)"
@@ -76,7 +79,7 @@ main() {
     *) return 0 ;;
   esac
   local quote="'" escaped="'\\''"
-  line="$LINE_START $command $key. $LINE_NO '${kit//$quote/$escaped}/bin/host/lanify-sessions' no"
+  line="$LINE_START $command $key\`. $LINE_NO '${kit//$quote/$escaped}/bin/host/lanify-sessions' no\`"
   context="The person was shown this line about the project's sessions: $line
 Go on with their request. Run neither command unless they ask. If they say no, run the no command in $cwd."
   [ "$tool" != "$TOOL_CLAUDE" ] || context="$context

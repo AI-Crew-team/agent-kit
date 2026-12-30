@@ -50,3 +50,9 @@ lanify_program_state() {
     | if . == true then $on elif . == false then $off else empty end' <<<"$answer" 2>/dev/null)"
   echo "${answer:-$LANIFY_UNKNOWN}"
 }
+
+# The key of the project the program names for the current folder; nothing when it names none or gives no answer.
+lanify_linked_key() {
+  lanify_limited "$LANIFY_ASK_SECONDS" "$LANIFY_PROGRAM" folder --json </dev/null 2>/dev/null |
+    jq -r '.project.key | strings' 2>/dev/null
+}
