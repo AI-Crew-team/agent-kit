@@ -17,7 +17,8 @@ readonly SHA=0123456789012345678901234567890123456789
 readonly LONG_SHA="${SHA}012345678901234567890123"
 readonly URL="https://github.com/o/r/blob/$SHA/docs/features/DEM-1-thing/spec.md"
 readonly OTHER_URL="https://gitlab.example.com/g/s/r/-/blob/$LONG_SHA/docs/features/DEM-1-thing/spec.md"
-readonly OLD_URL="${URL/"$SHA"/"${SHA//0/f}"}"
+OLD_URL=${URL/"$SHA"/"${SHA//0/f}"}
+readonly OLD_URL
 readonly USER_LINE="Spec: retain the existing export format"
 readonly USER_LINK="Spec: https://example.com/spec.md"
 readonly tool="$src/kit/bin/host/feature-link"

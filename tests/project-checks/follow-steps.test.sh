@@ -75,6 +75,7 @@ follow() {
   (cd "$P" && bash -c "$update") >"$tmp/step.log" 2>&1 || fail "$1: '$update' failed: $(head -c "$SHOWN_BYTES" "$tmp/step.log")"
   call="${update%"$UPDATE_FLAG"}"
   if [[ "$said" == *"$PLACEHOLDER"* ]]; then
+    [[ "$form" == *"$PLACEHOLDER"* ]] || { fail "$1: the printed form lacks the placeholder: '$form'"; return; }
     # only the placeholder is replaced, by the command that is there as a JSON string holds it
     escaped="$(jq -cn --arg c "$(key .check)" '$c')"; escaped="${escaped#\"}"; escaped="${escaped%\"}"
     decoded="$(printf '"%s"' "${form%%"$PLACEHOLDER"*}$escaped${form#*"$PLACEHOLDER"}" | jq -r . 2>&1)" ||

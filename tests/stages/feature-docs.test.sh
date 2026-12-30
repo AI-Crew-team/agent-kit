@@ -158,7 +158,8 @@ echo '{"feature_docs":"private","environments":{"dev":{"branch":"main"}}}' >"$tm
 AGENT_KIT_PROJECT="$tmp/private.json" "$tool" gate "$ITEM"
 AGENT_KIT_PROJECT="$tmp/private.json" refuses landing "$IMPLEMENTATION" main 'no lines'
 AGENT_KIT_PROJECT="$tmp/private.json" "$tool" gate ABC-99
-refuses landing "$IMPLEMENTATION" main "${good/"$PUBLISHED"/"${PUBLISHED//[0-9]/0}"}"
+unpublished=${good/"$PUBLISHED"/"${PUBLISHED//[0-9]/0}"}
+refuses landing "$IMPLEMENTATION" main "$unpublished"
 refuses landing "$IMPLEMENTATION" main "${good/ABC-19/ABC-20}"
 refuses landing "$IMPLEMENTATION" main "${good/Late checks/Later}"
 REVOKED=1 refuses landing "$IMPLEMENTATION" main "$good"
