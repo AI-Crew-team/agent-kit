@@ -185,6 +185,7 @@ URL_BASE="https://github.com/$REPO_PATH/pull/"
 reset; newrepo gh "git@github.com:$REPO_PATH.git"
 # --- the git driver: the host has no requests ----------------------------------------------------------------------------------------
 git init -q "$tmp/plain"; (cd "$tmp/plain" && "$ch" branch feat/x >/dev/null 2>&1); check "git: branch" "$EXIT_NONE" "$?"
+(cd "$tmp/plain" && "$ch" merged develop 2026-01-10T10:00:00Z >/dev/null 2>&1); check "git: merged" "$EXIT_NONE" "$?"
 
 # --- `branch NAME`, both hosts --------------------------------------------------------------------------------------------------------
 branch_cases() {   # branch_cases HOST
