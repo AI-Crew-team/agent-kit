@@ -14,7 +14,7 @@ readonly LANIFY_NO_TOKEN="No Lanify token. Run the connect command from Lanify (
 # The connector's server: `server` of its config.json, else the default the connector has. Fails on a file it cannot read.
 lanify_connector_server() {
   if [ ! -e "$LANIFY_CONNECTOR_CONFIG" ]; then echo "$LANIFY_DEFAULT_SERVER"; return; fi
-  jq -er --arg d "$LANIFY_DEFAULT_SERVER" 'if type != "object" then error("no object") else (.server // "") end
+  jq -ers --arg d "$LANIFY_DEFAULT_SERVER" 'select(length == 1) | .[0] | if type != "object" then error("no object") else (.server // "") end
     | if type != "string" then error("no text") elif . == "" then $d else . end' "$LANIFY_CONNECTOR_CONFIG" 2>/dev/null
 }
 

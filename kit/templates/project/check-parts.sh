@@ -43,7 +43,7 @@ command -v jq >/dev/null 2>&1 || die "jq is needed"
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo"
 adapter="$top/$ADAPTER_NAME"
 [ -f "$adapter" ] || die "no $ADAPTER_NAME at $top"
-jq -e '.parts | type == "object" and length > 0' "$adapter" >/dev/null 2>&1 || die "$ADAPTER_NAME has no parts"
+jq -e -s 'length == 1 and (.[0] | .parts | type == "object" and length > 0)' "$adapter" >/dev/null 2>&1 || die "$ADAPTER_NAME has no parts"
 cd "$top" || die "cannot enter $top"
 
 names="$(jq -r '.parts | keys_unsorted[]' "$adapter")"

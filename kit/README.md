@@ -36,6 +36,7 @@ Uninstall removes only what install wrote. The list of what install owns is in `
 - `install` needs bash, jq and shasum. It works with macOS's bash 3.2.
 - `doctor` also needs git and gitleaks, and node for the skill lint.
 - On macOS: `brew install jq git gitleaks node`. shasum and bash come with the system. On Linux: see `docs/new-machine.md`, step 1.
+- Installed from the Linux package, all these programs come along, gitleaks included.
 
 ## What install changes in a profile
 

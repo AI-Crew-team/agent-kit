@@ -223,7 +223,7 @@ create() {
   f="$WORK/$CREATE_FILE"
   jq -n --argjson f "$1" '{fields: $f}' >"$f"
   api "$METHOD_POST" "$EP_ISSUE" "$f"
-  jq -e '(.key // "") != ""' "$RESP" >/dev/null || die "Jira did not return the new key" "$EXIT_FAILED"
+  jq -e -s 'length == 1 and (.[0] | (.key // "") != "")' "$RESP" >/dev/null || die "Jira did not return the new key" "$EXIT_FAILED"
   jq -r '.key' "$RESP"
 }
 

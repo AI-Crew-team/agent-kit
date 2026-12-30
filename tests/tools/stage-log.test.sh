@@ -223,6 +223,9 @@ meta -fix-a sess-1 a4 '{"agentType":"brief-reader","description":"Read the brief
 # Not kit agents: skipped however finished.
 meta -fix-a sess-1 g1 '{"agentType":"general-purpose","description":"#'"$ITEM_PRIMARY"' r1 something else","finished":true}'
 { tr_user 2026-11-27T12:00:00.000Z; tr_asst 2026-11-27T12:00:10.000Z g1m general-model 1 1 1 1 text; } | transcript -fix-a sess-1 g1
+# Nor is a file with more than one object.
+meta -fix-a sess-1 g2 '{"agentType":"builder","description":"#'"$ITEM_PRIMARY"' r1 build","finished":true} {"finished":true}'
+{ tr_user 2026-11-27T12:00:00.000Z; tr_asst 2026-11-27T12:00:10.000Z g2m general-model 1 1 1 1 text; } | transcript -fix-a sess-1 g2
 # Unfinished: no finished key, and finished false.
 meta -fix-a sess-1 u1 '{"agentType":"builder","description":"#'"$ITEM_PRIMARY"' r1 build"}'
 { tr_user 2026-11-27T12:"$U1_START_MINUTE":00.000Z; tr_asst 2026-11-27T12:"$U1_START_MINUTE":20.000Z u1m claude-sonnet-5-5 1 1 1 1 text; } | transcript -fix-a sess-1 u1
@@ -851,7 +854,7 @@ nolog="$tmp/fields/other.jsonl"; unset AGENT_KIT_MACHINE
 "$sl" --profile "$prof" --log "$nolog" >/dev/null 2>&1
 mach="$(jq -r 'select(.agent_id == "ff1") | .machine' "$nolog")"
 matches "default machine is 8 hex characters" "^[0-9a-f]{$MACHINE_DEFAULT_CHARS}\$" "$mach"
-want_mach="$(printf '%s' "$(hostname -s | tr '[:upper:]' '[:lower:]')" | shasum -a "$SHA_BITS" | cut -c1-"$MACHINE_DEFAULT_CHARS")"
+want_mach="$(printf '%s' "$({ hostname -s 2>/dev/null || uname -n | cut -d. -f1; } | tr '[:upper:]' '[:lower:]')" | shasum -a "$SHA_BITS" | cut -c1-"$MACHINE_DEFAULT_CHARS")"
 check "default machine is the hashed host name" "$want_mach" "$mach"
 export AGENT_KIT_MACHINE="$MACHINE_OVERRIDE_A"
 

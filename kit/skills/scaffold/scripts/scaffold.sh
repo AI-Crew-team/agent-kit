@@ -518,7 +518,7 @@ validate_parts() {
 }
 
 # ---- the answers ----------------------------------------------------------------------------------------------------------
-jq -e 'type == "object"' "$answers" >/dev/null 2>&1 || die "the answers file is not one JSON object"
+jq -e -s 'length == 1 and (.[0] | type == "object")' "$answers" >/dev/null 2>&1 || die "the answers file is not one JSON object"
 mode="$(jq -r 'if has("mode") then (.mode | if type == "string" then . else "?" end) else "new" end' "$answers")"
 case "$mode" in new|adapt) ;; *) die "the field \`mode\` must be new or adapt" ;; esac
 if [ "$mode" = "$MODE_ADAPT" ]; then
@@ -817,7 +817,7 @@ if [ "$mono" = 1 ]; then
 fi
 
 # auto_merge_on FILE: the adapter turns the hourly merge on
-auto_merge_on() { [ -f "$1" ] && jq -e '.auto_merge | type == "object"' "$1" >/dev/null 2>&1; }
+auto_merge_on() { [ -f "$1" ] && jq -e -s 'length == 1 and (.[0] | .auto_merge | type == "object")' "$1" >/dev/null 2>&1; }
 
 # auto_merge_says ON(0|1) DEV_BRANCH PROD_BRANCH: what the person gets, for the plan and the hand-over
 auto_merge_says() {
@@ -903,7 +903,7 @@ adapt_plan_feature_docs() {
   has="$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")"
   if [ -f "$adapter_now" ]; then
     was="$(jq -r '.feature_docs // ""' "$adapter_now" 2>/dev/null || true)"
-    if jq -e 'has("feature_docs_approvers")' "$adapter_now" >/dev/null 2>&1; then had=1; fi
+    if jq -e -s 'length == 1 and (.[0] | has("feature_docs_approvers"))' "$adapter_now" >/dev/null 2>&1; then had=1; fi
   fi
   if [ "$had" = 1 ]; then
     if [ "$feature_docs" = "$FEATURE_DOCS_PRIVATE" ] && [ "$was" = "$FEATURE_DOCS_SHARED" ]; then removed=1; else has=1; fi
@@ -971,7 +971,7 @@ adopt_state() {
     fi
   done
 }
-st_has() { [ -n "$STATE" ] && jq -e --arg s "$1" '(.steps // []) | index($s) != null' "$STATE" >/dev/null 2>&1; }
+st_has() { [ -n "$STATE" ] && jq -e -s --arg s "$1" 'length == 1 and (.[0] | (.steps // []) | index($s) != null)' "$STATE" >/dev/null 2>&1; }
 st_update() {   # st_update FILTER [jq args]: rewrite the state file in one move
   local filter="$1"; shift
   jq "$@" "$filter" "$STATE" >"$STATE.tmp"
@@ -1512,7 +1512,7 @@ readme_section() {
         printf '%s\t- `%s`: %s\n' "$key" "$shown" "$line"
       done
       jq -r '.generator_paths[]' "$STATE" | while IFS= read -r p; do
-        if printf '%s\n' "$kit" | cut -f1 | grep -qxF -- "$p"; then continue; fi
+        if grep -qxF -- "$p" < <(printf '%s\n' "$kit" | cut -f1); then continue; fi
         line="$(jq -r --arg p "$p" '.[$p] // ""' "$gfiles" | tr '\n' ' ' | sed -E 's/ +$//')"
         shown="$p"; if [ -d "$p" ]; then shown="$p/"; fi
         printf '%s\t- `%s`: %s\n' "$p" "$shown" "$line"

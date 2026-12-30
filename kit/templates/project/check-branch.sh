@@ -78,7 +78,7 @@ read_adapter() {
   adapter_read=1
   [ -n "$adapter" ] || return 0
   command -v "$NEED_JQ" >/dev/null 2>&1 || die "jq is needed to read $adapter"
-  jq -e . "$adapter" >/dev/null 2>&1 || die "jq cannot read $adapter"
+  jq -e -s 'length == 1 and .[0]' "$adapter" >/dev/null 2>&1 || die "jq cannot read $adapter"
   if jq -e '.tracker != null' "$adapter" >/dev/null 2>&1; then has_tracker=1; fi
   env_branches="$(jq -r '.environments // {} | to_entries[] | .value.branch? // empty | strings' "$adapter" 2>/dev/null)"
 }

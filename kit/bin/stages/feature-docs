@@ -51,7 +51,7 @@ item_dir() {
   [ "$rc" -ne "$LIB_RC_ERROR" ] || exit 1
   printf '%s\n' "$found"
 }
-published() { git ls-tree --name-only "$base" -- "$DOCS_ROOT/" 2>/dev/null | grep -Fq -- "$DOCS_ROOT/$id-"; }
+published() { grep -Fq -- "$DOCS_ROOT/$id-" < <(git ls-tree --name-only "$base" -- "$DOCS_ROOT/" 2>/dev/null); }
 
 # approve REQUEST [FLAGS...]: sets PROOF, SHA, URL and PLAN once the host confirms the publication. The head the owner
 # approved on this machine is read from the pin, and only for the same request.
@@ -90,7 +90,7 @@ gate() {
     fail "no verified publication of $id here. Run feature-docs start $id REQUEST"
   fi
   [ ! -L "$dir/$PIN_FILE" ] || fail "$dir/$PIN_FILE is a link"
-  PIN_REQUEST="$(jq -er .request "$dir/$PIN_FILE")" && pinned_sha="$(jq -er .sha "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
+  PIN_REQUEST="$(jq -ers 'select(length == 1) | .[0].request' "$dir/$PIN_FILE")" && pinned_sha="$(jq -ers 'select(length == 1) | .[0].sha' "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
   approve "$PIN_REQUEST"
   [ "$SHA" = "$pinned_sha" ] || fail "the publication changed. Run feature-docs start $id $PIN_REQUEST"
   "$files" check-local "$id" "$SHA"
@@ -163,7 +163,7 @@ need_commit() {
 cleaned() {
   local file
   file="$(item_dir)/$CLEANED_FILE"
-  [ -f "$file" ] && [ ! -L "$file" ] && jq -e --arg r "$PIN_REQUEST" --arg s "$SHA" '.request == $r and .sha == $s' "$file" >/dev/null 2>&1
+  [ -f "$file" ] && [ ! -L "$file" ] && jq -e -s --arg r "$PIN_REQUEST" --arg s "$SHA" 'length == 1 and (.[0] | .request == $r and .sha == $s)' "$file" >/dev/null 2>&1
 }
 
 # landing_text SNAPSHOT: what the merge commits: the message of a merge by hand, else what the landing composes.
@@ -275,7 +275,7 @@ if [ "$action" = stage ]; then
   changes="$(git diff --cached --no-renames --name-only)"
   [ -n "$changes" ] || fail "nothing is staged"
   check_documents "" "$spec" "$path" <<<"$changes"
-  gitleaks git --staged --redact --no-banner >&2 || fail "gitleaks refused the staged files"
+  gitleaks_scan_staged || fail "gitleaks refused the staged files"
   printf '%s: %s\nSpec: %s\nPlan: %s\n' "$LIB_LINE_FEATURE" "$id" "$spec" "$path"
   exit 0
 fi

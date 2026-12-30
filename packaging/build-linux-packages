@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# Makes the deb, rpm and apk packages of both architectures from the current commit of this repository.
+#
+# Usage: packaging/build-linux-packages VERSION OUT_DIR [--tools DIR] [--repo-key FILE] [--repo-url URL] [--sign-key FILE]
+#                                             [--apk-sign-key FILE]
+#   VERSION is vX.Y.Z, or vX.Y.Z-rcN for a test run. The tag is made in a throwaway clone, never here.
+#   --tools DIR      the folder packaging/fetch-linux-tools filled; default: its default folder
+#   --repo-key FILE  the armoured PUBLIC key of the package repository. With it the packages add the repository;
+#                    without it they hold no repository file.
+#   --repo-url URL   the repository's address; default https://packages.ai-crew.dev
+#   --sign-key FILE  the armoured private key, or only its signing subkey, that signs the rpms. Its passphrase comes
+#                    from NFPM_RPM_PASSPHRASE.
+#   --apk-sign-key FILE  the RSA private key in PEM, without a passphrase, that signs the apks. Without it they are
+#                    unsigned.
+# Writes six packages to OUT_DIR, and copies without the version to OUT_DIR/latest, and prints their SHA-256.
+# Refuses uncommitted changes, a shallow clone and a file that exists.
+#
+# Needs: bash, git, tar, and sha256sum or shasum. The pinned nfpm is a Linux program.
+set -euo pipefail
+# The repository is found from this script's own path; a GIT_DIR from a calling hook must not redirect git.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+readonly PROGRAM=build-linux-packages USAGE_LINES=2,19p MIN_ARGS=2 OPTION_PAIR=2
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+
+readonly DEFAULT_REPO_URL=https://packages.ai-crew.dev
+readonly RELEASE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+readonly PUBLIC_HEADER='BEGIN PGP PUBLIC KEY BLOCK' PRIVATE_MARK='PRIVATE KEY'
+readonly LATEST=latest PACKAGE_RELEASE=1 CONFIG=nfpm.yaml POSTINSTALL=postinstall.sh POSTREMOVE=postremove.sh
+# The files of the commit that the package holds or is made with, as "path name-in-the-staging-folder".
+readonly -a COMMITTED=("packaging/linux/agent-kit.sh agent-kit" "LICENSE LICENSE"
+  "packaging/linux/$CONFIG $CONFIG" "packaging/linux/$POSTINSTALL $POSTINSTALL"
+  "packaging/linux/$POSTREMOVE $POSTREMOVE")
+readonly APT_SOURCES=agent-kit.sources YUM_REPO=agent-kit.repo RPM_KEY=RPM-GPG-KEY-agent-kit
+
+# older_releases DIR VERSION: the release tags of that clone's history that are older than VERSION. A test version
+# comes before its own release, so that release is not older either.
+older_releases() {
+  local tag core="${2%%-*}"
+  git -C "$1" tag --merged "$commit" | while read -r tag; do
+    [[ "$tag" =~ $RELEASE_RE ]] && [ "$tag" != "$core" ] || continue
+    [ "$(printf '%s\n%s\n' "$tag" "$core" | sort -V | sed -n 1p)" = "$tag" ] || continue
+    echo "refs/tags/$tag"
+  done
+}
+
+# nFPM 2.49.2 opens no locked subkey once the primary key is left out of the export; its own message does not say so.
+check_sign_key() {
+  local packets
+  command -v gpg >/dev/null || return 0
+  packets="$(gpg --batch --list-packets "$1" 2>/dev/null </dev/null)" || true
+  # gnu-dummy stands where the primary key was left out.
+  grep -q gnu-dummy <<<"$packets" || return 0
+  ! awk '/^:/ { subkey = /^:secret sub key packet:/ } subkey && /S2K/ && !/gnu-dummy/ { found = 1 }
+         END { exit !found }' <<<"$packets" ||
+    stop "nFPM cannot sign with a passphrase-protected key that was exported without its primary key: $1." \
+      "Give the subkey without a passphrase, or the whole key."
+}
+
+# The repository files in the staging folder, and their entries in the config.
+stage_repository() {
+  {
+    printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nSigned-By:\n' "$repo_url"
+    sed -e 's/\r$//' -e 's/^$/./' -e 's/^/ /' "$repo_key"
+  } >"$stage/$APT_SOURCES"
+  # dnf fills in $basearch. zypper asks for new versions only with autorefresh, which dnf ignores.
+  cat >"$stage/$YUM_REPO" <<REPO
+[agent-kit]
+name=agent-kit
+baseurl=$repo_url/rpm/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+skip_if_unavailable=1
+autorefresh=1
+gpgkey=file:///etc/pki/rpm-gpg/$RPM_KEY
+REPO
+  cp "$repo_key" "$stage/$RPM_KEY"
+  cat >>"$stage/$CONFIG" <<YAML
+  - {src: $APT_SOURCES, dst: /etc/apt/sources.list.d/$APT_SOURCES, type: config, packager: deb, file_info: {mode: 0644}}
+  - {src: $YUM_REPO, dst: /etc/yum.repos.d/$YUM_REPO, type: "config|noreplace", packager: rpm, file_info: {mode: 0644}}
+  - {src: $RPM_KEY, dst: /etc/pki/rpm-gpg/$RPM_KEY, packager: rpm, file_info: {mode: 0644}}
+YAML
+}
+
+# build_packages ARCH GITLEAKS-PIN RPM-ARCH: the deb, the rpm and the apk of one architecture, in $built.
+# apk calls the architectures as rpm does.
+build_packages() {
+  local arch="$1" archive="${2% *}" rpm_arch="$3" kind file latest
+  tar -xzf "$tools/$archive" -C "$stage" gitleaks
+  tar -xzf "$tools/$archive" -O LICENSE >"$stage/gitleaks-LICENSE"
+  for kind in deb rpm apk; do
+    if [ "$kind" = deb ]; then
+      file="agent-kit_$full-${PACKAGE_RELEASE}_$arch.deb" latest="agent-kit_$arch.deb"
+    elif [ "$kind" = rpm ]; then
+      file="agent-kit-$full-$PACKAGE_RELEASE.$rpm_arch.rpm" latest="agent-kit.$rpm_arch.rpm"
+    else
+      file="agent-kit-$apk_full-r$PACKAGE_RELEASE.$rpm_arch.apk" latest="agent-kit.$rpm_arch.apk"
+    fi
+    (cd "$stage" && PACKAGE_ARCH="$arch" PACKAGE_VERSION="$version" PACKAGE_SIGN_KEY="$sign_key" PACKAGE_APK_KEY="$apk_key" \
+      "$work/nfpm/nfpm" package --config "$CONFIG" --packager "$kind" --target "$built/$file") >"$work/nfpm.log" 2>&1 ||
+      { cat "$work/nfpm.log" >&2; stop "nfpm could not make $file"; }
+    cp "$built/$file" "$built/$LATEST/$latest"
+  done
+}
+
+[ $# -ge "$MIN_ARGS" ] || usage
+version="$1" out="$2" tools="" repo_key="" repo_url="$DEFAULT_REPO_URL" sign_key="" apk_key=""
+shift "$MIN_ARGS"
+while [ $# -gt 0 ]; do
+  [ $# -ge "$OPTION_PAIR" ] || usage
+  case "$1" in
+    --tools) tools="$2" ;;
+    --repo-key) repo_key="$2" ;;
+    --repo-url) repo_url="${2%/}" ;;
+    --sign-key) sign_key="$2" ;;
+    --apk-sign-key) apk_key="$2" ;;
+    *) usage ;;
+  esac
+  shift "$OPTION_PAIR"
+done
+check_version "$version"
+[ -n "$tools" ] || tools="$(default_tools_dir)"
+open_repository
+
+if [ -n "$repo_key" ]; then
+  [ -f "$repo_key" ] || stop "no such file: $repo_key"
+  ! grep -qa -- "$PRIVATE_MARK" "$repo_key" || stop "$repo_key holds a private key; the repository key is the public one"
+  grep -qa -- "$PUBLIC_HEADER" "$repo_key" || stop "$repo_key is not an armoured public key"
+fi
+if [ -n "$sign_key" ]; then
+  [ -f "$sign_key" ] || stop "no such file: $sign_key"
+  # nfpm runs in the staging folder.
+  sign_key="$(cd "$(dirname "$sign_key")" && pwd)/$(basename "$sign_key")"
+  check_sign_key "$sign_key"
+fi
+if [ -n "$apk_key" ]; then
+  [ -f "$apk_key" ] || stop "no such file: $apk_key"
+  apk_key="$(cd "$(dirname "$apk_key")" && pwd)/$(basename "$apk_key")"
+fi
+for tool in "${LINUX_TOOLS[@]}"; do
+  file="$tools/${tool% *}"
+  [ -f "$file" ] || stop "no such file: $file (run packaging/fetch-linux-tools)"
+  [ "$(sha256 "$file")" = "${tool#* }" ] || stop "$file is not the pinned release; its SHA-256 does not match"
+done
+case "$(uname -m)" in
+  x86_64) nfpm="$NFPM_AMD64" ;;
+  aarch64|arm64) nfpm="$NFPM_ARM64" ;;
+  *) stop "there is no pinned nfpm for $(uname -m)" ;;
+esac
+
+# nFPM writes the version -rcN as ~rcN, which sorts before the release.
+full="${version#v}"
+full="${full/-rc/~rc}"
+apk_full="${full/\~rc/_rc}"
+files=("agent-kit_$full-${PACKAGE_RELEASE}_amd64.deb" "agent-kit_$full-${PACKAGE_RELEASE}_arm64.deb"
+  "agent-kit-$full-$PACKAGE_RELEASE.x86_64.rpm" "agent-kit-$full-$PACKAGE_RELEASE.aarch64.rpm"
+  "agent-kit-$apk_full-r$PACKAGE_RELEASE.x86_64.apk" "agent-kit-$apk_full-r$PACKAGE_RELEASE.aarch64.apk"
+  "$LATEST/agent-kit.x86_64.apk" "$LATEST/agent-kit.aarch64.apk"
+  "$LATEST/agent-kit_amd64.deb" "$LATEST/agent-kit_arm64.deb"
+  "$LATEST/agent-kit.x86_64.rpm" "$LATEST/agent-kit.aarch64.rpm")
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+for file in "${files[@]}"; do
+  [ ! -e "$out/$file" ] || stop "$out/$file exists already"
+done
+
+work="$(mktemp -d)"
+placed=() complete=""
+# A run that dies takes back what it has put into OUT_DIR, so no half set of packages stays.
+cleanup() {
+  [ -n "$complete" ] || [ "${#placed[@]}" -eq 0 ] || rm -f "${placed[@]}"
+  rm -rf "$work"
+}
+trap cleanup EXIT
+stage="$work/stage" built="$work/built"
+mkdir -p "$stage" "$built/$LATEST" "$work/nfpm"
+tar -xzf "$tools/${nfpm% *}" -C "$work/nfpm" nfpm
+
+clone_source "$work/source" "$version"
+older="$(older_releases "$work/source" "$version")"
+# shellcheck disable=SC2086  # one ref per word; a tag name holds no space
+bundle_source "$work/source" "$stage/$BUNDLE" "$version" $older
+for entry in "${COMMITTED[@]}"; do
+  git -C "$work/source" show "$commit:${entry% *}" >"$stage/${entry#* }"
+done
+[ -z "$repo_key" ] || stage_repository
+# The time of every file in the packages, so two builds of one commit are alike.
+SOURCE_DATE_EPOCH="$(git -C "$work/source" log -1 --format=%ct "$commit")"
+export SOURCE_DATE_EPOCH
+
+build_packages amd64 "$GITLEAKS_AMD64" x86_64
+build_packages arm64 "$GITLEAKS_ARM64" aarch64
+
+mkdir -p "$out/$LATEST"
+for file in "${files[@]}"; do
+  placed+=("$out/$file")
+  cp "$built/$file" "$out/$file"
+done
+complete=yes
+for file in "${files[@]}"; do echo "$(sha256 "$out/$file")  $out/$file"; done
+[ -n "$sign_key" ] || echo "$PROGRAM: the rpms are unsigned (no --sign-key)"
+[ -n "$apk_key" ] || echo "$PROGRAM: the apks are unsigned (no --apk-sign-key)"

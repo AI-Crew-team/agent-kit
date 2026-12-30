@@ -127,7 +127,7 @@ while IFS="$(printf '\t')" read -r item cwd; do
   result="$NO_LATER_RESULT"
   [ -z "$later" ] || result="$(cd "$cwd" && printf '%s\n' "$later" |
     git log --no-walk=unsorted --stdin --diff-merges=first-parent --name-only --format='@@%x09%h%x09%ct%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)' 2>/dev/null |
-    FILES="$files" awk -F'\t' -v item="${item#\#}" -v end="$window_end" -v subj="$FIX_SUBJECT" -v none="$NO_HASH" '
+    FILES="$files" SUBJ="$FIX_SUBJECT" awk -F'\t' -v item="${item#\#}" -v end="$window_end" -v none="$NO_HASH" '
       function flush(   k, ids, i, id, hit) {
         if (sha == "" || t > end) return
         hit = 0
@@ -136,7 +136,7 @@ while IFS="$(printf '\t')" read -r item cwd; do
         if (!hit && s ~ subj) for (f in touched) if (f in mine) hit = 1
         if (hit) { n++; if (first == "") first = sha }
       }
-      BEGIN { k = split(ENVIRON["FILES"], arr, "\n"); for (i = 1; i <= k; i++) if (arr[i] != "") mine[arr[i]] = 1 }
+      BEGIN { subj = ENVIRON["SUBJ"]; k = split(ENVIRON["FILES"], arr, "\n"); for (i = 1; i <= k; i++) if (arr[i] != "") mine[arr[i]] = 1 }
       $1 == "@@" { flush(); sha = $2; t = $3 + 0; s = $4; refs = $5; delete touched; next }
       NF && $1 != "" { touched[$0] = 1 }
       END { flush(); print n + 0, (first == "" ? none : first) }')"

@@ -96,6 +96,11 @@ contains "doctor: deny rules" "deny rules present" "$out"
 cp "$hooks" "$tmp/hooks.bak"; cp "$config" "$tmp/config.bak"
 rm "$hooks"; out="$(doctor)"; check "doctor: no guard file fails" 1 $?; contains "doctor: guard removed" "guard hook is not registered" "$out"
 jq --argjson t "$OTHER_LIMIT_S" '.hooks.PreToolUse[0].hooks[0].timeout = $t' "$tmp/hooks.bak" >"$hooks"; out="$(doctor)"; contains "doctor: short limit" "guard hook is not registered" "$out"
+for extra in '{}' "$(cat "$tmp/hooks.bak")"; do
+  { cat "$tmp/hooks.bak"; echo "$extra"; } >"$hooks"
+  out="$(doctor)"; check "doctor: more than one object in the hooks file" 1 $?
+  contains "doctor: more than one object in the hooks file" "guard hook is not registered" "$out"
+done
 cp "$tmp/hooks.bak" "$hooks"
 grep -v 'rm -r' "$tmp/config.bak" >"$config"; out="$(doctor)"; contains "doctor: a deny rule is gone" "Bash(rm -r*)" "$out"
 cp "$tmp/config.bak" "$config"

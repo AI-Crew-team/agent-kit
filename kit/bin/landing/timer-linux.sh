@@ -70,6 +70,8 @@ readonly TL_HOUR_STEPS="1 2 3 4 6 8 12 24"
 readonly TL_EXEC_PREFIX='ExecStart=/usr/bin/env -- "'
 readonly TL_CRON_MARK="# $TL_LABEL program="
 readonly TL_CRON_NONE_PATTERN="no crontab"
+# What busybox (Alpine) says instead: the file of this user is not there. Any other reason not to open it is a failure.
+readonly TL_CRON_NONE_START="crontab: can't open '" TL_CRON_NONE_END="': No such file or directory"
 readonly TL_NEWLINE=$'\n'
 readonly TL_BACKSLASH='\'
 readonly TL_QUOTE="'"
@@ -149,9 +151,9 @@ tl_cron_spec() {
 # tl_cron_read FILE: the user's crontab into FILE (empty when there is none); exit 1 when it cannot be read.
 tl_cron_read() {
   local err rc
-  err="$(crontab -l 2>&1 >"$1")"; rc=$?
+  err="$(LC_ALL=C crontab -l 2>&1 >"$1")"; rc=$?
   [ "$rc" -eq 0 ] && return 0
-  case "$err" in *"$TL_CRON_NONE_PATTERN"*) : >"$1"; return 0 ;; esac
+  case "$err" in *"$TL_CRON_NONE_PATTERN"*|"$TL_CRON_NONE_START"*"$TL_CRON_NONE_END") : >"$1"; return 0 ;; esac
   tl_say "cannot read the crontab: ${err%%"$TL_NEWLINE"*}"
   return 1
 }

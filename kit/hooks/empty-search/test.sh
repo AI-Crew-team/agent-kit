@@ -81,7 +81,8 @@ lacks "" $F "grep -r zz plain"
 # Gitignored and hidden files.
 has "gitignored files under \`repo\` (e.g. build) were skipped: use /usr/bin/grep -rS" $F "grep -r zz repo"
 has "gitignored files under \`repo\` (e.g. build) were skipped: add -uu" $F "rg zz repo"
-has "hidden files under \`repo\` (e.g. .hidden" $F "rg zz repo"
+# .hidden or .gitignore: the example is the first one the file system lists.
+has "hidden files under \`repo\` (e.g. ." $F "rg zz repo"
 has "gitignored files" $P "fd zz repo"
 lacks "hidden files" $F "grep -r zz repo"           # Claude Code's grep passes --hidden
 lacks "gitignored" $F "/usr/bin/grep -r zz repo"

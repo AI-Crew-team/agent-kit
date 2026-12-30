@@ -337,7 +337,9 @@ is "revert: a sha not on prod leaves the checkout on develop" develop "$(git -C 
 git -C "$revproj" checkout -q main; git -C "$revproj" revert -m 1 --no-edit "$M" >/dev/null 2>&1
 git -C "$revproj" push -q origin main; git -C "$revproj" checkout -q develop
 before="$(origin_refs)"; reset
-RUNDIR="$revproj" runch revert "$M"; check "revert: a release that is already reverted (changes nothing)" "$EXIT_USAGE" "$RC"
+RUNDIR="$revproj" runch revert "$M"
+if [ "${#revert_cases[@]}" -gt 0 ]; then check "revert: a release that is already reverted (changes nothing)" "$EXIT_USAGE" "$RC"
+else holds "old git: revert of a reverted release fails" [ "$RC" != 0 ]; fi
 no "revert: already reverted opens nothing" call_starts pr create
 is "revert: already reverted pushes nothing" "$before" "$(origin_refs)"
 is "revert: already reverted leaves the checkout clean" "" "$(git -C "$revproj" status --porcelain)"

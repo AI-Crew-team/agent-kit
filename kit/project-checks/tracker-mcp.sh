@@ -17,7 +17,7 @@ elif [ -f "$1/$PRIVATE_ADAPTER" ]; then f="$1/$PRIVATE_ADAPTER"
 else exit "$EXIT_NOT_APPLICABLE"
 fi
 command -v jq >/dev/null 2>&1 || exit "$EXIT_CANNOT_CHECK"
-jq -e 'type == "object"' "$f" >/dev/null 2>&1 || exit "$EXIT_CANNOT_CHECK"
+jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1 || exit "$EXIT_CANNOT_CHECK"
 jq -e '.autoloop | . == true or (type == "string" and ascii_downcase == "on")' "$f" >/dev/null 2>&1 || exit "$EXIT_NOT_APPLICABLE"
 keys="$(autoloop_agent_keys "$f" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
 [ -n "$keys" ] || exit "$EXIT_NOT_APPLICABLE"

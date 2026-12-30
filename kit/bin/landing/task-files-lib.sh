@@ -369,7 +369,7 @@ tf_is_revert() {
 
 # tf_more_than_markdown SHA: the landing changes a file that is not Markdown: a landed plan is no landed task.
 tf_more_than_markdown() {
-  { git diff --name-only "$1^" "$1" 2>/dev/null || git show --name-only --format= "$1"; } | grep -qvE "$TF_MARKDOWN_NAME"
+  grep -qvE "$TF_MARKDOWN_NAME" < <(git diff --name-only "$1^" "$1" 2>/dev/null || git show --name-only --format= "$1")
 }
 
 # tf_landing ID: the newest landing of ID. Sets TF_SHA and TF_CT; fails with TF_WHY when there is none, it was reverted or
