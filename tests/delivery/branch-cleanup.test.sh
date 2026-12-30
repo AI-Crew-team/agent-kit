@@ -749,4 +749,37 @@ for content in "" "$TWO_DEFAULTS"; do
   rm "$HOST_DIR/info"; run "$OPT_BRANCHES" >/dev/null; both_gone feat/x "control: info answers"
 done
 
+# --- a list, then "no requests here" for one branch of it: a failure of the host, so every branch stays ---------------------------
+# exit 3 on `branch` says nothing about protection or open requests, so it must not read as "neither".
+readonly SAY_NO_ANSWER="did not answer"
+listless_branch() {   # listless_branch: `branch` ends with exit 3, `merged` still lists
+  echo "$HOST_NONE" >"$HOST_DIR/mode"; : >"$HOST_DIR/merged-mode"
+}
+i=0
+for how in "$OPT_BRANCHES" "$OPT_BRANCHES $OPT_OLD" "--landed $OPT_OLD" "--landed $OPT_JUST feat/x"; do
+  i=$((i + 1)); hosted "half$i"; baseline "$BASELINE_ANCIENT"; ready feat/x feat/y; listless_branch; before="$(snapshot_refs)"
+  case "$how" in *"$OPT_JUST"*) args="$how $(sha_of feat/x)" ;; *) args="$how" ;; esac
+  err="$(run_err $args)"; contains "exit 3 after a list, $how: says why" "$SAY_NO_ANSWER" "$err"
+  same "exit 3 after a list, $how: nothing is deleted" "$before" "$(snapshot_refs)"
+  for n in feat/x feat/y; do remote_kept "$n" "exit 3 after a list, $how"; done
+done
+# /build's slices take the list too
+hosted half-slice; baseline "$BASELINE_ANCIENT"; g branch feat/9-int develop; g checkout -q feat/9-int
+g worktree add -q -b feat/slice "$tmp/scratch" feat/9-int; echo s >"$tmp/scratch/s.txt"; git -C "$tmp/scratch" add -A
+at "$T_NEW" git -C "$tmp/scratch" commit -q -m slice; g worktree remove "$tmp/scratch"; at "$T_NEW" g merge -q --no-ff -m "Merge slice" feat/slice
+g checkout -q develop; slice="$(sha_of feat/slice)"; listless_branch
+err="$(run_err --merged-into feat/9-int "$OPT_JUST" feat/slice "$slice")"; contains "exit 3 after a list, a slice: says why" "$SAY_NO_ANSWER" "$err"
+branch_kept feat/slice "exit 3 after a list, a slice"
+rm "$HOST_DIR/mode" "$HOST_DIR/merged-mode"; run --merged-into feat/9-int "$OPT_JUST" feat/slice "$slice" >/dev/null
+branch_gone feat/slice "control: the slice goes once the host answers"
+hosted half-dry; baseline "$BASELINE_ANCIENT"; ready feat/x feat/y; listless_branch
+out="$(run "$OPT_BRANCHES" "$OPT_OLD" --dry-run)"; listed feat/x "the code host did not answer" "exit 3 after a list, dry run"
+lacks "exit 3 after a list: would delete nothing" "$SAY_WOULD_ANY" "$out"
+rm "$HOST_DIR/mode" "$HOST_DIR/merged-mode"; run "$OPT_BRANCHES" >/dev/null
+for n in feat/x feat/y; do both_gone "$n" "control: the host answers again"; done
+# no list was taken (right after a landing): exit 3 is a host without requests, and the claim deletes the local branch only
+hosted half-claim; baseline "$BASELINE_ANCIENT"; ready feat/x; listless_branch
+run "$OPT_BRANCHES" "$OPT_JUST" feat/x "$(sha_of feat/x)" >/dev/null
+branch_gone feat/x "no list, exit 3: the claim deletes"; remote_kept feat/x "no list, exit 3: no host proof"
+
 exit "$fails"

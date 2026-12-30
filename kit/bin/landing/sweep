@@ -73,7 +73,7 @@
 #       branch-cleanup.since records when that was).
 #   The host calls do not grow with the local branches: one list of the requests merged into the dev branch
 #   (`code-host merged`, all pages) says which branches to ask `branch NAME` about. A list the host cannot give whole (a
-#   failed page, a rate limit) deletes nothing. `--branches --just-landed` (without --old-branches) looks at the landed
+#   failed page, a rate limit) deletes nothing, and so does `branch NAME` ending with 3 once the list was given. `--branches --just-landed` (without --old-branches) looks at the landed
 #   branch alone and takes no list.
 #   Everything else that looks merged (only git shows it, by the --landed or --merged-into test above, or the host merged it
 #   before the first run) stays; --dry-run lists it, and --old-branches, for a person, deletes it (with --landed or
@@ -565,7 +565,8 @@ load_merged() {
   jq -es "$HOST_LIST" >/dev/null 2>&1 <<<"$HOST_OUT" &&
     jq -r --argjson since "$since" '.merged[] | [.branch, .head, (if (.merged_at | try fromdateiso8601 catch 0) > $since then 1 else 0 end)] | @tsv' \
       <<<"$HOST_OUT" >"$tmp/merged" 2>/dev/null ||
-    host_fail "unreadable answer to $TOOL_CODE_HOST_MERGED"
+    { host_fail "unreadable answer to $TOOL_CODE_HOST_MERGED"; return 0; }
+  list_got=1
 }
 
 # listed_facts NAME SHA: sets LIST_SAME, LIST_NEW and LIST_OTHER from that list.
@@ -579,7 +580,12 @@ host_facts() {
   local dev out
   PROTECTED=false; OPEN=false; HOST_PROOF="$LIST_SAME"; HOST_AT=""; HOST_OTHER="$LIST_OTHER"
   [ "$3" -eq 1 ] && [ "$host_state" = "$HOST_OK" ] || return 0
-  host_ask "$TOOL_CODE_HOST_BRANCH" "$1" || return 0
+  if ! host_ask "$TOOL_CODE_HOST_BRANCH" "$1"; then
+    # From a host that gave a list, "no requests here" says nothing of this branch's protection or open requests.
+    [ "$host_state" != "$HOST_NONE" ] || [ "$list_got" -eq 0 ] ||
+      host_fail "$TOOL_CODE_HOST_BRANCH $1 exit $HOST_EXIT_NONE after $TOOL_CODE_HOST_MERGED answered"
+    return 0
+  fi
   jq -es "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
   out="$(jq -r --arg sha "$2" --arg dev "$dev" '
@@ -630,7 +636,7 @@ say_doubt() {
 # plan_branches: $tmp/plan holds `name sha remote` for each branch to delete; a dry run prints why a merged one stays.
 plan_branches() {
   local ref sha name holder why alias claimed merged ask
-  : >"$tmp/plan"; : >"$tmp/merged"; list_loaded=0
+  : >"$tmp/plan"; : >"$tmp/merged"; list_loaded=0; list_got=0
   git for-each-ref --format='%(refname) %(objectname)' "$HEADS_PREFIX" >"$tmp/heads"
   while read -r ref sha <&3; do
     name="${ref#"$HEADS_PREFIX"}"
