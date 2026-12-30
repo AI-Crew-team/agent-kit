@@ -206,6 +206,41 @@ for host in github gitlab; do
   # no tag_format in the answers: the tag filter matches the default format of /release
   matches "adapt $host with no tag_format: the tag filter matches release-YYYY-MM-DD.N" 'release-' "$body"
 done
+# dev and prod branches of the project's own, with the default tag filter: the branch and tag lines, to the character
+readonly OWN_DEV=integration OWN_PROD=stable
+readonly BRANCH_AND_TAG_LINE='branches:|tags: \[.release|github\.ref == |CI_COMMIT_BRANCH|CI_COMMIT_TAG =~|AGENT_KIT_RELEASE_BASE'
+lines_github="$(cat <<'LINES'
+branches: [integration, stable]
+tags: ['release-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9]*']
+if: github.event_name == 'pull_request' || github.ref == 'refs/heads/integration'
+if: github.event_name == 'push' && github.ref_protected && github.ref == 'refs/heads/integration'
+if: github.event_name == 'push' && github.ref_protected && github.ref == 'refs/heads/integration'
+if: github.ref == 'refs/heads/stable'
+AGENT_KIT_RELEASE_BASE: origin/stable
+AGENT_KIT_RELEASE_BASE: origin/stable
+LINES
+)"
+lines_gitlab="$(cat <<'LINES'
+- if: '$CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_COMMIT_BRANCH == "stable"'
+AGENT_KIT_RELEASE_BASE: origin/stable
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^release-\d{4}-\d{2}-\d{2}\.\d+$/'
+AGENT_KIT_RELEASE_BASE: origin/stable
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^release-\d{4}-\d{2}-\d{2}\.\d+$/'
+LINES
+)"
+for host in github gitlab; do
+  case "$host" in github) pf=".github/workflows/pipeline.yml" want="$lines_github" ;; gitlab) pf=".gitlab-ci.yml" want="$lines_gitlab" ;; esac
+  arepo "ad-own-$host"; git -C "$tmp/ws/ad-own-$host/proj" branch "$OWN_PROD"; git -C "$tmp/ws/ad-own-$host/proj" branch "$OWN_DEV"
+  aans "ad-own-$host" "$host" ".dev_branch = \"$OWN_DEV\" | .prod_branch = \"$OWN_PROD\""
+  SC="$fksc" sc "ad-own-$host" --answers "$AA" --yes; unset SC
+  is "adapt $host, branches of its own: exit" 0 "$rc"
+  ktree "ad-own-$host"
+  is "adapt $host, branches of its own: the branch and tag lines" "$want" \
+    "$(nocomment "$KT/$pf" 2>/dev/null | grep -E -- "$BRANCH_AND_TAG_LINE" | sed 's/^[[:space:]]*//')"
+done
 arepo ad-tag-def; aans ad-tag-def github '.tag_format = "default"'
 SC="$fksc" sc ad-tag-def --answers "$AA" --yes; unset SC
 is "adapt own-machine with tag_format default: refused" "$EXIT_USAGE" "$rc"
