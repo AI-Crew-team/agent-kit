@@ -39,7 +39,12 @@ export const Need = Object.freeze({
   VUE_COMPILER: "the Vue compiler, @vue/compiler-sfc, which the vue package brings",
 });
 
-/** The check could not run: exit 2, never a pass. `need` is set when installing something would let it run. */
+const NO_SUCH_COMMAND = "ENOENT";
+
+/** `need` when a command could not be started because it is not there. One that is there and fails needs nothing installed. */
+export const needIfMissing = (error, need) => (error?.code === NO_SUCH_COMMAND ? need : undefined);
+
+/** The check could not run: exit 2, never a pass. `need` is set only when the thing is not there to run. */
 export class CannotRun extends Error {
   constructor(message, need) {
     super(message);

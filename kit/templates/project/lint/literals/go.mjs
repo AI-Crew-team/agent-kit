@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CannotRun, fill, Need } from "../settings.mjs";
+import { CannotRun, fill, Need, needIfMissing } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
@@ -44,7 +44,7 @@ export function scanGo(root, files, { text }) {
   // asked in the project, so that a version manager or a toolchain line picks the project's go
   const asked = run(GO, ASK_ROOT, { cwd: root });
   if (asked.status !== EXIT_OK) {
-    throw new CannotRun(fill(MESSAGES.NO_GO, { count: own.length, reason: reasonOf(asked) }), Need.GO);
+    throw new CannotRun(fill(MESSAGES.NO_GO, { count: own.length, reason: reasonOf(asked) }), needIfMissing(asked.error, Need.GO));
   }
   const go = join(asked.stdout.trim(), BINARY_DIR, GO);
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
