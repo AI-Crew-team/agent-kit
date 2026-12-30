@@ -169,7 +169,8 @@ lost() {
 # `exec` of a program that always runs comes first, or a `||` of the same list. What an if, a loop, a case or a group holds
 # may not run, so it ends nothing. A here document is text, not commands.
 unreached() {
-  printf '%s' "$1" | awk -v pair="$OPERATOR_LENGTH" '
+  # the added line break is the one awk takes off, so a TEXT that ends in one still does
+  printf '%s\n' "$1" | awk -v pair="$OPERATOR_LENGTH" '
     function fresh() { cond[depth] = 0; ored[depth] = 0; start = 1 }
     function open_group() { depth++; fresh() }
     function close_group() { if (depth > 0) depth--; start = 0 }
