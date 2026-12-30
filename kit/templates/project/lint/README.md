@@ -122,7 +122,7 @@ A number, a string with any literal part (`"\(a):\(b)"` too, `"\(a)"` not) or a 
 - what Swift requires to be a literal: the arguments of `@available`, `#available`, `#unavailable`, `@objc`, `@backDeployed`, `@_cdecl`, `@_silgen_name`, `#externalMacro`, `#warning` and `#error`, and of `swift`, `compiler` and `canImport` on an `#if` or `#elseif` line
 - the first argument of `String(localized:)` and `NSLocalizedString` when it has no whitespace and no `\( )`: an i18n key
 
-`Text("Save")`, a `comment:` text and a `static var` are findings, and so is a constant named after its value (`let n10 = 10`). A string, comment or regex without an end, or brackets that do not match, is exit 2 with the file and line. A file whose comments before the first code hold a `// @generated` or `// Code generated ... DO NOT EDIT.` line is skipped. The scanner is not a compiler: code it takes the other way than Swift does is reported or stops the run.
+`Text("Save")`, a `comment:` text and a `static var` are findings, and so is a constant named after its value (`let n10 = 10`). A string, comment or regex without an end, or brackets that do not match, is exit 2 with the file and line. So is a `/` where an expression begins that is neither a regex, a case path such as `/Action.child`, nor the last thing of its line or argument. A file whose comments before the first code hold a `// @generated` or `// Code generated ... DO NOT EDIT.` line is skipped. The scanner is not a compiler: code it takes the other way than Swift does is reported or stops the run.
 
 ## The Vue template check
 

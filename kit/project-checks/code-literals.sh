@@ -26,9 +26,10 @@ if grep -qE "$LEGACY_ESLINT" <<<"$listed" && ! grep -qE "$USABLE_CONFIG" <<<"$li
   first_step="The runner cannot use a .eslintrc file: add oxlint or a flat ESLint config first."
 fi
 sources="$(git -C "$1" -c core.quotePath=false ls-files --cached 2>/dev/null | grep -vE "$LEFT_OUT")"
-# scripts without an extension, by their first line
-# as `path:1:line`
-first_lines="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | grep -E '^[^:]*:1:' | grep -vE "$LEFT_OUT|^[^:]*\.[^/:]*:")"
+# scripts whose name tells no language, by their first line, as `path:1:line`
+named="${COVERED%\$}:1:"
+for language in "${NOT_COVERED[@]}"; do pattern="${language#*|}"; named="$named|${pattern%\$}:1:"; done
+first_lines="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | grep -E '^[^:]*:1:' | grep -vE "$LEFT_OUT|^[^:]*($named)")"
 uncovered=""
 for language in "${NOT_COVERED[@]}"; do
   count="$(grep -cE "${language#*|}" <<<"$sources")"

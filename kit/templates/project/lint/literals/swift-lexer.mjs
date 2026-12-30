@@ -64,10 +64,11 @@ const NOT = "!";
 const NEGATES_SLASH = "!/";
 // any other operator is postfix when one of these, or the end of the file, follows it: `13...`, `Set<String>`
 const AFTER_POSTFIX = /[\s)\]},;:]/;
-// what follows a slash that refers to the operator: `"/": /,`
-const AFTER_REFERENCE = /[,\]]/;
+// a slash that can only refer to the operator, where an expression begins: the line or the argument ends after it, as in
+// `"/": /,` or `reduce(1, /)`; a comma with code against it, as in `/,\s*`, is the start of a regex
+const REFERENCE = /\/[=\-+!*%<>&|^~?.]*(?=[ \t]*(?:$|[\n)\]}]|\/[/*]|,(?:\s|$|\/[/*])))/y;
 // a case path such as `/Action.child`: a type and its members, then the end of the argument or line
-const CASE_PATH = /\/\p{Lu}[\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)+(?=[ \t]*(?:$|[,)\]\n]|\/\/))/uy;
+const CASE_PATH = /\/\p{Lu}[\p{L}\p{N}_]*(?:\.{1,2}[\p{L}_][\p{L}\p{N}_]*)+(?=[ \t]*(?:$|[,)\]\n]|\/[/*]))/uy;
 // a bare regex cannot begin with these; a slash before them is the operator
 const NOT_A_REGEX_START = /[\s)\]]/;
 const BLANK = /[ \t]/;
@@ -107,6 +108,11 @@ class Lexer {
 
   starts(text) {
     return this.source.startsWith(text, this.at);
+  }
+
+  // is there a space here? A comment counts as one.
+  blank() {
+    return SPACE.test(this.source[this.at] ?? EMPTY) || this.starts(LINE_COMMENT) || this.starts(COMMENT_OPEN);
   }
 
   // moves to `to`, counting the lines passed
@@ -163,7 +169,7 @@ class Lexer {
       const token = this.token(char, items.at(-1), newline);
       token.newline = newline;
       token.space = space;
-      token.spaceAfter = SPACE.test(this.source[this.at] ?? EMPTY);
+      token.spaceAfter = this.blank();
       items.push(token);
     }
   }
@@ -200,7 +206,7 @@ class Lexer {
     if (!operator || operator === DOT) return this.take(Kind.PUNCTUATION, char);
     const token = this.take(Kind.OPERATOR, operator);
     const after = this.source[this.at];
-    const ends = POSTFIX.test(operator) || after === undefined || AFTER_POSTFIX.test(after);
+    const ends = POSTFIX.test(operator) || after === undefined || AFTER_POSTFIX.test(after) || this.blank();
     token.postfix = ends && isValue(previous) && !SPACE.test(this.source[this.at - operator.length - 1]);
     return token;
   }
@@ -217,26 +223,26 @@ class Lexer {
     const next = this.source[this.at + 1];
     const value = isValue(previous) && !(previous.text === BRACE_OPEN && newline);
     const prefix = !value || (newline && next !== undefined && !SPACE.test(next));
+    const reference = !value && !!matchAt(REFERENCE, this.source, this.at);
     if (prefix && !DECLARES_OPERATOR.has(previous?.text) && next !== undefined && !NOT_A_REGEX_START.test(next)) {
       const end = this.bareRegexEnd();
       if (end !== undefined) return this.take(Kind.REGEX, this.source.slice(this.at, end));
-      const operator = AFTER_REFERENCE.test(next) || !!matchAt(CASE_PATH, this.source, this.at);
-      if (!value && this.unterminated && !operator) this.fail(MESSAGES.REGEX);
+      // read as an operator, the rest of a regex would be lost or taken for code
+      if (!value && !reference && !matchAt(CASE_PATH, this.source, this.at)) this.fail(MESSAGES.REGEX);
     }
-    return this.take(Kind.OPERATOR, matchAt(SLASH_OPERATOR, this.source, this.at)[0]);
+    const token = this.take(Kind.OPERATOR, matchAt(SLASH_OPERATOR, this.source, this.at)[0]);
+    // the operator as a value ends its expression: the next line does not go on with it
+    token.postfix = reference;
+    return token;
   }
 
-  // the end of /.../ from here; undefined when this slash is an operator, with `unterminated` set at a line end
+  // the end of /.../ from here; undefined when there is none on this line
   bareRegexEnd() {
-    this.unterminated = false;
     let depth = 0;
     let inClass = false;
     for (let at = this.at + 1; ; at += 1) {
       const char = this.source[at];
-      if (char === undefined || char === NEWLINE) {
-        this.unterminated = true;
-        return undefined;
-      }
+      if (char === undefined || char === NEWLINE) return undefined;
       if (char === BACKSLASH) at += 1;
       else if (char === SLASH) return BLANK.test(this.source[at - 1]) ? undefined : at + 1;
       else if (inClass) inClass = char !== CLASS_CLOSE;

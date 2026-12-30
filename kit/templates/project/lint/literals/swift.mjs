@@ -40,7 +40,7 @@ const CONDITION_CALLS = Object.freeze(new Set(["swift", "compiler", "canImport"]
 const CONDITIONS = Object.freeze(new Set(["#if", "#elseif"]));
 // the comments before the first code, and the header lines in them that mark a generated file
 const HEADER = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/;
-const GENERATED = /^[ \t]*\/\/ (?:@generated\b|Code generated .* DO NOT EDIT\.$)/m;
+const GENERATED = /^[ \t]*\/\/ (?:@generated(?![\p{L}\p{N}_-])|Code generated .* DO NOT EDIT\.$)/mu;
 const STRING_CALL = "String";
 const LOCALIZED_CALL = "NSLocalizedString";
 const MODIFIERS = Object.freeze(new Set([
