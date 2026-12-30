@@ -85,7 +85,7 @@ clean() {
 finds() {
   grep -qE "^${FINDING_PREFIX}${3:-literal} ${2//./\\.}: ." <<<"$out" || fail "$1: no ${3:-literal} finding at $2 in: $(shown)"
 }
-no_path() { ! findings | grep -qF -- " $2:" || fail "$1: unexpected finding in $2: $(findings | grep -F -- " $2:")"; }
+no_path() { ! grep -qF -- " $2:" < <(findings) || fail "$1: unexpected finding in $2: $(findings | grep -F -- " $2:")"; }
 # says LABEL RULE TEXT...: one finding of that rule holds every TEXT
 says() {
   local label="$1" rule="$2" hits want; shift; shift
