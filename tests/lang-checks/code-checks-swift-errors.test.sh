@@ -2,7 +2,7 @@
 # code-checks.mjs literals on Swift it cannot read to the end: exit 2 naming the file and the line, never a pass.
 # A `/*!*/` in a fixture marks the line the message has to name.
 # reads: kit/templates/project/lint
-# shellcheck source=lib/code-checks.sh
+# shellcheck source=../code-checks/lib/code-checks.sh
 source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 readonly NOT_DIGIT='[^0-9]'
 

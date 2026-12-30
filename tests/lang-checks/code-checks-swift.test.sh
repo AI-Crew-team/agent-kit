@@ -3,7 +3,7 @@
 # regex literals against division, numbers against names that hold digits, and what may stand in place.
 # Fixtures are heredocs; a line that must be reported carries the mark of lib/code-checks.sh.
 # reads: kit/templates/project/lint
-# shellcheck source=lib/code-checks.sh
+# shellcheck source=../code-checks/lib/code-checks.sh
 source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 
 new_repo comments

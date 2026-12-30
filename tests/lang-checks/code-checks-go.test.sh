@@ -3,7 +3,7 @@
 # which files are skipped, the baseline, the ways it cannot run, and that the copied lint/ does not break a Go build.
 # Fixtures are heredocs; a line that must be reported carries the mark of lib/code-checks.sh.
 # reads: kit/templates/project/lint
-# shellcheck source=lib/code-checks.sh
+# shellcheck source=../code-checks/lib/code-checks.sh
 source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 
 go_root="$(PATH="$HOST_PATH" go env GOROOT 2>/dev/null)" || go_root=""

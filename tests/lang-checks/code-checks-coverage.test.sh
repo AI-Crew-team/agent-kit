@@ -2,7 +2,7 @@
 # code-checks.mjs literals names each language of the project that it cannot read, also when it passes, and the lint
 # README says what is covered.
 # reads: kit/templates/project/lint
-# shellcheck source=lib/code-checks.sh
+# shellcheck source=../code-checks/lib/code-checks.sh
 source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 readonly TWO=2 THREE=3
 
