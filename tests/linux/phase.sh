@@ -5,6 +5,7 @@
 set -Eeuo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
+readonly ZYPP_CONF_FILE=/tmp/agent-kit-zypp.conf
 readonly PHASE="$1"; shift
 readonly REPO="${AGENT_KIT_CI_REPO:-/repo}"
 # The product's own overrides; unset in the containers, set for a run without an installed package.
@@ -138,6 +139,11 @@ programs)
   ;;
 
 need-crontab)
+  # An installed Alpine has busybox-suid. Without it only root can use the crontab command, where the image has one.
+  if [ "$FAMILY" = apk ]; then
+    apk add busybox-suid
+    note "busybox-suid installed by the test: the image leaves it out"
+  fi
   command -v crontab >/dev/null && exit 0
   # The Fedora images turn weak dependencies off, so the recommended cron package does not come with ours.
   if [ "$FAMILY" = rpm ] && grep -Eiq '^install_weak_deps *= *(false|0)' /etc/dnf/dnf.conf; then
@@ -146,10 +152,7 @@ need-crontab)
   elif [ "$FAMILY" = zypper ]; then
     zypper_do install cronie
     note "cronie installed by the test: this image installs no recommended packages"
-  elif [ "$FAMILY" = apk ]; then
-    # The image lacks busybox's crontab, which an installed Alpine has; apk has no recommended packages.
-    apk add busybox-suid
-    note "busybox-suid installed by the test: the image has no crontab command"
+  elif [ "$FAMILY" = apk ]; then fail "no crontab with busybox-suid"
   else
     dpkg-query -W -f '${Status}' systemd-sysv 2>/dev/null | grep -q ' installed$' ||
       fail "neither systemd nor cron after the install, though the package recommends one of them"
@@ -175,8 +178,11 @@ hourly-merge)
 upgrade)
   case "$FAMILY" in
     deb) apt_get update; apt_get upgrade -y ;;
-    # No refresh of its own: a user's update has to find the new version by itself.
-    zypper) zypper_do update ;;
+    # No refresh of its own: a user's update has to find the new version by itself. zypper asks a repository again
+    # after 10 minutes, and the new version is out sooner here.
+    zypper)
+      printf '[main]\nrepo.refresh.delay = 0\n' >"$ZYPP_CONF_FILE"
+      ZYPP_CONF="$ZYPP_CONF_FILE" zypper_do update ;;
     apk) apk -U upgrade ;;
     *) dnf upgrade -y --refresh ;;
   esac
