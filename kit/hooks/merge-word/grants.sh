@@ -63,10 +63,10 @@ grant_events() {   # grant_events TRANSCRIPT
 }
 
 # grants_read TRANSCRIPT NAMES: fills GRANTS with one line per approved name, "kind<US>time<US>folder<US>name", GRANT_DENIED
-# GRANT_ASKED with what the question before a bare latest "merge" named, and GRANT_NOTE with why the latest message's yes counts for nothing.
+# GRANT_ASKED with what the question before a bare latest "merge" named, GRANT_SAID with the latest words about a merge that are no approval, and GRANT_NOTE with why the latest message's yes counts for nothing.
 grants_read() {
   local transcript="$1" names="$2" events rows row type a b c d e text named name denied="" latest=1
-  GRANTS="" GRANT_NOTE="" GRANT_ASKED=""
+  GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_SAID=""
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
   events="$(grant_events "$transcript")" || return 1
   [ -n "$events" ] || return 0
@@ -76,6 +76,10 @@ grants_read() {
     IFS="$UNIT_SEP" read -r type a b c d e text <<<"$row"
     case "$type" in
       N) GRANT_NOTE="$a" ;;
+      S)
+        # Only words that are no approval are quoted: a read one has its own reason.
+        # shellcheck disable=SC2086  # the branch names are separate arguments
+        (APPROVE_ITEMS=owner_order_items; named_requests "$a" $names >/dev/null) || GRANT_SAID="$a" ;;
       D) denied="$denied$a"$'\n' ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
       C)
@@ -95,10 +99,10 @@ grants_read() {
   done <<<"$rows"
 }
 
-# A number the owner typed is the request the question linked under that number, when it linked only one.
+# A number the owner typed ("!12", "#12") is the request the question linked under that number, when it linked only one.
 asked_as() {   # asked_as NAME ASKED
   local one found="" count=0
-  case "$1" in "$REQUEST_NAMED"*) ;; *) printf '%s' "$1"; return 0 ;; esac
+  case "${1#"$REQUEST_NAMED"}" in ''|*[!0-9]*) printf '%s' "$1"; return 0 ;; esac
   for one in $2; do
     case "$one" in "$LINK_PREFIX"*"#${1#"$REQUEST_NAMED"}") [ "$one" = "$found" ] || count=$((count + 1)); found="$one" ;; esac
   done
@@ -183,24 +187,27 @@ from_long_lived() {   # from_long_lived DIR REF NAMES
 is_long_lived() {   # is_long_lived BRANCH NAMES
   local one
   case "$1" in release/*) return 0 ;; esac
-  for one in $LONG_LIVED $2; do [ "$one" != "$1" ] || return 0; done
+  for one in $LIB_RELEASE_SOURCES $2; do [ "$one" != "$1" ] || return 0; done
   return 1
 }
 
-# Exit 0 when a merge or a land goes beyond what the question before the latest bare "merge" named (GRANT_ASKED).
+# Exit 0 when a merge or a land goes beyond what the question before the latest bare "merge" named (GRANT_ASKED). What the
+# hook cannot tie to a request (a variable for its number, a branch with no linked record) counts as beyond it.
 beyond_question() {   # beyond_question MERGES LANDINGS
   local kind ref repo runs_in dir
   [ -n "$GRANT_ASKED" ] || return 1
   while IFS="$UNIT_SEP" read -r kind ref _ repo runs_in _; do
-    [ -n "$kind" ] && [ "$ref" != "$UNKNOWN" ] || continue
+    [ -n "$kind" ] || continue
+    [ "$ref" != "$UNKNOWN" ] || return 0
     dir="${runs_in:-$MW_CWD}"
     [ -n "$ref" ] || ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    [ -z "$ref" ] || merge_named "$GRANT_ASKED" "$ref" "$runs_in" "$repo" || return 0
+    [ -n "$ref" ] && merge_named "$GRANT_ASKED" "$ref" "$runs_in" "$repo" || return 0
   done <<<"$1"
   while IFS="$UNIT_SEP" read -r kind dir _ _; do
-    [ -n "$kind" ] && [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || continue
+    [ -n "$kind" ] || continue
+    [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || return 0
     ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    [ -z "$ref" ] || merge_named "$GRANT_ASKED" "$ref" "$dir" "" || return 0
+    [ -n "$ref" ] && merge_named "$GRANT_ASKED" "$ref" "$dir" "" || return 0
   done <<<"$2"
   return 1
 }

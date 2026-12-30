@@ -485,11 +485,12 @@ for w in "merge !${NAMED}" "merge. #${NAMED}" "merge${nl}#${NAMED}" "merge \"#${
   denies "$w6" "$(says_to "$w")" './land.sh'
 done
 allows "$w6" "$(says_to "merge. #${LANDING}")" './land.sh'
-# Several items: each sentence that names one adds it; a list in one sentence stays no approval.
+# Several items: each sentence that names one adds it, and so does a list in one sentence.
 allows "$w6" "$(says_to "merge #${NAMED}. merge #${LANDING}")" './land.sh'
 allows "$w6" "$(says_to "merge #${LANDING}. Merge it.")" './land.sh'
 denies "$w6" "$(says_to "merge #${NAMED}. Merge it.")" './land.sh'
-denies "$w6" "$(says_to "merge #${NAMED} and #${LANDING}")" './land.sh'
+allows "$w6" "$(says_to "merge #${NAMED} and #${LANDING}")" './land.sh'
+denies "$w6" "$(says_to "merge #${NAMED} and #${OTHER_LONG}")" './land.sh'
 # A delivery phrase names items too.
 denies "$w6" "$(says_to "ship #${NAMED} to develop")" './land.sh'
 allows "$w6" "$(says_to "ship #${LANDING} to develop")" './land.sh'

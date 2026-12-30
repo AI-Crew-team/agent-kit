@@ -61,9 +61,8 @@ sub readable {
     my ($label, $url) = ($1, $2);
     my $ref = $name->($url);
     if (defined $ref) {
-      # The owner reads the label, not the address: it has to say the number, or be the address itself.
-      my $number = $links[-1]{number};
-      $bad = 1 unless $label eq $url || $label =~ /^\s*(?:(?:PR|MR|pull request|merge request)\s*)?[#!]?$number\s*$/i;
+      # The owner reads the label, not the address, and a number does not say which repository: the label is the address.
+      $bad = 1 unless $label eq $url;
       $ref
     } else { $bad = 1 if $label =~ /(?:[#!]|\b(?:PR|MR)\s*[#!]?)\d|:\/\// || $label !~ /\S/; $label }
   }ge;
@@ -176,7 +175,9 @@ sub takes_back {
     my $question = $end =~ /\?/;
     # "Why haven't you merged?" asks for the merge, and "stop the dev server" is about something else.
     next if $question && $s =~ /^\W*(?:why|how come)\s+(?:(?:have|has|did|is|was|are|were)n\x27t\b|(?:is|was|are|were)\s+(?:it|this|that|they)\s+(?:still\s+)?not\b)/;
-    next if $s =~ /^\W*(?:please\W+)?(?:stop|cancel|pause|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|thread|preview|watcher|timer|process|job|session|agent|container|build|tunnel|simulator|emulator)\b(?!.*\b(?:merg|ship|land))/;
+    next if $s =~ /^\W*(?:please\W+)?(?:stop|cancel|pause|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|preview|watcher|timer|process|job|container|build|tunnel|simulator|emulator|(?<=old )thread|(?<=other )thread|(?<=old )session|(?<=other )session)\b(?!.*\b(?:merg|ship|land))/;
+    # Leaving one out after the approval.
+    return 1 if $s =~ /\b(?:skip|drop|exclude|omit)\b|\bleave\b.*\bout\b|^\W*(?:(?:actually|oh|well|please|ok|okay)\W+)*(?:just|only)\s+(?!(?:asking|curious|wondering|checking|a\s+question)\b)|^\W*not\s+(?:https?:|[#!]\s*\d|(?:pr|mr)\b|that\s+one|this\s+one)|(?:\bnot|n\x27t|\bisnt|\barent)\s+ready\b|\bneeds?\s+(?:(?:some|more|further)\s+)?(?:work|changes|fixing)\b/;
     my $asks_how = $question && $s =~ /^\W*(?:why|how|what|where|which|who|did|does|is|are|was|were|has|have)\b/ && $s !~ /n\x27t\b|\bnot\b/;
     return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please)\W+)*(?:no|nope|nah)\b(?!\s+(?:need|idea|worries|problem))/;
     return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please|ok|okay)\W+)*(?:don\x27?t|do not)\W*$/;
@@ -200,7 +201,7 @@ my $PICKS = qr/[#!]\d|\b(?:pr|mr|request)\s*\d|https?:|\b(?:merg\w*|just|second|
 # What may follow a "yes": another order that says it comes next, or thanks.
 my $NEXT = qr/^\W*(?:then|and\s+then|also|afterwards|after\s+that|thanks|thank\s+you)\b/;
 
-# What the owner's message answers: ['yes'], ['all'], ['numbers', {N => 1|0}] or undef.
+# What the owner's message answers: ['yes'], ['all'], ['both'], ['numbers', {N => 1|0}] or undef.
 sub answer {
   my ($t) = @_;
   (my $whole = $t) =~ s/^\s+|\s+$//g;
@@ -221,7 +222,9 @@ sub answer {
   # What follows may give more orders, never pick among the requests.
   return undef if $rest =~ $CONDITION || takes_back($rest) || $rest =~ $PICKS;
   return undef if grep { /\w/ && !/$NEXT/ } split /[!;.]+(?=\s|$)|\n+/, $rest;
-  return ['all'] if $head =~ /^\W*$ALL$MORE\W*$/;
+  # "both" is two, so it counts only when the question named exactly two (judge).
+  return ['both'] if $head =~ /^\W*(?:$YES\W+)?(?:merge\W+(?:(?:them|these)\W+)?)?both(?:\W+of\s+them)?$MORE\W*$/;
+  return [ $head =~ /\bboth\b/ ? 'both' : 'all' ] if $head =~ /^\W*$ALL$MORE\W*$/;
   return ['yes'] if $head =~ /^\W*$YES$MORE\W*$/;
   return undef;
 }
@@ -231,6 +234,10 @@ sub judge {
   my ($answer, $q) = @_;
   my ($kind, $got) = @$answer;
   my (@yes, @no);
+  if ($kind eq 'both') {
+    my %named = map { $_ => 1 } $q->{numbered} ? (map { @$_ } values %{ $q->{numbered} }) : @{ $q->{single} // [] };
+    return keys %named == 2 ? ([ sort keys %named ], [], '') : ([], [], 'both');
+  }
   if ($q->{numbered}) {
     my $all = $q->{numbered};
     my @merges = grep { @{ $all->{$_} } } keys %$all;
@@ -269,6 +276,11 @@ for my $line (reverse @events) {
   my $said = plain($text);
   if ($kind ne 'm') { last if takes_back($said); next }
   last unless $text =~ /\S/;
+  # The owner's latest words about a merge, for a refusal to quote.
+  if ($latest && $said =~ /\bmerg/) {
+    (my $words = $text) =~ s/\s+/ /g;
+    print join($FIELD, 'S', $words), "\n";
+  }
   my $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
   # The owner typed after the question was there; a time that is missing proves nothing.
   my $after = $ask_at ne '' && $at ne '' && $ask_at le $at;

@@ -274,6 +274,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_INPUT_MISSING=missing
   readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
+  # A request from one of these branches (or release/*) is a release: only a typed "merge" in the latest message covers it.
+  # shellcheck disable=SC2034  # grants.sh and code-host read it
+  readonly LIB_RELEASE_SOURCES="main master develop dev staging prod production release"
   readonly LIB_OSM_DENIED_WORDS=2
   readonly LIB_LEDGER_PASS=pass
   readonly LIB_LEDGER_FAIL=fail
@@ -917,12 +920,16 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
     my $tail = qr/$item(?:\W+(?:it|this|that|them|these|all|everything|now|please|pls|then|too|thanks|thank\s+you)\b)*(?:\W+(?:and|then)\W+(?:push|ship|land|release|deploy|deliver)\w*(?:\W+(?:it|this|them)\b)*)?\W*/i;
     my $MIDDLE_WORDS = $ENV{OSM_MIDDLE_WORDS};   # most words between a delivery verb and "to <branch>"
     my $DENIED_WORDS = $ENV{OSM_DENIED_WORDS};   # most words between "no" and the merge it denies
-    my $merge = qr/^\W*$lead\bmerge\b$tail$/i;
-    my $verb = qr/(?:run|open|start|create|make|launch|spawn|do|fix|send|write|update|close|delete|remove|clean\s+up|check|tell|report|continue|release|deploy|push|ship|finish|move|add)/i;
-    my $order = qr/^(\W*$lead\bmerge\b$item(?:\W+(?:it|this|that|them|these|all|now|please|pls)\b)*)\s*,?\s*\b(?:and\s+then|and|then)\s+$verb(?:\s+(?:a|an|the|it|them|this|that|another|new|all|up|me|on|with)\b|\W*$)/i;
+    # For the merge of a request and a land command, one "merge" may name several: "merge #6 and #7", "merge !8, then !9".
+    my $more = $ENV{OSM_ORDER} ? qr/(?:(?:\s*(?:,|&|\band\s+then\b|\band\b|\bthen\b))*\s*#$id\b)*/i : qr//;
+    my $merge = qr/^\W*$lead\bmerge\b$item$more$tail$/i;
+    # The order that may follow is a closed list of everyday ones, to the end of the sentence: anything else after "merge
+    # and" may be a bug report or a description ("merge and run the app shows a blank screen").
+    my $noun = qr/(?:(?:a|an|the|this|that|another|all|my|our)\s+)?(?:(?:new|next|other|remaining)\s+)*(?:threads?|sessions?|agents?|tests?|checks?|suites?|releases?|builds?|deploys?|tasks?|cards?|issues?|items?|reviews?|mutes?|branch(?:es)?|worktrees?|labels?|holds?|docs|changelog|readme)\b/i;
+    my $purpose = qr/(?:\s+on\s+[a-z]+(?:\s+\d+(?:\.\d+)*)?)?(?:\s+to\s+(?:fix|solve|check|do|handle)\s+(?:(?:the|these|those|this)\s+)?(?:problems?|issues?|bugs?|it|them|that|this)\b)?/i;
+    my $next = qr/(?:continue(?:\s+with\s+(?:the\s+)?(?:next|rest)(?:\s+one)?)?|(?:release|deploy|push|ship|report|tell\s+me)(?:\s+(?:it|them|this))?|(?:run|open|start|create|make|launch|spawn|do|fix|send|write|update|close|delete|remove|clean\s+up|check|finish|move|add)\s+(?:(?:it|them)\b|$noun$purpose))(?:\s+(?:please|pls|now|thanks))?/i;
+    my $order = qr/^(\W*$lead\bmerge\b$item(?:\W+(?:it|this|that|them|these|all|now|please|pls)\b)*)\s*,?\s*\b(?:and\s+then|and|then)\s+$next\W*$/i;
     my $order_stop = qr/\b(?:if|unless|when|once|after|before|until|whether|while|maybe|perhaps|might|later|not|never|no|without|only|or|but|instead|except|first|skip|leave|keep|though|however)\b|n${apos}t\b|\bdont\b|:/i;
-    # Words of a description or a bug report: "merge and run the app shows a blank screen" orders nothing.
-    my $order_tells = qr/\b(?:is|are|was|were|has|have|does|did|both|shows?|crash\w*|fail\w*|loses?|breaks?|broken|throws?|hangs?|freez\w*|happens?|appears?|overlaps?|looks?\s+\w+|wrong|slow|missing|buttons?|errors?|bugs?)\b/i;
     my $deliver = qr/^\W*$lead(?:deliver|ship|land|push|release|bring|take)\w*\b(?:\s+[^\s.]+){0,$MIDDLE_WORDS}?\s+(?:up\s+to|into|onto|to|on)\s+(?:the\s+)?[`"\x27]?(?:$names)(?![\w\/-])/i;
     my $said = qr/\b(?:said|says|say|saying|told|wrote|typed?|quot\w+|called|means?|meant|word|asked?|asking)\b/i;
     my $neg = qr/(?:\b\w+n${apos}t\b|\b(?:not|never|without|cannot|dont|nor)\b)/i;
@@ -962,7 +969,7 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
       my ($s, $term) = ($p[$i], $p[$i + 1] // "");
       if ($s =~ $reverse) { $blocked = 1; next }
       # An order that opens the message: "merge", then another order. What follows names nothing.
-      my $led = $i == 0 && $ENV{OSM_ORDER} && $s !~ $merge && $s !~ $order_stop && $s !~ $order_tells && $s =~ $order ? $+[1] : 0;
+      my $led = $i == 0 && $ENV{OSM_ORDER} && $s !~ $merge && $s !~ $order_stop && $s =~ $order ? $+[1] : 0;
       $s = substr($s, 0, $led) if $led;
       my $hit = ($s =~ $merge || $s =~ $deliver) ? 1 : 0;
       if (!$hit) {

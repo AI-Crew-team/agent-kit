@@ -78,6 +78,9 @@ readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
 readonly GRANTS_LIB=grants.sh
 readonly BEYOND_QUESTION="the owner's word answered a question that did not name this."
+readonly ASK_BOTH="The owner answered \"both\", but the question before it did not name exactly two requests."
+readonly WORKING_WORDS="\"merge\", \"merge !6\" or \"merge !6 and !7\" (with their own numbers), or \"yes\" to the question code-host ask prints"
+readonly QUOTE_CHARS=80
 readonly NEXT_AGENT="Next step, you (the agent):"
 readonly NEXT_OWNER="Next step, the owner:"
 # How to ask once, so that one answer covers every request (kit-docs/change-requests.md).
@@ -414,7 +417,9 @@ granted_reason() {   # granted_reason CMD REASON
     printf '%s %s %s %s' "$head" "$GRANT_CHANGED" "$NEXT_AGENT" "$ASK_ONCE"
   elif [ "$GRANT_NOTE" = unclear ]; then printf '%s %s %s %s' "$head" "$ASK_UNCLEAR" "$NEXT_AGENT" "$ASK_ONCE"
   elif [ "$GRANT_NOTE" = unnamed ]; then printf '%s %s %s %s' "$head" "$ASK_UNNAMED" "$NEXT_AGENT" "$ASK_ONCE"
+  elif [ "$GRANT_NOTE" = both ]; then printf '%s %s %s %s' "$head" "$ASK_BOTH" "$NEXT_AGENT" "$ASK_ONCE"
   else printf '%s' "$2"; fi
+  [ -z "$GRANT_SAID" ] || printf ' The hook did not read these words of the owner as an approval: "%s". Wordings it reads: %s.' "${GRANT_SAID:0:QUOTE_CHARS}" "$WORKING_WORDS"
 }
 
 # The full check of a command the cheap test could not clear: prints the deny, or nothing. It ends with status 0 only with

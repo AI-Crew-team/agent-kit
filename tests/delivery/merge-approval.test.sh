@@ -229,16 +229,35 @@ for n in "$A" "$B" "$C"; do
   add "$(calls "$cmd")" "$(result merged)" "$(says "Merged $n.")" "$(owner "and how did $n go?")" "$(says fine)"
 done
 
+# --- "both", and several requests named in one word. ----------------------------------------------------------------------
+ask_ab="Can I merge $LA and $LB?"
+for w in 'merge both' 'yes, merge both' 'merge them both' 'yes to both'; do
+  setup "$ask_ab"; add "$(owner "$w")"; pass "both ($w)" "$A" "$B"; held "both ($w)" "$C"
+  add "$(says ok)" "$(owner 'thanks')"; pass "both later ($w)" "$A" "$B"; held "both later ($w)" "$C"
+  setup; add "$(owner "$w")"; held "both of three ($w)" "$A" "$B" "$C"; reason_has 'both of three' 'exactly two'
+  setup "Can I merge $LA?"; add "$(owner "$w")"; held "both of one ($w)" "$A"
+  setup 'Shall I continue?'; add "$(owner "$w")"; held "both of none ($w)" "$A" "$B"
+done
+for w in "merge !$A and !$B" "merge #$A and #$B" "merge !$A, !$B" "merge !$A, then !$B" "merge !$A !$B" "merge PR $A and PR $B"; do
+  setup; add "$(owner "$w")"; pass "named ($w)" "$A" "$B"; held "named ($w)" "$C"
+  add "$(says ok)" "$(owner 'thanks')"; pass "named later ($w)" "$A" "$B"; held "named later ($w)" "$C"
+done
+for w in "don't merge both" 'should I merge both?'; do
+  setup "$ask_ab"; add "$(owner "$w")"; held "not both ($w)" "$A" "$B" "$C"
+done
+setup; add "$(owner 'merge the pair')"; held 'unread words' "$A"
+reason_has 'unread words' '"merge the pair"'; reason_has 'unread words' 'Wordings it reads'
+
 # --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
 for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
   "Can I merge [!$A]($LB)?" "Can I merge [!$A](https://other.example.invalid/x)?" "[tidy up](https://x.invalid \"Can I merge $LA?\")" \
   "Can I merge the login fix $LA, [ ]($LD) and $LB?" "Can I merge $LA, []($LD) and $LB?" "Can I merge [$LA]($LD)?" "Can I merge [$A]($LD)?" \
-  "Can I merge [merge request $A]($LD)?" "Can I merge [the login fix]($LD)?" \
+  "Can I merge [merge request $A]($LD)?" "Can I merge [!$D]($LD)?" "Can I merge [the login fix]($LD)?" \
   "Can I merge ~~$LA~~ $LB?" "> Can I merge $LA?" "\`Can I merge $LA?\`" "\`\`\`${nl}Can I merge $LA?${nl}\`\`\`" \
   "[x]: https://x.invalid \"y\"${nl}Can I merge $LA?" "Can I merge $LA? Then I delete everything."; do
   setup "$q"; add "$(owner yes)"; held "attack ($q)" "$A" "$B" "$D"
 done
-setup "Can I merge [!$A]($LA)?"; add "$(owner yes)"; pass 'a numbered link' "$A"; held 'a numbered link' "$B"
+setup "Can I merge [$LA]($LA)?"; add "$(owner yes)"; pass 'a link that shows its address' "$A"; held 'a link that shows its address' "$B"
 # The owner typed before the question was there (a queued message).
 forget_records; record "$A"; new_session; early="$(owner yes)"; add "$(says "Can I merge $LA?")" "$early"; held 'typed before the question' "$A"
 # Something stood between the question and the answer.
@@ -286,6 +305,28 @@ git -C "$tmp/ra" reset -q --hard "$old_a"
 forget_records; git -C "$tmp/ra" branch -f dev HEAD; (cd "$tmp/ra" && "$REVIEWED" set --branch dev --cr "$LA" >/dev/null); new_session
 add "$(says "Can I merge $LA?")" "$(owner yes)"; held 'a yes for a release' "$A"
 git -C "$tmp/ra" branch -D -q dev
+
+# A later word that leaves one out takes the approval back.
+for w in "skip $LB for now" "not $LB" 'leave rb out' 'drop rb' 'only ra' "rb isn't ready yet" 'rb needs more work' 'stop the agent' 'stop this thread'; do
+  setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")"; held "left out ($w)" "$B"
+done
+# Descriptions that start like an order.
+for w in 'Merge and run the app gives a white screen' 'Merge and open the page, nothing loads' 'Merge and close the dialog do the same thing'; do
+  setup 'Done.'; add "$(owner "$w")"; held "description ($w)" "$A"
+done
+# A merge the hook cannot tie to a request is beyond what the question named.
+setup; add "$(owner merge)"; record "$D"; h="$(head_of rd)"
+for cmd in "cd $tmp/rd && n=$D; glab mr merge \$n --sha $h" "cd $tmp/rd && glab mr merge \$(echo $D) --sha $h"; do
+  decide "$cmd"; [ "$DECISION" = deny ] || { echo "  beyond, unnamed: $cmd got through"; fails=$((fails + 1)); }
+done
+forget_records; record "$A" "$B" "$C"; (cd "$tmp/rd" && "$REVIEWED" set --branch feat/rd >/dev/null)
+decide "cd $tmp/rd && glab mr merge --sha $h"; [ "$DECISION" = deny ] || { echo '  beyond: a merge with no linked record got through'; fails=$((fails + 1)); }
+# A release from any of the release branches takes the typed word.
+for branch in staging production release/1; do
+  forget_records; git -C "$tmp/ra" branch -f "$branch" HEAD; (cd "$tmp/ra" && "$REVIEWED" set --branch "$branch" --cr "$LA" >/dev/null); new_session
+  add "$(says "Can I merge $LA?")" "$(owner yes)"; held "a yes for a release ($branch)" "$A"
+  git -C "$tmp/ra" branch -D -q "$branch"
+done
 
 # --- `code-host ask`: records, checks and prints the question; the hook reads its own output. ----------------------------
 ask_all() { (cd "$SESSION" && "$CODE_HOST" ask --dir "$tmp/ra" "$A" --dir "$tmp/rb" "$B" --dir "$tmp/rc" "$C" 2>&1); }

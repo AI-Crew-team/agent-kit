@@ -137,13 +137,15 @@ The word to type names the item: "merge #6". An item that is not ready and appea
 | The owner types | Covers |
 | --- | --- |
 | "yes", "ok", "go ahead", "approved", "lgtm" or "merge", alone or as the first sentence, or "yes to all" | every request the question named |
+| "merge both", "yes, merge both", "merge them both" | the two requests, only when the question named exactly two |
+| "merge !8 and !9", also with "#", "PR", a comma, "then" or a space | every request named, and no other |
 | "1. Yes 2. No 3. Yes" to numbered questions | the questions answered yes. A "no" to the question that names a request keeps it out |
 | "merge" | what lands now; after a question, only what that question named |
 | "merge #6", "merge !12" | that one only |
-| "Merge and run a new thread", "merge them, then remove the mute" | the merge: an order at the start of a longer message counts |
+| "Merge and run a new thread", "merge them, then remove the mute" | the merge: an order at the start of a longer message counts when an everyday order follows (run, open, start, remove, update, continue, release, deploy, report) |
 | a question, a negation, a condition ("merge when CI is green"), a quotation, pasted text, a description | nothing |
 
-A "yes" counts only when it answers the agent's message directly before it, that message asks to merge requests named by link or number, it is clear which question is answered, and each commit was recorded before the question was sent. A later record does not help a "yes". A link counts when the owner sees its number: the bare address, or a label such as "!12". A list of questions has to be numbered in order. After a "yes", more orders may follow only as "then ..." or "also ...", and none may leave a request out.
+A "yes" counts only when it answers the agent's message directly before it, that message asks to merge requests named by link or number, it is clear which question is answered, and each commit was recorded before the question was sent. A later record does not help a "yes". A link counts when the owner sees its address: bare, not behind a label. A list of questions has to be numbered in order. After a "yes", more orders may follow only as "then ..." or "also ...", and none may leave a request out.
 
 **What stays approved.** An approval of named requests holds, for those requests at those commits, until they are merged. A question or a message about something else leaves it. It ends when the owner says no, stop, wait, hold, not yet, cancel or "don't merge", asks "should we merge?" or "are you sure?", or interrupts the agent, and it ends for a request whose head moves past what `reviewed` allows. A bare "merge" that is no longer the latest message covers only what the question before it named, never a request that came up afterwards. Do not ask again for what is still approved: run the command. This needs the transcript of Claude Code (also inside T3 Code). In Codex, Grok and Antigravity only the latest message counts, and no "yes" does, so ask there for a typed "merge". The words that take an approval back are a list the hook reads, so say "stop" to be sure. Tags, releases (a request from a long-lived branch) and pushes to long-lived branches always take the latest message, as before.
 
