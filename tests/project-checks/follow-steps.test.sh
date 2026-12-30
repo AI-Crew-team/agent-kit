@@ -101,7 +101,9 @@ done
 project several 'make check; make check'
 for name in "${CHECKS[@]}"; do follow "$name"; done
 green "an own check of two commands"
-pile "$((LIMIT + 1))"
+# the structure check reads git's index, so the new files are staged
+pile "$((LIMIT + 1))"; git -C "$P" add -A
 run_check
 [ "$rc" != "$EXIT_DONE" ] || fail "an own check of two commands: a folder past the limit passes"
+matches "an own check of two commands: it fails for the folder" "folder-size $PILE_FOLDER" "$out"
 exit "$fails"

@@ -46,6 +46,9 @@ derived() {   # derived CASE PROFILE LINE...
 derived rust rust 'Cargo.toml|[package]' 'src/main.rs|fn main() {}'
 derived astro astro-worker 'package.json|{"dependencies":{"astro":"^5.0.0"}}' 'src/pages/index.astro|<h1></h1>'
 derived shellonly scripts 'src/app.sh|echo hello'
+# a framework's own files name its profile, also when package.json does not name the framework
+derived vue-files vue "$PACKAGE" 'src/App.vue|<template></template>'
+derived astro-files astro-worker "$PACKAGE" 'src/pages/index.astro|<h1></h1>'
 
 # none or several fit: stop before a kit file is written, name the candidates, and go on once the profile is given
 refused() {   # refused CASE "CANDIDATE..." LINE...
@@ -66,6 +69,7 @@ exits "the refused project goes on with the profile" "$EXIT_DONE"
 is "the refused project goes on: written" js-service "$(key .layout.profile)"
 # no profile takes the language
 refused none-fits '' 'src/App.svelte|<h1></h1>'
+matches "none fits: the message names the source that is not covered" 'scripts lacks svelte' "$out"
 
 # no source of its own yet: no profile, and the check still passes with the kit's scripts in place
 answers nothing "$(tree nothing 'NOTES.md|nothing built yet')"

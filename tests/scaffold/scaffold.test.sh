@@ -256,7 +256,12 @@ local_checks() {
   for f in code-host.sh land.sh check-tests.sh; do yes_ "$l: scripts/$f is executable" test -x "$P/scripts/$f"; done
   yes_ "$l: scripts/land.sh is the template's" cmp -s "$P/scripts/land.sh" "$tpl/land.sh"
   yes_ "$l: scripts/check-tests.sh is the template's" cmp -s "$P/scripts/check-tests.sh" "$tpl/check-tests.sh"
-  for f in $(git -C "$P" ls-files -s -- scripts | awk '{print $1}'); do is "$l: scripts mode in git" "$GIT_EXEC_MODE" "$f"; done
+  # what a shell runs by its name is executable; the modules, settings and docs of the copied folders need not be
+  local mode f
+  while read -r mode _ _ f; do
+    [[ "$f" == *.sh || "$(git -C "$P" show ":$f" | head -n 1)" == '#!'* ]] || continue
+    is "$l: $f mode in git" "$GIT_EXEC_MODE" "$mode"
+  done < <(git -C "$P" ls-files -s -- scripts)
   # CLAUDE.md, .gitignore, nothing of private/ in the commit
   is "$l: CLAUDE.md" "@AGENTS.md" "$(cat "$P/CLAUDE.md" 2>&1)"
   for f in 'private/' '.worktrees/'; do
