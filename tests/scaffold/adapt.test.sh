@@ -1154,8 +1154,11 @@ sc $c --answers "$A" --yes
 check "9: adapt mode, committed layout" 0 "$rc"
 git -C "$P" checkout -q kit-setup 2>/dev/null
 ( cd "$tmp/cwd" && "$src/kit/bin/doctor" --project "$P" ) >"$tmp/b/$c.doctor" 2>&1
-contains "9: doctor --project reports the project checks as passing" "project checks" "$(cat "$tmp/b/$c.doctor")"
-lacks "9: doctor --project reports no failed project check" "FAIL project check" "$(cat "$tmp/b/$c.doctor")"
+# doctor fails exactly the checks that fail when run directly, and those are only the unwired ones
+project_checks_pass "9: every kit project check passes (real doctor)" "$P"
+is "9: doctor --project reports the failed project checks, and no other" \
+  "$("$src/kit/bin/checks/project-checks" "$P" 2>&1 | sed -n 's/^FAIL \([a-z0-9-]*\):.*/\1/p' | sort)" \
+  "$(sed -n 's/.*FAIL project check \([a-z0-9-]*\):.*/\1/p' "$tmp/b/$c.doctor" | sort)"
 lacks "9: doctor --project ran the project checks on a project with an agent-kit.json" "project checks: 0 pass" "$(cat "$tmp/b/$c.doctor")"
 }
 

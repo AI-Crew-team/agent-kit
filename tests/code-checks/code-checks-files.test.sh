@@ -6,6 +6,14 @@
 source "$(dirname "$0")/lib/code-checks.sh"
 readonly TWO=2 THREE=3 FOUR=4 FIVE=5 SIX=6
 
+# the Go file of the shell-scan repository needs `go`
+go_root="$(PATH="$HOST_PATH" go env GOROOT 2>/dev/null)" || go_root=""
+[ -x "$go_root/bin/go" ] || { echo "  go is not available"; exit 1; }
+ln -s "$go_root/bin/go" "$tmp/bin/go"
+readonly GO_PROCS=2
+export GOMAXPROCS="$GO_PROCS" GOTOOLCHAIN=local GOPROXY=off
+unset GOFLAGS GOWORK
+
 new_repo files
 put .gitignore 'ignored/'
 for path in tracked.py untracked.py ignored/x.py node_modules/p/x.py dist/x.py vendor/x.py deep/vendor/x.py gen/x.py; do
