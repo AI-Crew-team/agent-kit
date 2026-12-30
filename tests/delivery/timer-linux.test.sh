@@ -43,7 +43,7 @@ cat >"$tmp/fakebin/crontab" <<'FAKE_EOF'
 [ ! -e "$FAKE_CRON_BAD" ] || { echo "crontab: cannot read the spool" >&2; exit 1; }
 [ ! -e "$FAKE_CRON_NOWRITE" ] || [ "$1" = -l ] || { echo "crontab: cannot write the spool" >&2; exit 1; }
 case "$1" in
-  -l) [ -e "$FAKE_CRON" ] || { echo "no crontab for tester" >&2; exit 1; }; cat "$FAKE_CRON" ;;
+  -l) [ -e "$FAKE_CRON" ] || { echo "${FAKE_CRON_NONE:-no crontab for tester}" >&2; exit 1; }; cat "$FAKE_CRON" ;;
   -) cat >"$FAKE_CRON" ;;
   *) cp "$1" "$FAKE_CRON" ;;
 esac
@@ -157,6 +157,11 @@ run "$CRON_ONLY" tl_status; check "cron status, removed: exit" "$EXIT_NOT_OK" "$
 reset; down; run "$CRON_ONLY" tl_install "$PROG" "$INTERVAL" "$LOG" "$JOBPATH"; check "cron, no crontab yet: exit" 0 "$rc"
 eq "cron, no crontab yet: two lines" "$ADDED_LINES" "$(wc -l <"$FAKE_CRON" | tr -d ' ')"
 run "$CRON_ONLY" tl_remove; eq "cron, no crontab yet: nothing of ours is left" 0 "$(/usr/bin/grep -c "$LABEL" "$FAKE_CRON")"
+# busybox (Alpine) says it in other words. Not being allowed to open the file is no "none", and nothing is written then
+reset; down; FAKE_CRON_NONE="crontab: can't open 'tester': No such file or directory" run "$CRON_ONLY" tl_install "$PROG" "$INTERVAL" "$LOG" "$JOBPATH"
+check "cron, no crontab yet, busybox: exit" 0 "$rc"; eq "cron, no crontab yet, busybox: two lines" "$ADDED_LINES" "$(wc -l <"$FAKE_CRON" | tr -d ' ')"
+reset; down; FAKE_CRON_NONE="crontab: can't open 'tester': Permission denied" run "$CRON_ONLY" tl_install "$PROG" "$INTERVAL" "$LOG" "$JOBPATH"
+[ "$rc" -ne 0 ] && [ ! -e "$FAKE_CRON" ] || { echo "  cron, crontab not allowed, busybox: exit $rc, or it wrote one"; fails=$((fails+1)); }
 # a crontab whose last line has no line break keeps that line whole
 reset; down; printf '%s' "$NO_BREAK" >"$FAKE_CRON"; run "$CRON_ONLY" tl_install "$PROG" "$INTERVAL" "$LOG" "$JOBPATH"
 eq "cron, no last line break: the person's line is as it was" "$NO_BREAK" "$(head -n 1 "$FAKE_CRON")"

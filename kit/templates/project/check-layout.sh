@@ -28,7 +28,7 @@ if [ -z "$dir" ]; then dir="$(git rev-parse --show-toplevel 2>/dev/null)" || die
 [ -d "$dir" ] || die "no such folder: $dir"
 adapter="$dir/$ADAPTER_NAME"
 [ -f "$adapter" ] || exit 0
-jq -e '.parts | type == "object"' "$adapter" >/dev/null 2>&1 || exit 0   # a flat project
+jq -e -s 'length == 1 and (.[0] | .parts | type == "object")' "$adapter" >/dev/null 2>&1 || exit 0   # a flat project
 
 bad=0
 problem() { echo "check-layout: $*"; bad=1; }

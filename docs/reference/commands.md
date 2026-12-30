@@ -40,7 +40,17 @@ gh api -H "Accept: application/vnd.github.raw" repos/AI-Crew-team/agent-kit/cont
 
 The names are `antigravity`, `claude`, `codex` and `grok`. For a named tool the kit adds every settings folder it uses. A tool with no folder gets a new account, such as `claude-main`.
 
-Without a terminal and without `AGENT_KIT_TOOLS`, setup changes no account. It prints the folders it found and the command that adds each. The [guide](../guide.md#install-and-start) shows both ways to install and the GitHub sign-in they need.
+Without a terminal and without `AGENT_KIT_TOOLS`, setup changes no account. It prints the folders it found and the command that adds each. The [guide](../guide.md#install-and-start) shows how to install.
+
+### With the Linux package
+
+The package puts the command at `/usr/bin/agent-kit` and brings the kit with it. The command takes the kit from the package and puts your copy in `~/.local/share/agent-kit/source`. It downloads nothing for that.
+
+`agent-kit update`, `agent-kit check` and `agent-kit remove` work as described above. One thing differs: a newer version of the kit comes with your system's updates. After such an update, `agent-kit update` moves your accounts to it. A package that added no repository of its own tells you where to get the newer package.
+
+If you installed with the script before, your copy moves to the package the first time you run `/usr/bin/agent-kit`. A copy that is newer than the package stays as it is until the package is as new.
+
+When `agent-kit remove` has taken the kit out of the last account, it prints the command that removes the package.
 
 ## Your own rules
 

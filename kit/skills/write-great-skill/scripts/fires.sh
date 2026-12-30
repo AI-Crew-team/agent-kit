@@ -70,18 +70,18 @@ readonly READ_SESSION='
   [inputs | fromjson? | objects] as $events
   | [$events[] | select(.type == "assistant") | .message.content[]? | objects
      | select(.type == "tool_use" and .name == "Skill") | .input.skill // empty] as $chosen
-  | ([$events[] | select(.type == "result")] | last) as $end
+  | ([$events[] | select(.type == "result")] | last) as $result
   | ([$events[] | select(.type == "system" and .subtype == "init") | .skills // empty] | last) as $listed
   | (if any($chosen[]; . == $skill) then $chose
-     elif $end == null then $broke
-     elif $end.subtype == "error_max_turns" then $out_of_turns
-     elif $end.subtype != "success" or $end.is_error == true or $status != "0" then $broke
+     elif $result == null then $broke
+     elif $result.subtype == "error_max_turns" then $out_of_turns
+     elif $result.subtype != "success" or $result.is_error == true or $status != "0" then $broke
      else $passed_over end) as $outcome
   | [ $outcome,
       (reduce $chosen[] as $s ([]; if index([$s]) then . else . + [$s] end) | join(", ")),
       ($listed == null or any($listed[]; . == $skill) | tostring),
-      ($end.result // ($end.errors // [] | join("; ")) // "" | tostring | gsub("[[:space:]]+"; " "))
-    ] | join($break)'
+      ($result.result // ($result.errors // [] | join("; ")) // "" | tostring | gsub("[[:space:]]+"; " "))
+    ] | join($field_break)'
 
 complaints="$(mktemp)"
 trap 'rm -f "$complaints"' EXIT
@@ -92,7 +92,7 @@ for request in "${requests[@]}"; do
   want="${wants[$i]}"; i=$((i + 1))
   status=0
   events="$(claude -p "$request" "${options[@]}" </dev/null 2>"$complaints")" || status=$?
-  report="$(jq -nrR --arg skill "$skill" --arg status "$status" --arg break "$FIELD_BREAK" \
+  report="$(jq -nrR --arg skill "$skill" --arg status "$status" --arg field_break "$FIELD_BREAK" \
     --arg chose "$CHOSE" --arg passed_over "$PASSED_OVER" --arg out_of_turns "$OUT_OF_TURNS" --arg broke "$BROKE" \
     "$READ_SESSION" <<<"$events")"
   IFS="$FIELD_BREAK" read -r outcome chosen listed reason <<<"$report"

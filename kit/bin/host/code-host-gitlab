@@ -313,7 +313,7 @@ cmd_merge() {
   else
     out="$(api -X PUT "$MR/merge" -F squash=false -f sha="$expected" -f merge_commit_message="$msg")"
   fi || die "GitLab rejected the merge" "$EXIT_FAILED"
-  jq -er 'if .state == "merged" then "merged " + (.merge_commit_sha // .squash_commit_sha )
+  jq -ers 'select(length == 1) | .[0] | if .state == "merged" then "merged " + (.merge_commit_sha // .squash_commit_sha )
           elif (.merge_when_pipeline_succeeds // false) then "queued" else empty end' <<<"$out" \
     || die "GitLab answered, but the merge request is neither merged nor queued" "$EXIT_FAILED"
 }

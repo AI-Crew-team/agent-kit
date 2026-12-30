@@ -1,0 +1,206 @@
+# Builds the Linux packages and installs them in containers of each distribution. It runs for version tags, for branches
+# with linux in the name, and by hand. The work is in tests/linux/. Only the publish job publishes, and only a release
+# tag while the repository variable LINUX_PACKAGES is on, after the environment's approval. A run by hand with `undo`
+# set runs only the undo job, which puts the repositories of the publish before the last one back.
+name: linux
+on:
+  workflow_dispatch:
+    inputs:
+      undo:
+        description: Put the repositories of the publish before the last one back. Start it from a release tag. Nothing else runs.
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+    branches: ['**linux**']
+permissions:
+  contents: read
+concurrency:
+  # An undo has a group of its own: a later push must not cancel it.
+  group: linux-${{ github.ref }}${{ inputs.undo && '-undo' || '' }}
+  # A tag's run may be publishing, and a stopped upload has to be finished by hand.
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.undo }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    if: ${{ !inputs.undo }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Test packages, repositories and the package suites
+        run: tests/linux/run-job.sh build "$RUNNER_TEMP/report" tests/linux/build.sh "$RUNNER_TEMP/linux-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-sites
+          path: ${{ runner.temp }}/linux-out
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-build
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  install:
+    name: install ${{ matrix.image }} ${{ matrix.arch }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45', 'alpine:3.22',
+          'alpine:3.23', 'alpine:3.24', 'alpine:3.25', 'almalinux:10', 'rockylinux/rockylinux:10', 'opensuse/leap:16.0']
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      IMAGE: ${{ matrix.image }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Name this job's report
+        run: echo "JOB=install-${IMAGE//[:\/]/-}-$ARCH" >>"$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-sites
+          path: ${{ runner.temp }}/linux-out
+      - name: Install, set up, upgrade, tamper and remove
+        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/install.sh "$IMAGE" "$ARCH" "$RUNNER_TEMP/linux-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ env.JOB }}
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  suites:
+    name: suites ${{ matrix.image }} ${{ matrix.part }}
+    if: ${{ !inputs.undo && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[suites]')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45', 'alpine:3.25',
+          'almalinux:10']
+        part: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    env:
+      IMAGE: ${{ matrix.image }}
+      PART: ${{ matrix.part }}
+    steps:
+      - name: Name this job's report
+        run: echo "JOB=suites-${IMAGE//[:\/]/-}-x86_64-$PART" >>"$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: A third of the suites in the image, as a normal user
+        run: tests/linux/run-job.sh "$JOB" "$RUNNER_TEMP/report" tests/linux/suites.sh "$IMAGE" "$PART"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ env.JOB }}
+          path: ${{ runner.temp }}/report
+          retention-days: 3
+
+  publish:
+    needs: [build, install]
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && vars.LINUX_PACKAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: linux-packages
+    concurrency:
+      group: linux-packages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Install createrepo_c
+        run: sudo apt-get update && sudo apt-get install -y createrepo-c
+      - name: Sign, build and upload
+        env:
+          PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+          PACKAGES_SIGNING_PASSPHRASE: ${{ secrets.PACKAGES_SIGNING_PASSPHRASE }}
+          PACKAGES_ALPINE_KEY: ${{ secrets.PACKAGES_ALPINE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: packaging/publish-linux "$GITHUB_REF_NAME" "$RUNNER_TEMP/publish"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: ${{ runner.temp }}/publish/release
+          if-no-files-found: error
+
+  undo:
+    if: github.event_name == 'workflow_dispatch' && inputs.undo && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && vars.LINUX_PACKAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: linux-packages
+    concurrency:
+      group: linux-packages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Put the repositories of the publish before the last one back
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: packaging/publish-linux --undo "$RUNNER_TEMP/publish"
+
+  report:
+    needs: [build, install, suites]
+    if: ${{ !cancelled() && !inputs.undo }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: report-*
+          path: ${{ runner.temp }}/reports
+      - name: One comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          INSTALL_RESULT: ${{ needs.install.result }}
+          SUITES_RESULT: ${{ needs.suites.result }}
+        run: tests/linux/report.sh "$RUNNER_TEMP/reports" "$RUNNER_TEMP/report.md"

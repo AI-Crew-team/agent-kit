@@ -5,6 +5,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_BAD=2
 readonly SHORT=7
+readonly SLOW_LINE_SECONDS=0.02
 readonly EXTRA_ID=9   # an id the plan does not have
 readonly LATE_ID=4    # the late line of the plan
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
@@ -152,6 +153,12 @@ dated "$NEW_DAY" "written after the cutoff"
 table "$r1" "$r2" "$r3" "$r4" "$rb1"; refused "a file with no section after the cutoff" "Only you can check"
 withsec none; ok "none"
 withsec "$OWNER_LINE"; ok "one owner-only check"
+# A sed that writes line by line, as on Alpine: the check has its hit while sed still writes.
+mkdir -p "$tmp/slow-sed"
+printf '#!/usr/bin/env bash\nset -o pipefail\n"%s" "$@" | while IFS= read -r line; do printf "%%s\\n" "$line"; sleep "%s"; done\n' \
+  "$(command -v sed)" "$SLOW_LINE_SECONDS" >"$tmp/slow-sed/sed"
+chmod +x "$tmp/slow-sed/sed"
+real_path="$PATH"; PATH="$tmp/slow-sed:$PATH"; ok "a sed that is still writing"; PATH="$real_path"
 withsec "- a | secret | b | c" "- d | device | e | f" "- g | person | h | i"; ok "three checks, one per reason"
 withsec "- a | convenience | b | c"; malformed "an unknown reason" "convenience"
 withsec "- a | secret | b"; malformed "a line with three fields" "fields"

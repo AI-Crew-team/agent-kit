@@ -12,7 +12,9 @@ On a Mac:
 brew install jq git gitleaks node
 ```
 
-On Debian or Ubuntu, and on Fedora:
+With the Linux package of the kit, the programs the kit needs come along, gitleaks, node, `lsof` and `sqlite3` included. The programs for saved passwords, the clipboard, notifications and cron are recommended there and not required. On Alpine they are not installed.
+
+With the install script or a clone, on Debian or Ubuntu, and on Fedora:
 
 ```
 sudo apt install git jq curl perl nodejs gitleaks

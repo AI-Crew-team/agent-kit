@@ -6,9 +6,12 @@ set -euo pipefail
 readonly EXIT_USAGE=2
 readonly OPT_AND_VALUE=2
 readonly SHA1=1 SHA256=256 SHA512=512
+real=""
 while IFS= read -r candidate; do
-  [ "$candidate" -ef "$0" ] || exec "$candidate" "$@"
+  if [ -z "$real" ] && [ ! "$candidate" -ef "$0" ]; then real="$candidate"; fi
 done < <(type -aP shasum || true)
+# Not inside the loop: there stdin is the list of candidates, and the hash would be of that.
+[ -z "$real" ] || exec "$real" "$@"
 
 bits="$SHA1"
 files=()

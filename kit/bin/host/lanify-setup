@@ -227,5 +227,5 @@ in_time "$here/lanify" workspace >/dev/null 2>"$work/err" </dev/null ||
   { echo "Not connected: the kit's own call to Lanify failed: $(tail -n 1 "$work/err")" >&2; exit "$EXIT_FAILED"; }
 saving=0
 echo "Connected to ${name:-$slug}."
-have gitleaks || echo "Install gitleaks too: every text is scanned for secrets before it goes to Lanify, and nothing is written without it."
+gitleaks_program >/dev/null || echo "Install gitleaks too: every text is scanned for secrets before it goes to Lanify, and nothing is written without it."
 exit 0

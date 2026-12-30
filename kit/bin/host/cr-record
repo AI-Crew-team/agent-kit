@@ -98,7 +98,7 @@ requests="$common/$STATE_DIR/$REQUESTS_DIR"
 file="$requests/$branch$RECORD_SUFFIX"
 
 # valid_record: exit 0 when $file holds one JSON object.
-valid_record() { jq -e 'type == "object"' "$file" >/dev/null 2>&1; }
+valid_record() { jq -e -s 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>&1; }
 # require_record: leaves exit 1 (none) or 2 (broken) to the caller of the subcommand.
 require_record() {
   [ -f "$file" ] || exit "$EXIT_NONE"

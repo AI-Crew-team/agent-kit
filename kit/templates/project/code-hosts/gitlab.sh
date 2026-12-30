@@ -275,11 +275,11 @@ case "$cmd" in
     need_glab
     requests="$(mr_list "$dev" "$prod")" || die "glab could not list merge requests" "$EXIT_FAILED"
     jq -e --argjson id "$number" --arg head "$expected" \
-      'any(.[]; .iid == $id and .sha == $head)' <<<"$requests" >/dev/null ||
+      -s 'length == 1 and any(.[0][]; .iid == $id and .sha == $head)' <<<"$requests" >/dev/null ||
       die "request !$number is not open from $dev into $prod at the reviewed head" "$EXIT_FAILED"
     done_json="$(glab api -X PUT "$PROJECT_API/merge_requests/$number/merge" -F squash=false -f sha="$expected")" ||
       die "glab could not merge request !$number" "$EXIT_FAILED"
-    jq -er --arg sha_pattern "$FULL_COMMIT_SHA" 'select(.state == "merged") | .merge_commit_sha |
+    jq -er --arg sha_pattern "$FULL_COMMIT_SHA" -s 'select(length == 1) | .[0] | select(.state == "merged") | .merge_commit_sha |
       select(type == "string" and test($sha_pattern)) | "merged " + .' <<<"$done_json" ||
       die "request !$number has no confirmed merge commit for the reviewed head" "$EXIT_FAILED"
     ;;

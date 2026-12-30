@@ -136,6 +136,7 @@ run() {   # run TOOL PAYLOAD
 }
 # The answer of a refusal is the tool's own: Codex nests it as Claude Code does, Grok and Antigravity answer {decision, reason}.
 reason_of() {   # reason_of TOOL OUTPUT
+  [ -n "$2" ] || return 1   # jq 1.6 ends with 0 on empty input
   case "$1" in
     codex|claude) jq -er 'select(keys == ["hookSpecificOutput"] and .hookSpecificOutput.hookEventName == "PreToolUse"
                           and .hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput | keys == ["hookEventName", "permissionDecision", "permissionDecisionReason"]))

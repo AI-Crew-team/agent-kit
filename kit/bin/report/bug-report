@@ -594,7 +594,7 @@ cmd_send() {
 
   case "$code" in
     "$HTTP_OK"|"$HTTP_ACCEPTED")
-      if jq -e --arg id "$id" '.id == $id and .status == "accepted"' "$draft/response.json" >/dev/null 2>&1; then
+      if jq -e -s --arg id "$id" 'length == 1 and (.[0] | .id == $id and .status == "accepted")' "$draft/response.json" >/dev/null 2>&1; then
         set_status "$STATUS_ACCEPTED"
         rm -rf "${draft:?}/attachments" "${draft:?}/payload.json" "${draft:?}/response.json" "${draft:?}/${id:?}.eml"
         echo "accepted: $id"

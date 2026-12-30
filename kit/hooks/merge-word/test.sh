@@ -88,7 +88,9 @@ run() {
   local input out rc
   input="$(jq -nc --arg c "$1" --arg tp "$2" --arg cmd "$3" --arg t "${4:-Bash}" \
     '{hook_event_name: "PreToolUse", tool_name: $t, cwd: $c, transcript_path: $tp, tool_input: {command: $cmd, description: "d"}}')"
+  local began=$SECONDS
   out="$(printf '%s' "$input" | bash "$hook")"; rc=$?
+  printf '%ss %s\n' "$((SECONDS - began))" "$out" >"$tmp/last-answer"
   [ "$rc" = 0 ] || { echo "  exit $rc for: $*"; fails=$((fails + 1)); }
   [ -z "$out" ] || jq -r '.hookSpecificOutput.permissionDecision' <<<"$out"
 }
@@ -102,7 +104,8 @@ could() {
   ( source "$guard_lib" && source "$cheap_lib" && GUARD_PAYLOAD="$input" && cheap_could_land ) || { echo "  the cheap test says no to a refused command: $3 (in $1)"; fails=$((fails + 1)); }
 }
 denies() { local got; got="$(run "$@")"; [ "$got" = deny ] || { echo "  want deny for $*, got '$got'"; fails=$((fails + 1)); }; [ "${4:-Bash}" != Bash ] || could "$@"; }
-allows() { local got; got="$(run "$@")"; [ -z "$got" ] || { echo "  want silence for $*, got '$got'"; fails=$((fails + 1)); }; }
+# The seconds the hook took and its whole answer tell a refusal by the rule from one by the deadline.
+allows() { local got; got="$(run "$@")"; [ -z "$got" ] || { echo "  want silence for $*, got '$got' after $(cat "$tmp/last-answer")"; fails=$((fails + 1)); }; }
 # raw JSON-ON-STDIN: runs the hook on exactly this input; prints "<exit>|<output>"
 raw() { local out rc; out="$(printf '%s' "$1" | bash "$hook" 2>/dev/null)"; rc=$?; echo "$rc|$out"; }
 silent_raw() { local got; got="$(raw "$1")"; [ "$got" = "0|" ] || { echo "  want exit 0 and no output for ${2:-input}, got '$got'"; fails=$((fails + 1)); }; }

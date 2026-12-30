@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Downloads the pinned nfpm and gitleaks archives the Linux packages are made with, and checks their SHA-256.
+#
+# Usage: packaging/fetch-linux-tools [DIR]
+#   DIR  default: ${XDG_CACHE_HOME:-~/.cache}/agent-kit/linux-tools. A file that is there and matches is kept; one
+#        that does not match is deleted.
+#
+# Needs: bash, curl, and sha256sum or shasum. Works with macOS's bash 3.2.
+set -euo pipefail
+
+readonly PROGRAM=fetch-linux-tools USAGE_LINES=2,8p
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+
+# fetch "FILE SHA256": leaves the pinned FILE in $dir, or nothing under that name.
+fetch() {
+  local name="${1% *}" pin="${1#* }" url
+  local file="$dir/$name"
+  if [ -f "$file" ]; then
+    [ "$(sha256 "$file")" != "$pin" ] || return 0
+    rm "$file"
+  fi
+  case "$name" in
+    nfpm*) url="$NFPM_RELEASE_URL/$name" ;;
+    *) url="$GITLEAKS_RELEASE_URL/$name" ;;
+  esac
+  curl --fail --silent --show-error --location --proto '=https' --output "$part" "$url" || stop "could not download $url"
+  [ "$(sha256 "$part")" = "$pin" ] || stop "$url does not have the pinned SHA-256"
+  mv "$part" "$file"
+  echo "$file"
+}
+
+[ $# -le 1 ] || usage
+case "${1:-}" in -*) usage ;; esac
+dir="${1:-$(default_tools_dir)}"
+mkdir -p "$dir"
+# Downloaded beside its place, so a run that dies leaves no half archive under the real name.
+part="$(mktemp "$dir/.part.XXXXXX")"
+trap 'rm -f "$part"' EXIT
+for tool in "${LINUX_TOOLS[@]}"; do fetch "$tool"; done

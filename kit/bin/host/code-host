@@ -254,7 +254,7 @@ open_recorded() {   # open_recorded open [ARGS...]: the driver's open, and the r
   out="$(run_driver "$@")" || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   [ "$rc" -eq 0 ] || return "$rc"
-  link="$(/usr/bin/grep -m 1 -E "$LINK_RE" <<<"$out")" || return 0
+  link="$(command -p grep -m 1 -E "$LINK_RE" <<<"$out")" || return 0
   record="$(kit_tool "$CR_RECORD")"
   if [ "$new" -eq 0 ] && [ "$find_failed" -eq 0 ]; then   # open before: record what is shown only for this clone's own
     ! "$record" owns "$branch" "$link" >/dev/null 2>&1 || record_shown "$branch" "$shown" "$link"

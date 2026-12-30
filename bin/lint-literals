@@ -16,9 +16,9 @@ add() {
     *.js|*.mjs|*.cjs) js+=("$f") ;;
     *.py) py+=("$f") ;;
     *.sh) sh+=("$f") ;;
-    *) if head -1 "$f" | grep -qE '^#!.*\b(ba)?sh\b'; then sh+=("$f");
-       elif head -1 "$f" | grep -qE '^#!.*\bpython'; then py+=("$f");
-       elif head -1 "$f" | grep -qE '^#!.*\bnode\b'; then js+=("$f"); fi ;;
+    *) if grep -qE '^#!.*\b(ba)?sh\b' < <(head -1 "$f"); then sh+=("$f");
+       elif grep -qE '^#!.*\bpython' < <(head -1 "$f"); then py+=("$f");
+       elif grep -qE '^#!.*\bnode\b' < <(head -1 "$f"); then js+=("$f"); fi ;;
   esac
 }
 if [ "$#" -gt 0 ]; then for f in "$@"; do add "$f"; done

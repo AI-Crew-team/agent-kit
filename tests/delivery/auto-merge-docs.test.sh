@@ -46,17 +46,18 @@ has "$play" 'never runs the project.s `land` command, so checks' 'does not say t
 has "$st" 'never runs the project.s `land` command' 'does not say the hourly merge skips the `land` command'
 # Review round: no literal backslash-n, and step 8's key part stands on its own.
 if grep -Fq -- '\n' "$play"; then echo "  $play: holds a literal backslash-n"; fails=$((fails+1)); fi
+# Here strings, not pipes: grep -q ends at its hit, and a printf that is still writing a long text then fails.
 step8="$(grep -E "$STEP_EIGHT_PATTERN" "$play")"
 for want in "$WATCH_TIMEOUT_FLAG" "$BASH_TIMEOUT_MS" 'Exit 0' 'Exit 1' "Exit $EXIT_TIMED_OUT" 'also when the owner typed' 'Why not ready' 'in such a project a one-way item merges like the rest'; do
-  printf '%s\n' "$step8" | grep -Fq -- "$want" || { echo "  $play: step 8 lacks '$want'"; fails=$((fails+1)); }
+  grep -Fq -- "$want" <<<"$step8" || { echo "  $play: step 8 lacks '$want'"; fails=$((fails+1)); }
 done
-printf '%s\n' "$step8" | grep -Eq 'not ready.*still stop' || { echo "  $play: step 8 does not say not ready still stops in a project with the key"; fails=$((fails+1)); }
-! printf '%s\n' "$step8" | grep -Fq 'Cleaned:' || { echo "  $play: step 8 still prints a Cleaned: line (cleanup is silent)"; fails=$((fails+1)); }
+grep -Eq 'not ready.*still stop' <<<"$step8" || { echo "  $play: step 8 does not say not ready still stops in a project with the key"; fails=$((fails+1)); }
+! grep -Fq 'Cleaned:' <<<"$step8" || { echo "  $play: step 8 still prints a Cleaned: line (cleanup is silent)"; fails=$((fails+1)); }
 # The owner's early word binds both cases: its sentence comes before the split, not only in the part without the key.
 early="go on to the landing without stopping at the $STEP_SEVEN_BLOCK and ask nothing more"
 split='In a project that takes part (exit 0 or 1)'
 case "$step8" in *"$early"*"$split"*) ;; *) echo "  $play: the early-word sentence does not come before the split"; fails=$((fails+1));; esac
-[ "$(printf '%s\n' "$step8" | grep -o -- "$early" | wc -l | tr -d ' ')" = 1 ] || { echo "  $play: the early-word sentence is not stated exactly once"; fails=$((fails+1)); }
+[ "$(grep -o -- "$early" <<<"$step8" | wc -l | tr -d ' ')" = 1 ] || { echo "  $play: the early-word sentence is not stated exactly once"; fails=$((fails+1)); }
 if grep -Eq '/auto-ship`?[^.]*auto-land --now' "$st"; then echo "  $st: says /auto-ship runs auto-land"; fails=$((fails+1)); fi
 # The planning skill writes the line, beside the Mutation line, only on the owner's ask.
 has "$plan" 'Wait for owner: yes \(/planning, <date>\)' 'does not write the `Wait for owner:` line'
@@ -72,11 +73,11 @@ on="$(grep -rnE 'hourly merge[^.]*(is )?on (by default|for every project)|On for
 sec="$(sed -n '/^## Auto-merge to the dev branch$/,/^## Handoffs$/p' "$st")"
 for want in 'auto_merge' '"auto_merge": false' '--applies' 'checks are green' 'wait-for-owner' 'open question' 'playtest-verdict' 'after_minutes' 'auto-land --now' 'auto-land --dry-run' \
   'auto-land.jsonl' 'administrators' 'Pipelines must succeed' 'one-way' '/release'; do
-  printf '%s\n' "$sec" | grep -Fq -- "$want" || { echo "  $st: the auto-merge section lacks '$want'"; fails=$((fails+1)); }
+  grep -Fq -- "$want" <<<"$sec" || { echo "  $st: the auto-merge section lacks '$want'"; fails=$((fails+1)); }
 done
 ask="$(sed -n '/^## Ask or decide$/,/^## The autoloop$/p' "$st")"
 for want in 'AskUserQuestion' 'label <cr> add wait-for-owner' 'holds nothing'; do
-  printf '%s\n' "$ask" | grep -Fq -- "$want" || { echo "  $st: \"Ask or decide\" lacks '$want'"; fails=$((fails+1)); }
+  grep -Fq -- "$want" <<<"$ask" || { echo "  $st: \"Ask or decide\" lacks '$want'"; fails=$((fails+1)); }
 done
 words="$(printf '%s\n' "$sec" | grep -v '^## ' | wc -w | tr -d ' ')"
 [ "$words" -le "$AUTO_MERGE_SECTION_MAX_WORDS" ] || { echo "  $st: the auto-merge section has $words words, want at most $AUTO_MERGE_SECTION_MAX_WORDS"; fails=$((fails+1)); }

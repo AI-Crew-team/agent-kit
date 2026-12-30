@@ -34,7 +34,7 @@ run() {
   local input out rc
   if [ $# -ge $ARGS_WITH_RAW ]; then input="$3"
   else input="$(jq -nc --arg m "$1" --argjson a "${2:-false}" '{hook_event_name: "Stop", stop_hook_active: $a, last_assistant_message: $m}')"; fi
-  out="$(printf '%s' "$input" | bash "$hook" 2>/dev/null)"; rc=$?
+  out="$(bash "$hook" 2>/dev/null < <(printf '%s' "$input"))"; rc=$?   # no pipe: the hook may end without reading
   [ "$rc" = 0 ] || { echo "  exit $rc for: $1"; fails=$((fails + 1)); }
   printf '%s' "$out"
 }

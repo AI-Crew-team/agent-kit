@@ -107,7 +107,7 @@ fi
 scopes="" since="" base_key="" dev=""
 if [ -n "$adapter" ]; then
   command -v "$NEED_JQ" >/dev/null 2>&1 || die "jq is needed to read $adapter"
-  jq -e . "$adapter" >/dev/null 2>&1 || die "jq cannot read $adapter"
+  jq -e -s 'length == 1 and .[0]' "$adapter" >/dev/null 2>&1 || die "jq cannot read $adapter"
   jq -e '(.commit_scopes // []) | type == "array" and all(type == "string")' "$adapter" >/dev/null 2>&1 \
     || die "commit_scopes in $adapter must be an array of strings"
   scopes="$(jq -r '.commit_scopes // [] | .[]' "$adapter")"

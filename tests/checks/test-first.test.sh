@@ -472,7 +472,7 @@ match_table() {   # match_table FUNCTION-SOURCE-FILE-OR-"lib": one "glob<TAB>pat
 lib_table="$(match_table lib)"; tpl_table="$(match_table tpl)"
 [ "$lib_table" != "NO-FUNCTION" ] || { echo "  globs: kit/bin/lib.sh has no glob_to_regex"; fails=$((fails+1)); }
 [ "$lib_table" = "$tpl_table" ] || { echo "  globs: lib.sh and check-tests.sh disagree:"; diff <(echo "$tpl_table") <(echo "$lib_table") | head -"$DIFF_LINES_SHOWN"; fails=$((fails+1)); }
-hit() { printf '%s\n' "$lib_table" | grep -qxF "$(printf '%s\t%s\t%s' "$1" "$2" "$3")" || { echo "  globs: lib.sh: '$1' vs '$2' should be $3"; fails=$((fails+1)); }; }
+hit() { grep -qxF "$(printf '%s\t%s\t%s' "$1" "$2" "$3")" <<<"$lib_table" || { echo "  globs: lib.sh: '$1' vs '$2' should be $3"; fails=$((fails+1)); }; }
 hit 'tests/**' 'tests/deep/er/z.sh' 1;        hit 'tests/**' 'other/tests/q.sh' 0;     hit 'tests/**' 'tests/a.sh' 1
 hit '**/*.test.ts' 'x.test.ts' 1;             hit '**/*.test.ts' 'lib/deep/y.test.ts' 1; hit '**/*.test.ts' 'x.test.tsx' 0
 hit 'src/*.spec.js' 'src/a.spec.js' 1;        hit 'src/*.spec.js' 'src/a/b.spec.js' 0

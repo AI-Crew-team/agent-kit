@@ -302,10 +302,10 @@ stage_flags() {
   has_arg "$f" --verbose || { bad "$l: no --verbose (claude -p takes stream-json only with it)"; fails=$((fails+1)); }
   [ "$(toolset "$f")" = "$STAGE_TOOLS" ] || { bad "$l: --tools are '$(toolset "$f")', want '$STAGE_TOOLS'"; fails=$((fails+1)); }
   for e in "${DENIED[@]}"; do
-    flagargs "$f" --disallowedTools | grep -qF -- "$e" || { bad "$l: --disallowedTools lacks '$e'"; fails=$((fails+1)); }
+    grep -qF -- "$e" < <(flagargs "$f" --disallowedTools) || { bad "$l: --disallowedTools lacks '$e'"; fails=$((fails+1)); }
   done
   # git push is not denied: the push-guard hook refuses a push to a long-lived branch, and a stage pushes its short-lived one
-  flagargs "$f" --disallowedTools | grep -qF -- 'git push' && { bad "$l: --disallowedTools names git push; the push-guard hook guards it"; fails=$((fails+1)); }
+  grep -qF -- 'git push' < <(flagargs "$f" --disallowedTools) && { bad "$l: --disallowedTools names git push; the push-guard hook guards it"; fails=$((fails+1)); }
   if [ "$st" = build ]; then has_arg "$f" --strict-mcp-config || { bad "$l: the build session lacks --strict-mcp-config"; fails=$((fails+1)); }
   else has_arg "$f" --strict-mcp-config && { bad "$l: the playtest session has --strict-mcp-config (it needs the project's Playwright server)"; fails=$((fails+1)); }
   fi
@@ -319,7 +319,7 @@ denied_everywhere() {   # denied_everywhere LABEL
   for f in "$STUB_DIR"/call-*.argv; do
     [ -f "$f" ] || continue
     for e in "${DENIED[@]}"; do
-      flagargs "$f" --disallowedTools | grep -qF -- "$e" || { bad "$1: $(basename "$f") lacks '$e' in --disallowedTools"; fails=$((fails+1)); }
+      grep -qF -- "$e" < <(flagargs "$f" --disallowedTools) || { bad "$1: $(basename "$f") lacks '$e' in --disallowedTools"; fails=$((fails+1)); }
     done
     has_arg "$f" --dangerously-skip-permissions && { bad "$1: $(basename "$f") skips permissions"; fails=$((fails+1)); }
     [ "$(flagval "$f" --permission-mode)" = auto ] || { bad "$1: $(basename "$f") permission mode is '$(flagval "$f" --permission-mode)', want auto"; fails=$((fails+1)); }
@@ -698,7 +698,7 @@ resolve_case() {   # resolve_case NAME STAGE ACTION CRITIC-ACTION: the first ses
   local rn rf; rn="$(echo "$want" | tr ' ' '\n' | grep -n '^resolver$' | cut -d: -f1)"; rf="$STUB_DIR/call-$rn.argv"
   [ "$(flagval "$rf" --model)" = stage-model ] || { bad "$name: the resolver's --model is '$(flagval "$rf" --model)', want stage-model"; fails=$((fails+1)); }
   [ "$(toolset "$rf")" = "$STAGE_TOOLS" ] || { bad "$name: the resolver's --tools are '$(toolset "$rf")'"; fails=$((fails+1)); }
-  for e in "${DENIED[@]}"; do flagargs "$rf" --disallowedTools | grep -qF -- "$e" || { bad "$name: the resolver's --disallowedTools lacks '$e'"; fails=$((fails+1)); }; done
+  for e in "${DENIED[@]}"; do grep -qF -- "$e" < <(flagargs "$rf" --disallowedTools) || { bad "$name: the resolver's --disallowedTools lacks '$e'"; fails=$((fails+1)); }; done
   [ "$(flagval "$rf" --permission-mode)" = auto ] || { bad "$name: the resolver's permission mode"; fails=$((fails+1)); }
   # the stage ran again with the same prompt
   local second rst; second="$(( rn + 1 ))"; rst="$(echo "$want" | tr ' ' '\n' | sed -n "${second}p")"
@@ -1417,8 +1417,8 @@ s_toolsearch() {
   local k kd
   for k in 1 "$CALL_THIRD" "$CALL_FOURTH" "$CALL_FIFTH"; do
     kd="$(sed -n "${k}p" "$STUB_DIR/kinds")"
-    toolset "$STUB_DIR/call-$k.argv" | tr ' ' '\n' | grep -qx ToolSearch || { bad "toolsearch: the $kd session (call $k) has --tools '$(toolset "$STUB_DIR/call-$k.argv")', no ToolSearch"; fails=$((fails+1)); }
-    toolset "$STUB_DIR/call-$k.argv" | tr ' ' '\n' | grep -qx Bash || { bad "toolsearch: the $kd session (call $k) lost Bash from --tools"; fails=$((fails+1)); }
+    grep -qw ToolSearch <<<"$(toolset "$STUB_DIR/call-$k.argv")" || { bad "toolsearch: the $kd session (call $k) has --tools '$(toolset "$STUB_DIR/call-$k.argv")', no ToolSearch"; fails=$((fails+1)); }
+    grep -qw Bash <<<"$(toolset "$STUB_DIR/call-$k.argv")" || { bad "toolsearch: the $kd session (call $k) lost Bash from --tools"; fails=$((fails+1)); }
   done
 }
 

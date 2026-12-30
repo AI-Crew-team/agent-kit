@@ -11,7 +11,7 @@ readonly AGE_MID_FILES=35 AGE_MID_LANDING=30 AGE_MID_RELEASE=25
 readonly AGE_NOVERDICT_FILES=22 AGE_NOVERDICT_LANDING=20
 readonly AGE_REOPENED_OLD=10 AGE_FILES=8 AGE_LANDING=5 AGE_UNDO=4 AGE_NEWER=3 AGE_TWO=2
 readonly HELD_KEEP_DAYS=30 SHA_LENGTH=12 LATER_SECONDS=120
-readonly ALL_BUDGET=600 BIG_COUNT=200 BIG_FIRST=1000 BIG_MAX_SECONDS=20 BIG_MAX_RUNS=100 BUDGET_ITEMS=3
+readonly ALL_BUDGET=600 BIG_COUNT=200 BIG_FIRST=1000 BIG_MAX_SECONDS=20 BUDGET_ITEMS=3
 # item ids
 readonly I_OLD=30 I_OLD_NOTES=32 I_OLD_SPEC=33 I_OLD_RECORDED=34
 readonly I_ARCH=40 I_XL_CHILD=41 I_ARCH_BARE=42 I_YOUNG_RECORD=43 I_XL_DONE=44 I_XL=20 I_XL_OPEN=21
@@ -517,8 +517,8 @@ unset AGENT_KIT_TASK_FILES_SECONDS
 start="$(date +%s)"; run sweep; took=$(( $(date +%s) - start )); check "200 folders, one run" 0 "$rc"
 [ "$took" -le "$BIG_MAX_SECONDS" ] || { echo "  200 folders: one run took ${took}s"; fails=$((fails+1)); }
 [ "$(done_count)" -gt 0 ] || { echo "  200 folders: the first run cleaned none"; fails=$((fails+1)); }
-runs=1; prev=0
-while [ "$(done_count)" -lt "$BIG_COUNT" ] && [ "$(done_count)" -gt "$prev" ] && [ "$runs" -lt "$BIG_MAX_RUNS" ]; do
+runs=1; prev=0   # a slow computer cleans few folders in one run, but never none
+while [ "$(done_count)" -lt "$BIG_COUNT" ] && [ "$(done_count)" -gt "$prev" ] && [ "$runs" -lt "$BIG_COUNT" ]; do
   prev="$(done_count)"; run sweep; runs=$((runs + 1))
 done
 same "repeated runs clean them all" "$BIG_COUNT" "$(done_count)"

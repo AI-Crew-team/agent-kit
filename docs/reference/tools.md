@@ -39,6 +39,23 @@ The folders and the commands are the same on Mac and Linux. These parts use what
 
 The Linux parts were tested in Debian containers. Copying with `wl-copy` and the notifications have not been tried on a real Linux desktop yet.
 
+### The Linux package
+
+The Linux package is made for x86_64 and aarch64 on these systems:
+
+- Ubuntu 24.04 and 26.04
+- Debian 12 and 13
+- Fedora 44 and 45
+- RHEL 10 and its relatives, such as AlmaLinux 10 and Rocky Linux 10
+- openSUSE Leap 16
+- Alpine 3.22 and later
+
+With the package, the programs the kit needs come along, gitleaks included. Your coding tool is not part of it, and neither is `gh` or `glab`.
+
+The programs for the clipboard, saved passwords, notifications and cron are recommended and not required. On Alpine they are not installed.
+
+Debian 12 has git 2.39. Undoing a release needs 2.40 or newer. Everything else works.
+
 ### Windows
 
 Windows support is new and experimental. The kit runs in the Bash that comes with Git for Windows, and `install.ps1` calls it by its full path, so the Bash of WSL is never used. Not every part works yet:

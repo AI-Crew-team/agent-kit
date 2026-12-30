@@ -164,7 +164,7 @@ gql() {
     $HTTP_OK_PATTERN) ;;
     *) die "Linear answered HTTP $code${msg:+: $msg}" "$EXIT_FAILED" ;;
   esac
-  jq -e 'type == "object"' "$RESP" >/dev/null 2>&1 || die "Linear's answer is not JSON" "$EXIT_FAILED"
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$RESP" >/dev/null 2>&1 || die "Linear's answer is not JSON" "$EXIT_FAILED"
   if jq -e '(.errors // []) | length > 0' "$RESP" >/dev/null; then die "Linear refused the request: ${msg:-unknown error}" "$EXIT_FAILED"; fi
 }
 

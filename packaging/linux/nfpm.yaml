@@ -1,0 +1,103 @@
+# The deb, rpm and apk packages. packaging/build-linux-packages runs nfpm in a folder that holds the files named here, and
+# adds the repository files at the end of `contents`, which therefore stays the last key.
+name: agent-kit
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+release: "1"
+section: devel
+priority: optional
+maintainer: AI Crew
+vendor: AI Crew
+homepage: https://github.com/AI-Crew-team/agent-kit
+license: MIT
+description: Shared rules, skills and checks for coding agents.
+scripts:
+  postinstall: postinstall.sh
+rpm:
+  # Else nfpm writes the build machine's name into the package.
+  buildhost: localhost
+  signature:
+    key_file: ${PACKAGE_SIGN_KEY}
+apk:
+  signature:
+    key_file: ${PACKAGE_APK_KEY}
+    # apk looks the public key up by this name in /etc/apk/keys.
+    key_name: agent-kit.rsa.pub
+overrides:
+  deb:
+    depends:
+      - bash
+      - git
+      - jq
+      - perl
+      - curl
+      - ca-certificates
+      - lsof
+      - sqlite3
+      - procps
+      - nodejs (>= 18)
+    recommends:
+      # With systemd there is a timer already, and on Debian cron would bring a mail server along.
+      - systemd-sysv | cron
+      - libsecret-tools
+      - wl-clipboard | xclip
+      - libnotify-bin
+  rpm:
+    scripts:
+      postremove: postremove.sh
+    # A file where Fedora, RHEL and openSUSE name the package differently.
+    depends:
+      - bash
+      - git
+      - jq
+      - perl
+      - /usr/bin/shasum
+      - curl
+      - ca-certificates
+      - lsof
+      - /usr/bin/sqlite3
+      - /usr/bin/ps
+      # A small image has none of these three.
+      - findutils
+      - diffutils
+      - gawk
+      - nodejs >= 18
+    recommends:
+      - cronie
+      - libsecret
+      - wl-clipboard
+      - libnotify
+  apk:
+    depends:
+      - bash
+      - git
+      - jq
+      - perl
+      # shasum
+      - perl-utils
+      - curl
+      - ca-certificates
+      - lsof
+      - sqlite
+      - nodejs>=18
+      - procps-ng
+      # Alpine has only the busybox versions of these.
+      - coreutils
+      - findutils
+      - grep
+      - sed
+      - gawk
+      - diffutils
+      - tar
+contents:
+  - {src: agent-kit, dst: /usr/bin/agent-kit, file_info: {mode: 0755}}
+  - {src: gitleaks, dst: /usr/lib/agent-kit/bin/gitleaks, file_info: {mode: 0755}}
+  - {src: agent-kit.bundle, dst: /usr/share/agent-kit/agent-kit.bundle, file_info: {mode: 0644}}
+  - {src: LICENSE, dst: /usr/share/doc/agent-kit/LICENSE, file_info: {mode: 0644}}
+  - {src: gitleaks-LICENSE, dst: /usr/share/doc/agent-kit/gitleaks-LICENSE, file_info: {mode: 0644}}
+  # Named, so that removing the package removes its folders.
+  - {dst: /usr/lib/agent-kit, type: dir, file_info: {mode: 0755}}
+  - {dst: /usr/lib/agent-kit/bin, type: dir, file_info: {mode: 0755}}
+  - {dst: /usr/share/agent-kit, type: dir, file_info: {mode: 0755}}
+  - {dst: /usr/share/doc/agent-kit, type: dir, file_info: {mode: 0755}}
