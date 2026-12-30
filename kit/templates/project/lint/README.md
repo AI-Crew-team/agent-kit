@@ -15,9 +15,9 @@ node lint/code-checks.mjs literals --update-baseline
 node lint/code-checks.mjs vue-template --update-baseline
 ```
 
-4. Run both without options in CI, with the full history (`GIT_DEPTH: 0` on GitLab, `fetch-depth: 0` on GitHub).
+4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting).
 
-The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a GitHub step with `continue-on-error: true`; and one in a GitLab job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
 node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
@@ -51,7 +51,7 @@ The linter has to be able to read each file it gets. ESLint needs a TypeScript p
 - One more case than the baseline allows fails, and the report names the files that grew.
 - One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.
 - The file is compared with its version at the point where your branch left the base (`--base`, else `base` in `agent-kit.json`, else the dev environment's branch, else `origin/main` or `main`). An entry raised or added by hand fails (`baseline-growth`). Without that history you get a note, and exit 2 when `CI` is set.
-- On the base branch itself the comparison has nothing to say: run the check on merge requests.
+- On the base branch itself the comparison has nothing to say: run the check on change requests.
 - A change that makes more files or values count (a removed `exclude`, `text` turned on) adds cases that `--update-baseline` refuses. Delete the baseline and write it again; `baseline-growth` then fails that change, and a person has to accept the merge.
 
 ## Settings

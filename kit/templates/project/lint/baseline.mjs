@@ -37,7 +37,7 @@ const MESSAGES = Object.freeze({
   SHAPE: "it needs \"version\": 1 and a \"violations\" list",
   ENTRY: "entry {number} needs {fields} and a count of 1 or more",
   NO_BASE: "there is no history to compare {file} with (no common commit with {base})",
-  FETCH: "{problem}. Fetch the full history: GIT_DEPTH: 0 on GitLab, fetch-depth: 0 on GitHub, or git fetch --unshallow.",
+  FETCH: "{problem}. Fetch the full history: set GIT_DEPTH: 0 or fetch-depth: 0 in CI, or run git fetch --unshallow.",
   NOTE: "{problem}; the growth of the baseline was not checked",
 });
 
