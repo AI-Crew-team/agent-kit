@@ -262,6 +262,8 @@ release-key)
   if [ "$FAMILY" = rpm ]; then
     cp "$key" "$(sed -n 's|^gpgkey=file://||p' /etc/yum.repos.d/agent-kit.repo)"
     dnf clean all
+    # dnf keeps the keys it took for a repository, here the test key, and asks for the file only without them.
+    find /var/lib /var/cache -depth -type d -name pubring -path '*/agent-kit-*' -print -exec rm -rf {} +
     run dnf makecache -y --repo agent-kit --setopt=agent-kit.skip_if_unavailable=0
     [ "$rc" -ne 0 ] || fail "dnf took a repository that the release key did not sign"
     expect "dnf shows the release key" "$RELEASE_FINGERPRINT" "$(tr -d ' ' <<<"$out" | tr '[:lower:]' '[:upper:]')"
