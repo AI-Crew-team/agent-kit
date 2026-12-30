@@ -691,11 +691,23 @@ release() { git -C "$dist" tag -f "$1" >/dev/null 2>&1; must_publish "$1" "$tmp/
 # tree DIR: each file under DIR with its hash. metadata: without the packages and the undo copy.
 tree() { [ ! -d "$1" ] || (cd "$1" && find . -type f -exec sha256sum {} + | sed 's| \./| |' | LC_ALL=C sort -k2); }
 metadata() { tree "$1" | grep -vE '\.(deb|rpm|apk)$| undo/'; }
-# restored LABEL SNAPSHOT: every list and signature of that snapshot is back as it was.
+# own SNAPSHOT: its metadata, without the lists that were only kept for the undo before it, which none of its own name.
+own() {
+  local line name
+  metadata "$1" | while IFS= read -r line; do
+    name="${line##* }"
+    case "$name" in
+      */by-hash/*) grep -qF -- "${name##*/}" "$1/$DIST/Release" || continue ;;
+      */repodata/*.gz) grep -qF -- "${name##*/}" "$1/${name%/*}/repomd.xml" || continue ;;
+    esac
+    echo "$line"
+  done
+}
+# restored LABEL SNAPSHOT: every list and signature of that snapshot's publish is back as it was.
 restored() {
   local now lost
   now="$(tree "$store")"
-  lost="$(metadata "$2" | while IFS= read -r line; do grep -qxF -- "$line" <<<"$now" || echo "${line##* }"; done)"
+  lost="$(own "$2" | while IFS= read -r line; do grep -qxF -- "$line" <<<"$now" || echo "${line##* }"; done)"
   [ -z "$lost" ] || fail "$1: not as before: $(tr '\n' ' ' <<<"$lost")"
 }
 keep() { rm -rf "${tmp:?}/$1" "${tmp:?}/$1.meta"; cp -a "$store" "$tmp/$1"; cp -a "$store.meta" "$tmp/$1.meta"; }
