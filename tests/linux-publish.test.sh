@@ -65,6 +65,35 @@ else
   for var in "${PLAIN_VARS[@]}"; do has "sets $var" "$var:"; done
 fi
 
+# --- the undo job: the only way to undo, because the store's keys are in the GitHub environment alone -------------------
+job_of_workflow() { awk -v name="$1:" '/^  [A-Za-z_-]+:[[:space:]]*$/ { on = ($1 == name) } on' "$WORKFLOW"; }
+grep -qE -- '^      undo:$' "$WORKFLOW" && grep -qE -- '^        type: boolean$' "$WORKFLOW" ||
+  fail "linux.yml has no boolean input undo for a run by hand"
+job="$(job_of_workflow undo)"
+if [ -z "$job" ]; then
+  fail "linux.yml has no job undo"
+else
+  has() { grep -qE -- "$2" <<<"$job" || fail "linux.yml undo: $1"; }
+  has "runs only by hand, with undo set" "github\.event_name *== *'workflow_dispatch' *&& *inputs\.undo"
+  has "runs only when LINUX_PACKAGES is on" "vars\.LINUX_PACKAGES *== *'on'"
+  has "uses the environment linux-packages" 'environment: *linux-packages'
+  has "shares the publish job's concurrency group" 'group: *linux-packages-publish'
+  has "does not cancel an upload in progress" 'cancel-in-progress: *false'
+  has "may only read the repository" 'contents: *read'
+  lacks "linux.yml undo asks for no write permission" ": write" "$job"
+  lacks "linux.yml undo gets no signing key" "PACKAGES_" "$(grep -v 'vars\.LINUX_PACKAGES' <<<"$job")"
+  has "runs the publisher's undo" 'run: packaging/publish-linux --undo '
+  for var in R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do has "takes $var from the secrets" "$var: *\\\$\{\{ *secrets\.$var"; done
+  for var in "${PLAIN_VARS[@]}"; do has "sets $var" "$var:"; done
+fi
+for name in build suites report; do
+  grep -qE -- '^    if: .*!inputs\.undo' <<<"$(job_of_workflow "$name")" || fail "linux.yml $name also runs for an undo"
+done
+for name in install publish; do
+  grep -qE -- '^    needs: .*build' <<<"$(job_of_workflow "$name")" || fail "linux.yml $name does not wait for build"
+done
+! grep -qE -- 'run:.*inputs\.' "$WORKFLOW" || fail "linux.yml: an input's text goes into a run line"
+
 # --- the clone, with stand-ins for the builder and the tool download ---------------------------------------------------
 setup_home
 umask "$SERVING_UMASK"

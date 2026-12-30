@@ -1,23 +1,31 @@
 # Builds the Linux packages and installs them in containers of each distribution. It runs for version tags, for branches
 # with linux in the name, and by hand. The work is in tests/linux/. Only the publish job publishes, and only a release
-# tag while the repository variable LINUX_PACKAGES is on, after the environment's approval.
+# tag while the repository variable LINUX_PACKAGES is on, after the environment's approval. A run by hand with `undo`
+# set runs only the undo job, which puts the repositories of the publish before the last one back.
 name: linux
 on:
   workflow_dispatch:
+    inputs:
+      undo:
+        description: Put the repositories of the publish before the last one back. Nothing else runs.
+        type: boolean
+        default: false
   push:
     tags: ['v*']
     branches: ['**linux**']
 permissions:
   contents: read
 concurrency:
-  group: linux-${{ github.ref }}
+  # An undo has a group of its own: a later push must not cancel it.
+  group: linux-${{ github.ref }}${{ inputs.undo && '-undo' || '' }}
   # A tag's run may be publishing, and a stopped upload has to be finished by hand.
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.undo }}
 defaults:
   run:
     shell: bash
 jobs:
   build:
+    if: ${{ !inputs.undo }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -84,7 +92,7 @@ jobs:
 
   suites:
     name: suites ${{ matrix.image }} ${{ matrix.part }}
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[suites]')
+    if: ${{ !inputs.undo && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[suites]')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -148,9 +156,31 @@ jobs:
           path: ${{ runner.temp }}/publish/release
           if-no-files-found: error
 
+  undo:
+    if: github.event_name == 'workflow_dispatch' && inputs.undo && vars.LINUX_PACKAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: linux-packages
+    concurrency:
+      group: linux-packages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Put the repositories of the publish before the last one back
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: packaging/publish-linux --undo "$RUNNER_TEMP/publish"
+
   report:
     needs: [build, install, suites]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.undo }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
