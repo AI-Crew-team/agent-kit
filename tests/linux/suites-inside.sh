@@ -8,16 +8,20 @@ source "$(dirname "$0")/common.sh"
 readonly REPO=/repo SUITE_JOBS=4 SUITE_SECONDS=5400 LOG_LINES=25 EXIT_TIMED_OUT=137
 # The package's own dependencies first, then the tools only the suites use.
 readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs procps cron
-  python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
+  python3 python3-yaml make shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
 readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
-  python3 python3-pyyaml ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+  python3 python3-pyyaml make which ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
 readonly APK_LINKED_TOOLS="grep stat mktemp"   # in /bin only
 # Alpine has only busybox versions of the tools from coreutils on; the last four are for the suites.
 readonly APK_PACKAGES="bash git jq perl perl-utils curl ca-certificates lsof sqlite nodejs procps-ng coreutils
-  findutils grep sed gawk diffutils tar busybox-suid python3 py3-yaml shellcheck zip unzip file xz util-linux-misc
+  findutils grep sed gawk diffutils tar busybox-suid python3 py3-yaml make shellcheck zip unzip file xz util-linux-misc
   shadow openssl"
-# They need pnpm, Go, Swift, Chromium or lefthook: about projects and about work on the kit, not the distribution.
+# They need pnpm, Go, Swift, Chromium or lefthook: about projects and about work on the kit, not the distribution. A full
+# run before a release has to run them on a machine that has these.
 readonly NEEDS_TOOLCHAINS='^tests/(scaffold/(analytics|stacks|layout-lint)|repo/release-gate-hook)\.test\.sh$'
+readonly NEEDS_GO='^tests/(scaffold-stacks/(go-build|no-go|stacks)|scaffold-stops/(complete-stop|printed|refusals|stop|untracked|wrong-kind)|scaffold-checks/(cannot-run-adapt|cannot-run-new|new-parts)|lang-checks/code-checks-go)\.test\.sh$'
+# They ask mise for the eslint this repository pins.
+readonly NEEDS_ESLINT='^tests/(code-checks/code-checks-(eslint|files|repo|stray)|lang-checks/code-checks-shim|lint-rules/literal-rule-eslint)\.test\.sh$'
 # The bug-report service runs on our server, with a newer node than some distributions have.
 readonly NEEDS_NODE_SQLITE='^tests/report/(service|e2e)\.test\.sh$'
 # The Windows shim for jq passes -b, which jq has since 1.7.
@@ -41,8 +45,8 @@ prepare)
     dnf install -y $RPM_PACKAGES
   fi
   useradd -m -s /bin/bash "$TEST_USER"
-  # The repository pins its tools with mise; here `mise exec -- TOOL` runs the distribution's TOOL.
-  printf '#!/bin/sh\n[ "$1" = exec ] && shift\n[ "$1" = -- ] && shift\nexec "$@"\n' >/usr/local/bin/mise
+  # The repository pins its tools with mise; here `mise exec [-C FOLDER] -- TOOL` runs the distribution's TOOL.
+  printf '#!/bin/sh\n[ "$1" = exec ] && shift\nif [ "$1" = -C ]; then cd "$2" || exit 1; shift 2; fi\n[ "$1" = -- ] && shift\nexec "$@"\n' >/usr/local/bin/mise
   chmod +x /usr/local/bin/mise
   ;;
 run)
@@ -50,7 +54,7 @@ run)
   export PATH="$gitleaks_dir:$PATH"
   cp -R "$REPO" "$HOME/kit"
   cd "$HOME/kit"
-  left_out="$NEEDS_TOOLCHAINS"
+  left_out="$NEEDS_TOOLCHAINS|$NEEDS_GO|$NEEDS_ESLINT"
   node -e 'require("node:sqlite")' 2>/dev/null || left_out="$left_out|$NEEDS_NODE_SQLITE"
   jq -bn . >/dev/null 2>&1 || left_out="$left_out|$NEEDS_JQ_BINARY"
   mkdir "$HOME/tmp"

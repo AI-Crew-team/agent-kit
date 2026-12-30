@@ -92,7 +92,7 @@ Paths are relative to the repository. An absolute path, a `..` or a root named t
 
 ## Exclude
 
-`layout.exclude` takes a `path` (a file or a folder, no pattern), a `kind` (`generated`, `vendored` or `fixture`) and a `reason`. Exclude what a tool writes or what came from elsewhere. A pile of your own code belongs in the baseline, where it can only shrink.
+`layout.exclude` takes a `"path"` (a file or a folder, no pattern), a `"kind"` (`generated`, `vendored` or `fixture`) and a `"reason"`. Exclude what a tool writes or what came from elsewhere. A pile of your own code belongs in the baseline, where it can only shrink.
 
 ## The baseline
 
