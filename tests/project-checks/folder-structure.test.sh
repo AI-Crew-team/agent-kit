@@ -70,6 +70,26 @@ base "$PARTS"; put scripts/check.sh "$CALL"; want "every part has a profile" "$E
 base "$PARTS_ONE_BARE"; put scripts/check.sh "$CALL"; want "a part without a profile" "$EXIT_MISSING"
 matches "a part without a profile: it is named" 'server' "$out"
 
+# --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
+# the source sorts before the filler, so a search that stops at its first match leaves the listing still writing
+readonly FILLER_COUNT=3000
+readonly FILLER_DIR=zz-filler/a-rather-long-folder-name-to-fill-the-pipe/another-rather-long-folder-name-for-the-same-reason
+readonly FLAT_SOURCE=src/app.sh PART_DIR=server
+readonly PART_SOURCE="$PART_DIR/internal/app.go"
+# large ADAPTER_JSON SOURCE_FILE FILLER_PARENT: a project that calls the check, SOURCE_FILE and the filler below FILLER_PARENT
+large() {
+  local i dir="$p/$3/$FILLER_DIR"
+  fresh; put "$ADAPTER" "$1"; put "$SCRIPT" '# the copied wrapper'; put scripts/check.sh "$CALL"; put "$2" 'echo'
+  mkdir -p "$dir"
+  for ((i = 0; i < FILLER_COUNT; i++)); do : >"$dir/file-with-a-long-name-$i.txt"; done
+}
+large '{}' "$FLAT_SOURCE" .; want "a large repo, no layout.profile" "$EXIT_MISSING"
+matches "a large repo: the message names layout.profile" '"layout": \{"profile"' "$out"
+large "$PARTS_ONE_BARE" "$PART_SOURCE" "$PART_DIR"; want "a large part without a profile" "$EXIT_MISSING"
+matches "a large part: it is named" "parts\.$PART_DIR" "$out"
+large "$FLAT" "$FLAT_SOURCE" .; want "a large repo with layout.profile" "$EXIT_DONE"
+large "$PARTS" "$PART_SOURCE" "$PART_DIR"; want "a large part with a profile" "$EXIT_DONE"
+
 # --- the message: what is wrong, the lines to add, the baseline step last ----------------------------------------------------
 base; run
 check "message exit" "$EXIT_MISSING" "$rc"
