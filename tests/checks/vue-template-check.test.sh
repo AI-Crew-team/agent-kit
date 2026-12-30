@@ -5,6 +5,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=1 EXIT_CANNOT=2
 readonly ONE=1 TWO=2
+readonly COMPARED=5000
 readonly BAD_COND='<template><p v-if="a &amp;&amp; b" /></template>'
 readonly GOOD='<template><p v-if="ready">{{ name }}</p></template>'
 fx="$src/tests/fixtures/lint-checks"
@@ -67,6 +68,15 @@ if [ -n "$sfc_dir" ]; then
 else
   echo "  cannot locate @vue/compiler-sfc beside vue"; fails=$((fails+1))
 fi
+
+# --- a ternary that chooses a key: the value it compares with is reported, the keys are not ------------------------------------
+put app/keys/K.vue '<template><p>{{ $t(status === "bad-status" ? "key.yes" : "key.no") }}</p><p>{{ $t(n > '"$COMPARED"' ? "key.more" : "key.less") }}</p></template>'
+run "$tmp/app" --json keys/K.vue; check "key ternaries: exit" "$EXIT_FINDINGS" "$rc"; count "one compared value each" "$TWO"
+contains "the compared string is reported" "bad-status" "$out"
+contains "the compared number is reported" "$COMPARED" "$out"
+# a finding's key holds the whole expression, so only its message tells which value was reported
+messages="$("$node_bin" -e 'console.log(JSON.parse(process.argv[1]).map((f) => f.message).join("\n"))' "$out" 2>/dev/null)"
+lacks "no key is reported" "key." "$messages"
 
 # --- which files are read ----------------------------------------------------------------------------------------------------
 put app/walk/src/A.vue "$GOOD"

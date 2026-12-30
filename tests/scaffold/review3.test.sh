@@ -34,6 +34,7 @@ readonly RELEASE_STEP_NO=8
 readonly TIME_LIMIT_RE='60 minutes|limit'
 readonly ASSETS_WORD="ASSETS"
 readonly HOST_CONST="POSTHOG_HOST"
+readonly ACCEPT_CONST="ACCEPT"
 readonly REVIEWER_WORD="reviewer"
 readonly WAITING_HEADING="## Waiting"
 readonly WAITING_PATTERNS_AREA="Design pattern names"
@@ -320,8 +321,11 @@ unmatches "pnpm repo: node_modules is not committed" 'node_modules' "$tree"
 
 # --- 6. the analytics spec waits for the event host after consent -------------------------------------------------------------------------
 spec="$src/kit/templates/analytics/web/e2e/analytics.spec.ts"
-after="$(awk '/name: "Accept" \}\)\.click\(\)/ && !d {f=1; next} f&&/localStorage\.getItem/{f=0; d=1} f' "$spec")"
-before_click="$(awk '/name: "Accept" \}\)\.click\(\)/ {exit} {print}' "$spec")"
+# the click of the button that the spec's ACCEPT constant names, and that constant holds the button text
+accept_click="ACCEPT\\)\\.click\\(\\)"
+matches "analytics spec: $ACCEPT_CONST names the Accept button" "const $ACCEPT_CONST = \{ name: \"Accept\" \}" "$(cat "$spec")"
+after="$(awk -v c="$accept_click" '$0 ~ c && !d {f=1; next} f&&/localStorage\.getItem/{f=0; d=1} f' "$spec")"
+before_click="$(awk -v c="$accept_click" '$0 ~ c {exit} {print}' "$spec")"
 after="$(grep -v '^[[:space:]]*//' <<<"$after")"
 [ -n "$after" ] || bad "analytics spec: no wait found after the Accept click"
 matches "analytics spec: after Accept it waits for the event host" "\\b$HOST_CONST\\b" "$after"

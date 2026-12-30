@@ -210,4 +210,26 @@ for modern in eslint.config.mjs .oxlintrc.json; do
   run "$LITERALS"
   lacks "$modern beside a legacy config needs nothing first" "$FLAT_FIRST" "$out"
 done
+# --- a failure that another command or a runner's setting throws away ---------------------------------------------------------
+unwired "|| exit 0" scripts/check.sh "$RUN_LITERALS || exit 0"
+unwired "|| echo" scripts/check.sh "$RUN_LITERALS || echo failed"
+unwired "; exit 0" scripts/check.sh "$RUN_LITERALS; exit 0"
+unwired "; echo" scripts/check.sh "$RUN_LITERALS; echo done"
+unwired "a pipe" scripts/check.sh "$RUN_LITERALS | tee log"
+unwired "a Makefile - prefix" Makefile "	-$RUN_LITERALS"
+unwired "|| then true after a backslash" scripts/check.sh "$RUN_LITERALS || \\" "  true"
+unwired "|| then true on the next line" scripts/check.sh "$RUN_LITERALS ||" "  true"
+unwired "a step that continues on error" .github/workflows/ci.yml "jobs:" "  lint:" "    steps:" \
+  "      - run: $RUN_LITERALS" "        continue-on-error: true"
+unwired "a step that continues on error, said first" .github/workflows/ci.yml "jobs:" "  lint:" "    steps:" \
+  "      - continue-on-error: true" "        run: $RUN_LITERALS"
+unwired "a job allowed to fail, indented deeper" .gitlab-ci.yml "lint:" "    script:" "        - $RUN_LITERALS" "    allow_failure: true"
+counted "&& another command" scripts/check.sh "$RUN_LITERALS && other"
+counted "another step continues on error" .github/workflows/ci.yml "jobs:" "  lint:" "    steps:" \
+  "      - run: npm audit" "        continue-on-error: true" "      - run: $RUN_LITERALS"
+counted "a manual rule allowed to fail" .gitlab-ci.yml "lint:" "  rules:" "    - if: \$CI_COMMIT_BRANCH" \
+  "    - when: manual" "      allow_failure: true" "  script:" "    - $RUN_LITERALS"
+counted "a manual rule allowed to fail, said last" .gitlab-ci.yml "lint:" "  script:" "    - $RUN_LITERALS" "  rules:" \
+  "    - when: manual" "      allow_failure: true"
+
 exit "$fails"

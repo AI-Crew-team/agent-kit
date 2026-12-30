@@ -839,5 +839,19 @@
   "id": "v-t-object",
   "template": "<p v-t=\"{ path: 'menu.title', args: { name } }\" />",
   "findings": []
+ },
+ {
+  "id": "key-ternary-compared-string",
+  "template": "<p>{{ $t(status === \"bad-status\" ? \"a.b\" : \"a.c\") }}</p>",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "key-ternary-compared-number",
+  "template": "<p :id=\"$t(n > 5000 ? 'a' : 'b')\" />",
+  "findings": [
+   "literal"
+  ]
  }
 ]

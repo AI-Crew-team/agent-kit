@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fill } from "./match.mjs";
 
 const ARGS_START = 2;
 const PACKAGE_JSON = "package.json";
@@ -26,11 +27,28 @@ const KEY_OTHER = '<p v-if="a.kind === Kind.Y">Goodbye</p>';
 const KEY_COUNT = 2;
 const LINES_SOURCE = '<script setup>\nconst a = 1;\n</script>\n<template>\n  <div>\n    <p v-if="a &amp;&amp; b" />\n    <p>Hello</p>\n  </div>\n</template>\n';
 const LINES = { condition: 6, "raw-text": 7 };
+const TEMPLATE_OPEN = "<template>";
+const TEMPLATE_CLOSE = "</template>";
+const Text = Object.freeze({
+  WRONG_KINDS: "{id}: want {want}, got {got}",
+  BAD_SHAPE: "{id}: bad finding shape {found}",
+  CASE_ERROR: "{id}: {reason}",
+  KEY_TOTAL: "key: want {want} findings, got {got}",
+  KEY_MOVES: "key: changes when the code moves",
+  KEY_SPACING: "key: changes with spacing inside the expression",
+  KEY_SHARED: "key: two different findings share a key",
+  KEY_FILE: "key: holds the file name",
+  KEY_KINDS: "key: two kinds share a key",
+  WRONG_LINE: "line: {kind} at {line}, want {want}",
+  LINE_TOTAL: "line: want two findings",
+  CHECKS_ERROR: "key and line checks: {reason}",
+  SUMMARY: "{cases} template cases, {failed} failures",
+});
 
 const [checkFile, fromDir, casesFile] = process.argv.slice(ARGS_START);
 const compiler = createRequire(join(fromDir, PACKAGE_JSON))(COMPILER);
 const { checkTemplate } = await import(pathToFileURL(checkFile).href);
-const sfc = (template) => `<template>\n${template}\n</template>\n`;
+const sfc = (template) => [TEMPLATE_OPEN, template, TEMPLATE_CLOSE, ""].join(NEWLINE);
 let failed = 0;
 const fail = (text) => {
   failed += 1;
@@ -52,16 +70,17 @@ for (const test of cases) {
   try {
     const findings = checkTemplate(sfc(test.template), FILE_NAME, compiler);
     if (!fits(test, findings)) {
-      fail(`${test.id}: want ${JSON.stringify(test.findings)}, got ${JSON.stringify(findings.map((f) => [f.kind, f.message].join(WORD_GAP)))}`);
+      const got = JSON.stringify(findings.map((f) => [f.kind, f.message].join(WORD_GAP)));
+      fail(fill(Text.WRONG_KINDS, { id: test.id, want: JSON.stringify(test.findings), got }));
     }
     for (const found of findings) {
       const bad = TEXT_FIELDS.filter((field) => typeof found[field] !== "string" || !found[field]);
       if (bad.length || !Number.isInteger(found.line) || found.line < FIRST_LINE || found.check !== CHECK_ID || found.file !== FILE_NAME) {
-        fail(`${test.id}: bad finding shape ${JSON.stringify(found)}`);
+        fail(fill(Text.BAD_SHAPE, { id: test.id, found: JSON.stringify(found) }));
       }
     }
   } catch (error) {
-    fail(`${test.id}: ${error.message.split(NEWLINE)[0]}`);
+    fail(fill(Text.CASE_ERROR, { id: test.id, reason: error.message.split(NEWLINE)[0] }));
   }
 }
 
@@ -69,18 +88,18 @@ try {
   const keys = (template, name) => checkTemplate(template, name, compiler).map((f) => f.key).sort();
   const here = keys(sfc(KEY_TEMPLATE), FILE_NAME);
   const same = JSON.stringify(here);
-  if (here.length !== KEY_COUNT) fail(`key: want ${KEY_COUNT} findings, got ${same}`);
-  if (same !== JSON.stringify(keys(PADDING + sfc(KEY_TEMPLATE), MOVED_NAME))) fail("key: changes when the code moves");
-  if (same !== JSON.stringify(keys(sfc(KEY_RESPACED), FILE_NAME))) fail("key: changes with spacing inside the expression");
-  if (keys(sfc(KEY_OTHER), FILE_NAME).some((key) => here.includes(key))) fail("key: two different findings share a key");
-  if (here.some((key) => key.includes(FILE_NAME))) fail("key: holds the file name");
-  if (new Set(here).size !== KEY_COUNT) fail("key: two kinds share a key");
+  if (here.length !== KEY_COUNT) fail(fill(Text.KEY_TOTAL, { want: KEY_COUNT, got: same }));
+  if (same !== JSON.stringify(keys(PADDING + sfc(KEY_TEMPLATE), MOVED_NAME))) fail(Text.KEY_MOVES);
+  if (same !== JSON.stringify(keys(sfc(KEY_RESPACED), FILE_NAME))) fail(Text.KEY_SPACING);
+  if (keys(sfc(KEY_OTHER), FILE_NAME).some((key) => here.includes(key))) fail(Text.KEY_SHARED);
+  if (here.some((key) => key.includes(FILE_NAME))) fail(Text.KEY_FILE);
+  if (new Set(here).size !== KEY_COUNT) fail(Text.KEY_KINDS);
   for (const found of checkTemplate(LINES_SOURCE, FILE_NAME, compiler)) {
-    if (found.line !== LINES[found.kind]) fail(`line: ${found.kind} at ${found.line}, want ${LINES[found.kind]}`);
+    if (found.line !== LINES[found.kind]) fail(fill(Text.WRONG_LINE, { kind: found.kind, line: found.line, want: LINES[found.kind] }));
   }
-  if (checkTemplate(LINES_SOURCE, FILE_NAME, compiler).length !== KEY_COUNT) fail("line: want two findings");
+  if (checkTemplate(LINES_SOURCE, FILE_NAME, compiler).length !== KEY_COUNT) fail(Text.LINE_TOTAL);
 } catch (error) {
-  fail(`key and line checks: ${error.message.split(NEWLINE)[0]}`);
+  fail(fill(Text.CHECKS_ERROR, { reason: error.message.split(NEWLINE)[0] }));
 }
-console.log(`${cases.length} template cases, ${failed} failures`);
+console.log(fill(Text.SUMMARY, { cases: cases.length, failed }));
 process.exitCode = failed || !cases.length ? 1 : 0;

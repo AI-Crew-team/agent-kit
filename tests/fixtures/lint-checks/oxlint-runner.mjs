@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { mismatch } from "./match.mjs";
+import { fill, mismatch } from "./match.mjs";
 
 const ARGS_START = 2;
 const RULE_ID = "house/no-literal-values";
@@ -17,6 +17,9 @@ const CONFIG_FLAG = "-c";
 const CONFIG_NAME = ".oxlintrc.json";
 const GROUP_PREFIX = "group-";
 const FORMAT_ARGS = ["-f", "json"];
+const NO_REPORT = "  oxlint gave no report: {stdout}{stderr}";
+const OTHER_ORIGIN = "not the rule: {message}";
+const SUMMARY = "{ran} oxlint cases, {failed} failed";
 
 const [oxlint, pluginFile, casesFile, workDir] = process.argv.slice(ARGS_START);
 const cases = JSON.parse(readFileSync(casesFile, ENCODING));
@@ -46,14 +49,14 @@ for (const [key, members] of groups) {
   try {
     ({ diagnostics } = JSON.parse(run.stdout));
   } catch {
-    console.log(`  oxlint gave no report: ${run.stdout}${run.stderr}`);
+    console.log(fill(NO_REPORT, run));
     failed += members.length;
     continue;
   }
   members.forEach((test, at) => {
     const mine = diagnostics.filter((d) => basename(d.filename) === names[at]);
     // A diagnostic of another origin (a parse error, a plugin that did not load) never counts as a finding.
-    const messages = mine.map((d) => (d.code === RULE_CODE ? d.message : `not the rule: ${d.message}`));
+    const messages = mine.map((d) => (d.code === RULE_CODE ? d.message : fill(OTHER_ORIGIN, d)));
     const line = mismatch(test.id, test.findings, messages);
     if (line) {
       failed += 1;
@@ -61,5 +64,5 @@ for (const [key, members] of groups) {
     }
   });
 }
-console.log(`${cases.length} oxlint cases, ${failed} failed`);
+console.log(fill(SUMMARY, { ran: cases.length, failed }));
 process.exitCode = failed || !cases.length ? 1 : 0;

@@ -170,6 +170,16 @@ stage
 run
 clean "__all__, Literal, string annotations and gettext calls"
 
+new_repo literal-types
+readonly OK_STATUS=200 MISSING_STATUS=404
+put t.py 'import typing' 'from typing import Literal' \
+  "def f(code: Literal[$OK_STATUS, $MISSING_STATUS], raw: Literal[b\"x\"]) -> Literal[$OK_STATUS]:" \
+  "    other: typing.Literal[$MISSING_STATUS] = code" \
+  "    mode = Literal[$OK_STATUS, b\"y\"]"
+stage
+run
+clean "numbers and bytes in Literal[...]"
+
 new_repo gettext-rest
 put g.py '_("Sample data reset", "extra_one")' 'gettext("a b", "extra_two")' "ngettext('one file', 'many files', $COUNT)"
 stage

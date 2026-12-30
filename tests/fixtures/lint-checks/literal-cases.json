@@ -652,5 +652,28 @@
   "id": "inline-snapshot",
   "code": "expect(x).toMatchInlineSnapshot(`\"a b\"`); expect(g).toThrowErrorMatchingInlineSnapshot(`[Error: a b]`);",
   "findings": []
+ },
+ {
+  "id": "define-model-name",
+  "code": "const model = defineModel('open'); defineModel('other', { type: Boolean });",
+  "findings": []
+ },
+ {
+  "id": "define-model-options-still-checked",
+  "code": "const model = defineModel('open', { default: 'abc' });",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "import-attributes",
+  "code": "import data from './a.json' with { type: 'json' }; export { default as more } from './b.json' with { type: 'json' }; export * from './c.json' with { type: 'json' };",
+  "findings": []
+ },
+ {
+  "id": "ts-import-require",
+  "code": "import fs = require('fs');",
+  "findings": [],
+  "ext": "ts"
  }
 ]
