@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted } from "../settings.mjs";
+import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted, Need } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const ENCODING = "utf8";
@@ -184,7 +184,7 @@ function group(root, files, override) {
   const foreign = strays.filter((file) => !shippedByKit(resolve(root, file), root));
   if (foreign.length) {
     const named = shown(foreign.slice(0, NAMED_FILES).join(LIST_JOIN));
-    throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }));
+    throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }), Need.LINTER);
   }
   return groups;
 }
@@ -217,7 +217,9 @@ function report(setup, args, temp) {
   });
   closeSync(out);
   const name = setup.command.join(SPACE);
-  if (result.error) throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: result.error.message }));
+  if (result.error) {
+    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: result.error.message }), command);
+  }
   const text = readFileSync(file, ENCODING);
   const values = { command: name, folder: setup.folder, output: shown([result.stderr, text].join(NEWLINE)) };
   if (!OK_STATUS.has(result.status)) {

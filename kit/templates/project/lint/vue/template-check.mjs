@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalString, fill } from "../settings.mjs";
+import { canonicalString, fill, Need } from "../settings.mjs";
 
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
@@ -385,7 +385,7 @@ export function compilerFor(file) {
     const compiler = require(found);
     if (compiler.parse && compiler.babelParse) return compiler;
   }
-  throw new CannotRun(fill(Failure.NO_COMPILER, { names: COMPILERS.join(LIST_JOIN) }));
+  throw Object.assign(new CannotRun(fill(Failure.NO_COMPILER, { names: COMPILERS.join(LIST_JOIN) })), { need: Need.VUE_COMPILER });
 }
 
 function vueFiles(path, found) {

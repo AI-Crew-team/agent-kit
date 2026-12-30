@@ -15,6 +15,7 @@ const COPIES = Object.freeze([
       "code-checks.mjs",
       "eslint/comment-limit.js",
       "literals/go.mjs",
+      "literals/literals.go",
       "literals/linters.mjs",
       "literals/named.mjs",
       "literals/no-literal-values.js",

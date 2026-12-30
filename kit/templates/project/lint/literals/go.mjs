@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CannotRun, fill } from "../settings.mjs";
+import { CannotRun, fill, Need } from "../settings.mjs";
+import { shippedByKit } from "./shipped.mjs";
 
 const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
 // The copied lint/ folder itself
@@ -38,9 +39,10 @@ export function scanGo(root, files, { text }) {
   // asked in the project, so that a version manager or a toolchain line picks the project's go
   const asked = run(GO, ASK_ROOT, { cwd: root });
   if (asked.status !== EXIT_OK) {
-    // a project without Go of its own needs no go just because the scanner lies in it
-    if (files.every((file) => resolve(root, file).startsWith(OWN_FOLDER))) return [];
-    throw new CannotRun(fill(MESSAGES.NO_GO, { count: files.length, reason: reasonOf(asked) }));
+    // a project without Go of its own needs no go just because the scanner lies in it, in this copy or another of the kit's
+    const own = (file) => resolve(root, file).startsWith(OWN_FOLDER) || shippedByKit(resolve(root, file), root);
+    if (files.every(own)) return [];
+    throw new CannotRun(fill(MESSAGES.NO_GO, { count: files.length, reason: reasonOf(asked) }), Need.GO);
   }
   const go = join(asked.stdout.trim(), BINARY_DIR, GO);
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));

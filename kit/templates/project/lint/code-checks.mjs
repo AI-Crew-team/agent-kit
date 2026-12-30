@@ -10,7 +10,7 @@ import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./
 import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
 import { scanSwift } from "./literals/swift.mjs";
-import { CannotRun, fill, isString, loadSettings, matcher, PROJECT_FILE, Type } from "./settings.mjs";
+import { CannotRun, fill, isString, loadSettings, matcher, Need, PROJECT_FILE, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
 const EXIT_CLEAN = 0;
@@ -130,6 +130,7 @@ const MESSAGES = Object.freeze({
   WRITTEN: "{file}: {count} entries written",
   REFUSED: "{file} was not changed: it only goes down. Fix the findings above.",
   CANNOT: "code-checks cannot run: {reason}",
+  NEEDS: "code-checks needs: {need}",
   CLEAN: "{name}: clean",
   IGNORED: "{count} file(s) ignored by the ESLint config were not checked: {files}",
   NOT_COVERED_ONE: "not covered: {language} ({count} file)",
@@ -207,9 +208,10 @@ function scan(root, language, files, { text, keyFunctions = [] }) {
       stdio: PIPE,
       maxBuffer: BUFFER,
     });
-    const failed = (reason) => new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }));
+    const failed = (reason, need) => new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }), need);
     if (result.status !== EXIT_CLEAN && result.status !== EXIT_FINDINGS) {
-      throw failed(result.error?.message ?? result.stderr.trim().slice(-SHOWN_CHARS));
+      // an error of the spawn itself: there is no python3 to start
+      throw failed(result.error?.message ?? result.stderr.trim().slice(-SHOWN_CHARS), result.error && Need.PYTHON);
     }
     let data;
     try {
@@ -262,7 +264,7 @@ function templateFindings(root, files, { keyFunctions }) {
     try {
       found = checkTemplate(readFileSync(full, ENCODING), full, compilerFor(full), { keyFunctions });
     } catch (error) {
-      throw new CannotRun([file, error.message].join(LABEL_JOIN));
+      throw new CannotRun([file, error.message].join(LABEL_JOIN), error.need);
     }
     return found.map((one) => ({
       rule: one.kind,
@@ -364,5 +366,6 @@ try {
 } catch (error) {
   const reason = error instanceof CannotRun ? error.message : error.stack;
   process.stderr.write(fill(MESSAGES.CANNOT, { reason }) + NEWLINE);
+  if (error.need) process.stderr.write(fill(MESSAGES.NEEDS, { need: error.need }) + NEWLINE);
   process.exitCode = EXIT_CANNOT;
 }

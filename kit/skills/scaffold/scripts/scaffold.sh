@@ -123,6 +123,8 @@ readonly UPDATE_BASELINE="--update-baseline"
 readonly LINT_DIR="lint"
 readonly LINT_SCRIPT="code-checks.mjs"
 readonly WIRED_LIB="lib/wired.sh"
+# how a code check that cannot run starts the line that names what to install
+readonly NEEDS_LINE="code-checks needs: "
 # what wired.sh calls the folder structure check
 readonly STRUCTURE_KIND="structure"
 readonly LITERALS_CHECK="literals" VUE_CHECK="vue-template"
@@ -1457,33 +1459,41 @@ code_checks() {
   if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 1 ]; then echo "$LITERALS_CHECK"; fi
   if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 1 ]; then echo "$VUE_CHECK"; fi
 }
-# probe_code_check NAME DIR: run the kit's copy of the check on an existing project, with a throwaway baseline. 1 when it
-# cannot run there (no linter, no Vue compiler); code_check_reason says why.
+# The one rule for "this check cannot run here", in both modes: run it. What it cannot do is left out of `check`, and the
+# hand-over says why and how to add it.
+# probe_code_check NAME DIR: run the kit's copy of the check on the project, with a throwaway baseline. 1 when it cannot run
+# there; code_check_reason says why, and code_check_need what to install, both as the check reports them.
 probe_code_check() {
-  local tmpd rc=0
-  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
+  local tmpd rc=0 under="${TMPDIR:-/tmp}"
+  # a new project writes nothing outside its own folder
+  [ "$mode" = "$MODE_ADAPT" ] || under="$target/private"
+  tmpd="$(mktemp -d "$under/scaffold.XXXXXX")"
   code_check_reason="$(node "$tpl/$LINT_DIR/$LINT_SCRIPT" "$1" "$2" --baseline "$tmpd/$(baseline_of "$1")" "$UPDATE_BASELINE" 2>&1)" || rc=$?
   rm -rf "${tmpd:?}"
+  code_check_need="$(sed -n "s/^$NEEDS_LINE//p" <<<"$code_check_reason")"
+  code_check_reason="$(grep -v "^$NEEDS_LINE" <<<"$code_check_reason")"
   [ "$rc" -le 1 ]
 }
 probe_code_checks() {
-  if [ "$lint_literals" = 1 ] && ! probe_code_check "$LITERALS_CHECK" "$1"; then literals_runs=0 literals_reason="$code_check_reason"; fi
-  if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason"; fi
+  if [ "$lint_literals" = 1 ] && ! probe_code_check "$LITERALS_CHECK" "$1"; then literals_runs=0 literals_reason="$code_check_reason" literals_need="$code_check_need"; fi
+  if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason" vue_need="$code_check_need"; fi
 }
 # wired_sh FUNCTION ARGS...: a function of the project checks' wired.sh, in a shell of its own: it sets readonly names
 wired_sh() { bash -c 'set -u; source "$1"; shift; "$@"' _ "$kit_bin/$CODE_PROJECT_CHECKS/$WIRED_LIB" "$@"; }
-# unrun_says NAME REASON NEED: how to add a check that could not run
+# unrun_says NAME REASON NEED: how to add a check that could not run; NEED is empty when the check names nothing to install
 unrun_says() {
   local baseline="" record
-  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
+  local first="fix what the line above names"
+  if [ "${A_layout:-}" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
+  if [ -n "$3" ]; then first="install $3"; fi
   record="node $scripts_rel/$LINT_DIR/$LINT_SCRIPT $1 .${baseline:+ --baseline $baseline} $UPDATE_BASELINE"
   say "  The $1 check is not in \`check\`, because it cannot run here: $2"
-  say "  To add it: $3, run \`$record\` in the project, and make the \`check\` command this, written as a JSON string holds it:"
+  say "  To add it: $first, run \`$record\` in the project, and make the \`check\` command this, written as a JSON string holds it:"
   say "    $(wired_sh wrap_form "$(code_check_call "$scripts_rel" "$1" "$baseline")")"
 }
 code_checks_unrun_say() {
-  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "install oxlint as a development dependency (or fix what the line above names)"; fi
-  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ]; then unrun_says "$VUE_CHECK" "$vue_reason" "install the Vue compiler, @vue/compiler-sfc, which the vue package brings (or fix what the line above names)"; fi
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "$literals_need"; fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ]; then unrun_says "$VUE_CHECK" "$vue_reason" "$vue_need"; fi
 }
 baseline_of() { if [ "$1" = "$LITERALS_CHECK" ]; then echo "$LITERALS_BASELINE"; else echo "$VUE_BASELINE"; fi; }
 # code_check_call SCRIPTS_DIR NAME [BASELINE]: the command that runs one code check
@@ -1877,6 +1887,10 @@ step_kit_files() {
   if [ "$web_analytics" = 1 ]; then
     if [ "$mono" = 1 ]; then mono_analytics_files; else web_analytics_files; fi
   fi
+  # asked once every file is there, before `check` is written
+  probe_code_checks "$target"
+  # kept for the hand-over, which a rerun prints without coming here again
+  st_update '.unrun_says = $t' --arg t "$(scripts_rel=scripts; code_checks_unrun_say)"
   write_agent_kit_json
   write_agents_md
   printf '@AGENTS.md\n' >CLAUDE.md
@@ -3020,6 +3034,7 @@ if [ "$yes" = 1 ]; then
   layout_handover
   profiles_says agent-kit.json
   if formats "$target"; then ignore_says; fi
+  if [ -n "$(st_get unrun_says)" ]; then say "$(st_get unrun_says)"; fi
 fi
 
 if [ "$do_remote" = 1 ] || [ "$do_tracker" = 1 ]; then

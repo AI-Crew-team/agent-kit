@@ -31,8 +31,21 @@ const WANTED = Object.freeze({
 
 export const Type = Object.freeze({ BOOLEAN: "boolean", STRINGS: "strings", COMMAND: "command" });
 
-/** The check could not run: exit 2, never a pass. */
-export class CannotRun extends Error {}
+/** What a check may lack, worded to follow "install". A caller reads it to tell a person what to add. */
+export const Need = Object.freeze({
+  GO: "the go command",
+  LINTER: "oxlint or ESLint, as a development dependency",
+  PYTHON: "python3",
+  VUE_COMPILER: "the Vue compiler, @vue/compiler-sfc, which the vue package brings",
+});
+
+/** The check could not run: exit 2, never a pass. `need` is set when installing something would let it run. */
+export class CannotRun extends Error {
+  constructor(message, need) {
+    super(message);
+    this.need = need;
+  }
+}
 
 const QUOTE_MARK = '"';
 const ESCAPED_QUOTE = '\\"';
