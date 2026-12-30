@@ -232,4 +232,26 @@ counted "a manual rule allowed to fail" .gitlab-ci.yml "lint:" "  rules:" "    -
 counted "a manual rule allowed to fail, said last" .gitlab-ci.yml "lint:" "  script:" "    - $RUN_LITERALS" "  rules:" \
   "    - when: manual" "      allow_failure: true"
 
+# --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
+# the matching files sort before the filler, so a search that stops at its first match leaves the listing still writing
+readonly FILLER_COUNT=3000
+readonly FILLER_DIR=zz-filler/a-rather-long-folder-name-to-fill-the-pipe/another-rather-long-folder-name-for-the-same-reason
+# large [FILE...]: a package.json, a .vue file, each FILE and the filler
+large() {
+  local i file
+  fresh; put package.json '{}'; put a/App.vue "$HTML_VUE"
+  for file in "$@"; do put "$file" '{}'; done
+  mkdir -p "$p/$FILLER_DIR"
+  for ((i = 0; i < FILLER_COUNT; i++)); do : >"$p/$FILLER_DIR/file-with-a-long-name-$i.txt"; done
+}
+large; want "a large repo" "$LITERALS" "$EXIT_MISSING"; want "a large repo" "$TEMPLATE" "$EXIT_MISSING"
+large .eslintrc; want "a large repo with only .eslintrc" "$LITERALS" "$EXIT_MISSING"
+matches "a large repo with only .eslintrc: the note is there" 'oxlint.*flat ESLint config|flat ESLint config.*oxlint' "$out"
+for modern in eslint.config.mjs .oxlintrc.json; do
+  large .eslintrc "$modern"; want "a large repo with .eslintrc and $modern" "$LITERALS" "$EXIT_MISSING"
+  lacks "a large repo, $modern beside a legacy config needs nothing first" "$FLAT_FIRST" "$out"
+done
+large; runner_script; put .gitlab-ci.yml "    - $RUN_LITERALS" "    - $RUN_TEMPLATE"
+want "a wired large repo" "$LITERALS" "$EXIT_DONE"; want "a wired large repo" "$TEMPLATE" "$EXIT_DONE"
+
 exit "$fails"
