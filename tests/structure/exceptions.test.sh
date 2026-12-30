@@ -4,6 +4,8 @@
 source "$(dirname "$0")/lib/project.sh"
 readonly PKG=server/internal/tasks/domain OTHER=server/internal/billing/domain
 readonly PRODUCTION=30 TEST_COUNT=23 LESS=25 MORE=31 AT_BASE=20 MOVED=5 FEW=5 SMALL=10
+readonly HALF=15 GROWN=14 PILE=15 BIG_PILE=20 SHIFTED=10 ADDED=10 RAISED=40
+readonly RENAMED=server/internal/work/domain THIRD=server/internal/reports/domain FOURTH=server/internal/users/domain
 readonly PARTS='{"parts":{"server":{"path":"server","profile":"go-server"}}}'
 readonly REASON='one aggregate, split by the compiler'
 # granted PRODUCTION TESTS [PATH]
@@ -91,4 +93,94 @@ package "$PRODUCTION" "$FEW"
 write_baseline "" "$(granted "$PRODUCTION" "$LIMIT")"
 run
 clean "a package within the limit at the base may get an exception"
+# move_go FROM TO FIRST LAST: the files f<FIRST>.go..f<LAST>.go move, as FROM-<n>.go so that no name collides
+move_go() {
+  local i; mkdir -p "$R/$2"
+  for ((i = $3; i <= $4; i++)); do git -C "$R" mv "$1/f$i.go" "$2/$(basename "$(dirname "$1")")$i.go"; done
+}
+# excepted NAME: a repository with a package over the limit and its exception, not yet committed
+excepted() {
+  new_repo "$1"; settings "$PARTS"
+  files "$PKG" "$PRODUCTION" .go
+  write_baseline "" "$(granted "$PRODUCTION" "$LIMIT")"
+}
+# refused LABEL: --update-baseline exits 1 and leaves the file
+refused() {
+  cp "$R/$BASELINE_NAME" "$tmp/before"
+  run --update-baseline
+  exits "$1: update refuses" "$EXIT_FINDINGS"
+  cmp -s "$tmp/before" "$R/$BASELINE_NAME" || fail "$1: a refused update changed the file"
+}
+
+# history, totals: splitting an excepted package into two smaller piles lowers the total
+excepted split-excepted
+base_commit
+move_go "$PKG" "$OTHER" "$(( HALF + 1 ))" "$PRODUCTION"
+write_baseline
+checked
+no_rule "split of an excepted package is no growth" baseline-growth
+run --update-baseline
+exits "split of an excepted package: update" "$EXIT_CLEAN"
+is "split of an excepted package: one half" "$HALF" "$(entry folder-size "$PKG")"
+is "split of an excepted package: other half" "$HALF" "$(entry folder-size "$OTHER")"
+run; clean "split of an excepted package after the update"
+
+# the same split with the exception still on the half that stays: its ceiling comes down, the other half is a violation
+excepted split-kept
+base_commit
+move_go "$PKG" "$OTHER" "$(( HALF + 1 ))" "$PRODUCTION"
+write_baseline "" "$(granted "$HALF" "$LIMIT")"
+checked
+no_rule "split with the exception kept is no growth" baseline-growth
+run --update-baseline
+exits "split with the exception kept: update" "$EXIT_CLEAN"
+is "split with the exception kept: the ceiling" "$HALF" "$(exception "$PKG" production)"
+is "split with the exception kept: other half" "$HALF" "$(entry folder-size "$OTHER")"
+run; clean "split with the exception kept after the update"
+
+# history, totals: an untouched excepted package gives no room for other piles to grow
+excepted no-room
+files "$THIRD" "$PILE" .go
+files "$FOURTH" "$BIG_PILE" .go
+write_baseline "$(violation folder-size "$THIRD" "$PILE"),$(violation folder-size "$FOURTH" "$BIG_PILE")" \
+  "$(granted "$PRODUCTION" "$LIMIT")"
+base_commit
+move_go "$THIRD" "$FOURTH" 1 "$SHIFTED"
+checked
+rule_says "an excepted package makes no room" baseline-growth "$FOURTH"
+refused "moves beside an excepted package"
+
+# history, totals: a new exception for a grown package adds nothing to the total, also beside a move that keeps it
+new_repo granted-late; settings "$PARTS"
+files "$PKG" "$LIMIT" .go
+files "$THIRD" "$PILE" .go
+files "$FOURTH" "$GROWN" .go
+write_baseline "$(violation folder-size "$THIRD" "$PILE"),$(violation folder-size "$FOURTH" "$GROWN")"
+base_commit
+files "$PKG" "$GROWN" .go
+move_go "$THIRD" "$FOURTH" 1 1
+write_baseline "$(violation folder-size "$THIRD" "$GROWN"),$(violation folder-size "$FOURTH" "$PILE")" \
+  "$(granted "$GROWN" "$LIMIT")"
+checked
+clean "a new exception for a package grown from the limit"
+run --update-baseline
+exits "a new exception: update" "$EXIT_CLEAN"
+is "a new exception stays" "$GROWN" "$(exception "$PKG" production)"
+
+# history, ceilings: a renamed excepted package keeps its old count as the most its ceiling may be
+excepted renamed-excepted
+base_commit
+mkdir -p "$R/$(dirname "$RENAMED")"
+git -C "$R" mv "$PKG" "$RENAMED"
+write_baseline "" "$(granted "$PRODUCTION" "$LIMIT" "$RENAMED")"
+checked
+clean "a renamed excepted package with the same ceiling"
+run --update-baseline
+exits "renamed excepted package: update" "$EXIT_CLEAN"
+is "renamed excepted package: the ceiling stays" "$PRODUCTION" "$(exception "$RENAMED" production)"
+files "$RENAMED" "$ADDED" .go new
+write_baseline "" "$(granted "$RAISED" "$LIMIT" "$RENAMED")"
+checked
+rule_says "a raised ceiling after a rename is growth" baseline-growth "$RENAMED"
+refused "renamed excepted package with new files"
 exit "$fails"

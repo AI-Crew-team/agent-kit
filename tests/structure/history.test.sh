@@ -9,6 +9,7 @@ readonly LARGE_FOLDERS=200 LARGE_PER_FOLDER=12 LARGE_PILES=10 LARGE_LIMIT_SECOND
 readonly HOW_TO_FETCH='GIT_DEPTH|fetch-depth|--unshallow'
 readonly OLD_PLACE=clients/apple NEW_PLACE=clients/macos
 readonly MOVED_PILE=Sources/Planner/Tasks/domain MOVED_NAME=Sources/Planner/misc
+readonly FLAT_SOURCE=src FLAT_PILE=src/api PART_PATH=web
 # move FROM_DIR TO_DIR COUNT: the files f1.sh..f<COUNT>.sh, renamed FROM_DIR-<n>.sh
 move() {
   local i; mkdir -p "$R/$2"
@@ -189,6 +190,30 @@ for kind in part root; do
   rule_says "renamed $kind: a new file in a pile is growth" baseline-growth new1.swift
   refuses "renamed $kind with a new file"
 done
+
+# a flat repository moved unchanged into a part keeps its old cases: the root's old place is the top folder
+new_repo into-part; flat vue
+files "$FLAT_PILE" "$TWENTY" .ts
+base_commit
+run --update-baseline
+commit adopted
+git -C "$R" checkout -q main
+git -C "$R" merge -q --ff-only work
+git -C "$R" checkout -q work
+mkdir -p "$R/$PART_PATH"
+git -C "$R" mv "$FLAT_SOURCE" "$PART_PATH/$FLAT_SOURCE"
+settings "{\"parts\":{\"web\":{\"path\":\"$PART_PATH\",\"profile\":\"vue\"}}}"
+checked
+no_rule "flat repository into a part is no growth" baseline-growth
+run --update-baseline
+exits "into a part: update" "$EXIT_CLEAN"
+is "into a part: the pile's entry" "$TWENTY" "$(entry folder-size "$PART_PATH/$FLAT_PILE")"
+is "into a part: the old entry is gone" none "$(entry folder-size "$FLAT_PILE")"
+run; clean "into a part after the update"
+files "$PART_PATH/$FLAT_PILE" 1 .ts new
+checked
+rule_says "into a part: a new file in the pile is growth" baseline-growth new1.ts
+refuses "into a part with a new file"
 
 # about 2,500 files, history comparison included
 new_repo large; flat scripts
