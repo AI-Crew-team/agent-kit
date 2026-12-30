@@ -44,22 +44,32 @@ function placeBefore(was, rest) {
   return segmentsOf(was).slice(0, -segmentsOf(rest).length).join(SEP);
 }
 
-// the place most of these files were renamed from, or undefined; placeOf names the old place of one rename
+// the place most moved files among these were renamed from, or undefined; placeOf names the old place of one rename. Only
+// the moved files vote, so many new files in the same change cannot hide where a folder came from
 function renamedFrom(files, renames, placeOf) {
+  const moved = files.filter((path) => renames.has(path));
   const votes = new Map();
-  for (const path of files) {
-    const was = renames.get(path);
-    if (was === undefined) continue;
-    const old = placeOf(was, path);
+  for (const path of moved) {
+    const old = placeOf(renames.get(path), path);
     votes.set(old, (votes.get(old) ?? 0) + 1);
   }
   const [best] = [...votes].sort((a, b) => b[1] - a[1]);
-  return best && best[1] > files.length * MAJORITY ? best[0] : undefined;
+  return best && best[1] > moved.length * MAJORITY ? best[0] : undefined;
+}
+
+// Whether a path of the base left the top folder for the root at this path: it starts with a first folder name that stands
+// in the new place, or that a moved file there really came from (a folder may be renamed on the way). A file renamed to
+// somewhere else, and another registered part or root, stay where they were
+function leftTop(path, files, renames, registered) {
+  const origins = files.filter((file) => renames.has(file)).map((file) => renames.get(file));
+  const names = new Set([...files.map((file) => relativeTo(file, path)), ...origins].map((place) => segmentsOf(place)[0]));
+  const elsewhere = new Set([...renames].filter(([file]) => !within(file, path)).map(([, was]) => was));
+  const others = [...registered].filter((other) => other !== TOP && other !== path);
+  return (was) => names.has(segmentsOf(was)[0]) && !elsewhere.has(was) && !others.some((other) => within(was, other));
 }
 
 // A part or root renamed together with its path in the settings has no file at the base: its place there is the folder
-// most of its files were renamed from. The top folder holds every path, so from there only the names that now stand
-// in the new place left it.
+// most of its moved files came from. The top folder holds every path, so from there only some of them left it.
 function movedRoots(settings, before, now, renames) {
   const registered = new Set([...settings.parts, ...settings.roots].map((root) => root.path));
   return [...registered].flatMap((path) => {
@@ -67,8 +77,7 @@ function movedRoots(settings, before, now, renames) {
     const files = now.map((entry) => entry.path).filter((file) => within(file, path));
     const old = renamedFrom(files, renames, (was, file) => placeBefore(was, relativeTo(file, path)));
     if (old === undefined || registered.has(old)) return [];
-    const names = new Set(files.map((file) => segmentsOf(relativeTo(file, path))[0]));
-    const left = old === TOP ? (was) => names.has(segmentsOf(was)[0]) : (was) => within(was, old);
+    const left = old === TOP ? leftTop(path, files, renames, registered) : (was) => within(was, old);
     return [{ path, old, left }];
   });
 }
@@ -114,15 +123,16 @@ function growth(current, past, renames, excepted) {
   for (const old of past.cases.values()) tally(old.rule).before += excess(old.rule, old.count);
   for (const [id, found] of current.cases) {
     const rule = tally(found.rule);
+    const old = past.cases.get(id)?.count ?? floor(found.rule);
     // an excepted package adds only what it took from the cases of the base: its own growth is the ceiling's business
     if (excepted.has(id)) {
       const members = casedAtBase(past, found.rule);
       const held = found.files.filter((path) => members.has(placeAtBase(path, past, renames)));
       rule.now += excess(found.rule, held.length);
+      if (held.length > old) rule.grown.push(found);
       continue;
     }
     rule.now += excess(found.rule, found.count);
-    const old = past.cases.get(id)?.count ?? floor(found.rule);
     if (found.count <= old) continue;
     rule.grown.push(found);
     const added = fresh(found, past, renames);
@@ -142,12 +152,10 @@ function growth(current, past, renames, excepted) {
 
 const filesIn = (tree, folder) => [...tree.sources].filter((path) => parentOf(path) === folder);
 
-// the folder a package had at the base: its own, or when that held no file, the one it was renamed from. Only the moved
-// files vote, so many new files in the same change cannot hide where the package came from
+// the folder a package had at the base: its own, or when that held no file, the one it was renamed from
 function packageBefore(path, current, past, renames) {
   if (filesIn(past, path).length) return path;
-  const moved = filesIn(current, path).filter((file) => renames.has(file));
-  return renamedFrom(moved, renames, parentOf) ?? path;
+  return renamedFrom(filesIn(current, path), renames, parentOf) ?? path;
 }
 
 // a side that was already over the limit keeps at most that ceiling
