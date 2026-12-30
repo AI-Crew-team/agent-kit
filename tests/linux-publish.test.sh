@@ -25,7 +25,7 @@ readonly KEY_BITS=rsa2048 KEY_UID="Test packages <packages@example.invalid>" OTH
 # The subkey has more than the 90 days that are asked for, but not by much. The short one has less.
 readonly GOOD_EXPIRY=100d SHORT_EXPIRY=60d
 readonly PASSPHRASE=plumbus-kettle-zorblax WRONG_PASSPHRASE=not-the-passphrase-0815
-readonly KEY_ID=r2keyid-zorblax-4711 SECRET=r2secret-plumbus-0815
+readonly KEY_ID=r2keyid-zorblax-4711 SECRET=fake-fake-secret
 readonly ENDPOINT=https://account.r2.example.invalid BUCKET=test-packages
 readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
 readonly SECRET_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY R2_ACCESS_KEY_ID
