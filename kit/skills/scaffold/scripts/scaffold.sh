@@ -140,7 +140,10 @@ readonly LINT_EXCLUDE_JQ='def without_copies($on; $lint; $structure; $kind; $rea
   end;
 '
 # set where the files to judge are known
-lint_literals=0 lint_vue=0
+lint_literals=0 lint_vue=0 literals_runs=1 vue_runs=1
+readonly FOLDER_SIZE_FINDING='^check-structure: folder-size[a-z-]* '
+# how a check command of the private layout names the main worktree from any linked one; wired.sh reads the same words
+readonly MAIN_WORKTREE='$(git rev-parse --path-format=absolute --git-common-dir)/..'
 readonly MONO_MIN_PARTS=2
 readonly TASK_NAMES="check test lint format up"
 readonly PM_NPM="npm"
@@ -1414,7 +1417,7 @@ mutation_json() {
 # is "does not apply". Sets lint_literals and lint_vue.
 code_checks_of() {
   local rc=0
-  lint_literals=0 lint_vue=0
+  lint_literals=0 lint_vue=0 literals_runs=1 vue_runs=1
   bash "$kit_bin/$CODE_PROJECT_CHECKS/$VUE_PROJECT_CHECK" "$1" >/dev/null 2>&1 || rc=$?
   [ "$rc" = "$CHECK_NOT_APPLICABLE" ] || lint_vue=1
   rc=0
@@ -1424,14 +1427,43 @@ code_checks_of() {
   if [ "$lint_vue" = 1 ] && [ "${A_layout:-}" != "$LAYOUT_PRIVATE" ]; then lint_literals=1; fi
 }
 lint_applies() { [ "$lint_literals" = 1 ] || [ "$lint_vue" = 1 ]; }
-# code_checks: the names of the checks that apply, one per line
+# code_checks: the names of the checks that apply and can run, one per line
 code_checks() {
-  if [ "$lint_literals" = 1 ]; then echo "$LITERALS_CHECK"; fi
-  if [ "$lint_vue" = 1 ]; then echo "$VUE_CHECK"; fi
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 1 ]; then echo "$LITERALS_CHECK"; fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 1 ]; then echo "$VUE_CHECK"; fi
+}
+# probe_code_check NAME DIR: run the kit's copy of the check on an existing project, with a throwaway baseline. 1 when it
+# cannot run there (no linter, no Vue compiler); code_check_reason says why.
+probe_code_check() {
+  local tmpd rc=0
+  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
+  code_check_reason="$(node "$tpl/$LINT_DIR/$LINT_SCRIPT" "$1" "$2" --baseline "$tmpd/$(baseline_of "$1")" "$UPDATE_BASELINE" 2>&1)" || rc=$?
+  rm -rf "${tmpd:?}"
+  [ "$rc" -le 1 ]
+}
+probe_code_checks() {
+  if [ "$lint_literals" = 1 ] && ! probe_code_check "$LITERALS_CHECK" "$1"; then literals_runs=0 literals_reason="$code_check_reason"; fi
+  if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason"; fi
+}
+# unrun_says NAME REASON NEED: how to add a check that could not run
+unrun_says() {
+  local baseline="" record
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
+  record="node $scripts_rel/$LINT_DIR/$LINT_SCRIPT $1 .${baseline:+ --baseline $baseline} $UPDATE_BASELINE"
+  say "  The $1 check is not in \`check\`, because it cannot run here: $2"
+  say "  To add it: $3, run \`$record\` in the project, and put \`$(code_check_call "$scripts_rel" "$1" "$baseline")\` in front of the \`check\` command."
+}
+code_checks_unrun_say() {
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "install oxlint as a development dependency (or fix what the line above names)"; fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ]; then unrun_says "$VUE_CHECK" "$vue_reason" "install the Vue compiler, @vue/compiler-sfc, which the vue package brings (or fix what the line above names)"; fi
 }
 baseline_of() { if [ "$1" = "$LITERALS_CHECK" ]; then echo "$LITERALS_BASELINE"; else echo "$VUE_BASELINE"; fi; }
 # code_check_call SCRIPTS_DIR NAME [BASELINE]: the command that runs one code check
-code_check_call() { printf 'node %s/%s/%s %s .%s' "$1" "$LINT_DIR" "$LINT_SCRIPT" "$2" "${3:+ --baseline $3}"; }
+# A BASELINE is named only in the private layout, whose files the call finds in the main worktree.
+code_check_call() {
+  if [ -z "${3:-}" ]; then printf 'node %s/%s/%s %s .' "$1" "$LINT_DIR" "$LINT_SCRIPT" "$2"; return; fi
+  printf 'node %s %s . --baseline %s' "$(in_main "$1/$LINT_DIR/$LINT_SCRIPT")" "$2" "$(in_main "$3")"
+}
 
 # lint_folder_is_ours DIR: DIR holds no file but the kit's, so the checks may leave it out
 lint_folder_is_ours() {
@@ -1447,7 +1479,12 @@ lint_excluded() {
 
 # structure_call SCRIPTS_DIR [SETTINGS]: the command that runs the folder structure check; SETTINGS names the adapter it reads
 # when that is not agent-kit.json
-structure_call() { printf 'bash %s/%s/%s%s' "$1" "$STRUCTURE_DIR" "$STRUCTURE_SCRIPT" "${2:+ --config $2}"; }
+structure_call() {
+  if [ -z "${2:-}" ]; then printf 'bash %s/%s/%s' "$1" "$STRUCTURE_DIR" "$STRUCTURE_SCRIPT"; return; fi
+  printf 'bash %s --config %s' "$(in_main "$1/$STRUCTURE_DIR/$STRUCTURE_SCRIPT")" "$(in_main "$2")"
+}
+# in_main PATH: PATH below the main worktree, as a check command names it from any linked one. private/ is only there.
+in_main() { printf '"%s/%s"' "$MAIN_WORKTREE" "$1"; }
 
 # join_and COMMAND...: the commands as one, each on its own line
 join_and() {
@@ -1881,7 +1918,7 @@ readme_complete() {
 }
 
 # calls_check SETTINGS NAME: the check command in SETTINGS runs that code check
-calls_check() { jq -e --arg c "$LINT_SCRIPT $2" '.check // "" | contains($c)' "$1" >/dev/null 2>&1; }
+calls_check() { jq -e --arg c "$LINT_SCRIPT $2" '.check // "" | gsub("\""; "") | contains($c)' "$1" >/dev/null 2>&1; }
 # write_baselines SCRIPTS_DIR SETTINGS: record today's cases, once the dependencies are installed. SETTINGS is the adapter
 # when it is not agent-kit.json. A baseline that exists stays. 1 when a check could not run.
 write_baselines() {
@@ -2132,12 +2169,13 @@ adapt_ak_candidate() {
 
 # adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
 adapt_check() {
-  local own settings="" calls=() n
+  local own plain settings="" calls=() n
   own="$(jq -r .check "$answers")"
+  plain="${own//\"/}"
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
   [[ "$own" == *"$STRUCTURE_SCRIPT"* ]] || calls+=("$(structure_call "$scripts_rel" "$settings")")
   for n in $(code_checks); do
-    [[ "$own" == *"$LINT_SCRIPT $n"* ]] && continue
+    [[ "$plain" == *"$LINT_SCRIPT $n"* ]] && continue
     calls+=("$(code_check_call "$scripts_rel" "$n" "${settings:+$lp$(baseline_of "$n")}")")
   done
   if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
@@ -2184,6 +2222,7 @@ adapt_candidates() {
   local ign
   [ -n "$cand" ] || cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
   code_checks_of "$target"
+  probe_code_checks "$target"
   adapt_ak_candidate
   adapt_instr_candidate
   ign="$ign_abs"; if [ -n "$csrc" ]; then ign="$csrc/.gitignore"; fi
@@ -2367,6 +2406,7 @@ adapt_handover() {
     fi
   done < <(adapt_scripts)
   profiles_says "$ak"
+  code_checks_unrun_say
   feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
     "$(jq 'if .approvers_removed then 1 else 0 end' "$STATE")"
   auto_merge_says "$(auto_merge_on "$ak" && echo 1 || echo 0)" "$A_dev_branch" "$A_prod_branch"
@@ -2517,13 +2557,31 @@ adapt_mutation_tool() {
   finish mutation-tool
 }
 
+# adapt_exclude_copies: when the files the kit put into scripts/ itself push that folder past its limit, the structure
+# check leaves those copies out; the project's own files still count. Committed layout, after `git add`.
+adapt_exclude_copies() {
+  local list updated n src copies=()
+  list="$(bash "$scripts_rel/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" --list 2>/dev/null)" || return 0
+  grep -qE -- "$FOLDER_SIZE_FINDING$scripts_rel: " <<<"$list" || return 0
+  while read -r n src; do
+    if [ "${n%/*}" = "$scripts_rel" ] && ! git cat-file -e "$(st_get base):$n" 2>/dev/null; then copies+=("$n"); fi
+  done < <(adapt_scripts)
+  [ "${#copies[@]}" -gt 0 ] || return 0
+  updated="$(jq --arg kind "$EXCLUDE_VENDORED" --arg reason "$LINT_EXCLUDE_REASON" \
+    '.layout.exclude = ((.layout.exclude // []) + [$ARGS.positional[] | {path: ., kind: $kind, reason: $reason}])' \
+    "$ak_rel" --args "${copies[@]}")" || die "I could not add the exclusions to $ak_rel" "$EXIT_FAILED"
+  printf '%s\n' "$updated" >"$ak_rel"
+  git add -- "$ak_rel"
+  say "$scripts_rel/ would be over its limit with the kit's scripts, so the structure check leaves those copies out: ${copies[*]}."
+}
+
 # adapt_baselines: today's cases of the checks. A check that cannot record them is left wired, so it reports itself.
 adapt_baselines() {
   local settings=""
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
   # a run that was killed right after its commit has recorded them already
   if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then return 0; fi
-  if [ -n "$(st_get branch)" ]; then git add -A; fi
+  if [ -n "$(st_get branch)" ]; then git add -A; adapt_exclude_copies; fi
   write_baselines "$scripts_rel" "$settings" || say "A check could not record today's cases. The lines above say why; the project's check fails until it can."
   if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
 }

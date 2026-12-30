@@ -43,9 +43,9 @@ called=0
 wired "$dir" "$STRUCTURE_CALL" && called=1
 [ "$called" = 1 ] && [ "${#bare[@]}" -eq 0 ] && exit "$EXIT_DONE"
 
-script="${private}scripts/structure/check-structure.sh"
-call="bash $script"
-[ -z "$private" ] || call="$call --config $PRIVATE_DIR/$ADAPTER_NAME"
+call="bash scripts/structure/check-structure.sh"
+# private/ is only in the main worktree, so the call of the private layout names its files from there
+[ -z "$private" ] || call="bash \"$MAIN_WORKTREE/${private}scripts/structure/check-structure.sh\" --config \"$MAIN_WORKTREE/$PRIVATE_DIR/$ADAPTER_NAME\""
 if [ "$called" = 1 ]; then echo "The folder structure check has no profile for some source, so it cannot judge the folders."
 else echo "Nothing runs the folder structure check, so folders grow past their limit unnoticed."; fi
 [ "$called" = 1 ] || echo "Copy the kit's templates/project/structure/ to ${private}scripts/structure/ in the project (see the kit's docs/structure.md)."
@@ -54,5 +54,6 @@ for name in ${bare[@]+"${bare[@]}"}; do
   else echo "Add to ${private}$ADAPTER_NAME: \"profile\": \"<profile>\" in parts.$name"; fi
 done
 [ "$called" = 1 ] || echo "Add to the front of \"check\" in ${private}$ADAPTER_NAME: $call &&"
-echo "Then adopt today's cases and commit the baseline file it writes: $call --update-baseline"
+if [ -z "$private" ]; then echo "Then adopt today's cases and commit the baseline file it writes: $call --update-baseline"
+else echo "Then adopt today's cases: $call --update-baseline"; fi
 exit "$EXIT_MISSING"

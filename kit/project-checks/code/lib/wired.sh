@@ -30,6 +30,11 @@ readonly FAILS_AGAIN='^[^;|]*\|\|[[:space:]]*exit([[:space:]]+([1-9][0-9]*|\$\?|
 readonly ENDING_GROUP=2
 readonly IGNORED_RECIPE='^[[:space:]]+[@+]*-'
 readonly GITHUB_FILES='(^|/)\.github/workflows/'
+# how a call of the private layout names the main worktree, the only one that holds private/, from any linked one
+# the words stand in a check command as they are, and its shell expands them
+# shellcheck disable=SC2016
+readonly MAIN_WORKTREE='$(git rev-parse --path-format=absolute --git-common-dir)/..'
+readonly MAIN_MARK=@main
 # options with which a call checks nothing
 readonly NOT_A_CHECK='--(update-baseline|list)'
 
@@ -94,10 +99,14 @@ code_call() {
   printf '%s' "([^[:space:]\"'=\`(;&|]*code-checks\\.mjs)[\"']?[[:space:]]+$1([[:space:]\"'),};&|]|\$)"
 }
 
+# main_of DIR: the main worktree of the repository DIR is in
+main_of() { printf '%s/..' "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; }
+
 # runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
   local line rest script call="$3" words before after command
   while IFS= read -r line || [ -n "$line" ]; do
+    line="${line//"$MAIN_WORKTREE"/$MAIN_MARK}"
     rest="$line"
     while [[ "$rest" =~ $call ]]; do
       words="${BASH_REMATCH[0]}" script="${BASH_REMATCH[1]}"
@@ -108,7 +117,11 @@ runs() {
       [[ "$command" =~ $PRINTS ]] && continue
       [[ "$command" =~ $NOT_A_CHECK ]] && continue
       [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]] && continue
-      case "$script" in /*) [ -f "$script" ] && return 0 ;; *) [ -f "$2/$script" ] && return 0 ;; esac
+      case "$script" in
+        /*) [ -f "$script" ] && return 0 ;;
+        "$MAIN_MARK"/*) [ -f "$(main_of "$2")/${script#*/}" ] && return 0 ;;
+        *) [ -f "$2/$script" ] && return 0 ;;
+      esac
     done
   done < <(commands "$1")
   return 1
@@ -148,9 +161,9 @@ report() {
   echo "Nothing runs the $name code check, so $4 pass unnoticed."
   [ -z "${6:-}" ] || echo "$6"
   [ -z "${5:-}" ] || echo "$5"
-  echo "Copy the kit's templates/project/lint/ to lint/ in the project (see its README.md)."
-  echo "Adopt today's cases: node lint/code-checks.mjs $name . --update-baseline"
+  echo "Copy the kit's templates/project/lint/ to scripts/lint/ in the project (see its README.md)."
+  echo "Adopt today's cases: node scripts/lint/code-checks.mjs $name . --update-baseline"
   echo "Commit the baseline file it writes."
-  echo "Then add this command to CI and the commit hook: node lint/code-checks.mjs $name ."
+  echo "Then add this command to CI and the commit hook: node scripts/lint/code-checks.mjs $name ."
   exit "$EXIT_MISSING"
 }
