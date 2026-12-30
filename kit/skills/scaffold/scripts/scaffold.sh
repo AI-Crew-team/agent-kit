@@ -1385,17 +1385,18 @@ render_pipeline() {
   local dest="$1" dev="$2" prod="$3" kind="$4" installs="$5" l c
   local prod_ref="refs/heads/$prod'" dev_ref="refs/heads/$dev'" prod_q="$PIPE_DQ$prod$PIPE_DQ" dev_q="$PIPE_DQ$dev$PIPE_DQ"
   mkdir -p "$(dirname "$dest")"
+  # no outer quotes where l is replaced: bash 3.2 would write the inner quotes into the file
   while IFS= read -r l || [ -n "$l" ]; do
     if [ "$kind" != "$TAG_FORMAT_SEMVER" ]; then
-      l="${l//"$PIPE_TAG_COMMENT_SEMVER"/"$PIPE_TAG_COMMENT_DEFAULT"}"
-      l="${l//"$PIPE_TAG_GITHUB_SEMVER"/"$PIPE_TAG_GITHUB_DEFAULT"}"
-      l="${l//"$PIPE_TAG_GITLAB_SEMVER"/"$PIPE_TAG_GITLAB_DEFAULT"}"
+      l=${l//"$PIPE_TAG_COMMENT_SEMVER"/"$PIPE_TAG_COMMENT_DEFAULT"}
+      l=${l//"$PIPE_TAG_GITHUB_SEMVER"/"$PIPE_TAG_GITHUB_DEFAULT"}
+      l=${l//"$PIPE_TAG_GITLAB_SEMVER"/"$PIPE_TAG_GITLAB_DEFAULT"}
     fi
     case "$l" in
-      "#"*) l="${l//"$PIPE_DEV_WORD"/"$dev"}" ;;
+      "#"*) l=${l//"$PIPE_DEV_WORD"/"$dev"} ;;
       *)
-        l="${l//"$PIPE_PROD_GITHUB_REF"/"$prod_ref"}"; l="${l//"$PIPE_PROD_QUOTED"/"$prod_q"}"; l="${l//"$PIPE_PROD_LIST"/", $prod]"}"
-        l="${l//"$PIPE_DEV_GITHUB_REF"/"$dev_ref"}"; l="${l//"$PIPE_DEV_QUOTED"/"$dev_q"}"; l="${l//"$PIPE_DEV_LIST"/"[$dev,"}" ;;
+        l=${l//"$PIPE_PROD_GITHUB_REF"/"$prod_ref"}; l=${l//"$PIPE_PROD_QUOTED"/"$prod_q"}; l=${l//"$PIPE_PROD_LIST"/", $prod]"}
+        l=${l//"$PIPE_DEV_GITHUB_REF"/"$dev_ref"}; l=${l//"$PIPE_DEV_QUOTED"/"$dev_q"}; l=${l//"$PIPE_DEV_LIST"/"[$dev,"} ;;
     esac
     case "$l" in
       *"AGENT_KIT_RELEASE_BASE: origin/main") l="${l%main}$prod" ;;
