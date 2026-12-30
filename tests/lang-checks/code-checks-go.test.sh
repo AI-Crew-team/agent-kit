@@ -9,7 +9,8 @@ source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 go_root="$(PATH="$HOST_PATH" go env GOROOT 2>/dev/null)" || go_root=""
 [ -x "$go_root/bin/go" ] || { echo "  go is not available"; exit 1; }
 ln -s "$go_root/bin/go" "$tmp/bin/go"
-export GOMAXPROCS=2 GOTOOLCHAIN=local GOPROXY=off
+readonly GO_PROCS=2
+export GOMAXPROCS="$GO_PROCS" GOTOOLCHAIN=local GOPROXY=off
 unset GOFLAGS GOWORK
 
 new_repo values
