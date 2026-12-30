@@ -55,9 +55,19 @@ const WORD_START = /[\p{L}_$]/u;
 const DIGIT = /\d/;
 const INDEX = /\d+/y;
 const NUMBER = /0x[\da-fA-F_]+(?:\.[\da-fA-F_]+)?(?:[pP][+-]?\d+)?|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?/y;
-const OPERATOR = /[=\-+!*%<>&|^~?.]+/y;
+// a slash is part of an operator such as `+/-`, unless it begins a comment
+const OPERATOR = /(?:[=\-+!*%<>&|^~?.]|\/(?![/*]))+/y;
 const SLASH_OPERATOR = /\/[=\-+!*%<>&|^~?.]*/y;
 const POSTFIX = /^[!?]+$/;
+const NOT = "!";
+// `!/re/` negates a regex, it is no operator of its own
+const NEGATES_SLASH = "!/";
+// any other operator is postfix when one of these, or the end of the file, follows it: `13...`, `Set<String>`
+const AFTER_POSTFIX = /[\s)\]},;:]/;
+// what follows a slash that refers to the operator: `"/": /,`
+const AFTER_REFERENCE = /[,\]]/;
+// a case path such as `/Action.child`: a type and its members, then the end of the argument or line
+const CASE_PATH = /\/\p{Lu}[\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)+(?=[ \t]*(?:$|[,)\]\n]|\/\/))/uy;
 // a bare regex cannot begin with these; a slash before them is the operator
 const NOT_A_REGEX_START = /[\s)\]]/;
 const BLANK = /[ \t]/;
@@ -185,10 +195,13 @@ class Lexer {
     }
     const word = char === AT || char === HASH || WORD_START.test(char) ? matchAt(WORD, this.source, this.at) : null;
     if (word) return this.take(Kind.WORD, word[0]);
-    const operator = matchAt(OPERATOR, this.source, this.at)?.[0];
+    const run = matchAt(OPERATOR, this.source, this.at)?.[0];
+    const operator = run?.startsWith(NEGATES_SLASH) ? NOT : run;
     if (!operator || operator === DOT) return this.take(Kind.PUNCTUATION, char);
     const token = this.take(Kind.OPERATOR, operator);
-    token.postfix = POSTFIX.test(operator) && isValue(previous) && !SPACE.test(this.source[this.at - operator.length - 1]);
+    const after = this.source[this.at];
+    const ends = POSTFIX.test(operator) || after === undefined || AFTER_POSTFIX.test(after);
+    token.postfix = ends && isValue(previous) && !SPACE.test(this.source[this.at - operator.length - 1]);
     return token;
   }
 
@@ -207,7 +220,8 @@ class Lexer {
     if (prefix && !DECLARES_OPERATOR.has(previous?.text) && next !== undefined && !NOT_A_REGEX_START.test(next)) {
       const end = this.bareRegexEnd();
       if (end !== undefined) return this.take(Kind.REGEX, this.source.slice(this.at, end));
-      if (end === undefined && !value && this.unterminated) this.fail(MESSAGES.REGEX);
+      const operator = AFTER_REFERENCE.test(next) || !!matchAt(CASE_PATH, this.source, this.at);
+      if (!value && this.unterminated && !operator) this.fail(MESSAGES.REGEX);
     }
     return this.take(Kind.OPERATOR, matchAt(SLASH_OPERATOR, this.source, this.at)[0]);
   }

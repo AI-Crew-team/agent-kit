@@ -10,12 +10,15 @@ readonly LEGACY_ESLINT='(^|/)\.eslintrc(\.[a-z]+)?$'
 # folders the check leaves out
 readonly LEFT_OUT='(^|/)(node_modules|dist|build|coverage|\.output|\.nuxt|vendor)/'
 readonly COVERED='\.([cm]?[jt]s|[jt]sx|vue|py|sh|go|swift)$'
-readonly SCRIPT_SHEBANG='^#!.*(python|node|swift|ruby|php|perl|lua|[^[:alnum:]_]sh([^[:alnum:]_]|$)|bash)'
+readonly SCRIPT_SHEBANG='^#!.*(python|node|swift|ruby|php|perl|lua|[^[:alnum:]_]sh([^[:alnum:]_]|$)|bash|zsh|fish)'
 # NAME|PATTERN of each language the check cannot read
 readonly NOT_COVERED=('Kotlin|\.kts?$' 'Java|\.java$' 'Rust|\.rs$' 'Ruby|\.rb$' 'PHP|\.php$' 'C|\.[ch]$'
   'C++|\.(cc|cpp|cxx|hh|hpp|hxx)$' 'Objective-C|\.mm?$' 'C#|\.cs$' 'Dart|\.dart$' 'Svelte|\.svelte$' 'Astro|\.astro$'
-  'Elixir|\.exs?$' 'Scala|\.(scala|sc)$' 'Lua|\.lua$' 'Groovy|\.groovy$' 'Clojure|\.cljc?$' 'Erlang|\.erl$' 'Haskell|\.hs$'
-  'OCaml|\.mli?$' 'F#|\.fsx?$' 'Perl|\.p[lm]$' 'R|\.[rR]$' 'Julia|\.jl$' 'Zig|\.zig$' 'PowerShell|\.psm?1$')
+  'Elixir|\.exs?$' 'Scala|\.(scala|sc)$' 'Lua|\.lua$' 'Groovy|\.groovy$' 'Clojure|\.clj[cs]?$' 'Erlang|\.erl$' 'Haskell|\.hs$'
+  'OCaml|\.mli?$' 'F#|\.fsx?$' 'Perl|\.p[lm]$' 'R|\.[rR]$' 'Julia|\.jl$' 'Zig|\.zig$' 'PowerShell|\.psm?1$'
+  'Zsh|\.zsh$' 'Bash|\.bash$' 'Fish|\.fish$' 'Gradle|\.gradle$' 'Metal|\.metal$' 'Solidity|\.sol$' 'SQL|\.sql$')
+# NAME|PATTERN of each of them that a script without an extension names in its first line
+readonly NOT_COVERED_SHEBANGS=('Ruby|ruby' 'PHP|php' 'Perl|perl' 'Lua|lua' 'Zsh|zsh([^[:alnum:]_]|$)' 'Fish|fish([^[:alnum:]_]|$)')
 readonly USABLE_CONFIG='(^|/)(\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s)$'
 first_step=""
 listed="$(project_files "$1")"
@@ -24,15 +27,19 @@ if grep -qE "$LEGACY_ESLINT" <<<"$listed" && ! grep -qE "$USABLE_CONFIG" <<<"$li
 fi
 sources="$(git -C "$1" -c core.quotePath=false ls-files --cached 2>/dev/null | grep -vE "$LEFT_OUT")"
 # scripts without an extension, by their first line
-scripts="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | sed -n 's/:1:.*//p' | grep -vE "$LEFT_OUT|\.[^/]*$")"
+# as `path:1:line`
+first_lines="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | grep -E '^[^:]*:1:' | grep -vE "$LEFT_OUT|^[^:]*\.[^/:]*:")"
 uncovered=""
 for language in "${NOT_COVERED[@]}"; do
   count="$(grep -cE "${language#*|}" <<<"$sources")"
+  for shebang in "${NOT_COVERED_SHEBANGS[@]}"; do
+    [ "${shebang%%|*}" != "${language%%|*}" ] || count=$((count + $(grep -cE ":1:#!.*${shebang#*|}" <<<"$first_lines")))
+  done
   [ "$count" = 0 ] || uncovered="$uncovered${uncovered:+, }${language%%|*} ($count)"
 done
 note=""
 [ -z "$uncovered" ] || note="The check does not read these, so values in them are not covered: $uncovered files."
 # source code is a reason by itself, whatever the project's files are called
 applies="$APPLIES"
-if [ -n "$uncovered$scripts" ] || grep -qE "$COVERED" <<<"$sources"; then applies=""; fi
+if [ -n "$uncovered$first_lines" ] || grep -qE "$COVERED" <<<"$sources"; then applies=""; fi
 report "$1" literals "$applies" "hard-coded values" "$first_step" "$note"

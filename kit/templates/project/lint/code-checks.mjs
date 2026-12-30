@@ -80,7 +80,7 @@ const NOT_COVERED = Object.freeze([
   ["Scala", /\.(?:scala|sc)$/],
   ["Lua", /\.lua$/],
   ["Groovy", /\.groovy$/],
-  ["Clojure", /\.cljc?$/],
+  ["Clojure", /\.clj[cs]?$/],
   ["Erlang", /\.erl$/],
   ["Haskell", /\.hs$/],
   ["OCaml", /\.mli?$/],
@@ -90,12 +90,21 @@ const NOT_COVERED = Object.freeze([
   ["Julia", /\.jl$/],
   ["Zig", /\.zig$/],
   ["PowerShell", /\.psm?1$/],
+  ["Zsh", /\.zsh$/],
+  ["Bash", /\.bash$/],
+  ["Fish", /\.fish$/],
+  ["Gradle", /\.gradle$/],
+  ["Metal", /\.metal$/],
+  ["Solidity", /\.sol$/],
+  ["SQL", /\.sql$/],
 ]);
 const UNCOVERED_SHEBANGS = Object.freeze([
   ["Ruby", /^#!.*\bruby/],
   ["PHP", /^#!.*\bphp/],
   ["Perl", /^#!.*\bperl/],
   ["Lua", /^#!.*\blua/],
+  ["Zsh", /^#!.*\bzsh\b/],
+  ["Fish", /^#!.*\bfish\b/],
 ]);
 const Scan = Object.freeze({ python: "py", shell: "sh" });
 const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config" });

@@ -31,7 +31,16 @@ const STATIC = "static";
 const LOCALIZED = "localized";
 const TITLED = Object.freeze(new Set(["@Test", "@Suite"]));
 // Swift requires a literal in these
-const LITERAL_ONLY = Object.freeze(new Set(["@available", "@objc", "#available", "#unavailable"]));
+const LITERAL_ONLY = Object.freeze(new Set([
+  "@available", "@objc", "#available", "#unavailable", "@backDeployed", "@_cdecl", "@_silgen_name", "#externalMacro",
+  "#warning", "#error",
+]));
+// and in these, on the line of a compile condition
+const CONDITION_CALLS = Object.freeze(new Set(["swift", "compiler", "canImport"]));
+const CONDITIONS = Object.freeze(new Set(["#if", "#elseif"]));
+// the comments before the first code, and the header lines in them that mark a generated file
+const HEADER = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/;
+const GENERATED = /^[ \t]*\/\/ (?:@generated\b|Code generated .* DO NOT EDIT\.$)/m;
 const STRING_CALL = "String";
 const LOCALIZED_CALL = "NSLocalizedString";
 const MODIFIERS = Object.freeze(new Set([
@@ -67,7 +76,8 @@ function allowDeep(allowed, token) {
 function continues(previous, next) {
   if (previous.kind === Kind.OPERATOR && !previous.postfix) return true;
   if (previous.kind === Kind.PUNCTUATION) return true;
-  if (is(next, DOT)) return true;
+  // a leading dot goes on with a member chain, a leading colon with a ternary
+  if (is(next, DOT) || is(next, COLON)) return true;
   if (next.kind === Kind.OPERATOR) return next.spaceAfter;
   return next.kind === Kind.WORD && JOINING_WORDS.has(next.text);
 }
@@ -169,27 +179,36 @@ function isEnumBody(items, at) {
 const onlyArgument = (items, at) => items[at + 1] === undefined || is(items[at + 1], COMMA);
 const isKey = (token) => token?.kind === Kind.STRING && !token.codes.length && !WHITESPACE.test(token.value);
 
+// does the line of the token at `at` begin a compile condition?
+function onConditionLine(items, at) {
+  let index = at;
+  while (index > 0 && !items[index].newline) index -= 1;
+  return CONDITIONS.has(items[index].text);
+}
+
 // what a call or an attribute lets stand in its parentheses
-function allowArguments(name, group, allowed) {
+function allowArguments(name, group, condition, allowed) {
   const [first, second, third] = group.items;
   if (TITLED.has(name) && first?.kind === Kind.STRING && onlyArgument(group.items, 0)) allowed.add(first);
-  if (LITERAL_ONLY.has(name)) group.items.forEach((token) => allowDeep(allowed, token));
+  if (LITERAL_ONLY.has(name) || (condition && CONDITION_CALLS.has(name))) group.items.forEach((token) => allowDeep(allowed, token));
   if (name === LOCALIZED_CALL && isKey(first) && onlyArgument(group.items, 0)) allowed.add(first);
   if (name === STRING_CALL && is(first, LOCALIZED) && is(second, COLON) && isKey(third) && onlyArgument(group.items, group.items.indexOf(third))) {
     allowed.add(third);
   }
 }
 
-function mark(items, { top, enumBody }, allowed, report) {
+function mark(items, { top, enumBody, condition = false }, allowed, report) {
   items.forEach((token, at) => {
     const next = items[at + 1];
+    const inCondition = condition || onConditionLine(items, at);
     if (token.kind === Kind.WORD) {
       if (token.text === LET && declaresConstant(items, at, top)) allowBindings(items, at, allowed, report);
       if (token.text === CASE && enumBody) allowRawValues(items, at, allowed);
-      if (isGroup(next, PAREN)) allowArguments(token.text, next, allowed);
+      if (isGroup(next, PAREN)) allowArguments(token.text, next, inCondition, allowed);
     }
     if (token.kind === Kind.GROUP) {
-      mark(token.items, { top: false, enumBody: token.text === BRACE && isEnumBody(items, at) }, allowed, report);
+      const body = token.text === BRACE;
+      mark(token.items, { top: false, enumBody: body && isEnumBody(items, at), condition: !body && inCondition }, allowed, report);
     }
     if (token.kind === Kind.STRING) token.codes.forEach((code) => mark(code, { top: false, enumBody: false }, allowed, report));
   });
@@ -205,6 +224,7 @@ function keyOf(token, text) {
 }
 
 function findingsIn(source, text) {
+  if (GENERATED.test(HEADER.exec(source)[0])) return [];
   const tree = lex(source);
   const allowed = new Set();
   const found = [];

@@ -36,7 +36,7 @@ Every file under `ROOT` that git tracks or would add. Left out: folders named `n
 | Shell (`.sh` or a `sh` or `bash` shebang) | numbers only |
 | Go (`.go`; `testdata` folders and generated files left out) | a scanner on Go's standard library, run with the project's own `go`; see [Go](#go) |
 | Swift (`.swift` or a `swift` shebang) | its own scanner, without Swift tools; see [Swift](#swift) |
-| Kotlin, Java, Rust, Ruby, PHP, C, C++, Objective-C, C#, Dart, Svelte, Astro, Elixir, Scala, Lua and other code | **not covered** |
+| Kotlin, Java, Rust, Ruby, PHP, C, C++, Objective-C, C#, Dart, Svelte, Astro, Elixir, Scala, Lua, Zsh, Fish, `.bash` files, Gradle, Metal, Clojure, Solidity, SQL and other code | **not covered** |
 
 A run names each language it found and cannot read, also when it passes: `note: not covered: Rust (3 files)`. The `code-literals` project check names them too. Data, markup, styles and docs are not listed.
 
@@ -119,10 +119,10 @@ A number, a string with any literal part (`"\(a):\(b)"` too, `"\(a)"` not) or a 
 - the initialiser of a `static let`, and of a `let` at file scope; not the body of a closure in it
 - the raw values of `enum` cases
 - the title of `@Test` and `@Suite`, not their other arguments
-- the arguments of `@available`, `#available`, `#unavailable` and `@objc`, which Swift requires to be literals
+- what Swift requires to be a literal: the arguments of `@available`, `#available`, `#unavailable`, `@objc`, `@backDeployed`, `@_cdecl`, `@_silgen_name`, `#externalMacro`, `#warning` and `#error`, and of `swift`, `compiler` and `canImport` on an `#if` or `#elseif` line
 - the first argument of `String(localized:)` and `NSLocalizedString` when it has no whitespace and no `\( )`: an i18n key
 
-`Text("Save")`, a `comment:` text and a `static var` are findings, and so is a constant named after its value (`let n10 = 10`). A string, comment or regex without an end, or brackets that do not match, is exit 2 with the file and line. The scanner is not a compiler: code it takes the other way than Swift does is reported or stops the run.
+`Text("Save")`, a `comment:` text and a `static var` are findings, and so is a constant named after its value (`let n10 = 10`). A string, comment or regex without an end, or brackets that do not match, is exit 2 with the file and line. A file whose comments before the first code hold a `// @generated` or `// Code generated ... DO NOT EDIT.` line is skipped. The scanner is not a compiler: code it takes the other way than Swift does is reported or stops the run.
 
 ## The Vue template check
 
