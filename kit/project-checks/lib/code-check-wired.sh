@@ -17,10 +17,12 @@ readonly INCLUDED_CI='^\.gitlab/.*\.yml$'
 readonly GITLAB_FILES='(^|/)(\.gitlab-ci\.yml$|\.gitlab/)'
 # a command that only prints its words
 readonly PRINTS='^[[:space:]]*(-[[:space:]]+)?((run|script|entry|cmd):[[:space:]]*)?((then|else|do)[[:space:]]+)?["'"'"']?[@-]?(echo|printf)([[:space:]]|$)'
-# what follows a call and throws its failure away: `||` or a pipe, or a `;` before a command that succeeds
-readonly THROWN_AWAY='^[^;]*(\||;[[:space:]]*(exit[[:space:]]+0|true|:|echo|printf)([^[:alnum:]_]|$))'
+# what follows a call and throws its failure away: `||`, or a `;` before a command that succeeds
+readonly THROWN_AWAY='^[^;]*(\|\||;[[:space:]]*(exit[[:space:]]+0|true|:|echo|printf)([^[:alnum:]_]|$))'
+# or a pipe on the call itself: one after `&&` belongs to the next command
+readonly PIPED='^[^;]*\|'
 # `|| exit` with a failing status keeps the failure
-readonly FAILS_AGAIN='^[^;|]*\|\|[[:space:]]*exit([[:space:]]+([1-9][0-9]*|\$\?))?[[:space:]"'"'"')}]*($|[;&])'
+readonly FAILS_AGAIN='^[^;|]*\|\|[[:space:]]*exit([[:space:]]+([1-9][0-9]*|\$\?|"\$\?"))?[[:space:]"'"'"')}]*($|[;&])'
 # the group of the call's pattern that holds what ends the call
 readonly ENDING_GROUP=2
 readonly IGNORED_RECIPE='^[[:space:]]+[@+]*-'
@@ -39,6 +41,21 @@ without_allowed_failures() {
     { block = block $0 "\n" }
     /^[[:space:]]+[^[:space:]#]/ { match($0, /^[[:space:]]+/); indent = RLENGTH; if (!key) key = indent }
     /^[[:space:]]+allow_failure:[[:space:]]*true([[:space:]]|$)/ { if (indent == key) allowed = 1 }
+    END { flush() }'
+}
+
+# without_tolerated_jobs: a GitHub workflow without the jobs that say `continue-on-error: true` as a key of their own
+without_tolerated_jobs() {
+  awk 'function flush() { if (!tolerated) printf "%s", block; block = ""; tolerated = 0; key = 0 }
+    /^[^[:space:]#]/ { flush(); jobs = /^jobs:[[:space:]]*(#.*)?$/; level = 0; print; next }
+    !jobs { print; next }
+    !/^[[:space:]]*(#|$)/ {
+      match($0, /^[[:space:]]*/); indent = RLENGTH
+      if (!level) level = indent
+      if (indent <= level) flush(); else if (!key) key = indent
+    }
+    { block = block $0 "\n" }
+    /^[[:space:]]+continue-on-error:[[:space:]]*true([[:space:]]|$)/ { if (indent == key) tolerated = 1 }
     END { flush() }'
 }
 
@@ -61,7 +78,7 @@ commands() {
   [ "${1##*/}" != Makefile ] || ignored="$IGNORED_RECIPE"
   if [ "${1##*/}" = "$PACKAGE_JSON" ]; then jq -r '.scripts // {} | .[] | strings' "$1" 2>/dev/null
   elif [[ "$1" =~ $GITLAB_FILES ]]; then without_allowed_failures <"$1"
-  elif [[ "$1" =~ $GITHUB_FILES ]]; then without_tolerated_steps <"$1"
+  elif [[ "$1" =~ $GITHUB_FILES ]]; then without_tolerated_jobs <"$1" | without_tolerated_steps
   else cat "$1"; fi |
     sed -E -e 's/^[[:space:]]*#.*//' -e ':join' -e '/(\\|\|\|)[[:space:]]*$/{N;s/\\\n/ /;s/\n/ /;b join' -e '}' \
       -e 's/[[:space:]]#.*//' -e 's/[0-9]*>&[0-9-]//g' |
@@ -82,7 +99,7 @@ runs() {
       command="${before##*[;&|]}$words${after%%[;&|]*}"
       [[ "$command" =~ $PRINTS ]] && continue
       [[ "$command" =~ $NOT_A_CHECK ]] && continue
-      [[ "$after" =~ $THROWN_AWAY ]] && ! [[ "$after" =~ $FAILS_AGAIN ]] && continue
+      [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]] && continue
       case "$script" in /*) [ -f "$script" ] && return 0 ;; *) [ -f "$2/$script" ] && return 0 ;; esac
     done
   done < <(commands "$1")

@@ -151,7 +151,7 @@ function isReadFromSource(node) {
   if (p.type === Node.NEW && p.arguments[0] === node && p.callee.name === URL_CLASS) {
     return !!p.arguments[1] && isImportMeta(p.arguments[1], Meta.URL);
   }
-  if (p.type === Node.CALL && p.arguments[0] === node && calleeName(p.callee) === MODEL_MACRO) return true;
+  if (p.type === Node.CALL && p.arguments[0] === node && p.callee.name === MODEL_MACRO) return true;
   for (let child = node, cur = p; cur && !FUNCTION_NODES.has(cur.type); child = cur, cur = cur.parent) {
     if (cur.type === Node.IMPORT_EXPRESSION && cur.options === child) return true;
     if (cur.type === Node.CALL && cur.callee !== child && isImportMeta(cur.callee, Meta.GLOB)) return true;

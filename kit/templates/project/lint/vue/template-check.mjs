@@ -211,7 +211,7 @@ function literals(node, keys, found = [], negated = false) {
     if (field === KEY_FIELD && node.type === Js.OBJECT_PROPERTY && !node.computed) continue;
     for (const child of Array.isArray(value) ? value : [value]) {
       if (!isNode(child)) continue;
-      if (child === skipped && isKey(child)) keyConditions(child).forEach((test) => literals(test, keys, found));
+      if (child === skipped && isKey(child)) keyExpressions(child).forEach((test) => literals(test, keys, found));
       else literals(child, keys, found, minus);
     }
   }
@@ -224,10 +224,11 @@ function isKey(node) {
   return isFixedString(node) || node.type === Js.TEMPLATE || isPath(node);
 }
 
-// What chooses between the keys is no key itself.
-function keyConditions(node) {
-  if (node.type !== Js.CONDITIONAL) return [];
-  return [node.test, ...keyConditions(node.consequent), ...keyConditions(node.alternate)];
+// What chooses between the keys, or is put into one, is no key itself.
+function keyExpressions(node) {
+  if (node.type === Js.CONDITIONAL) return [node.test, ...keyExpressions(node.consequent), ...keyExpressions(node.alternate)];
+  if (node.type === Js.TEMPLATE) return node.expressions.flatMap(keyExpressions);
+  return isFixedString(node) || isPath(node) ? [] : [node];
 }
 
 /** The strings that are what a `:class` or `:style` gets: they name styles, as in a static `class`. */

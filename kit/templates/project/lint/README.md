@@ -17,7 +17,7 @@ node lint/code-checks.mjs vue-template --update-baseline
 
 4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting).
 
-The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
 node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
@@ -71,7 +71,7 @@ All optional, under `code_checks` in `agent-kit.json`, or the same object in a f
 
 ## Disable comments
 
-Under ESLint they are ignored: the findings show anyway. oxlint cannot be told to ignore them, so there the check reports each `eslint-disable` or `oxlint-disable` comment that is blanket or names `no-literal-values` (rule `disabled`). A block comment is read to its end. The first run of two or more hyphens ends the rule list; an empty list is blanket. These never go into a baseline: remove the comment or exclude the file. For oxlint only the `ignorePatterns` of the config itself are kept, not those of a config it `extends`.
+Under ESLint they are ignored: the findings show anyway. oxlint cannot be told to ignore them, so there the check reports each `eslint-disable` or `oxlint-disable` comment that is blanket or names `no-literal-values` (rule `disabled`). A block comment is read to its end. The first run of two or more hyphens ends the rule list; an empty list, or one of only commas, is blanket. These never go into a baseline: remove the comment or exclude the file. For oxlint only the `ignorePatterns` of the config itself are kept, not those of a config it `extends`.
 
 ## The `no-literal-values` rule
 
@@ -87,7 +87,7 @@ Allowed where it stands:
 - object, class and interface keys that are not computed
 - `typeof x === "..."`
 - the title of `describe`, `it`, `test` and `suite`, with their forms such as `.only`, `.each(...)` and `test.step`
-- the first argument of `t`, `$t`, `te`, `tm` or `rt`: an i18n key. When a ternary chooses the key, what it compares is checked
+- the first argument of `t`, `$t`, `te`, `tm` or `rt`: an i18n key. When a ternary chooses the key, what it compares is checked, as are the expressions inside a key template string
 - TypeScript types and `enum` member values
 - other JSX attributes, such as `className` and `type`
 

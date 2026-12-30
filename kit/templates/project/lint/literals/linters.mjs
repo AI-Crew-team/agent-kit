@@ -311,7 +311,8 @@ function disabledIn(root, setup, file) {
   const source = readFileSync(resolve(setup.folder, file), ENCODING);
   return [...source.matchAll(DISABLE_COMMENT)].flatMap((match) => {
     const rules = (match.groups[RULE_LIST.line] ?? match.groups[RULE_LIST.block]).replace(DESCRIPTION, EMPTY).trim();
-    if (rules && !rules.split(RULE_LIST_GAP).some((name) => name.endsWith(RULE))) return [];
+    const names = rules.split(RULE_LIST_GAP).filter(Boolean);
+    if (names.length && !names.some((name) => name.endsWith(RULE))) return [];
     const comment = match[0].replace(WHITESPACE_RUN, SPACE).trim();
     return [{
       rule: DISABLED_RULE,
