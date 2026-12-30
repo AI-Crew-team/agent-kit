@@ -86,4 +86,6 @@ done
 # A real shasum further down PATH is used.
 mkdir -p "$tmp/real"; printf '#!/bin/sh\necho "real shasum $*"\n' >"$tmp/real/shasum"; chmod +x "$tmp/real/shasum"
 is "the real shasum wins" "real shasum -a 256 x" "$(PATH="$shims:$tmp/real:$tmp/sums" shasum -a 256 x 2>&1)"
+printf '#!/bin/sh\ncat\n' >"$tmp/real/shasum"
+is "the real shasum reads the caller's stdin" abc "$(printf 'abc' | PATH="$shims:$tmp/real:$tmp/sums" shasum -a 256 2>&1)"
 exit "$((fails > 0))"
