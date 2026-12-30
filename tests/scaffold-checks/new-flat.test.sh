@@ -72,7 +72,7 @@ for file in "$STRUCTURE_BASELINE" "$LITERALS_BASELINE" "$VUE_BASELINE"; do yes_ 
 check_passes vue
 all_checks_pass vue "$P"
 
-# a project the code checks do not apply to gets the structure check alone
+# a shell-only project: the literals check reads shell, so it is there, without the template check
 plain="$(generator shell <<'GEN'
 mkdir -p src test
 echo 'echo hello' >src/app.sh
@@ -82,10 +82,12 @@ GEN
 answers plain "$plain"
 built shell
 same_folder shell structure "$P/scripts/structure"
-no_ "shell: no lint folder" test -e "$P/scripts/lint"
-no_ "shell: no literals baseline" test -e "$P/$LITERALS_BASELINE"
+same_folder shell lint "$P/scripts/lint"
+yes_ "shell: the literals baseline is in the first commit" in_head "$P" "$LITERALS_BASELINE"
+no_ "shell: no vue-template baseline" test -e "$P/$VUE_BASELINE"
 starts "shell: the check starts with the structure check" "$(check_line)" "$STRUCTURE_CALL"
-no_ "shell: no code check call" grep -q 'code-checks' <<<"$(check_line)"
+matches "shell: the check runs the literals check" "$LITERALS_CALL" "$(check_line)"
+no_ "shell: no vue-template call without a .vue file" grep -q 'vue-template' <<<"$(check_line)"
 yes_ "shell: the structure baseline is in the first commit" in_head "$P" "$STRUCTURE_BASELINE"
 check_passes shell
 all_checks_pass shell "$P"
