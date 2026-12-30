@@ -46,7 +46,7 @@ prepare)
   fi
   useradd -m -s /bin/bash "$TEST_USER"
   # The repository pins its tools with mise; here `mise exec [-C FOLDER] -- TOOL` runs the distribution's TOOL.
-  printf '#!/bin/sh\n[ "$1" = exec ] && shift\nif [ "$1" = -C ]; then cd "$2" || exit 1; shift 2; fi\n[ "$1" = -- ] && shift\nexec "$@"\n' >/usr/local/bin/mise
+  printf '#!/bin/sh\n[ "$1" = exec ] && shift\nif [ "$1" = -C ]; then cd "$2" || exit 1; shift; shift; fi\n[ "$1" = -- ] && shift\nexec "$@"\n' >/usr/local/bin/mise
   chmod +x /usr/local/bin/mise
   ;;
 run)
