@@ -494,12 +494,9 @@ check() {
   # A bare "merge" that answered a question covers what the question named, not what came up since.
   if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     grants_read "$transcript" "$names" || exit 1
-    local taken=""
-    # shellcheck disable=SC2086  # the branch names are separate arguments
-    taken="$(owner_held_items "$transcript" $names)" || taken=""
     if beyond_question "$merges" "$landings"; then
       reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
-    elif held_back "$merges" "$landings" "$taken"; then
+    elif held_back "$merges" "$landings"; then
       reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $HELD_BACK $NEXT_AGENT $ASK_ONCE" worded=1
     fi
   fi

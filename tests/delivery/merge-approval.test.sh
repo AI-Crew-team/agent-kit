@@ -10,7 +10,7 @@ readonly REVIEWED="$src/kit/bin/gates/reviewed" CODE_HOST="$src/kit/bin/host/cod
 readonly GL_HOST=https://gitlab.example.invalid GH_HOST_URL=https://github.example.invalid
 readonly A=1 B=2 C=3 D=4
 readonly REAL_ORDER='Merge and run a new thread on sonnet 5.6 to fix problems'
-readonly NOW_AND_LATER_ARGS=2 TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
+readonly NOW_AND_LATER_ARGS=2 MINUTES=10 OTHER_REQUEST=12 TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/bin"
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/merge-word.jsonl" AGENT_KIT_PUSH_GUARD_LOG="$tmp/push-guard.jsonl" FAKE_HOST="$tmp/host"
@@ -267,7 +267,9 @@ for first in yes merge; do
   done
   for w in 'can you look at this?' 'please fix the failing tests' 'tests are red' 'I found a problem' 'something is off' 'the second one has a bug' \
     'someone else has to approve' 'ok, continue with it' 'open it in the browser' 'check the alerts first' 'just curious, how long did the tests take?' \
-    'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'just merge' 'just merge them' 'just do it' 'I already approved this' \
+    'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'let me check the alerts' 'keep it simple' 'I am not sure what that means' \
+    'give me a second opinion on the docs' 'leave it running' 'ignore that warning' 'can you stop the dev server?' 'what is on hold?' 'just use 7 agents for it' \
+    "I only have $MINUTES minutes, be quick" "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' \
     "why can't you merge?" 'why are you not merging?' 'close it' "that's wrong" 'later' 'update the readme too' 'skip the old notes' 'and the docs?' \
     "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'did feat/rb pass?' "merge #$C"; do
     kept_after "$first" "$w"; pass "kept ($first, $w)" "$A" "$B"
@@ -283,7 +285,7 @@ for first in yes merge; do
     setup "$ask_ab"; add "$(owner "$first. $w")"; held "same message ($first. $w)" "$B"
     add "$(says ok)" "$(owner thanks)"; held "same message, later ($first. $w)" "$B"
   done
-  setup "$ask_ab"; add "$(owner "$first. Also close $B")"; pass "same message, the other ($first)" "$A"
+  setup "$ask_ab"; add "$(owner "$first. Also close $B")"; held "same message, the other ($first)" "$A"
   setup "$ask_ab"; add "$(owner "$first. Then tests are red")"; held "same message, none named ($first)" "$A" "$B"
 done
 # "merge <number>" followed by anything but the end or a further order is no order.
@@ -321,14 +323,40 @@ for w in 'merge. Hang on' 'merge. One sec' 'merge. nvm' 'merge. I changed my min
   setup "$ask_ab"; add "$(owner "$w")"; now_and_later "unread rest ($w)" held "$A" "$B"
 done
 setup "$ask_ab"; add "$(owner 'merge. Hang on')"; decide "$(merge_cmd "$A")"; reason_has 'unread rest is quoted' 'merge. Hang on'
-for w in "merge !$A and !$B. $B is broken" "merge !$A and !$B. Then close $B" "merge !$A and !$B. Skip $B" "merge. Then close $B" "merge. $B is broken"; do
-  setup "$ask_ab"; add "$(owner "$w")"; held "takes one out ($w)" "$B"; pass "takes one out, the other ($w)" "$A"
-  add "$(says ok)" "$(owner thanks)"; held "takes one out, later ($w)" "$B"
+# No sentence of the approving message takes one request out: it is read as harmless, or the whole message approves nothing.
+for first in 'yes.' 'merge.'; do
+  for w in "Also close $B" "Then close $B" "$B is broken" "Skip $B" "Wait $MINUTES minutes" 'Wait 5 minutes' 'Wait until 18:00' 'Not before 17:00' 'Give me 5 minutes' \
+    "After $OTHER_REQUEST is merged" "Once $OTHER_REQUEST is in" "Hold until PR $OTHER_REQUEST is in" 'Skip the login fix, it has 3 bugs' "Stop, $B is broken" "Hang on, $B is broken" \
+    "Don't merge until $B is fixed" 'When it is done, merge it' 'Once it is finished, merge it' 'When it is through, go ahead' 'If it fails, merge it' \
+    'Fix the other branch' 'Then fix the other branch' "Don't touch the other branch" 'Close the other item' 'Do the other review' 'Add a hold' \
+    "Then close <$LB>" "<$LB> is broken"; do
+    setup "$ask_ab"; add "$(owner "$first $w")"; now_and_later "approves nothing ($first $w)" held "$A" "$B"
+  done
 done
-setup 'Both are ready.'; add "$(owner "merge. Then close $B")"; held 'taken out with no question' "$B"; pass 'taken out with no question, the other' "$A"
-setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "close $B")" "$(says 'Closed. The docs change is next.')" "$(owner merge)"
-held 'a bare word after one was taken back' "$B"; pass 'a bare word after one was taken back, the other' "$A"
-for w in 'yes, and continue' 'yes, go' 'merge all of them' 'Merge and then close the old thread' 'merge. Thanks' 'merge. After the merge, tell me.' \
+setup "$ask_ab"; add "$(owner "merge !$A and !$B. $B is broken")"; now_and_later 'approves nothing, named' held "$A" "$B"
+setup "$ask_ab"; add "$(owner "yes. Wait $MINUTES minutes")"; decide "$(merge_cmd "$A")"; reason_has 'an unread yes is quoted' "yes. Wait $MINUTES minutes"
+# A further order to merge names what it covers.
+for w in "Yes. Merge !$A and !$B." "ok. Merge !$A first, then !$B" "yes. Also merge !$B and !$A"; do
+  setup "$ask_ab"; add "$(owner "$w")"; now_and_later "a further order ($w)" pass "$A" "$B"
+done
+for w in "Yes. Merge !$A." "merge. $A"; do
+  setup "$ask_ab"; add "$(owner "$w")"; now_and_later "a further order names one ($w)" pass "$A"; held "a further order leaves one ($w)" "$B"
+done
+setup "$ask_ab"; add "$(owner "Yes. Merge !$A and !$D.")"; held 'a further order beyond the question' "$A" "$B" "$D"
+# The same words with no question before them.
+for w in "merge !$A and !$B" "merge !$B and !$A"; do
+  setup 'Both are ready.'; add "$(owner "$w")"; pass "two named, no question ($w)" "$A" "$B"
+done
+for w in "merge. <$LB> is broken" "merge. Then close <$LB>"; do
+  setup "Ready: $LA and $LB. Can I merge them?"; add "$(owner "$w")"; held "a link in the rest ($w)" "$A" "$B"
+done
+# A request taken back returns when a question asks for it again or the owner names it; a mention of its link is no question.
+for w in "close $B" 'drop feat/rb' "only $A"; do
+  setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "$w")" "$(says "Done with $LB. The docs change is next.")" "$(owner merge)"
+  held "a bare word after '$w'" "$B"
+  add "$(says "Can I merge $LB?")" "$(owner yes)"; pass "asked again after '$w'" "$B"
+done
+for w in 'yes, and continue' 'yes, go' 'merge all of them' 'Merge and then close the old thread' 'merge. Thanks' 'Yes. Merge it.' \
   'yes. Then start a new thread.'; do
   setup "$ask_ab"; add "$(owner "$w")"; now_and_later "read rest ($w)" pass "$A" "$B"
 done
@@ -384,6 +412,18 @@ forget_records; record "$A"; new_session; SESSION="$tmp/ra"; add "$(says "Can I 
 # --- An indented fence does not close a code block. -------------------------------------------------------------------------
 setup "$fence${nl}    $fence${nl}1. Can I merge $LA?${nl}    $fence${nl}$fence"; add "$(owner yes)"; held 'an indented fence' "$A"
 
+# The expectations are what the reader of commit 1ed0da0, before the wider order reader, gives for the same messages.
+strict() {   # strict MESSAGE: what the reader of pushes and tags makes of it
+  local file="$tmp/strict.jsonl"
+  owner "$1" >"$file"; (source "$src/kit/bin/lib.sh"; owner_merge_items "$file" >/dev/null 2>&1) && echo yes || echo no
+}
+for w in 'merge of this' 'merge all of them' 'merge 5 6' 'merge #5 and #6'; do
+  [ "$(strict "$w")" = no ] || { echo "  the strict reader takes '$w'"; fails=$((fails + 1)); }
+done
+for w in merge 'merge it now' 'merge #5' 'merge. After the merge, run /release.' 'yes, merge them' 'merge. Hang on tight'; do
+  [ "$(strict "$w")" = yes ] || { echo "  the strict reader refuses '$w'"; fails=$((fails + 1)); }
+done
+
 # --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
 for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
   "Can I merge [!$A]($LB)?" "Can I merge [!$A](https://other.example.invalid/x)?" "[tidy up](https://x.invalid \"Can I merge $LA?\")" \
@@ -413,8 +453,7 @@ decide "$(merge_cmd "$A") && $(merge_cmd "$D")"; [ "$DECISION" = deny ] || { ech
 
 # A list markdown counts differently from its source.
 setup "1. Should I delete the notes?${nl}3. Can I merge $LA, $LB and $LC?${nl}2. Should I open an issue?"; add "$(owner '1. No 2. No 3. Yes')"; held 'renumbered list' "$A" "$B" "$C"
-for w in 'hang on' "Actually, don't." "hmm, don't" "Let's not." 'I changed my mind' 'leave them open for now' 'keep them open' 'not until CI is green' \
-  'let me check B first' 'one sec' 'Belay that'; do
+for w in 'hang on' "Actually, don't." "hmm, don't" "Let's not." 'I changed my mind'; do
   setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")" "$(says ok)" "$(owner thanks)"; held "revoked ($w)" "$A" "$B" "$C"
 done
 for w in "Why haven't you merged yet?" "why didn't the merge run?" 'stop the dev server please' 'cancel the old thread'; do

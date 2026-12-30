@@ -1200,9 +1200,12 @@ for w in "merge #${LANDING}. Do not merge #${LANDING}." "merge #${LANDING}. Don'
   "merge #${LANDING}. Hold the release, no merging today"; do
   denies "$w6" "$(says_to "$w")" './land.sh'
 done
-for w in "merge #${LANDING}. Don't merge #${NAMED}" "merge, don't wait" "merge #${LANDING}. Don't wait." "merge #${LANDING}. Don't touch the other branch" \
-  "merge. There are no merge conflicts"; do
+for w in "merge #${LANDING}. Don't merge #${NAMED}" "merge, don't wait" "merge #${LANDING}. Don't wait."; do
   allows "$w6" "$(says_to "$w")" './land.sh'
+done
+# A remark beside the order is not read, however harmless: the message approves nothing.
+for w in "merge #${LANDING}. Don't touch the other branch" "merge. There are no merge conflicts"; do
+  denies "$w6" "$(says_to "$w")" './land.sh'
 done
 
 # --- A harmless command starts no program: in a kit project, outside one, and in a linked worktree. ---
@@ -1292,9 +1295,12 @@ done
 for open in "'" '"' '‘' '“' '„' '«' '‹'; do
   denies "$tmp/outside" "$(says_to "${open}merge")" "$ask"
 done
-for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Tests don't fail any more${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
-  "merge, don't wait" "don't worry, merge" "let’s merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" \
+  "merge, don't wait" "don't worry, merge" "let’s merge"; do
   allows "$tmp/outside" "$(says_to "$w")" "$ask"
+done
+for w in "Tests don't fail any more${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$ask"
 done
 allows "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${NAMED}$P_GH"
 denies "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${LANDING}"
@@ -1616,12 +1622,11 @@ allows "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh13"
 denies "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh12"
 for w in "don't${nl}${nl}merge" "please do not${nl}merge" "not${nl}merge"; do denies "$tmp/outside" "$(says_to "$w")" "$gh12"; done
 
-# --- what follows the merge is no condition on it. ---
+# --- beside the order no time or condition is read, also one about the merge itself. ---
 for w in "merge. After the merge, run /release." "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
-  "merge. Once you have merged, tell me."; do
-  allows "$tmp/outside" "$(says_to "$w")" "$gh12"
+  "merge. Once you have merged, tell me." "merge #$REQ_NO. After the merge, start #13."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$gh12"
 done
-allows "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh12"
 denies "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh13"
 for w in "merge. After the merge freeze ends." "merge. If the merge looks risky, wait." "merge. Only after I approve." \
   "merge. If CI is red, don't merge." "merge. Before the merge, ask me."; do

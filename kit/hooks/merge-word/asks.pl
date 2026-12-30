@@ -11,6 +11,7 @@
 #   G  ask_at  ask_cwd  name       the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
 #   C  at  ask_at  cwd  ask_cwd  names  text     a message that may itself be the word; names are what the question named
 #   D  name|*                      the owner held name back (* : said no to a question, so no approval by item id holds either)
+#   K  name                        a later message ended everything, and this was asked about or named before it
 #   T  text                        a later message, to match against the branch or item recorded for an approved request
 #   B  names                       the latest message followed one that links requests without a question that was read
 #   N  unclear|unnamed             the latest message answers yes, and no approval can be read from it
@@ -189,10 +190,14 @@ sub plain {
   return lc $t;
 }
 
-my $CONDITION = qr/\b(?:if|unless|when|once|after|before|until|whether|while|maybe|perhaps|might|later|not|never|no|without|only|or|but|instead|except|first)\b|n\x27t\b|\bdont\b/;
-
 # The owner repeating the order or the approval.
 my $REPEAT = qr/^\W*(?:(?:ok|okay|yes|please)\W+)*(?:just\s+(?:merge|do)(?:\s+(?:it|them|this))?|i(?:\x27ve)?\s+(?:have\s+)?(?:already\s+)?(?:approved|said\s+yes)(?:\s+(?:this|it|them))?)\W*$/;
+
+# What a sentence may open with and still be the owner's own order, or a question that asks for one.
+my $OPENING = qr/(?:(?:please|pls|ok|okay|actually|no|oh|well|hmm|um|and|but|so|hey|yes|just|wait|maybe|i\s+think)\b[\s,]*|(?:(?:can|could|would|will)\s+you|(?:we|you|i)\s+(?:should|need\s+to|have\s+to|must)|(?:how|what)\s+(?:about|if)(?:\s+we)?|why\s+(?:don\x27?t\s+(?:we|you)|not))\s+(?:please\s+)?)*/;
+my $STOP = qr/(?:stop|wait|hold|hang\s+on|pause|cancel\w*|abort\w*|halt|revert|undo|roll\s?back|withdr[ae]w\w*|revok\w+|retract\w*|rescind\w*|never\s*mind|nvm|scratch\s+that|(?:on\s+)?second\s+thoughts?|call\s+it\s+off|take\s+(?:it|that)\s+back|forget\s+(?:it|that)|not\s+so\s+fast|not\s+yet|not\s+now|(?:i(?:\x27ve|\s+have)?\s+)?changed?\s+my\s+mind|let\x27?s\s+not)\b/;
+# Stopping something else than the merge. "stop the process" may mean the merge.
+my $ELSEWHERE = qr/(?:stop|cancel|pause|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|preview|watcher|timer|job|container|build|tunnel|simulator|emulator|(?<=old )thread|(?<=other )thread|(?<=old )session|(?<=other )session)\b(?!.*\b(?:merg|ship|land))/;
 
 sub takes_back {
   my ($t) = @_;
@@ -203,20 +208,18 @@ sub takes_back {
     $s =~ s/\b(?:don\x27?t|do not|no need to)\s+(?:wait|hesitat|worr|ask|forget)\w*//g;
     next if $s =~ $REPEAT;
     my $question = $end =~ /\?/;
-    # "Why haven't you merged?" asks for the merge, and "stop the dev server" is about something else.
+    # "Why haven't you merged?" asks for the merge.
     next if $question && $s =~ /^\W*(?:why|how come)\s+(?:(?:have|has|did|is|was|are|were|ca|wo)n\x27t\b|(?:is|was|are|were)\s+(?:it|this|that|they|you)\s+(?:still\s+)?not\b)/;
-    next if $s =~ /^\W*(?:please\W+)?(?:stop|cancel|pause|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|preview|watcher|timer|job|container|build|tunnel|simulator|emulator|(?<=old )thread|(?<=other )thread|(?<=old )session|(?<=other )session)\b(?!.*\b(?:merg|ship|land))/;
-    my $asks_how = $question && $s !~ /^\W*(?:how|what)\s+(?:about|if)\b/ && $s =~ /^\W*(?:why|how|what|where|which|who|did|does|is|are|was|were|has|have)\b/ && $s !~ /n\x27t\b|\bnot\b/;
+    next if $s =~ /^\W*$OPENING$ELSEWHERE/;
     return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please)\W+)*(?:no|nope|nah)\b(?!\s+(?:need|idea|worries|problem))/;
-    return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please|ok|okay)\W+)*(?:don\x27?t|do not)\W*$/;
-    return 1 if $s =~ /\bhang\s+on\b|\b(?:one|a)\s+(?:sec|second|moment|minute)\b|\bjust\s+a\s+(?:sec|second|moment|minute)\b|\bbelay\b|\bchanged?\s+my\s+mind\b|\blet\x27?s\s+not\b|\b(?:leave|keep)\s+(?:it|them|that|this|these|those)\b|\bnot\s+until\b|\blet\s+me\s+(?:check|look|review|see|test|read|think)\b|\bnot\s+(?:so\s+)?sure\b|\bon\s+hold\b|\b(?:scrap|ignore|disregard)\s+(?:that|it|my)\b|\bnvm\b|\bback\s+out\b/;
-    return 1 if $s =~ /^\W*(?:please\W+)?(?:undo|revert|roll\s?back)\b/;
+    return 1 if $s =~ /^\W*$OPENING(?:don\x27?t|do not)\W*$/;
+    # A stop word counts where it opens a sentence or a part of one.
+    return 1 if $s =~ /(?:^|[,:(]|\s-|\bbut\b)\W*$OPENING$STOP/;
     return 1 if $s =~ /\bare\s+you\s+sure\b/;
-    return 1 if $question && $s =~ /^\W*(?:(?:so|and|but|hmm|wait|actually)\W+)*should\s+(?:we|i|you)\b/ && $s =~ /\b(?:merg|ship|land)/;
-    next if $asks_how;
-    return 1 if $s =~ /\b(?:stop|wait|hold|cancel\w*|abort\w*|pause|halt|withdr[ae]w\w*|revok\w+|retract\w*|rescind\w*)\b|never\s*mind|scratch\s+that|second\s+thoughts?|call\s+it\s+off|take\s+(?:it|that)\s+back|forget\s+(?:it|that)|not\s+so\s+fast|not\s+yet|not\s+now/;
+    return 1 if $question && $s =~ /^\W*$OPENING\bshould\s+(?:we|i|you)\b/ && $s =~ /\b(?:merg|ship|land)/;
+    next if $question && $s !~ /^\W*(?:how|what)\s+(?:about|if)\b/ && $s =~ /^\W*(?:why|how|what|where|which|who|did|does|is|are|was|were|has|have)\b/ && $s !~ /n\x27t\b|\bnot\b/;
     return 1 if $s =~ /n\x27t\b|\b(?:not|never|dont|without|no)\b/ && $s =~ /\b(?:merg\w*|ship\w*|land(?:ing|ed|s)?|deliver\w*)\b/;
-    return 1 if !$question && $s =~ /^\W*(?:(?:please|ok|okay|yes|and|but|then|only)\W+)*(?:merge|ship|land)\b/ && $s =~ /\b(?:when|if|after|once|until|unless|before|later)\b/;
+    return 1 if !$question && $s =~ /^\W*$OPENING(?:(?:then|only)\W+)*(?:merge|ship|land)\b/ && $s =~ /\b(?:when|if|after|once|until|unless|before|later)\b/;
   }
   return 0;
 }
@@ -248,7 +251,8 @@ sub answer {
   my ($head, @rest) = split /[!;.]+(?=\s|$)|\n+/, $whole;
   return () unless defined $head;
   # "yes, and continue": the order follows the yes in one sentence.
-  if ($head =~ /^(\W*$YES$MORE)(?:\s*,\s*|\s+)((?:and|then)\b.*)$/) { ($head, @rest) = ($1, $2, @rest) }
+  # After "merge" it stays one sentence: lib.sh reads that order.
+  if ($head =~ /^(\W*(?!merge\b)$YES$MORE)(?:\s*,\s*|\s+)((?:and|then)\b.*)$/) { ($head, @rest) = ($1, $2, @rest) }
   # "both" is two, so it counts only when the question named exactly two (judge).
   return (['both'], @rest) if $head =~ /^\W*(?:$YES\W+)?(?:merge\W+(?:(?:them|these)\W+)?)?both(?:\W+of\s+them)?$MORE\W*$/;
   return ([ $head =~ /\bboth\b/ ? 'both' : 'all' ], @rest) if $head =~ /^\W*$ALL$MORE\W*$/;
@@ -297,9 +301,11 @@ sub judge {
 # --- a later message that names a request ------------------------------------------------------------------------------
 
 # A question that asks how things are, not for a change.
-my $STATUS = qr/^\W*(?:(?:and|so|ok|okay|also|but|hey)\W+)*(?!(?:how|what)\s+(?:about|if)\b)(?:why|how|what|when|where|which|who|did|does|do|is|are|was|were|has|have)\b/;
+my $STATUS = qr/^\W*(?:(?:and|so|ok|okay|also|but|hey)\W+)*(?!(?:how|what)\s+(?:about|if)\b)(?:why|how|what|when|where|which|who|did|does|do|is|are|was|were|has|have)(?:n\x27t)?\b/;
+# "why don't you close 9?" asks for a change.
+my $ASKS_FOR = qr/^\W*(?:(?:and|so|ok|okay|also|but|hey)\W+)*why\s+(?:don\x27?t|not)\b/;
 # An order to merge, with what it lists: the requests it names are approved by it, not held back.
-my $ORDER = qr/^\W*(?:(?:please|ok|okay|yes|sure|and|then|also|just|only)\W+)*(?:merge|ship|land)\b(?:[\s,&]*(?:(?:and|then|only|just|pr|mr|request|it|them|these|those|both|all)\b|[#!]?\d+|\x01\d+))*/;
+my $ORDER = qr/^\W*(?:(?:please|ok|okay|yes|sure|and|then|also|just|only)\W+)*(?:merge|ship|land)\b(?:[\s,&]*(?:(?:and|then|only|just|pr|mr|request|it|them|these|those|both|all)\b|[#!]?\d+|\x01\d+|[\w.-]+\/[\w.\/-]*\w))*/;
 # What may follow the list of an order: the end of the sentence, or a further everyday order.
 my $FOLLOWS = qr/^[\s,]*(?:(?:and|then|also|please|now|too|thanks|as\s+well|into\s+[\w\/.-]+)\b[\s,]*)*(?:(?:run|open|start|remove|update|continue|release|deploy|report)\b.*)?\W*$/;
 
@@ -316,8 +322,7 @@ sub holds_back {
   my (%held, $all, @texts);
   for (my $i = 0; $i < @parts; $i += 2) {
     my ($s, $end) = ($parts[$i], $parts[$i + 1] // '');
-    # "why don't you close 9?" asks for a change.
-    next if $end =~ /\?/ && $s =~ $STATUS && !($s =~ /n\x27t\b|\bnot\b/ && $s !~ /\bmerg/);
+    next if $end =~ /\?/ && $s =~ $STATUS && !($s =~ $ASKS_FOR && $s !~ /\bmerg/);
     next if $s =~ $REPEAT;
     my $rest = $s;
     if ($s =~ $ORDER) {
@@ -327,31 +332,38 @@ sub holds_back {
     $held{"$REQUEST$_"} = 1 for $rest =~ /(?:[#!]|(?<![\w.\/#!\x01-]))(\d+)(?!\w|\.\d|%)/g;
     $held{ $links[$_] } = 1 for $rest =~ /\x01(\d+)/g;
     # A pick ("only #5", "merge only #5") leaves out what it does not name.
-    $all = 1 if $s =~ /\b(?:only|just)\b/ && $s =~ /[#!]\s*\d|(?<![\w.\/-])\d+(?!\w|\.\d|%)|\x01/;
+    $all = 1 if $s =~ /\b(?:only|just)\s+(?:(?:merge|do)\s+)?(?:(?:[#!]|\b(?:pr|mr))\s*)?\x01?\d|(?:[#!]|\x01)\d+\s+only\b/;
     push @texts, $rest;
   }
   return ($all ? 1 : 0, join(' ; ', @texts), sort keys %held);
 }
 
-# What stands beside the approving words of the approving message: (OWN, the request numbers it takes out). OWN: something
-# there is not read, so the message approves nothing.
+# What stands beside the approving words of the approving message: (OWN, the requests its further orders to merge name,
+# each a number or a link's name). OWN: something there is not read, so the message approves nothing.
 sub beside {
   my (@sentences) = @_;
-  my (%held, $own);
+  my ($own, @links, @named) = (0);
   for my $sentence (@sentences) {
-    (my $s = $sentence) =~ s/$REQUEST_URL/ #$3 /g;
-    my ($does, @named) = rest_of($s);
+    (my $s = $sentence) =~ s{$REQUEST_URL}{push @links, $LINKED . lc("$1/$2") . "#$3"; " #LINK$#links-$3 "}ge;
+    my ($does, @refs) = rest_of($s);
     $own = 1 if $does eq 'unread';
-    $held{$_} = 1 for @named;
+    push @named, map { /^link(\d+)-/i ? $links[$1] : /(\d+)$/ } @refs;
   }
-  return ($own ? 1 : 0, sort keys %held);
+  return ($own, @named);
+}
+
+# Whether the request REF, a number or a link's name, is the request NAME.
+sub same_request {
+  my ($ref, $name) = @_;
+  return $ref =~ /^\Q$LINKED\E/ ? $ref eq $name : $name =~ /(?<!\d)$ref$/;
 }
 
 # --- the replay ------------------------------------------------------------------------------------------------------
 
 my $branches = join '|', map { quotemeta } qw(main master dev develop production prod), split(' ', $ENV{ASKS_BRANCHES} // '');
 my @events = <STDIN>;
-my $latest = 1;
+# ENDED: a later message took everything back. What came before is only listed, so that a bare word leaves it out.
+my ($latest, $ended) = (1, 0);
 for my $line (reverse @events) {
   chomp $line;
   my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask) = split /$FIELD/, $line, -1;
@@ -359,19 +371,21 @@ for my $line (reverse @events) {
   s/$LINE/\n/g for $text, $ask //= '';
   my $said = plain($text);
   if ($kind ne 'm') {
+    next if $ended;
     my ($all, $named, @held) = holds_back($said);
     print join($FIELD, 'D', $_), "\n" for @held;
     print join($FIELD, 'T', $named), "\n" if $named =~ /\S/;
-    last if $all || takes_back($said);
+    $ended = 1 if $all || takes_back($said);
     next;
   }
   last unless $text =~ /\S/;
-  # The owner's latest words about a merge, for a refusal to quote.
-  if ($latest && $said =~ /\bmerg/) {
-    (my $words = $text) =~ s/\s+/ /g;
-    print join($FIELD, 'S', $words), "\n";
-  }
   my $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
+  if ($ended) {
+    my @old = $q ? @{ $q->{all} } : ();
+    push @old, map { "$REQUEST$_" } $said =~ /[#!](\d+)/g if $said =~ /\bmerge\b/;
+    print join($FIELD, 'K', $_), "\n" for @old;
+    next;
+  }
   # The owner typed after the question was there; a time that is missing proves nothing.
   my $after = $ask_at ne '' && $at ne '' && $ask_at le $at;
   my ($answer, @beside) = answer($said);
@@ -381,16 +395,24 @@ for my $line (reverse @events) {
   my $counted = $numbers && defined $note && !$note;
   my ($all, $own, $later, @held) = (0, 0, '');
   if ($answer && !$numbers) {
-    my @out;
-    ($own, @out) = beside(@beside);
-    @held = map { "$REQUEST$_" } @out;
+    my @named;
+    ($own, @named) = beside(@beside);
+    if (@named && $yes && @$yes) {
+      $own = 1 if grep { my $ref = $_; !grep { same_request($ref, $_) } @$yes } @named;
+      $yes = [ grep { my $name = $_; grep { same_request($_, $name) } @named } @$yes ];
+    }
+    ($all, $later, @held) = holds_back($said) if $own;
   } elsif (!$counted) {
     # "1) yes 2) no" that answers no question the hook can read: a list with a refusal holds everything back.
     my @n = $numbers ? sort { $a <=> $b } keys %{ $answer->[1] } : ();
     if (@n > 1 && !(grep { $n[$_] != $_ + 1 } 0 .. $#n) && grep { !$answer->[1]{$_} } @n) { $all = 1 }
     else { ($all, $later, @held) = holds_back($said) }
   }
-  my %held = map { /(\d+)$/ ? ($1 => 1) : () } @held;
+  # The owner's latest words about a merge, or a yes that was not read, for a refusal to quote.
+  if ($latest && ($own || $said =~ /\bmerg/)) {
+    (my $words = $text) =~ s/\s+/ /g;
+    print join($FIELD, 'S', $words), "\n";
+  }
   # What this message holds back is printed before what it approves, so that it wins.
   print join($FIELD, 'D', $_), "\n" for @held;
   if (defined $note) {
@@ -409,17 +431,13 @@ for my $line (reverse @events) {
   }
   if ($said =~ /\b(?:merge|deliver|ship|land|push|release|bring|take)/) {
     my @named = $q && $after ? @{ $q->{all} } : ();
-    # A bare word covers what the question named, less what this message holds back. When nothing is left, a name no
-    # request has keeps every merge beyond the question.
-    if (@named && ($own || %held)) {
-      @named = $own ? () : grep { !/(\d+)$/ || !$held{$1} } @named;
-      @named = ("${REQUEST}0") unless @named;
-    }
+    # A name no request has keeps every merge beyond the question.
+    @named = ("${REQUEST}0") if @named && $own;
     (my $flat = $text) =~ s/\n/$LINE/g;
     print join($FIELD, 'C', $at, $ask_at, $cwd, $ask_cwd, "@named", $flat), "\n";
   }
   $latest = 0;
   print join($FIELD, 'T', $later), "\n" if $later =~ /\S/;
   # A message that holds back ends what came before it, for the requests it names (above) or for all.
-  last if $all || (!$counted && takes_back($said));
+  $ended = 1 if $all || (!$counted && takes_back($said));
 }
