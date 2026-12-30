@@ -28,6 +28,7 @@ without_literals() {
   exits "$1: adapt" "$EXIT_DONE"
   matches "$1: the hand-over names the linter to install" 'oxlint' "$handover"
   matches "$1: the hand-over gives the command that adds the check" 'code-checks\.mjs literals' "$handover"
+  matches "$1: the printed step wraps the command it goes in front of" 'code-checks\.mjs literals[^&]*&& *\(' "$(tr '\n' ' ' <<<"$handover")"
   on_kit_branch "$1"
   is "$1: no literals call" 0 "$(times "$(check_line)" "$LITERALS_WORD")"
   no_ "$1: no literals baseline" test -e "$P/$LITERALS_BASELINE"

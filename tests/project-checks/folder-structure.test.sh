@@ -78,6 +78,17 @@ matches "it says where to copy from" 'templates/project/structure' "$out"
 matches "it gives the exact call" "^.*bash scripts/structure/check-structure\.sh( \.)?([^ a-z-]| [^-]|\$)" "$out"
 matches "the last step writes the baseline" 'check-structure\.sh.*--update-baseline' "$(grep -v '^[[:space:]]*$' <<<"$out" | tail -n 1)"
 
+# --- a failure lost behind a later command --------------------------------------------------------------------------------------
+base "$(with_check "$CALL && make check; make check")"; want "a later command hides the failure" "$EXIT_MISSING"
+base "$(with_check "$CALL; make check")"; want "the call, then another command" "$EXIT_MISSING"
+base "$(with_check "$CALL &&"$'\n'"make check; make check")"; want "a later command on the next line" "$EXIT_MISSING"
+private_base "$(with_check "$PRIVATE_CALL && make check; make check")"; want "private: a later command hides the failure" "$EXIT_MISSING"
+base "$(with_check "$CALL && make check || true")"; want "the whole chain is thrown away" "$EXIT_MISSING"
+base "$(with_check "$CALL && (make check; make check)")"; want "the old commands wrapped" "$EXIT_DONE"
+base "$(with_check "$CALL &&"$'\n'"("$'\n'"make check; make check # both"$'\n'")")"; want "wrapped over several lines" "$EXIT_DONE"
+base; run
+matches "the step that adds the call shows the old command wrapped" 'check-structure\.sh[^&]*&& *\(' "$(tr '\n' ' ' <<<"$out")"
+
 # --- reads and never writes; shape -------------------------------------------------------------------------------------------
 listing() { find "$p" -path "$p/.git" -prune -o -type f -exec cksum {} + | LC_ALL=C sort; }
 base; before="$(listing)"; run

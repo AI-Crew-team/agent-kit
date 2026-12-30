@@ -162,6 +162,10 @@ base; put agent-kit.json "$(adapter_json "$RUN_LITERALS || true")"
 want "the adapter's check throws the failure away" "$LITERALS" "$EXIT_MISSING"
 base; put agent-kit.json "$(adapter_json "$RUN_LITERALS --update-baseline")"
 want "the adapter's check only writes the baseline" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && make check; make check")"
+want "a later command hides the failure" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && (make check; make check)")"
+want "the old commands wrapped" "$LITERALS" "$EXIT_DONE"
 # private_adapter CHECK: the private layout: the adapter and the runner below private/, which git ignores
 private_adapter() {
   fresh; put package.json '{}'; put .gitignore 'private/'; runner_script private/scripts/lint

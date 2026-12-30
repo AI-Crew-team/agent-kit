@@ -1,7 +1,7 @@
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { afterAll, describe, it } from 'vitest'
-import rule from './comment-limit.js'
+import rule from '../../../kit/templates/project/lint/eslint/comment-limit.js'
 
 RuleTester.afterAll = afterAll
 RuleTester.describe = describe
