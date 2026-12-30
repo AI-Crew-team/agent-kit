@@ -25,7 +25,7 @@
 #   log CR CHECK           the failed part of the check's log
 #   rerun CR CHECK         the link
 #   branch NAME            JSON: protected, open, merged (head, base, merged_at, url); exit 3 without requests. Until it
-#                          answers, sweep keeps every branch
+#                          answers or exits 3, sweep keeps every branch
 #
 # Exit codes
 #   0  done.  1  the host refused or failed.  2  bad arguments, or a CR, item or repository the host cannot find.

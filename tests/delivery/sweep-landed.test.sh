@@ -104,7 +104,7 @@ lacks "a normal run prints no kept line" "kept " "$out"
 absent "a normal run writes no sweep-named.tsv" "$repo/.git/agent-kit/sweep-named.tsv"
 for n in early tip moved rebased stacked unmerged more here prod; do lacks "$n is not named" "$(wt $n)" "$out"; done
 same "the last line counts" "Cleaned: 2 worktree(s), 0 process(es)" "$(tail -n 1 <<<"$out")"
-same "a first run keeps the branches merged before it" "$before" "$(branches)"
+same "what only git shows merged keeps its branch" "$before" "$(branches)"
 
 out="$(run --landed)"; check "second run, from the main folder" 0 "$?"
 gone here; lacks "a kept worktree is not named" "kept " "$out"

@@ -8,6 +8,9 @@ readonly T_BASE=1700000500     # the controlled baseline
 readonly T_NEW=1700001000      # after the controlled baseline
 readonly ISO_OLD=2023-11-14T22:13:20Z   # T_OLD
 readonly ISO_NEW=2023-11-14T22:30:00Z   # T_NEW
+readonly ISO_BASE=2023-11-14T22:21:40Z  # T_BASE
+readonly ISO_FUTURE=2100-01-01T00:00:00Z   # after any first run
+readonly NO_TIME=unknown               # a merge time the kit cannot read
 readonly BASELINE_ANCIENT=1    # every merge a fixture makes is after it
 readonly SHORT=7
 readonly FUTURE_SECONDS=100
@@ -16,7 +19,9 @@ readonly HOST_FAILED=1 HOST_NO_COMMAND=2 HOST_NONE=3
 readonly SAY_DEL="deleted branch" SAY_DEL_REMOTE="deleted remote branch" SAY_WOULD="would delete branch"
 readonly SAY_WOULD_REMOTE="would delete remote branch" SAY_WOULD_ANY="would delete" SAY_KEPT="kept branch"
 readonly SAY_OLD="merged before this repository's first cleanup" SETTING_KEY=remove_merged_branches
-readonly OPT_BRANCHES=--branches OPT_OLD=--old-branches
+readonly OPT_BRANCHES=--branches OPT_OLD=--old-branches OPT_JUST=--just-landed
+readonly SAY_UNPROVEN="only git shows it merged" SAY_UNNAMED="no --just-landed names it" SAY_ALIAS="it is an alias"
+readonly SAY_BACK="to bring it back:" SAY_BROUGHT_BACK="brought back" SAY_LOG="the deletion log cannot be read or written"
 readonly SET_NONE='{"remove_merged_branches": "none"}' SET_ALL='{"remove_merged_branches": "all"}'
 readonly SET_WORKTREES_NONE='{"remove_finished_worktrees": "none"}'
 
@@ -80,9 +85,9 @@ again() {
   g worktree add -q "$scratch" "$1"; echo more >>"$scratch/more.txt"; git -C "$scratch" add -A
   at "${2:-$T_NEW}" git -C "$scratch" commit -q -m "more on $1"; g worktree remove "$scratch"
 }
-with_origin() {   # sets bare; pushes develop and every given branch
+with_origin() {   # sets bare, whose default branch is main; pushes main, develop and every given branch
   bare="$repo.git"; git init -q --bare -b main "$bare"; g remote add origin "$bare"
-  g push -q origin develop "$@"
+  g push -q origin main develop "$@"
 }
 
 # The stub code host. $HOST_DIR/<branch, / as %>.json is the answer to `branch NAME`; without a file the branch is not

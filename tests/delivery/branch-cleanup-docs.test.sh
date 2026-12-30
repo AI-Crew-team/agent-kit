@@ -7,6 +7,7 @@ readonly SETTING=remove_merged_branches
 readonly RESTORE_RE='git branch <name> <sha>'
 readonly LOG_NAME=deleted-branches.tsv
 readonly OPT_OLD=--old-branches
+readonly OPT_JUST=--just-landed
 readonly OLD_WORDS='branches stay|the branch stays|keeps? branches|keeps its branch'
 cd "$src" || exit 1
 flat() { tr '\n' ' ' <"$1"; }
@@ -23,9 +24,12 @@ hasnt "land.sh template: the branch no longer stays" 'the branch stays' "$(flat 
 # build: a merged slice's branch goes
 has "build: merged slice branches go" "slice[^.]{0,$GAP}branch[^.]{0,$GAP}(delet|remov|goes)|(delet|remov)[^.]{0,$GAP}slice[^.]{0,$GAP}branch" "$(flat "$k/skills/build/SKILL.md")"
 
+# the two landings a session makes by hand name the branch and commit they merged
+for f in "$k/skills/build/SKILL.md" "$k/skills/auto-ship/SKILL.md"; do has "$f passes $OPT_JUST" "$OPT_JUST" "$(flat "$f")"; done
+
 # the docs name the setting, the log, the restore command and the option for old branches
 docs="$(cat "$k"/docs/*.md "$k/README.md")"
-for w in "$SETTING" "$LOG_NAME" "$OPT_OLD"; do has "docs name $w" "$w" "$docs"; done
+for w in "$SETTING" "$LOG_NAME" "$OPT_OLD" "$OPT_JUST"; do has "docs name $w" "$w" "$docs"; done
 grep -qF -- "$RESTORE_RE" <<<"$docs" || { echo "  docs: no restore command '$RESTORE_RE'"; fails=$((fails+1)); }
 has "new-machine.md: the setting" "$SETTING" "$(flat "$k/docs/new-machine.md")"
 has "driver contract: the branch command" '\| *`branch NAME`' "$(cat "$k/docs/code-host-driver.md")"
@@ -33,7 +37,7 @@ has "CHANGELOG has its line" "$SETTING|merged[^.]{0,$GAP}branch[^.]{0,$GAP}(dele
 
 # a project whose settings name no dev branch has nothing deleted, and the words around deletion say so
 for f in "$k/README.md" "$k/docs/new-machine.md" "$k/docs/project-adapter.md" "$k/docs/stages.md" docs/reference/commands.md \
-         "$k/templates/project/AGENTS.md" "$k/rules/AGENTS.global.md" "$k/skills/playtest/SKILL.md" "$k/skills/build/SKILL.md" \
+         "$k/templates/project/AGENTS.md" "$k/skills/playtest/SKILL.md" "$k/skills/build/SKILL.md" \
          "$k/skills/auto-ship/SKILL.md"; do
   has "$f: the dev branch is needed" "(names?( a| no)?|no) (\`environments\.dev\.branch\`|dev branch)" "$(flat "$f")"
 done

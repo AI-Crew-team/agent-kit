@@ -343,7 +343,7 @@ for when in AFTER BEFORE; do
   exists "$when: worktree 91 (dev tip)" "$(wt $ITEM_DEV_TIP)"; exists "$when: worktree 92 (older dev commit)" "$(wt $ITEM_DEV_OLD)"; exists "$when: the integration worktree" "$iw"
   out="$(run --merged-into integ)"; rc=$?; check "--merged-into again, $when" 0 "$rc"; same "$when: nothing left to do prints nothing" "" "$out"
   exists "$when, again: worktree $ITEM_DEV_TIP" "$(wt $ITEM_DEV_TIP)"; exists "$when, again: worktree $ITEM_DEV_OLD" "$(wt $ITEM_DEV_OLD)"
-  same "$when: on a first run, slices merged before it keep their branches" "$before_branches" "$(branches)"
+  same "$when: slices that no --just-landed names keep their branches" "$before_branches" "$(branches)"
 done
 
 # no adapter: the dev branch is main

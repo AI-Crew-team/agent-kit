@@ -8,11 +8,13 @@
 # `label CR add|remove NAME` adds or removes a label; it creates the label in the repository first when it is not defined.
 # `pipeline REF` prints {state, url, sha} for the newest workflow run on the branch REF.
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
-# After `merge` reports merged, the request's head branch is deleted on origin, unless the machine setting
+# After `merge` found the request open and reports merged, its head branch is deleted on origin, unless the machine setting
 # `remove_merged_branches` is "none" or the branch must stay: the adapter is missing, unreadable or names no
-# `environments.dev.branch`; another repository's, long-lived, protected, with an open request into or from it, checked out
-# in a worktree here, brought back after a deletion, or not at the merged commit (branch-cleanup.sh). The push has a lease on
-# that commit; a failure is one line on stderr.
+# `environments.dev.branch`; origin does not answer with its default branch; the deletion log cannot be read or written;
+# another repository's, long-lived, the default, a symbolic ref, protected, with an open request into or from it, checked
+# out in a worktree here, deleted before (so brought back), or not at the merged commit (branch-cleanup.sh). The push has a
+# lease on that commit; a failure is one line on stderr. The deletion is logged and printed on stderr with the full commit
+# and the command that brings the branch back. A head the host already removed is logged too, so a restored one stays.
 # Never forces a push, closes a pull request or merges with --admin, and deletes no other branch.
 set -euo pipefail
 
@@ -39,6 +41,7 @@ readonly HOST_NOT_FOUND='HTTP 404'
 readonly RULE_NO_DELETE=deletion
 readonly DRIVER_NAME=code-host-github
 readonly MERGED_PREFIX='merged '
+readonly STATE_OPEN=OPEN
 
 die() { echo "code-host-github: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
@@ -207,24 +210,27 @@ delete_head() {
   # A link to another repository's request says nothing about the branches of origin.
   [ "$(tr '[:upper:]' '[:lower:]' <<<"$HOST/$REPO")" = "$(tr '[:upper:]' '[:lower:]' <<<"$of_repo")" ] || return 0
   tip="$(bc_remote_sha "$name")" || die "cannot reach origin; the remote branch $name stays" "$EXIT_FAILED"
-  [ -n "$tip" ] || return 0
-  default="$(api_or_missing "repos/$REPO" | jq -r '.default_branch // empty')" || return 0
+  # The host removed it itself: noted, so a copy brought back later stays.
+  [ -n "$tip" ] || { bc_note_gone "$name" "$expected" "$(bc_copy "$name" "$expected")"; return 0; }
+  default="$(bc_origin_default)" || die "the default branch of origin cannot be found out; the remote branch $name stays" "$EXIT_FAILED"
   why="$(bc_doubt "$default")"
   [ -z "$why" ] || die "$why; the remote branch $name stays" "$EXIT_FAILED"
-  [ -n "$default" ] || die "the default branch is unknown; the remote branch $name stays" "$EXIT_FAILED"
+  bc_log_usable || die "the deletion log $(bc_log_file) cannot be read or written; the remote branch $name stays" "$EXIT_FAILED"
   # The settings committed on the merged commit count too, so that commit has to be here.
   git cat-file -e "$expected^{commit}" 2>/dev/null && ! bc_committed_broken "$expected" ||
     die "the merged commit or its agent-kit.json cannot be read; the remote branch $name stays" "$EXIT_FAILED"
   bc_load_names "$expected"
   ! bc_long_lived "$name" "$default" || return 0
+  ! git symbolic-ref -q "$LIB_HEADS_PREFIX$name" >/dev/null || return 0
   # Checked out here: a later sweep takes it with the local branch. Deleted before: it was brought back.
   ! bc_held_by "$name" >/dev/null || return 0
-  ! bc_deleted_before "$name" "$expected" || return 0
+  ! bc_blocked "$name" "$expected" "$BC_KIND_ANY" || return 0
   [ "$(host_protected "$name")" = false ] && [ "$(host_open "$name")" = false ] || return 0
-  [ "$tip" = "$expected" ] || die "the remote branch $name moved after the merged commit; it stays" "$EXIT_FAILED"
-  bc_log_ready || die "cannot write $(bc_log_file); the remote branch $name stays" "$EXIT_FAILED"
-  err="$(bc_delete_remote "$name" "$expected")" || die "could not delete the remote branch $name ($err)" "$EXIT_FAILED"
-  echo "deleted remote branch $name (${expected:0:$SHORT_SHA})" >&2
+  [ "$tip" = "$expected" ] || die "the remote branch $name is not at the merged commit; it stays" "$EXIT_FAILED"
+  bc_keep "$name" "$expected" || die "cannot keep the commit of $name; the remote branch stays" "$EXIT_FAILED"
+  err="$(bc_delete_remote "$name" "$expected" "$(bc_copy "$name" "$expected")")" ||
+    die "could not delete the remote branch $name ($err)" "$EXIT_FAILED"
+  bc_say_deleted "$BC_KIND_REMOTE" "$name" "$expected" >&2
 }
 
 cmd_snapshot() {
@@ -323,7 +329,7 @@ where_it_stands() {
 }
 
 cmd_merge() {
-  local cr="${1:-}" method="" message="" expected="" flag facts state title
+  local cr="${1:-}" method="" message="" expected="" flag facts state title before
   shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -336,6 +342,8 @@ cmd_merge() {
   [[ "$expected" =~ $FULL_COMMIT_SHA ]] || die "merge needs --expected-head with a full commit SHA"
   case "$method" in merge|squash|rebase) flag="--$method" ;; *) die "merge needs --method merge, squash or rebase" ;; esac
   target "$cr"
+  # gh says yes to a request merged earlier too; only the call that found it open merged it.
+  before="$(where_it_stands | jq -r .state)" || before=""
   if [ -n "$message" ] && [ "$method" = squash ]; then
     # A squash lands one commit whose subject is the request's title, not GitHub's default (the first commit's subject).
     title="$(gh pr view "$NUMBER" -R "$R" --json title --jq .title)" && [ -n "$title" ] || die "gh pr view could not read the title" "$EXIT_FAILED"
@@ -346,7 +354,7 @@ cmd_merge() {
   state="$(jq -r 'if .state == "MERGED" then "merged " + .mergeCommit.oid elif (.isInMergeQueue or .autoMergeRequest != null) then "queued" else "" end' <<<"$facts")"
   [ -n "$state" ] || die "gh pr merge returned, but the pull request is neither merged nor queued" "$EXIT_FAILED"
   echo "$state"
-  case "$state" in "$MERGED_PREFIX"*) (delete_head "$expected") || true ;; esac
+  case "$before:$state" in "$STATE_OPEN:$MERGED_PREFIX"*) (delete_head "$expected") || true ;; esac
 }
 
 cmd_hold() {

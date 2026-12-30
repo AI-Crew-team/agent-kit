@@ -4,7 +4,7 @@
 # each call. Hosts, links, sessions and times are made up.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly POLL=0.2
-readonly BASELINE_ANCIENT=1
+readonly REMOTE_GONE_NOTE="deleted remote branch feat/7-thing (made up)"
 readonly READY_SECONDS=60   # for a started process to show up in lsof; reached only when it never will
 readonly EXIT_USAGE=2
 readonly EXIT_FAILED=1
@@ -101,6 +101,7 @@ case "$cmd" in
     jq --arg c "$new" '.state = "merged" | .merge_commit = $c' "$snapf" >"$snapf.t" && mv "$snapf.t" "$snapf"
     [ "$mode" != merged-down ] || { touch "$fix/down"; echo "host: no answer" >&2; exit 1; }
     [ "$mode" != merged-fail ] || { echo "host: cannot read the state" >&2; exit 1; }
+    [ ! -e "$fix/merge-note" ] || cat "$fix/merge-note" >&2
     echo "merged $new" ;;
   *) exit 3 ;;
 esac
@@ -442,8 +443,8 @@ merged_ok() {
 
 # --- a request made another way merges and the steps after it run ---------------------------------------------------------------
 mkproj land
-# The branch cleanup has run here before (the baseline is old), so this landing's branch is merged after it.
-mkdir -p "$P/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$P/.git/agent-kit/branch-cleanup.since"
+# No cleanup has run here and the driver knows no `branch`: this run's merge is the only proof that lets the branch go.
+echo "$REMOTE_GONE_NOTE" >"$FIX/merge-note"
 BEFORE="$(dev_tip)"
 run; check "merge: exit" 0 "$rc"
 NEW="$(dev_tip)"
@@ -456,6 +457,8 @@ eq "after: the outcome commit" "$NEW" "$(jq -r 'select(.event == "landed") | .co
 eq "after: the tracker's landed command ran" "moment $ITEM" "$(cat "$tmp/land-moments.log")"
 [ ! -e "$W" ] || { echo "  after: the branch's worktree is still there"; fails=$((fails+1)); }
 ! git -C "$P" show-ref --verify --quiet "refs/heads/$BR" || { echo "  after: the landed branch is still there"; fails=$((fails+1)); }
+contains "after: says the deleted branch and the command" "deleted branch $BR ($HEAD_SHA); to bring it back: git branch $BR $HEAD_SHA" "$out"
+contains "after: says what the driver's merge deleted" "$REMOTE_GONE_NOTE" "$out"
 eq "after: the local dev branch equals the remote" "$NEW" "$(git -C "$P" rev-parse "$DEV")"
 contains "cleaned: the line names the removed worktree" "land $CR1: cleaned: $W" "$out"
 eq "cleaned: the log has the list" "$W" "$(tail -n 1 "$AGENT_KIT_AUTO_LAND_LOG" | jq -r '.cleaned | join(",")')"

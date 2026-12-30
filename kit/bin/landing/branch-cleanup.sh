@@ -12,29 +12,48 @@
 #                             branch, and at each REV.
 #   bc_long_lived NAME [DEFAULT]
 #                             exit 0 when NAME is a branch that is never deleted: a long-lived name, a branch the settings
-#                             name (bc_load_names), the remote's default branch (origin/HEAD, or DEFAULT).
-#   bc_origin_default         prints the default branch of origin, from origin/HEAD or by asking; nothing when it has none
-#                             or there is no origin; exit 1 when it cannot be known.
+#                             name (bc_load_names), or DEFAULT, the remote's default branch.
+#   bc_origin_default         prints the default branch of origin, asked now (never origin/HEAD); nothing when there is no
+#                             origin; exit 1 when origin does not answer or names none.
 #   bc_held_by NAME [FREED]   prints the folder of a worktree that has NAME checked out, or is rebasing or bisecting it;
 #                             exit 1 when none. FREED is a file of worktree folders to leave out.
-#   bc_log_ready              exit 0 when a line can be written to <git common dir>/agent-kit/deleted-branches.tsv.
-#   bc_log KIND BRANCH SHA    one line there: ISO date, `local` or `remote`, branch, full sha.
-#   bc_deleted_before BRANCH SHA [KIND]
-#                             exit 0 when the log has that deletion, of KIND or of either kind, or cannot be read: the
-#                             branch was brought back, and stays.
-#   bc_remote_sha BRANCH      prints the commit of BRANCH on origin, nothing when origin lacks it; exit 1 when unreachable.
-#   bc_delete_remote BRANCH SHA
-#                             deletes BRANCH on origin only while it is at SHA, and logs it; on failure prints git's first
-#                             line and exits 1.
+# The log, <git common dir>/agent-kit/deleted-branches.tsv, one line each: ISO date, `local` or `remote`, branch, full sha,
+# and on a `remote` line `copy` or `no-copy`: whether a local branch was at that commit when the remote one was deleted, or
+# first found gone. `failed-local` and `failed-remote` take back the line written before a deletion that then failed.
+#   bc_log_usable             exit 0 when the log can be read and written. Without it nothing is deleted.
+#   bc_log KIND BRANCH SHA [COPY]
+#                             writes one line; exit 1 when it cannot, and then nothing may be deleted.
+#   bc_blocked BRANCH SHA KIND
+#                             exit 0 when the log says BRANCH at SHA must stay, or cannot be read. KIND `local`: it was deleted
+#                             here before, or on origin with no local copy. `remote`: it was deleted on origin before. `any`:
+#                             either of the two.
+#   bc_copy BRANCH SHA        prints `copy` when the local BRANCH is at SHA, else `no-copy`.
+#   bc_keep BRANCH SHA        a ref keeps SHA, so the commit that brings a branch back is never collected.
+#   bc_remote_sha BRANCH      prints the commit of BRANCH on origin, nothing when origin lacks it, `alias` when it is a
+#                             symbolic ref there (deleting it would delete what it names); exit 1 when unreachable.
+#   bc_note_gone BRANCH SHA COPY
+#                             logs, once, that origin no longer has BRANCH, last seen merged at SHA.
+#   bc_delete_remote BRANCH SHA COPY
+#                             deletes BRANCH on origin only while it is at SHA, and logs it; on failure prints one line and
+#                             exits 1.
+#   bc_say_deleted KIND BRANCH SHA
+#                             the line for one deletion: the branch, the full commit and the command that brings it back.
 readonly BC_STATE_DIR=agent-kit
 readonly BC_LOG_FILE=deleted-branches.tsv
 readonly BC_LONG_NAMES="main master develop dev release production prod staging"
 readonly BC_RELEASE_PREFIX=release/
-readonly BC_ORIGIN_HEAD=refs/remotes/origin/HEAD
+readonly BC_KEPT_REFS=refs/agent-kit/deleted/
 readonly BC_HEAD=HEAD
+readonly BC_PROTOCOL=protocol.version=2   # the older one names no symbolic ref but HEAD
 readonly BC_REMOTE_SECONDS=30
-# shellcheck disable=SC2034  # the local kind is sweep's
-readonly BC_KIND_LOCAL=local BC_KIND_REMOTE=remote
+readonly BC_ALIAS=alias
+readonly BC_FREE=3
+# shellcheck disable=SC2034  # the local kind is sweep's, the any kind the drivers'
+readonly BC_KIND_LOCAL=local BC_KIND_REMOTE=remote BC_KIND_ANY=any
+readonly BC_KIND_FAILED=failed-
+readonly BC_COPY=copy BC_NO_COPY=no-copy
+readonly BC_TAB=$'\t'
+readonly BC_SAY_LOCAL="deleted branch" BC_SAY_REMOTE="deleted remote branch" BC_SAY_BACK="to bring it back:"
 readonly BC_DATE_FORMAT=+%Y-%m-%dT%H:%M:%SZ
 readonly BC_KEPT_TEXT="merged branches stay"
 readonly BC_BLOB=blob
@@ -82,7 +101,7 @@ bc_doubt() {
     "$BC_STATE_NO_DEV") echo "$f $BC_WHY_NO_DEV"; return 0 ;;
     *) echo "$f $BC_WHY_UNREADABLE"; return 0 ;;
   esac
-  for ref in "$BC_ORIGIN_HEAD" "$LIB_HEADS_PREFIX$LIB_DEFAULT_BRANCH" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH" \
+  for ref in "$LIB_HEADS_PREFIX$LIB_DEFAULT_BRANCH" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH" \
       "$LIB_HEADS_PREFIX$default" "$LIB_ORIGIN_REFS$default"; do
     ! bc_committed_broken "$ref" || { echo "$LIB_ADAPTER_FILE committed at $ref $BC_WHY_UNREADABLE"; return 0; }
   done
@@ -110,11 +129,9 @@ bc_load_names() {
 }
 
 bc_long_lived() {
-  local head
   case " $BC_LONG_NAMES " in *" $1 "*) return 0 ;; esac
   case "$1" in "$BC_RELEASE_PREFIX"*) return 0 ;; esac
   [ -z "${2:-}" ] || [ "$1" != "$2" ] || return 0
-  head="$(git symbolic-ref -q "$BC_ORIGIN_HEAD" 2>/dev/null)" && [ "$1" = "${head#"$LIB_ORIGIN_REFS"}" ] && return 0
   bc_load_names
   grep -qxF -- "$1" <<<"$BC_NAMES"
 }
@@ -124,11 +141,9 @@ bc_git() { GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift; exec @ARGV' "$BC_REMOTE_S
 
 bc_origin_default() {
   local head out
-  head="$(git symbolic-ref -q "$BC_ORIGIN_HEAD" 2>/dev/null)" && { echo "${head#"$LIB_ORIGIN_REFS"}"; return 0; }
   git remote get-url "$LIB_ORIGIN" >/dev/null 2>&1 || return 0
   out="$(bc_git ls-remote --symref "$LIB_ORIGIN" "$BC_HEAD" 2>/dev/null)" || return 1
-  [ -n "$out" ] || return 0
-  head="$(WANT="$BC_HEAD" awk -F'\t' '$2 == ENVIRON["WANT"] && sub(/^ref: /, "", $1) { print $1 }' <<<"$out")"
+  head="$(env WANT="$BC_HEAD" awk -F'\t' '$2 == ENVIRON["WANT"] && sub(/^ref: /, "", $1) { print $1 }' <<<"$out")"
   [ -n "$head" ] || return 1
   echo "${head#"$LIB_HEADS_PREFIX"}"
 }
@@ -172,7 +187,7 @@ bc_held_list() {
 
 # awk reads it all: an early exit would end the writer with a broken pipe, which pipefail reads as "not held".
 bc_held_by() {
-  bc_held_list | WANT="$1" FREED="${2:-/dev/null}" awk -F'\t' '
+  bc_held_list | env WANT="$1" FREED="${2:-/dev/null}" awk -F'\t' '
     BEGIN { while ((getline p < ENVIRON["FREED"]) > 0) freed[p] = 1 }
     $1 == ENVIRON["WANT"] && !($2 in freed) && !found { print $2; found = 1 }
     END { exit found ? 0 : 1 }'
@@ -180,33 +195,73 @@ bc_held_by() {
 
 bc_log_file() { echo "$(git rev-parse --path-format=absolute --git-common-dir)/$BC_STATE_DIR/$BC_LOG_FILE"; }
 
-bc_log_ready() {
-  local f
+bc_log_usable() {
+  local f d
   f="$(bc_log_file)"
-  mkdir -p "$(dirname "$f")" 2>/dev/null && { : >>"$f"; } 2>/dev/null
+  if [ -e "$f" ] || [ -L "$f" ]; then [ -f "$f" ] && [ -r "$f" ] && [ -w "$f" ]; return; fi
+  d="${f%/*}"; [ -e "$d" ] || d="${d%/*}"
+  [ -d "$d" ] && [ -w "$d" ]
 }
 
-bc_log() { printf '%s\t%s\t%s\t%s\n' "$(date -u "$BC_DATE_FORMAT")" "$1" "$2" "$3" >>"$(bc_log_file)"; }
-
-bc_deleted_before() {
+bc_log() {
   local f
+  f="$(bc_log_file)"
+  mkdir -p "${f%/*}" 2>/dev/null || return 1
+  { printf '%s\t%s\t%s\t%s%s\n' "$(date -u "$BC_DATE_FORMAT")" "$1" "$2" "$3" "${4:+$BC_TAB$4}" >>"$f"; } 2>/dev/null
+}
+
+bc_blocked() {
+  local f rc=0
   f="$(bc_log_file)"
   [ -e "$f" ] || return 1
-  [ -r "$f" ] || return 0
-  KIND="${3:-}" NAME="$1" SHA="$2" awk -F'\t' '
-    (ENVIRON["KIND"] == "" || $2 == ENVIRON["KIND"]) && $3 == ENVIRON["NAME"] && $4 == ENVIRON["SHA"] { found = 1 }
-    END { exit found ? 0 : 1 }' "$f"
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  # env, not a prefix assignment: a caller's readonly variable of that name (a driver's REMOTE) would end the script.
+  env NAME="$1" SHA="$2" WANT="$3" LOCAL="$BC_KIND_LOCAL" REMOTE="$BC_KIND_REMOTE" FAILED="$BC_KIND_FAILED" COPY="$BC_COPY" \
+    FREE="$BC_FREE" awk -F'\t' '
+    $3 == ENVIRON["NAME"] && $4 == ENVIRON["SHA"] {
+      kind = $2; n = 1
+      if (index(kind, ENVIRON["FAILED"]) == 1) { kind = substr(kind, length(ENVIRON["FAILED"]) + 1); n = -1 }
+      if (kind == ENVIRON["LOCAL"]) here += n
+      else { there += n; if ($5 != ENVIRON["COPY"]) bare += n }
+    }
+    END {
+      if (ENVIRON["WANT"] == ENVIRON["LOCAL"]) stays = (here > 0 || bare > 0)
+      else if (ENVIRON["WANT"] == ENVIRON["REMOTE"]) stays = (there > 0)
+      else stays = (here + there > 0)
+      exit stays ? 0 : ENVIRON["FREE"]
+    }' "$f" || rc=$?
+  [ "$rc" -ne "$BC_FREE" ]   # only awk saying "free" frees a branch
 }
+
+bc_copy() {
+  if [ "$(git rev-parse --verify --quiet "$LIB_HEADS_PREFIX$1" 2>/dev/null)" = "$2" ]; then echo "$BC_COPY"; else echo "$BC_NO_COPY"; fi
+}
+
+bc_keep() { git update-ref "$BC_KEPT_REFS$1/$2" "$2" 2>/dev/null; }
 
 bc_remote_sha() {
   local out
-  out="$(bc_git ls-remote "$LIB_ORIGIN" "$LIB_HEADS_PREFIX$1" 2>/dev/null)" || return 1
-  WANT="$LIB_HEADS_PREFIX$1" awk -F'\t' '$2 == ENVIRON["WANT"] { print $1 }' <<<"$out"
+  out="$(bc_git -c "$BC_PROTOCOL" ls-remote --symref "$LIB_ORIGIN" "$LIB_HEADS_PREFIX$1" 2>/dev/null)" || return 1
+  env WANT="$LIB_HEADS_PREFIX$1" ALIAS="$BC_ALIAS" awk -F'\t' '
+    $2 == ENVIRON["WANT"] { if ($1 ~ /^ref: /) alias = 1; else sha = $1 }
+    END { if (alias) print ENVIRON["ALIAS"]; else if (sha != "") print sha }' <<<"$out"
 }
+
+bc_note_gone() { bc_blocked "$1" "$2" "$BC_KIND_REMOTE" || bc_log "$BC_KIND_REMOTE" "$1" "$2" "$3" || true; }
 
 bc_delete_remote() {
   local err
+  # The line comes first: a deletion that cannot be logged does not happen.
+  bc_log "$BC_KIND_REMOTE" "$1" "$2" "$3" || { echo "cannot write $(bc_log_file)"; return 1; }
   err="$(bc_git push -q --force-with-lease="$LIB_HEADS_PREFIX$1:$2" "$LIB_ORIGIN" ":$LIB_HEADS_PREFIX$1" 2>&1)" ||
-    { printf '%s\n' "${err%%$'\n'*}"; return 1; }
-  bc_log "$BC_KIND_REMOTE" "$1" "$2"
+    { bc_log "$BC_KIND_FAILED$BC_KIND_REMOTE" "$1" "$2" "$3"; printf '%s\n' "${err%%$'\n'*}"; return 1; }
+}
+
+# %q: a branch name may hold what a shell reads, and the printed command is made to be pasted.
+bc_say_deleted() {
+  if [ "$1" = "$BC_KIND_REMOTE" ]; then
+    printf '%s %s (%s); %s git push %s %q\n' "$BC_SAY_REMOTE" "$2" "$3" "$BC_SAY_BACK" "$LIB_ORIGIN" "$3:$LIB_HEADS_PREFIX$2"
+  else
+    printf '%s %s (%s); %s git branch %q %s\n' "$BC_SAY_LOCAL" "$2" "$3" "$BC_SAY_BACK" "$2" "$3"
+  fi
 }

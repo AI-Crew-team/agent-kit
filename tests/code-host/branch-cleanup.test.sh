@@ -16,6 +16,8 @@ readonly LONG_SOURCES="develop main qa release/1.2 release staging prod producti
 readonly H1=1111111111111111111111111111111111111111 H2=2222222222222222222222222222222222222222 H3=3333333333333333333333333333333333333333
 readonly MERGED_LINE="merged $H1"
 readonly PR_A=1 PR_B=2 PR_FORK=3 PR_CLOSED=4 PR_ELSE=5 PR_STACKED=8 PR_OPEN=9
+readonly TAB=$'\t' BASELINE_ANCIENT=1 NO_WRITE=400 NO_READ=200 BACK_TO_RW=600 DEFAULT_OTHER=trunk
+readonly SAY_DEL_REMOTE="deleted remote branch" SAY_DEL="deleted branch" SAY_BACK="to bring it back:"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/.config/agent-kit"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -68,7 +70,9 @@ if [ "${1:-}" = api ]; then
     head: {ref: .headRefName, sha: .headRefOid, repo: {full_name: (if .isCrossRepository then "fork/r" else "o/r" end)}},
     base: {ref: .baseRefName, repo: {full_name: "o/r"}}, merge_commit_sha: (.mergeCommit.oid // null)}]'
   case "$path" in
-    graphql)   # where a request stands, merge queue included
+    graphql)   # where a request stands, merge queue included; or the repository (`info`)
+      case "${q[*]}" in *defaultBranchRef*) out '{"data":{"viewer":{"login":"me"},"repository":{"defaultBranchRef":{"name":"main"},"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false}}}'; exit 0 ;; esac
+      [ ! -e "$STATE/unread" ] || { rm "$STATE/unread"; echo "gh: could not connect" >&2; exit 1; }   # once
       n=""; for kv in ${q[@]+"${q[@]}"}; do case "$kv" in number=*) n="${kv#number=}" ;; esac; done
       out "$(jq -c --arg n "$n" '{data: {repository: {pullRequest: (.[] | select((.number | tostring) == $n)
         | {id: "PR", state, mergeCommit, isInMergeQueue, autoMergeRequest})}}}' "$STATE/prs.json")" ;;
@@ -260,6 +264,33 @@ printf '%s\n' '{"environments": {"dev": {"branch": "develop"}}, "planning": {"br
 opened plans develop; check "gitlab open from a planning branch" 0 "$rc"
 ! asks_removal || { echo "  gitlab open: a fixed planning branch is removed"; fails=$((fails+1)); }
 
+# the remote's default branch, asked live: an unlisted one and master are never removed
+for n in "$DEFAULT_OTHER" master; do
+  reset; newrepo "gl-def-$n" "git@gitlab.example.com:$GL_PATH.git"; git -C "$R" push -q origin develop:refs/heads/other "develop:refs/heads/$n"
+  [ "$n" != "$DEFAULT_OTHER" ] || git -C "$BARE" symbolic-ref HEAD "refs/heads/$n"
+  opened "$n" other; check "gitlab open from $n" 0 "$rc"
+  contains "gitlab open from $n: a request was made" "source_branch=$n" "$(tr '\037' '\n' <"$STATE/calls")"
+  ! asks_removal || { echo "  gitlab open from $n: asks for removal"; fails=$((fails+1)); }
+done
+# deleted before at this commit, so brought back: after a local deletion, and after a remote-only one; and no usable log
+old_log() { mkdir -p "$R/.git/agent-kit"; printf '%s\tremote\tfeat/other\t%s\tcopy\n' "$ISO" "$H3" >"$R/.git/agent-kit/deleted-branches.tsv"; }
+brought_back() {   # brought_back LABEL KIND [COPY]
+  reset; newrepo "gl-back-$1" "git@gitlab.example.com:$GL_PATH.git"
+  git -C "$R" checkout -q -b feat/back develop; git -C "$R" commit -q --allow-empty -m back; local sha; sha="$(git -C "$R" rev-parse HEAD)"
+  mkdir -p "$R/.git/agent-kit"; printf '%s\t%s\tfeat/back\t%s%s\n' "$ISO" "$2" "$sha" "${3:+$TAB$3}" >"$R/.git/agent-kit/deleted-branches.tsv"
+  out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open develop 2>"$tmp/err")"; rc=$?
+  check "gitlab open, $1" 0 "$rc"; contains "gitlab open, $1: a request was made" "source_branch=feat/back" "$(tr '\037' '\n' <"$STATE/calls")"
+  ! asks_removal || { echo "  gitlab open, $1: asks for removal"; fails=$((fails+1)); }
+}
+brought_back local local
+reset; newrepo gl-oldlog "git@gitlab.example.com:$GL_PATH.git"; old_log; opened feat/oldlog develop
+check "gitlab open, a log with other lines" 0 "$rc"
+asks_removal || { echo "  gitlab open with a log of other branches: no $REMOVE_FIELD"; fails=$((fails+1)); }
+brought_back remote remote no-copy
+reset; newrepo gl-nolog "git@gitlab.example.com:$GL_PATH.git"; mkdir -p "$R/.git/agent-kit/deleted-branches.tsv"
+opened feat/nolog develop; check "gitlab open, no log" 0 "$rc"
+! asks_removal || { echo "  gitlab open without a usable log: asks for removal"; fails=$((fails+1)); }
+
 reset; pr "$PR_OPEN" OPEN feat/gl4 "$H1" develop; opened feat/gl4 develop; check "gitlab open, one already open" 0 "$rc"
 ! grep -q "remove_source_branch" "$STATE/calls" || { echo "  gitlab open: an existing request is changed"; fails=$((fails+1)); }
 
@@ -278,10 +309,20 @@ merge_pr() { out="$(cd "$R" && "$gh_drv" merge "$PR" --method merge --expected-h
 kept_remote() { [ "$(remote_sha "$B")" = "$1" ] || { echo "  $2: the remote branch $B is gone or moved"; fails=$((fails+1)); }; }
 prepare; merge_pr; check "merge" 0 "$rc"; same "merge: stdout as before" "$MERGED_LINE" "$out"
 same "merge deletes the head branch on the remote" "" "$(remote_sha "$B")"
-log="$R/.git/agent-kit/deleted-branches.tsv"
-grep -q "$(printf '\t')remote$(printf '\t')$B$(printf '\t')$HEAD_SHA\$" "$log" 2>/dev/null || { echo "  merge: no remote line in the log"; fails=$((fails+1)); }
+logged() {   # logged KIND NAME SHA COPY: one line of the deletion log
+  grep -q "$TAB$1$TAB$2$TAB$3$TAB$4\$" "$R/.git/agent-kit/deleted-branches.tsv" 2>/dev/null || { echo "  log: no line $*"; fails=$((fails+1)); }
+}
+logged remote "$B" "$HEAD_SHA" copy
+prepare; old_log; merge_pr; check "merge, a log with other lines" 0 "$rc"
+same "merge, a log with other lines: the head is deleted" "" "$(remote_sha "$B")"
+contains "merge: says the branch, the full commit and the command" "$SAY_DEL_REMOTE $B ($HEAD_SHA); $SAY_BACK git push origin $HEAD_SHA:refs/heads/$B" "$err"
 contains "merge: the local branch is not the driver's to delete" "$B" "$(git -C "$R" branch --list "$B")"
 prepare; : >"$STATE/queue"; merge_pr; check "queued" 0 "$rc"; same "queued: stdout" "$QUEUED" "$out"; kept_remote "$HEAD_SHA" queued
+# gh says yes to a request merged earlier too: only the call that found it open deletes
+prepare; jq -c --arg oid "$H1" 'map(.state = "MERGED" | .mergeCommit = {oid: $oid})' "$STATE/prs.json" >"$STATE/prs.t" && mv "$STATE/prs.t" "$STATE/prs.json"
+merge_pr; check "merged earlier" 0 "$rc"; same "merged earlier: stdout" "$MERGED_LINE" "$out"; kept_remote "$HEAD_SHA" "a request merged before this call"
+prepare; : >"$STATE/unread"; merge_pr; check "state unread" 0 "$rc"; same "state unread: stdout" "$MERGED_LINE" "$out"
+kept_remote "$HEAD_SHA" "nothing shows this call merged the request"
 prepare feat/x true; merge_pr; check "fork request" 0 "$rc"; kept_remote "$HEAD_SHA" "a fork's request must not delete our branch of that name"
 prepare; echo "$SETTING_NONE" >"$settings"; merge_pr; check "none" 0 "$rc"; kept_remote "$HEAD_SHA" "setting none"
 prepare; echo "$B" >"$STATE/protected"; merge_pr; check "protected" 0 "$rc"; kept_remote "$HEAD_SHA" protected
@@ -315,5 +356,50 @@ prepare; git -C "$BARE" config receive.denyDeletes true; merge_pr; check "refuse
 same "refused deletion: stdout" "$MERGED_LINE" "$out"; kept_remote "$HEAD_SHA" "refused"
 contains "refused deletion: one line naming the branch" "$B" "$err"
 same "control: a merge deletes again after all these" "" "$(prepare >/dev/null; merge_pr; remote_sha "$B")"
+
+# the remote's default branch, asked live: an unlisted one, main and master stay as a request's head
+for n in "$DEFAULT_OTHER" main master; do
+  BASE=develop; prepare "$n"; unset BASE
+  git -C "$R" push -q origin "$HEAD_SHA:refs/heads/$n" 2>/dev/null
+  [ "$n" != "$DEFAULT_OTHER" ] || git -C "$BARE" symbolic-ref HEAD "refs/heads/$n"
+  merge_pr; check "merge from $n" 0 "$rc"; [ -n "$(remote_sha "$n")" ] || { echo "  merge deleted $n"; fails=$((fails+1)); }
+done
+# a head that is only an alias on the server: deleting it would delete what it names
+prepare; git -C "$BARE" symbolic-ref "refs/heads/$B" refs/heads/develop
+tip="$(remote_sha develop)"
+merge_pr; check "alias head" 0 "$rc"; same "alias head: develop stays" "$tip" "$(remote_sha develop)"
+# origin does not name its default branch
+prepare; git -C "$BARE" symbolic-ref HEAD refs/heads/nothing-here; merge_pr; check "no default" 0 "$rc"; kept_remote "$HEAD_SHA" "no default branch"
+# the deletion log cannot be read or written
+if [ "$(id -u)" -ne 0 ]; then
+  for mode in "$NO_READ" "$NO_WRITE"; do
+    prepare; mkdir -p "$R/.git/agent-kit"; f="$R/.git/agent-kit/deleted-branches.tsv"; : >"$f"; chmod "$mode" "$f"
+    merge_pr; check "log mode $mode" 0 "$rc"; kept_remote "$HEAD_SHA" "log mode $mode"
+    same "log mode $mode: one line" "$ONE_LINE" "$(grep -c "$B" <<<"$err")"; chmod "$BACK_TO_RW" "$f"
+  done
+fi
+
+# --- a branch brought back after a remote-only deletion by the merge stays -------------------------------------------------------------
+sweep_branches() {   # the branch pass in R, with the github driver over the fake gh
+  mkdir -p "$R/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$R/.git/agent-kit/branch-cleanup.since"
+  out="$(cd "$R" && "$src/kit/bin/landing/sweep" --branches "$@" 2>&1)"
+}
+has_local() { git -C "$R" show-ref -q --verify "refs/heads/$1"; }
+for gone in kit host; do   # the merge deleted the head, or GitHub had removed it already
+  prepare; git -C "$R" branch -q -D "$B"
+  [ "$gone" = kit ] || git -C "$BARE" update-ref -d "refs/heads/$B"
+  merge_pr; check "no local copy, $gone" 0 "$rc"; same "no local copy, $gone: the remote branch is gone" "" "$(remote_sha "$B")"
+  logged remote "$B" "$HEAD_SHA" no-copy
+  git -C "$R" branch "$B" "$HEAD_SHA"
+  for old in "" --old-branches; do
+    sweep_branches $old; has_local "$B" || { echo "  brought back after a remote deletion ($gone) $old: deleted"; fails=$((fails+1)); }
+  done
+done
+# with a local copy at the merge, that leftover goes once; brought back after that, it stays
+prepare; merge_pr; sweep_branches
+! has_local "$B" || { echo "  the leftover of a remote deletion stays: $out"; fails=$((fails+1)); }
+contains "the leftover: says the full commit and the command" "$SAY_DEL $B ($HEAD_SHA); $SAY_BACK git branch $B $HEAD_SHA" "$out"
+git -C "$R" branch "$B" "$HEAD_SHA"; sweep_branches --old-branches
+has_local "$B" || { echo "  brought back after the leftover went: deleted"; fails=$((fails+1)); }
 
 exit "$fails"
