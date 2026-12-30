@@ -75,6 +75,33 @@ later go-env stops go-env "$go_project" "$GO_ANSWERS" "$(go_env_fails)"
 later baseline stops baseline "$python_project" "$PYTHON_ANSWERS" "$(node_dies first "$FIRST_LITERALS")"
 later slow-go slow slow-go "$go_project" "$GO_ANSWERS" "$(go_slow)"
 later no-python left_out no-python "$python_project" "$PYTHON_ANSWERS" 'python3' "$(path_without python3)"
+swift_project="$(generator swift <<'GEN'
+mkdir -p Sources/App test
+printf '// swift-tools-version: 6.0\n' >Package.swift
+printf 'struct App {}\n' >Sources/App/App.swift
+echo 'exit 0' >test/app.test.sh
+GEN
+)"
+later swift left_out swift "$swift_project" '.profile = "swift-macos"' 'python3' "$(path_without python3)"
+# a Vue compiler that is there, with `parse` and no `babelParse`
+half_compiler() {
+  local broken="$tmp/half-compiler"
+  mkdir -p "$broken/vue"; printf 'exports.parse = () => ({});\n' >"$broken/vue/compiler-sfc.js"
+  generated half-vue "$vue_project" '.profile = "vue"'
+  NODE_PATH="$broken" second_call
+  exits "a Vue compiler without babelParse: the run stops" "$EXIT_STOPPED"
+  matches "a Vue compiler without babelParse: it names the check" 'vue-template' "$out"
+  no_ "a Vue compiler without babelParse: nothing is left out" grep -qF "$LEFT_OUT_WORDS" <<<"$out"
+  no_ "a Vue compiler without babelParse: no first commit" git -C "$P" rev-parse -q --verify HEAD
+}
+vue_project="$(generator vue <<'GEN'
+mkdir -p src test
+printf '{"name":"demo-app","private":true,"dependencies":{"vue":"^3.5.0"}}\n' >package.json
+printf '<template>\n  <h1></h1>\n</template>\n' >src/App.vue
+echo 'exit 0' >test/app.test.sh
+GEN
+)"
+later half-vue half_compiler
 js_project="$(generator js <<'GEN'
 mkdir -p src test
 printf '{"name":"demo-app","private":true}\n' >package.json

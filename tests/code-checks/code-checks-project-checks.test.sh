@@ -341,6 +341,19 @@ grammar() {
 grammar "$LITERALS" "$RUN_LITERALS"
 grammar "$TEMPLATE" "$RUN_TEMPLATE"
 
+# --- a call that is never reached is no call ----------------------------------------------------------------------------------
+unwired "after || on its line" scripts/check.sh "true || $RUN_LITERALS"
+unwired "after an exit" scripts/check.sh "exit 0; $RUN_LITERALS"
+unwired "after an exit on its own line" scripts/check.sh "exit 0" "$RUN_LITERALS"
+unwired "after exec" scripts/check.sh "exec make check; $RUN_LITERALS"
+unwired "after exec on its own line" scripts/check.sh "exec make check" "$RUN_LITERALS"
+for command in "true || $RUN_LITERALS" "exit 0; $RUN_LITERALS" "exec make check && $RUN_LITERALS"; do
+  base; put agent-kit.json "$(adapter_json "$command")"; want "the adapter's check: $command" "$LITERALS" "$EXIT_MISSING"
+done
+counted "after && on its line" scripts/check.sh "make check && $RUN_LITERALS"
+counted "after an exit that may not run" scripts/check.sh "[ -f go.mod ] || exit 1" "$RUN_LITERALS"
+counted "after an exit inside an if" scripts/check.sh "if [ -z \"\$CI\" ]; then" "  exit 0" "fi" "$RUN_LITERALS"
+
 # --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
 # the matching files sort before the filler, so a search that stops at its first match leaves the listing still writing
 readonly FILLER_COUNT=3000

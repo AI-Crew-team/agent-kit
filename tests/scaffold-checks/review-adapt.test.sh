@@ -70,6 +70,8 @@ mentioned in-a-comment "true # $STRUCTURE_CALL" pile "$ADDED_STRUCTURE"
 mentioned echoed "echo $STRUCTURE_CALL" pile "$ADDED_STRUCTURE"
 mentioned updating "$STRUCTURE_CALL --update-baseline" pile "$ADDED_STRUCTURE"
 mentioned failure-lost "$STRUCTURE_CALL || true" pile "$ADDED_STRUCTURE"
+mentioned not-reached "true || $STRUCTURE_CALL" pile "$ADDED_STRUCTURE"
+mentioned literals-not-reached 'true || node scripts/lint/code-checks.mjs literals .' literal "$ADDED_LITERALS"
 mentioned literals-comment 'true # node scripts/lint/code-checks.mjs literals .' literal "$ADDED_LITERALS"
 mentioned literals-echoed 'echo node scripts/lint/code-checks.mjs literals .' literal "$ADDED_LITERALS"
 

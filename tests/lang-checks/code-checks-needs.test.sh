@@ -75,4 +75,7 @@ vue_run; missing "no Vue compiler" 'the Vue compiler'
 mkdir -p "$tmp/broken-vue/vue"
 printf 'throw new Error("%s");\n' "$REASON" >"$tmp/broken-vue/vue/compiler-sfc.js"
 NODE_PATH="$tmp/broken-vue" vue_run; failing "a Vue compiler that fails"
+mkdir -p "$tmp/half-vue/vue"
+printf 'exports.parse = () => ({});\n' >"$tmp/half-vue/vue/compiler-sfc.js"
+NODE_PATH="$tmp/half-vue" vue_run; failing "a Vue compiler with parse and no babelParse"
 exit $((fails > 0))

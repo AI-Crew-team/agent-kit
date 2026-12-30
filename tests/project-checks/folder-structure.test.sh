@@ -142,6 +142,12 @@ keeps "if not, then exit" "if ! $CALL; then exit 1; fi"
 keeps "if not, then exit, several lines" "if ! $CALL; then${NL}  echo failed${NL}  exit 1${NL}fi"
 counted "if not, a script that shows the end of the if later" scripts/check.sh "if ! $CALL; then" "  exit 1" "fi"
 
+# --- a call that is never reached is no call ----------------------------------------------------------------------------------
+swallows "after ||" "true || $CALL"
+swallows "after an exit" "exit 0; $CALL"
+swallows "after exec" "exec make check; $CALL"
+keeps "after &&" "make check && $CALL"
+
 # --- reads and never writes; shape -------------------------------------------------------------------------------------------
 listing() { find "$p" -path "$p/.git" -prune -o -type f -exec cksum {} + | LC_ALL=C sort; }
 base; before="$(listing)"; run

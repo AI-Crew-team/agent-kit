@@ -5,7 +5,7 @@
 # reads: kit/skills/scaffold kit/templates/project kit/project-checks
 # shellcheck source=lib/stacks.sh
 source "$(dirname "$0")/lib/stacks.sh"
-readonly LITERALS_WORD='code-checks.mjs literals'
+readonly LITERALS_WORD='code-checks.mjs literals' EXIT_HOOK=3
 readonly PLACEHOLDER='<the command that is there>'
 readonly WRAP=' && (\n<the command that is there>\n)'
 readonly FORM_PATTERN='(bash|node) .*<the command that is there>[^)]*\)'
@@ -82,12 +82,45 @@ jq --arg g "bash $tmp/gen/with-go.sh" '.generator = $g | .needs = []' "$A" >"$A.
 built "new, no go"
 if [ "$rc" = "$EXIT_DONE" ]; then left_out "new, no go"; follow "new, no go"; fi
 
+# named_again LABEL: one more run of the same command; it ends with exit 0 and names what was left out
+named_again() {
+  adapt
+  exits "$1: the run finishes" "$EXIT_DONE"
+  matches "$1: the omission is named" 'literals check is not in .check' "$out"
+  matches "$1: the step is named" 'To add it: install [^`]*(^|[^A-Za-z])[Gg]o([^A-Za-z]|$)' "$out"
+}
+go_repo() { repo "$1"; put go.mod 'module demo' '' "$GO_DIRECTIVE"; put main.go 'package main' '' 'func main() {}'; commit; }
+
+# stopped after the kit's files were written, in the private layout, and resumed
+go_repo resumed
+adapt_answers private '.profile = "go-server"'
+export SCAFFOLD_FAIL_AFTER=kit-files
+adapt
+unset SCAFFOLD_FAIL_AFTER
+exits "resumed, no go: the stop" "$EXIT_HOOK"
+named_again "resumed, no go"
+no_ "resumed, no go: no literals baseline" test -e "$P/private/$LITERALS_BASELINE"
+
+# an old check that only prints the call makes none
+go_repo echoed
+adapt_answers committed ".profile = \"go-server\" | .check = \"echo node scripts/lint/$LITERALS_WORD .\""
+adapt
+exits "an echoed call, no go: adapt" "$EXIT_DONE"
+matches "an echoed call, no go: the omission is named" 'literals check is not in .check' "$out"
+no_ "an echoed call, no go: no literals baseline" git -C "$P" cat-file -e "kit-setup:$LITERALS_BASELINE"
+
 repo adapted; put go.mod 'module demo' '' "$GO_DIRECTIVE"; put main.go 'package main' '' "var port = $MAGIC" '' 'func main() {}'; commit
 adapt_answers committed '.profile = "go-server"'
 adapt
 exits "adapted, no go: adapt" "$EXIT_DONE"
 on_kit_branch "adapted, no go"
 left_out "adapted, no go"
+git -C "$P" checkout -q main
+named_again "adapted, no go, run again"
+git -C "$P" checkout -q kit-setup
 follow "adapted, no go"
+PATH="$go_root/bin:$PATH" adapt
+exits "after the step: the run finishes" "$EXIT_DONE"
+no_ "after the step: nothing is named as left out" grep -qE 'literals check is not in' <<<"$out"
 PATH="$WITH_GO"
 exit "$fails"

@@ -107,3 +107,24 @@ gather() {
   done
   jobs_started=()
 }
+
+# snapshot: the files and links outside .git and private/, the refs, the branch, the index and the status
+snapshot() {
+  (cd "$P" && find . \( -path ./.git -o -path ./private \) -prune -o -type f -exec cksum {} + -o -print) | LC_ALL=C sort
+  git -C "$P" for-each-ref
+  git -C "$P" symbolic-ref HEAD
+  git -C "$P" ls-files -s
+  git -C "$P" status --porcelain 2>&1
+}
+# node_then NAME PATTERN COMMANDS: prints a folder whose node runs the shell COMMANDS, once, before the run that fits PATTERN
+node_then() {
+  script "$tmp/standin/$1/node" <<EOF2
+case "\$*" in $(printf '%q' "$2" | sed 's/\\\*/*/g'))
+  if [ ! -e "$tmp/standin/$1/ran" ]; then : >"$tmp/standin/$1/ran"; $3; fi ;;
+esac
+exec "$real_node" "\$@"
+EOF2
+  printf '%s' "$tmp/standin/$1"
+}
+# listed PATH: the output names PATH on a line of its own
+listed() { grep -qE -- "^[[:space:]]*([-*][[:space:]]+)?${1//./\\.}[[:space:]]*\$" <<<"$out"; }
