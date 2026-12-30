@@ -4,7 +4,7 @@
 # Fixtures are heredocs; a line that must be reported carries the mark of lib/code-checks.sh.
 # reads: kit/templates/project/lint
 # shellcheck source=lib/code-checks.sh
-source "$(dirname "$0")/lib/code-checks.sh"
+source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 
 new_repo comments
 source_file comments.swift <<'SWIFT'

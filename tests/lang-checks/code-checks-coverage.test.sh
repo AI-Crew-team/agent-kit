@@ -3,7 +3,7 @@
 # README says what is covered.
 # reads: kit/templates/project/lint
 # shellcheck source=lib/code-checks.sh
-source "$(dirname "$0")/lib/code-checks.sh"
+source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 readonly TWO=2 THREE=3
 
 # note LABEL LANGUAGE COUNT

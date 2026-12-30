@@ -3,7 +3,7 @@
 # A `/*!*/` in a fixture marks the line the message has to name.
 # reads: kit/templates/project/lint
 # shellcheck source=lib/code-checks.sh
-source "$(dirname "$0")/lib/code-checks.sh"
+source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 readonly NOT_DIGIT='[^0-9]'
 
 # unreadable LABEL: stdin is bad.swift, beside a good file that has a finding
