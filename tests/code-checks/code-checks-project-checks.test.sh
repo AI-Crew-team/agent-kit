@@ -232,6 +232,19 @@ counted "a manual rule allowed to fail" .gitlab-ci.yml "lint:" "  rules:" "    -
 counted "a manual rule allowed to fail, said last" .gitlab-ci.yml "lint:" "  script:" "    - $RUN_LITERALS" "  rules:" \
   "    - when: manual" "      allow_failure: true"
 
+# --- a whole GitHub job that may fail, and calls whose failure still gets through --------------------------------------------
+unwired "a GitHub job that continues on error" .github/workflows/ci.yml "jobs:" "  lint:" "    continue-on-error: true" \
+  "    steps:" "      - run: $RUN_LITERALS"
+unwired "a GitHub job that continues on error, said last" .github/workflows/ci.yml "jobs:" "  lint:" "    steps:" \
+  "      - run: $RUN_LITERALS" "    continue-on-error: true"
+counted "another GitHub job continues on error" .github/workflows/ci.yml "jobs:" "  audit:" "    continue-on-error: true" \
+  "    steps:" "      - run: npm audit" "  lint:" "    steps:" "      - run: $RUN_LITERALS"
+counted "a GitHub job after the one that runs it continues on error" .github/workflows/ci.yml "jobs:" "  lint:" \
+  "    steps:" "      - run: $RUN_LITERALS" "  audit:" "    continue-on-error: true" "    steps:" "      - run: npm audit"
+counted "&& a command with a pipe" scripts/check.sh "$RUN_LITERALS && echo ok | cat"
+counted "|| exit with the quoted status" scripts/check.sh "$RUN_LITERALS || exit \"\$?\""
+counted "|| exit with the status" scripts/check.sh "$RUN_LITERALS || exit \$?"
+
 # --- a repository whose file list is larger than a pipe holds ----------------------------------------------------------------
 # the matching files sort before the filler, so a search that stops at its first match leaves the listing still writing
 readonly FILLER_COUNT=3000

@@ -664,7 +664,14 @@
   "findings": [
    "'abc'"
   ]
+ }, {
+  "id": "define-model-method-is-not-the-macro",
+  "code": "db.defineModel(\"orders\");",
+  "findings": [
+   "\"orders\""
+  ]
  },
+
  {
   "id": "import-attributes",
   "code": "import data from './a.json' with { type: 'json' }; export { default as more } from './b.json' with { type: 'json' }; export * from './c.json' with { type: 'json' };",

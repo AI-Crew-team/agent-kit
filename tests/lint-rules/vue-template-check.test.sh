@@ -4,7 +4,7 @@
 # AGENT_KIT_TEST_NODE_MODULES names a node_modules folder that holds `vue`. Without it that part prints SKIP.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=1 EXIT_CANNOT=2
-readonly ONE=1 TWO=2
+readonly ONE=1 TWO=2 THREE=3
 readonly COMPARED=5000
 readonly BAD_COND='<template><p v-if="a &amp;&amp; b" /></template>'
 readonly GOOD='<template><p v-if="ready">{{ name }}</p></template>'
@@ -77,6 +77,14 @@ contains "the compared number is reported" "$COMPARED" "$out"
 # a finding's key holds the whole expression, so only its message tells which value was reported
 messages="$("$node_bin" -e 'console.log(JSON.parse(process.argv[1]).map((f) => f.message).join("\n"))' "$out" 2>/dev/null)"
 lacks "no key is reported" "key." "$messages"
+
+# --- a key written as a template string: the expressions inside it are checked, its text and resulting strings are not ---------
+put app/keytpl/K.vue '<template><p :id="$t(`item.${n > '"$COMPARED"' ? `a` : `b`}`)">{{ $t(`item.${n > '"$COMPARED"' ? '"'"'a'"'"' : '"'"'b'"'"'}`) }}</p><p>{{ $t(`item.${kind === "bad-kind" ? "a" : "b"}.title`) }}</p></template>'
+run "$tmp/app" --json keytpl/K.vue; check "template keys: exit" "$EXIT_FINDINGS" "$rc"; count "template keys: compared values only" "$THREE"
+contains "the compared number in a template key is reported" "$COMPARED" "$out"
+contains "the compared string in a template key is reported" "bad-kind" "$out"
+messages="$("$node_bin" -e 'console.log(JSON.parse(process.argv[1]).map((f) => f.message).join("\n"))' "$out" 2>/dev/null)"
+lacks "the text of a template key is not reported" "item." "$messages"
 
 # --- which files are read ----------------------------------------------------------------------------------------------------
 put app/walk/src/A.vue "$GOOD"

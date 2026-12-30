@@ -28,6 +28,10 @@ put tight.js '/* eslint-disable --why */'
 put tight-line.js '// eslint-disable-next-line --why' 'f();'
 # the linter reads any white space after the slashes, a non-breaking space too
 printf '//\302\240eslint-disable-next-line\nf();\n' >"$R/nbsp.js"
+# a rule list of only commas and blanks names no rule, so every rule is off
+put commas.js '/* eslint-disable , */'
+put commas-line.js '// eslint-disable-next-line ,' 'f();'
+put commas-long.js '/* eslint-disable' '   , ,' '*/'
 # fine: comments that leave the rule on
 put named-dashes.js '/* eslint-disable no-console --- no-literal-values stays on */'
 put named-tight.js '// eslint-disable-next-line no-console --no-literal-values stays on'
@@ -39,7 +43,7 @@ put after.js '// eslint-disable-next-line no-console' 'f(no-literal-values);'
 stage
 run
 exits "findings" "$EXIT_FINDINGS"
-for file in line split list long reason dashes tight tight-line nbsp; do finds "$file.js" "$file.js:1" "$DISABLED"; done
+for file in line split list long reason dashes tight tight-line nbsp commas commas-line commas-long; do finds "$file.js" "$file.js:1" "$DISABLED"; done
 for file in other other-long described described-long after named-dashes named-tight; do no_path "$file.js leaves the rule on" "$file.js"; done
 run --update-baseline
 exits "a disable comment is never baselined" "$EXIT_FINDINGS"
