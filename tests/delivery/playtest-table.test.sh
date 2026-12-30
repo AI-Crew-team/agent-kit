@@ -6,6 +6,9 @@ source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_BAD=2
 readonly SHORT=7
 readonly SLOW_LINE_SECONDS=0.02
+readonly B1_FILE=manual-check/b1.png GONE_FILE=manual-check/gone.png
+# A UTF-8 locale under which macOS sorts, and so compares, every emoji as equal. A system without it runs in C.
+readonly SORTING_LOCALE=en_US.UTF-8
 readonly EXTRA_ID=9   # an id the plan does not have
 readonly LATE_ID=4    # the late line of the plan
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
@@ -92,8 +95,8 @@ table "$r1" "$r2" "$r3" "${acc4/owner,/autoloop,}" "$rb1"; refused "accepted by 
 table "$r1" "$r2" "${r3/pass (run)/pass (test)}" "$r4" "$rb1"; malformed "a test row with a commit" "Commit"
 table "$r1" "$r2" "| ✅ pass (test) | 3 | No doc uses the old name. | A test. | Passed. | tests/t.test.txt#refuses a future date | - |" "$r4" "$rb1"
 refused "a changed type with no Changed: line" "Changed:"
-table "$r1" "$r2" "$r3" "$r4" "${rb1/manual-check\/b1.png/manual-check\/gone.png}"; refused "missing evidence" "manual-check/gone.png"
-table "$r1" "$r2" "$r3" "$r4" "${rb1/manual-check\/b1.png/-}"; malformed "a pass row with no evidence" "evidence"
+table "$r1" "$r2" "$r3" "$r4" "${rb1/$B1_FILE/$GONE_FILE}"; refused "missing evidence" "$GONE_FILE"
+table "$r1" "$r2" "$r3" "$r4" "${rb1/$B1_FILE/-}"; malformed "a pass row with no evidence" "evidence"
 table "$r1" "$r2" "${r3/| $c |/| zzzzzzz |}" "$r4" "$rb1"; malformed "a commit that is no hash" "Commit"
 table "${r1/Opened the takes list./}" "$r2" "$r3" "$r4" "$rb1"; malformed "an empty How cell" "How"
 table "${r1/| $c |/|}" "$r2" "$r3" "$r4" "$rb1"; malformed "a row with six cells" "seven"
@@ -112,6 +115,8 @@ g reset -q --hard "$full"
 # --- 2: the icon matches the state, and every ⚠️ or ❌ row is explained ---------------------------------------------------------
 table "${r1/✅/❌}" "$r2" "$r3" "$r4" "$rb1"; refused "a pass row with the failed icon" "row 1"
 table "$r1" "$r2" "$r3" "${r4/⚠️/✅}" "$rb1"; refused "a late row with the passed icon" "row 4"
+table "${r1/✅/❌}" "$r2" "$r3" "$r4" "$rb1"; LC_ALL="$SORTING_LOCALE" refused "a pass row with the failed icon, in a sorting locale" "row 1"
+table "$r1" "$r2" "$r3" "${r4/⚠️/✅}" "$rb1"; LC_ALL="$SORTING_LOCALE" refused "a late row with the passed icon, in a sorting locale" "row 4"
 table "$r1" "$r2" "$r3" "${r4/⚠️/⚠}" "$rb1"; ok "the warning sign without its variation selector"
 record "$header" "$rule" "$r1" "$r2" "$r3" "$r4" "$rb1"; refused "a late row with no explanation" "explanation"
 record "$header" "$rule" "$r1" "$r2" "$r3" "$r4" "$rb1" "" "- $LATE_ID:"; refused "an empty explanation" "explanation"
