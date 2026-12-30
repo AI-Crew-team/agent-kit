@@ -1,0 +1,686 @@
+[
+ {
+  "id": "small-numbers",
+  "code": "f(0, 1, -1, 0n, 1n);",
+  "findings": []
+ },
+ {
+  "id": "empty-bool-null",
+  "code": "f('', \"\", ``, true, false, null, undefined);",
+  "findings": []
+ },
+ {
+  "id": "numbers",
+  "code": "f(2, -2, 10, 0.5, 0x10, 1e3, 2n);",
+  "findings": [
+   "2",
+   "2",
+   "10",
+   "0.5",
+   "0x10",
+   "1e3",
+   "2n"
+  ]
+ },
+ {
+  "id": "number-default-param",
+  "code": "function f(n = 5) { return n; }",
+  "findings": [
+   "5"
+  ]
+ },
+ {
+  "id": "number-array",
+  "code": "const list = [1, 42];",
+  "findings": [
+   "42"
+  ]
+ },
+ {
+  "id": "number-return",
+  "code": "export function f(x) { return x ?? 30; }",
+  "findings": [
+   "30"
+  ]
+ },
+ {
+  "id": "strings",
+  "code": "f('abc', \"a-b.json\", ' ', '\\n');",
+  "findings": [
+   "'abc'",
+   "\"a-b.json\"",
+   "' '",
+   "'\\n'"
+  ]
+ },
+ {
+  "id": "compare",
+  "code": "if (user.role === 'admin') f();",
+  "findings": [
+   "'admin'"
+  ]
+ },
+ {
+  "id": "switch-case",
+  "code": "switch (k) { case 'open': break; }",
+  "findings": [
+   "'open'"
+  ]
+ },
+ {
+  "id": "regex",
+  "code": "f(/ab+c/);",
+  "findings": [
+   "/ab+c/"
+  ]
+ },
+ {
+  "id": "template-bare",
+  "code": "f(`item-${id}`);",
+  "findings": [
+   "item-"
+  ]
+ },
+ {
+  "id": "template-no-text",
+  "code": "f(`${a}${b}`);",
+  "findings": []
+ },
+ {
+  "id": "template-separator",
+  "code": "f(`${a} ${b}`);",
+  "findings": [
+   "`${"
+  ]
+ },
+ {
+  "id": "join-separator",
+  "code": "list.join(' ');",
+  "findings": [
+   "' '"
+  ]
+ },
+ {
+  "id": "const-upper",
+  "code": "const MAX = 30; const NAME = 'abc'; const TEXT = 'Sample data reset'; const RE = /x/;",
+  "findings": []
+ },
+ {
+  "id": "const-enum",
+  "code": "export const Kind = Object.freeze({ A: 'a', B: { C: 2 } });",
+  "findings": []
+ },
+ {
+  "id": "const-capital-list",
+  "code": "const Sizes = [12, 14];",
+  "findings": []
+ },
+ {
+  "id": "const-lower",
+  "code": "const max = 30;",
+  "findings": [
+   "30"
+  ]
+ },
+ {
+  "id": "let-upper",
+  "code": "let MAX = 30; var MIN = 20;",
+  "findings": [
+   "30",
+   "20"
+  ]
+ },
+ {
+  "id": "object-lower",
+  "code": "const kinds = { a: 'abc' };",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "function-in-constant",
+  "code": "const Make = () => 'abc';",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "method-in-constant",
+  "code": "const Api = { run() { return 30; } };",
+  "findings": [
+   "30"
+  ]
+ },
+ {
+  "id": "callback-in-constant",
+  "code": "const ITEMS = list.map(function (x) { return x * 30; });",
+  "findings": [
+   "30"
+  ]
+ },
+ {
+  "id": "destructure-default",
+  "code": "const { A = 30 } = x;",
+  "findings": [
+   "30"
+  ]
+ },
+ {
+  "id": "named-by-value",
+  "code": "const N_10 = 10;",
+  "findings": [
+   "N_10"
+  ]
+ },
+ {
+  "id": "text-in-object",
+  "code": "showToast({ title: 'Sample data reset' });",
+  "findings": [
+   "'Sample data reset'"
+  ]
+ },
+ {
+  "id": "text-off",
+  "code": "showToast({ title: 'Sample data reset' }); f(`Hi ${n} there`);",
+  "findings": [],
+  "options": {
+   "text": false
+  }
+ },
+ {
+  "id": "text-default-on-empty-options",
+  "code": "f('Sample data reset');",
+  "findings": [
+   "Sample data reset"
+  ],
+  "options": {}
+ },
+ {
+  "id": "text-template",
+  "code": "f(`Hello ${name}`);",
+  "findings": [
+   "Hello "
+  ]
+ },
+ {
+  "id": "text-newline",
+  "code": "f('first\\nsecond');",
+  "findings": [
+   "first"
+  ]
+ },
+ {
+  "id": "text-error",
+  "code": "throw new Error('Something went wrong');",
+  "findings": [
+   "Something went wrong"
+  ]
+ },
+ {
+  "id": "text-export",
+  "code": "export const title = 'Sample data reset'; export default 'Other text here';",
+  "findings": [
+   "Sample data reset",
+   "Other text here"
+  ]
+ },
+ {
+  "id": "text-off-still-values",
+  "code": "f('abc', 30, `item-${id}`, ' ');",
+  "findings": [
+   "'abc'",
+   "30",
+   "item-",
+   "' '"
+  ],
+  "options": {
+   "text": false
+  }
+ },
+ {
+  "id": "imports",
+  "code": "import a from 'x-y'; import 'side.css'; export * from 'z'; export { b } from 'w'; export * as ns from 'v';",
+  "findings": []
+ },
+ {
+  "id": "dynamic-import",
+  "code": "const a = () => import('./lazy.js'); const b = (n) => import(`./pages/${n}.js`);",
+  "findings": []
+ },
+ {
+  "id": "dynamic-import-argument-only",
+  "code": "import('./a.js').then((m) => m.run('abc'));",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "directive",
+  "code": "'use strict';\n'use client';\nfunction f() { 'use server'; }",
+  "findings": []
+ },
+ {
+  "id": "string-statement-not-directive",
+  "code": "f();\n'abc';",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "keys",
+  "code": "f({ 'a-b': x, 5: y, 'with space': z }); class A { 'm-n'() {} 'p q' = x; }",
+  "findings": []
+ },
+ {
+  "id": "destructure-key",
+  "code": "const { 'a-b': x } = y;",
+  "findings": []
+ },
+ {
+  "id": "computed-key",
+  "code": "f({ ['abc']: x, [30]: y }); f(obj['key']);",
+  "findings": [
+   "'abc'",
+   "30",
+   "'key'"
+  ]
+ },
+ {
+  "id": "key-object-value",
+  "code": "f({ 'a-b': 'abc' });",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "typeof",
+  "code": "f(typeof x === 'string', typeof x !== 'undefined', 'number' == typeof x, typeof x != 'object');",
+  "findings": []
+ },
+ {
+  "id": "typeof-lookalikes",
+  "code": "f(x.type === 'string', typeof x + 'abc', g(typeof x) === 'def', typeof x === y + 'ghi', typeof x > 'jkl');",
+  "findings": [
+   "'string'",
+   "'abc'",
+   "'def'",
+   "'ghi'",
+   "'jkl'"
+  ]
+ },
+ {
+  "id": "test-titles",
+  "code": "describe('renders the list', () => { it('shows rows', () => {}); test('has-one', () => {}); }); suite('unit', () => {});",
+  "findings": []
+ },
+ {
+  "id": "test-modifiers",
+  "code": "describe.only('a b', f); it.skip('c d', f); it.todo('e f'); test.concurrent('g h', f); describe.skip('i', f); test.only(`row ${n}`, f);",
+  "findings": []
+ },
+ {
+  "id": "test-each",
+  "code": "it.each(rows)('adds %s and %s', f); describe.each(rows)('with %s', f); test.each(rows)(`n ${x}`, f); it.concurrent.each(rows)('c %s', f);",
+  "findings": []
+ },
+ {
+  "id": "test-describe-step",
+  "code": "test.describe('a group', () => { test.step('first step', async () => {}); }); test.describe.only('other group', f); test.describe.serial('third', f);",
+  "findings": []
+ },
+ {
+  "id": "test-body",
+  "code": "it('works fine', () => { expect(x).toBe('abc'); });",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "test-timeout",
+  "code": "it('works fine', f, 5000);",
+  "findings": [
+   "5000"
+  ]
+ },
+ {
+  "id": "test-each-table",
+  "code": "it.each([[30, 'abc']])('adds %s', f);",
+  "findings": [
+   "30",
+   "'abc'"
+  ]
+ },
+ {
+  "id": "test-options",
+  "code": "test('a title', { tag: 'slow' }, f);",
+  "findings": [
+   "'slow'"
+  ]
+ },
+ {
+  "id": "regex-test-is-not-a-test",
+  "code": "pattern.test('abc'); /x+/.test('def');",
+  "findings": [
+   "'abc'",
+   "'def'",
+   "/x+/"
+  ]
+ },
+ {
+  "id": "lookalike-test-names",
+  "code": "emitter.it('abc'); bus.describe('def'); form.suite('ghi'); items('jkl'); edit('mno');",
+  "findings": [
+   "'abc'",
+   "'def'",
+   "'ghi'",
+   "'jkl'",
+   "'mno'"
+  ]
+ },
+ {
+  "id": "title-variable-then-value",
+  "code": "it(name, () => f('abc'));",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "key-functions",
+  "code": "f(t('menu.title'), $t('a.b'), te('c.d'), tm('e.f'), rt('g.h'));",
+  "findings": []
+ },
+ {
+  "id": "key-functions-member",
+  "code": "f(i18n.global.t('menu.title'), this.$t('a.b'), i18n?.t('c.d'));",
+  "findings": []
+ },
+ {
+  "id": "key-template",
+  "code": "f(t(`menu.${id}`));",
+  "findings": []
+ },
+ {
+  "id": "key-second-argument",
+  "code": "t('menu.title', 'Fallback text here');",
+  "findings": [
+   "Fallback text here"
+  ]
+ },
+ {
+  "id": "key-params",
+  "code": "t('menu.title', { name: 'abc' }, 30);",
+  "findings": [
+   "'abc'",
+   "30"
+  ]
+ },
+ {
+  "id": "key-lookalikes",
+  "code": "translate('a.b'); format('c.d'); at('e.f'); i18n[t]('g.h'); t.format('i.j');",
+  "findings": [
+   "'a.b'",
+   "'c.d'",
+   "'e.f'",
+   "'g.h'",
+   "'i.j'"
+  ]
+ },
+ {
+  "id": "key-option",
+  "code": "f(tr('a.b'), x.tr('c.d')); t('e.f');",
+  "findings": [
+   "'e.f'"
+  ],
+  "options": {
+   "keyFunctions": [
+    "tr"
+   ]
+  }
+ },
+ {
+  "id": "key-option-empty",
+  "code": "t('a.b');",
+  "findings": [
+   "'a.b'"
+  ],
+  "options": {
+   "keyFunctions": []
+  }
+ },
+ {
+  "id": "jsx-text",
+  "code": "f(<p>Hello</p>);",
+  "findings": [
+   "Hello"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-text-non-latin",
+  "code": "f(<p>Привет</p>);",
+  "findings": [
+   "Привет"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-text-digits",
+  "code": "f(<p>42</p>);",
+  "findings": [
+   "42"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-text-symbols",
+  "code": "f(<p> · : — </p>);\nf(<div>\n  <b>{x}</b>\n</div>);",
+  "findings": [],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-text-off",
+  "code": "f(<p>Hello</p>);",
+  "findings": [],
+  "ext": "jsx",
+  "options": {
+   "text": false
+  }
+ },
+ {
+  "id": "jsx-fragment",
+  "code": "f(<>Save changes</>);",
+  "findings": [
+   "Save changes"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-expression-text",
+  "code": "f(<p>{'Hello there'}</p>); f(<p>{`Hi ${n}`}</p>);",
+  "findings": [
+   "Hello there",
+   "Hi "
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-expression-value",
+  "code": "f(<p>{t('a.b')}{count}{0}</p>);",
+  "findings": [],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-expression-number",
+  "code": "f(<C count={30} />);",
+  "findings": [
+   "30"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-text-attributes",
+  "code": "f(<input placeholder=\"Your name\" />, <img alt=\"Logo\" />, <a title=\"Open\" />, <b aria-label=\"Close\" />, <C label=\"Name\" />);",
+  "findings": [
+   "Your name",
+   "Logo",
+   "Open",
+   "Close",
+   "Name"
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-other-attributes",
+  "code": "f(<input className=\"btn primary\" type=\"text\" id=\"main\" data-testid=\"row\" href=\"/a\" key=\"k\" name=\"n\" role=\"button\" />);",
+  "findings": [],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-empty-attributes",
+  "code": "f(<img alt=\"\" title=\"\" />);",
+  "findings": [],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-bound-attributes",
+  "code": "f(<C title={t(\"a.b\")} alt={name} />);",
+  "findings": [],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-bound-attribute-text",
+  "code": "f(<C title={ok ? \"Yes\" : \"No\"} label={`Hi ${n}`} />);",
+  "findings": [
+   "Yes",
+   "No",
+   "Hi "
+  ],
+  "ext": "jsx"
+ },
+ {
+  "id": "jsx-attribute-text-off",
+  "code": "f(<input placeholder=\"Your name\" />);",
+  "findings": [],
+  "ext": "jsx",
+  "options": {
+   "text": false
+  }
+ },
+ {
+  "id": "ts-literal-types",
+  "code": "type A = 'a' | 'b'; type B = 5 | -3; let x: 'c d'; function f(a: 'e'): 'g' { return a as 'g'; }",
+  "findings": [],
+  "ext": "ts"
+ },
+ {
+  "id": "ts-type-positions",
+  "code": "interface I { 'k l': string; m: 'n' } type P = Pick<I, 'm'>; type Q = I['m']; type R = `id-${string}`; const v = x satisfies 'o'; f<'p'>(y);",
+  "findings": [],
+  "ext": "ts"
+ },
+ {
+  "id": "ts-import-type",
+  "code": "type T = import('x-y').Foo; declare module 'abc' { export const z: number; }",
+  "findings": [],
+  "ext": "ts"
+ },
+ {
+  "id": "ts-enum",
+  "code": "enum E { A = 'a', B = 5, C = 'c d' } export const enum F { G = 'g' } declare enum H { I = 7 }",
+  "findings": [],
+  "ext": "ts"
+ },
+ {
+  "id": "ts-values-near-types",
+  "code": "const s = 'abc' as const; f<'t'>('def'); g(x as unknown === 'ghi'); function h(n: number = 30) {}",
+  "findings": [
+   "'abc'",
+   "'def'",
+   "'ghi'",
+   "30"
+  ],
+  "ext": "ts"
+ },
+ {
+  "id": "ts-use-next-to-enum",
+  "code": "enum E { A = 'a' } f('abc', E.A);",
+  "findings": [
+   "'abc'"
+  ],
+  "ext": "ts"
+ },
+ {
+  "id": "glob-import",
+  "code": "const pages = import.meta.glob('./pages/*.js', { query: '?raw' }); f(import.meta.glob(['./a/*.js', './b/*.js']));",
+  "findings": []
+ },
+ {
+  "id": "require-source",
+  "code": "const fs = require('node:fs'); f(require('./data.json'));",
+  "findings": []
+ },
+ {
+  "id": "mock-path",
+  "code": "vi.mock('./a.js'); vi.doMock('./b.js'); jest.mock('./c.js');",
+  "findings": []
+ },
+ {
+  "id": "mock-import",
+  "code": "await vi.importActual('./a.js'); await vi.importMock('./b.js');",
+  "findings": []
+ },
+ {
+  "id": "mock-factory-still-checked",
+  "code": "vi.mock('./a.js', () => ({ name: 'abc' }));",
+  "findings": [
+   "'abc'"
+  ]
+ },
+ {
+  "id": "asset-url",
+  "code": "f(new URL('./logo.svg', import.meta.url));",
+  "findings": []
+ },
+ {
+  "id": "other-url-still-checked",
+  "code": "f(new URL('/path', base));",
+  "findings": [
+   "'/path'"
+  ]
+ },
+ {
+  "id": "inline-snapshot",
+  "code": "expect(x).toMatchInlineSnapshot(`\"a b\"`); expect(g).toThrowErrorMatchingInlineSnapshot(`[Error: a b]`);",
+  "findings": []
+ },
+ {
+  "id": "define-model-name",
+  "code": "const model = defineModel('open'); defineModel('other', { type: Boolean });",
+  "findings": []
+ },
+ {
+  "id": "define-model-options-still-checked",
+  "code": "const model = defineModel('open', { default: 'abc' });",
+  "findings": [
+   "'abc'"
+  ]
+ }, {
+  "id": "define-model-method-is-not-the-macro",
+  "code": "db.defineModel(\"orders\");",
+  "findings": [
+   "\"orders\""
+  ]
+ },
+
+ {
+  "id": "import-attributes",
+  "code": "import data from './a.json' with { type: 'json' }; export { default as more } from './b.json' with { type: 'json' }; export * from './c.json' with { type: 'json' };",
+  "findings": []
+ },
+ {
+  "id": "ts-import-require",
+  "code": "import fs = require('fs');",
+  "findings": [],
+  "ext": "ts"
+ }
+]

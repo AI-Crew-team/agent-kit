@@ -1,0 +1,11 @@
+{
+  "literals": {
+    "exclude": [
+      "kit/evals/*/fixture/**",
+      "tests/fixtures/check-skill/**",
+      "tests/fixtures/land-*-template.sh",
+      "tests/fixtures/overview/greet.*",
+      "**/*.{ts,tsx,vue}"
+    ]
+  }
+}

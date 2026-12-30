@@ -2,6 +2,7 @@
 
 ## v0.0.7
 
+- The reviewer now blocks a change that adds a hard-coded value or a condition with logic in a Vue template, or that hides one behind a baseline entry, a disable comment or an exclusion. `/clean-code` names both smells, and a global rule asks for named values.
 - **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
 - An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
 - In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it. No other request can change a shared spec or plan, and finished work lands only after `feature-docs cleanup` checked the card and the slices.
@@ -25,6 +26,9 @@
 - On a Mac set to `en_US.UTF-8`, `playtest-verdict` accepted a row whose icon contradicts its state. It still judged the state itself.
 - **The kit works on Alpine and with the newest `cut`.** It called `grep` at a place Alpine does not have, and took an Alpine user without a crontab for an error when it set up the hourly merge. And coreutils 9.11 could make an install or the merge check read a line that is there as missing.
 - **The hourly merge finds the test pass of a change that changes the check's own settings,** such as `parts` or a file in `check_inputs`. It was reported as "no recorded local pass" however often the check ran. A change of `check`, `check_passed` or the `check_inputs` list now waits for your "merge", also with green checks on the code host.
+- **A project can now fail on hard-coded values and on logic in Vue templates.** `lint/literals/` holds an ESLint rule (oxlint loads it too) that reports values and text written in code and tests, and `lint/vue/template-check.mjs` reports conditions, text and values written in a Vue template. One command, `node lint/code-checks.mjs literals` or `vue-template`, runs them with the project's own oxlint or ESLint, also reads Python and shell (not Go), and keeps a baseline that can only go down. Nothing fails in your project until you adopt them. Names that a tool reads from the source (`require`, `vi.mock`, `__all__`, gettext messages, `v-t`) are left alone, and changing the quotes of a string is no new case. A check whose failure is thrown away (a pipe, a GitHub step or job with `continue-on-error`) counts as not run. These checks also read large repositories in full. A new project with analytics gets code that passes both checks. See the README in `kit/templates/project/lint/`.
+- By hand: run the new code checks in a project with JavaScript, TypeScript, Python or `.vue` files. First copy `kit/templates/project/lint/` to `lint/`, then run `node lint/code-checks.mjs literals . --update-baseline` (and the same with `vue-template` where there are `.vue` files), commit the baseline files, and only then add the commands without that option to CI, with the full history, and to the commit hook. `project-checks/code-literals.sh` and `project-checks/vue-template.sh` report a project that does not run them.
+- The new code checks and their notes name no code host.
 
 ## v0.0.6
 

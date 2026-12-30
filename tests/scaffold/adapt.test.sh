@@ -28,6 +28,8 @@
 # the end run the real script and the real doctor.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
+# shellcheck source=unwired-checks.sh
+source "$(dirname "$0")/unwired-checks.sh"
 readonly EXIT_USAGE=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly SHIFT_LABEL_ARGS=2
@@ -316,7 +318,7 @@ is "3: still one commit on kit-setup" 1 "$(git -C "$P" rev-list --count main..ki
 # 9: the kit's project checks pass on the result
 git -C "$P" checkout -q kit-setup 2>/dev/null
 is "1: a clean tree on kit-setup" "" "$(git -C "$P" status --porcelain 2>&1)"
-yes_ "9: every kit project check passes (committed layout)" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes (committed layout)" "$P"
 }
 
 # =============================================================================================================================
@@ -356,7 +358,7 @@ check "3: the second run, private layout" 0 "$rc"
 snap "$P" "$tmp/b/$c.snap2"
 yes_ "3: the second run changed nothing, private layout" cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2"
 cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2" || diff "$tmp/b/$c.snap1" "$tmp/b/$c.snap2" | head -n "$HEAD_LINES_DIFF" | sed 's/^/    /'
-yes_ "9: every kit project check passes (private layout)" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes (private layout)" "$P"
 }
 # a CLAUDE.local.md that exists already (and is already ignored): its text stays, the section is added, the line is not doubled
 t_private_local() {
@@ -812,7 +814,7 @@ sc $c --answers "$A" --yes
 check "mutation on: a rerun" 0 "$rc"
 is "mutation on: the rerun does not install again" 1 "$(installs $c)"
 git -C "$P" checkout -q kit-setup 2>/dev/null
-yes_ "9: every kit project check passes with the mutation object" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes with the mutation object" "$P"
 }
 t_mutation_ready() {
 amk mrd committed std "$MUT | .mutation = \"ready\""; local c=mrd
