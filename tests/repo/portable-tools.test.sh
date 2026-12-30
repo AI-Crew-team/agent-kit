@@ -30,8 +30,9 @@ offenders() {   # offenders REGEX FILE...: file:line of each hit that is not in 
 
 # quoted_replacements FILE...: file:line of each replacement with a double quote of its own, in an expansion that stands in
 # double quotes. A stack of what is open: c code, s $( or ( , d double quotes, p an expansion. Comments are left out.
+# LC_ALL=C: the awk of macOS stops at a byte sequence that is no character, and the files after it would not be read.
 quoted_replacements() {
-  awk -v pair="$PAIR_LENGTH" '
+  LC_ALL=C awk -v pair="$PAIR_LENGTH" '
     function push(k) { kind[++n] = k }
     # opens "${...": whether it stands in outer quotes, and whether a replacement follows its name and index
     function expansion(   outer, c, open) {
