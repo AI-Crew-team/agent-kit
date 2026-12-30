@@ -24,6 +24,9 @@ readonly PRINTS='^[[:space:]]*(-[[:space:]]+)?((run|script|entry|cmd):[[:space:]
 readonly THROWN_AWAY='^[^;]*(\|\||;[[:space:]]*(exit[[:space:]]+0|true|:|echo|printf)([^[:alnum:]_]|$))'
 # or a pipe on the call itself: one after `&&` belongs to the next command
 readonly PIPED='^[^;]*\|'
+readonly LINE_BREAK=$'\n'
+# a call with more chained behind it
+readonly CHAINED='^[^;|]*&&'
 # `|| exit` with a failing status keeps the failure
 readonly FAILS_AGAIN='^[^;|]*\|\|[[:space:]]*exit([[:space:]]+([1-9][0-9]*|\$\?|"\$\?"))?[[:space:]"'"'"')}]*($|[;&])'
 # the group of the call's pattern that holds what ends the call
@@ -102,10 +105,46 @@ code_call() {
 # main_of DIR: the main worktree of the repository DIR is in
 main_of() { printf '%s/..' "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; }
 
+# lost AFTER STRICT: 0 when AFTER, what follows a call in its command line or check, loses the call's failure: a pipe right
+# after it, `||` with no failing exit, `&`, or another command behind `;` or a new line. A group in ( ) or { } counts as one
+# command. STRICT empty: a file whose shell may stop at a failure, so only a call chained with `&&` is followed this far.
+lost() {
+  [ -n "$2" ] || [[ "$1" =~ $CHAINED ]] || return 1
+  printf '%s' "$1" | AGAIN="$FAILS_AGAIN" awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      n = length(s); depth = 0; quote = ""; chained = 0; ended = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1); two = substr(s, i, 2)
+        if (quote != "") { if (c == "\\" && quote == "\"") i++; else if (c == quote) quote = ""; continue }
+        if (ended && c !~ /[ \t\n;)}]/) exit (substr(s, i) ~ /^(then|do|fi|done|esac)([ \t\n;]|$)/)
+        if (c == "\\") { i++; continue }
+        if (c == "\"" || c == "\047") { quote = c; continue }
+        if (c == "(" || (c == "{" && substr(s, i + 1, 1) ~ /[ \t\n]/)) { depth++; continue }
+        if (c == ")" || (c == "}" && substr(s, i - 1, 1) ~ /[ \t\n;]/)) { if (depth > 0) depth--; continue }
+        if (depth > 0) continue
+        if (two == "&&") { chained = 1; i++; while (substr(s, i + 1, 1) ~ /[ \t\n]/) i++; continue }
+        if (two == "||") exit (substr(s, i) ~ ENVIRON["AGAIN"])
+        if (c == "|") { if (!chained) exit 0; continue }
+        if (c == "&") exit 0
+        if (c == ";" || c == "\n") ended = 1
+      }
+      exit 1
+    }'
+}
+
 # runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
-  local line rest script call="$3" words before after command
-  while IFS= read -r line || [ -n "$line" ]; do
+  local line rest script call="$3" words before after command strict=""
+  local -a texts=()
+  case "${1##*/}" in
+    # the adapter's check is one command for `sh -c`: its lines belong together
+    "$ADAPTER_NAME") strict=1; line="$(commands "$1")"; texts=("$line") ;;
+    *)
+      [ "${1##*/}" != "$PACKAGE_JSON" ] || strict=1
+      while IFS= read -r line || [ -n "$line" ]; do texts+=("$line"); done < <(commands "$1") ;;
+  esac
+  for line in ${texts[@]+"${texts[@]}"}; do
     line="${line//"$MAIN_WORKTREE"/$MAIN_MARK}"
     rest="$line"
     while [[ "$rest" =~ $call ]]; do
@@ -113,17 +152,18 @@ runs() {
       before="${line%"$rest"}${rest%%"$words"*}"
       after="${BASH_REMATCH[ENDING_GROUP]}${rest#*"$words"}"
       rest="$after"
-      command="${before##*[;&|]}$words${after%%[;&|]*}"
+      command="${before##*[;&|$LINE_BREAK]}$words${after%%[;&|$LINE_BREAK]*}"
       [[ "$command" =~ $PRINTS ]] && continue
       [[ "$command" =~ $NOT_A_CHECK ]] && continue
-      [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]] && continue
+      if [ -z "$strict" ] && [[ "$after" =~ $THROWN_AWAY || "${after%%&&*}" =~ $PIPED ]] && ! [[ "$after" =~ $FAILS_AGAIN ]]; then continue; fi
+      lost "$after" "$strict" && continue
       case "$script" in
         /*) [ -f "$script" ] && return 0 ;;
         "$MAIN_MARK"/*) [ -f "$(main_of "$2")/${script#*/}" ] && return 0 ;;
         *) [ -f "$2/$script" ] && return 0 ;;
       esac
     done
-  done < <(commands "$1")
+  done
   return 1
 }
 

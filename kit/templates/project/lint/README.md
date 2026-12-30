@@ -17,9 +17,11 @@ node scripts/lint/code-checks.mjs literals --update-baseline
 node scripts/lint/code-checks.mjs vue-template --update-baseline
 ```
 
-4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting).
+4. Run both without options in CI, with the full history (`GIT_DEPTH: 0`, `fetch-depth: 0` or your CI's own setting). To put them in front of a command that is there, such as the `check` of `agent-kit.json`, wrap that command: `node scripts/lint/code-checks.mjs literals && ( <the command that is there> )`. Without `( )` a later command can hide the failure, and the project checks then report the call as missing.
 
-The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call counts in a file that runs things and in the `check` of `agent-kit.json` or `private/agent-kit.json`. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
+A project that formats with oxfmt or prettier lists `scripts/lint/` in `.prettierignore`.
+
+The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call counts in a file that runs things and in the `check` of `agent-kit.json` or `private/agent-kit.json`. A call that cannot fail does not count: one followed, in `check` or a `package.json` script, by another command behind `;` or on a new line, unless the two are chained by `&&` and `( )`; one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
 node scripts/lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE] [--baseline FILE]
@@ -46,7 +48,7 @@ A run names each language it found and cannot read, also when it passes: `note: 
 
 Files that your ESLint config ignores are not checked. The run passes and names them: `note: N file(s) ignored by the ESLint config were not checked: ...` (the first five).
 
-A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only the copied `lint/` folder is then skipped.
+A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only copies of the kit's `lint/` and `structure/` folders are then skipped.
 
 The linter has to be able to read each file it gets. ESLint needs a TypeScript parser in its config for `.ts` files and a Vue parser for `.vue` files, and `eslint.config.ts` must load in Node. Where a folder has both configs, oxlint is used. A script without an extension (a `node` shebang) has to be matched by the ESLint config, or be excluded.
 

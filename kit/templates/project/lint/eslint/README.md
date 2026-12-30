@@ -22,10 +22,6 @@ export default [
 
 3. Run the lint. Each hit is a comment to delete, or code to rename so the comment is not needed. Do not add an `eslint-disable` line: the rule reports it too.
 
-## Test it
-
-`comment-limit.test.js` uses ESLint's `RuleTester` with the `typescript-eslint` parser and wires `RuleTester` to vitest. A project on another test runner changes the three lines that set `RuleTester.afterAll`, `describe` and `it`, and a project without TypeScript drops the parser line. Copy it next to the rule and run it with the project's own test command.
-
 ## Other linters
 
 This is the ESLint version. There is no oxlint version yet. A project with no ESLint config is skipped by the check, not failed.

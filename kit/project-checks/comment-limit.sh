@@ -39,5 +39,5 @@ case "$level" in
 esac
 echo "Copy the kit's templates/project/lint/eslint/comment-limit.js into the project (for example eslint-rules/comment-limit.js); templates/project/lint/eslint/README.md says how."
 echo "Register it as a local plugin rule and set it to error: plugins: { local: { rules: { 'comment-limit': commentLimit } } }, rules: { 'local/comment-limit': 'error' }."
-echo "Run its test (comment-limit.test.js in the same folder) with the project's own eslint, and fix or delete the comments it flags."
+echo "Run the project's own eslint, and fix or delete the comments it flags."
 exit 1

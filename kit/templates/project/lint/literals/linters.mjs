@@ -26,8 +26,8 @@ const UNREADABLE_CONFIG = ".ts";
 const OXLINT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const BINARIES = Object.freeze(["node_modules", ".bin"]);
 const HIDDEN_PREFIX = ".";
-// The copied lint/ folder itself
-const OWN_FOLDER = fileURLToPath(new URL("../", import.meta.url));
+// A copy of one of the kit's check folders (this one, or the folder structure check) holds its program file
+const KIT_COPY_MARKERS = Object.freeze(["code-checks.mjs", "check-structure.mjs"]);
 const NAMED_FILES = 5;
 const TEMP_PREFIX = "code-checks-";
 const ESLINT_CONFIG_NAME = "eslint.config.mjs";
@@ -158,6 +158,9 @@ function strayLinter(root, override) {
   return kind && bare(kind, [kind]);
 }
 
+const inKitCopy = (file, root) =>
+  upward(dirname(file), root).some((folder) => folder !== root && KIT_COPY_MARKERS.some((name) => existsSync(join(folder, name))));
+
 function group(root, files, override) {
   const setups = new Map();
   const groups = new Map();
@@ -182,7 +185,7 @@ function group(root, files, override) {
     for (const file of strays) add(linter, file);
     return groups;
   }
-  const foreign = strays.filter((file) => !resolve(root, file).startsWith(OWN_FOLDER));
+  const foreign = strays.filter((file) => !inKitCopy(resolve(root, file), root));
   if (foreign.length) {
     const named = shown(foreign.slice(0, NAMED_FILES).join(LIST_JOIN));
     throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }));

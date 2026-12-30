@@ -130,15 +130,9 @@ readonly LITERALS_PROJECT_CHECK="code-literals.sh" VUE_PROJECT_CHECK="vue-templa
 readonly CHECK_NOT_APPLICABLE=2
 readonly ADAPTER_FILE="agent-kit.json"
 readonly EXCLUDE_VENDORED="vendored"
-readonly LINT_EXCLUDE_REASON="copied from agent-kit"
-# the checks leave the copied folders out: a layout exclusion for the structure check, and the literals check's own list
-readonly LINT_EXCLUDE_JQ='def without_copies($on; $lint; $structure; $kind; $reason):
-  if $on != "1" then . else
-    (if ([.layout.exclude[]?.path] | index($lint)) == null
-     then .layout.exclude = ((.layout.exclude // []) + [{path: $lint, kind: $kind, reason: $reason}]) else . end)
-    | .code_checks.literals.exclude = ((.code_checks.literals.exclude // []) as $have | $have + (["\($lint)/**", "\($structure)/**"] - $have))
-  end;
-'
+readonly COPIES_EXCLUDE_REASON="copied from agent-kit"
+# the formatters that read .prettierignore, and that file
+readonly FORMATTERS="oxfmt prettier" FORMAT_IGNORE=".prettierignore"
 # set where the files to judge are known
 lint_literals=0 lint_vue=0 literals_runs=1 vue_runs=1
 readonly FOLDER_SIZE_FINDING='^check-structure: folder-size[a-z-]* '
@@ -918,6 +912,7 @@ print_plan() {
   say "  agent-kit.json      the commands the delivery flow runs: check, start the app, track items"
   feature_docs_says "$feature_docs" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$answers")" 0
   say "  .gitignore          what git leaves out, including your private notes"
+  say "  .prettierignore     only when the project formats with oxfmt or prettier: the copied check folders"
   say "  private/            your private notes and work files. Git ignores this folder."
   if [ "$tracker_name" = "" ]; then say "  scripts/tracker.sh      files and reads the project's items"; fi
   say "  scripts/code-host.sh    how finished work reaches the code host"
@@ -995,6 +990,7 @@ print_plan_adapt() {
     if lint_applies; then say "  scripts/lint/, *-baseline.json  the code checks for hard-coded values and Vue templates, and what they find today"; fi
     say "  AGENTS.md                the Task tracking section, between two marker lines; the rest of the file stays as it is (CLAUDE.md when there is no AGENTS.md)"
     say "  .gitignore               the lines private/ and .worktrees/"
+    if formats "$target"; then say "  .prettierignore          the copied check folders, so the project's formatter leaves them as they are"; fi
     say "  .git/info/exclude        the line private/, so git ignores the script's own answers and state on your branch"
   fi
   if [ "$A_mutation" != "$MUTATION_OFF" ]; then
@@ -1275,6 +1271,20 @@ merge_ignore() {   # merge_ignore FILE: the template's lines, each once
   done <"$tpl/gitignore.txt"
 }
 
+# formats DIR: the package.json in DIR names a formatter that reads .prettierignore
+formats() {
+  jq -e --arg names "$FORMATTERS" '[.dependencies, .devDependencies | objects | keys[]] | any(IN($names | split(" ")[]))' \
+    "$1/package.json" >/dev/null 2>&1
+}
+# ignore_copies FILE: the copied check folders, which the project's formatter leaves as they are
+ignore_copies() {
+  local comment="# The checks copied from agent-kit" folder
+  for folder in "$STRUCTURE_DIR" $(if lint_applies; then echo "$LINT_DIR"; fi); do
+    add_ignore "$1" "$comment" "scripts/$folder/"; comment=""
+  done
+}
+ignore_says() { say "$FORMAT_IGNORE: the copied check folders are listed there, so the project's formatter leaves them as they are."; }
+
 merge_gitignore() {
   merge_ignore .gitignore
   if [ "$A_package_manager" != "$PM_NONE" ]; then add_ignore .gitignore "# Libraries the package manager downloads (agent-kit)" "node_modules/"; fi
@@ -1451,7 +1461,8 @@ unrun_says() {
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then baseline="$lp$(baseline_of "$1")"; fi
   record="node $scripts_rel/$LINT_DIR/$LINT_SCRIPT $1 .${baseline:+ --baseline $baseline} $UPDATE_BASELINE"
   say "  The $1 check is not in \`check\`, because it cannot run here: $2"
-  say "  To add it: $3, run \`$record\` in the project, and put \`$(code_check_call "$scripts_rel" "$1" "$baseline")\` in front of the \`check\` command."
+  say "  To add it: $3, run \`$record\` in the project, and make the \`check\` command this, with the command that is there wrapped in ( ):"
+  say "    $(code_check_call "$scripts_rel" "$1" "$baseline") && ( <the command that is there> )"
 }
 code_checks_unrun_say() {
   if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "install oxlint as a development dependency (or fix what the line above names)"; fi
@@ -1465,17 +1476,6 @@ code_check_call() {
   printf 'node %s %s . --baseline %s' "$(in_main "$1/$LINT_DIR/$LINT_SCRIPT")" "$2" "$(in_main "$3")"
 }
 
-# lint_folder_is_ours DIR: DIR holds no file but the kit's, so the checks may leave it out
-lint_folder_is_ours() {
-  local f
-  [ -d "$1" ] || return 0
-  while IFS= read -r f; do [ -f "$tpl/$LINT_DIR/$f" ] || return 1; done < <(cd "$1" && find . -type f -not -path '*/node_modules/*')
-}
-# lint_excluded DIR: 1 when the settings leave the copied checks in DIR/scripts out, else 0. The private layout commits
-# nothing, so its copies are in nobody's file list.
-lint_excluded() {
-  if lint_applies && [ "${A_layout:-}" != "$LAYOUT_PRIVATE" ] && lint_folder_is_ours "$1/scripts/$LINT_DIR"; then echo 1; else echo 0; fi
-}
 
 # structure_call SCRIPTS_DIR [SETTINGS]: the command that runs the folder structure check; SETTINGS names the adapter it reads
 # when that is not agent-kit.json
@@ -1485,6 +1485,9 @@ structure_call() {
 }
 # in_main PATH: PATH below the main worktree, as a check command names it from any linked one. private/ is only there.
 in_main() { printf '"%s/%s"' "$MAIN_WORKTREE" "$1"; }
+
+# wrapped COMMAND: COMMAND as one command of a chain, whatever it holds; the closing line is its own, after a comment too
+wrapped() { printf '(\n%s\n)' "$1"; }
 
 # join_and COMMAND...: the commands as one, each on its own line
 join_and() {
@@ -1500,8 +1503,8 @@ check_cmd() {
   calls+=("$(structure_call scripts)")
   for n in $(code_checks); do calls+=("$(code_check_call scripts "$n")"); done
   if [ "$mono" = 1 ]; then join_and "$LAYOUT_CHECK_CMD" "${calls[@]}" "$PARTS_CHECK_CMD"; return; fi
-  if [ -n "$flat_lint" ]; then calls+=("( $flat_lint )"); fi
-  join_and "${calls[@]}" "( $A_check ) && scripts/check-tests.sh"
+  if [ -n "$flat_lint" ]; then calls+=("$(wrapped "$flat_lint")"); fi
+  join_and "${calls[@]}" "$(wrapped "$A_check") && scripts/check-tests.sh"
 }
 # check_line: the check of a new project on one line, for the instructions
 check_line() { check_cmd | tr '\n' ' '; }
@@ -1538,9 +1541,7 @@ write_agent_kit_json() {
      --arg am "$auto_merge" --arg amoff "$AUTO_MERGE_OFF" --arg amon "$AUTO_MERGE_ON" --argjson amkey "$AUTO_MERGE_JSON" --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" \
      --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
      --arg sw "$(write_switch)" --argjson prof "$profiles_json" \
-     --arg lx "$(lint_excluded .)" --arg lxd "scripts/$LINT_DIR" --arg lxr "$LINT_EXCLUDE_REASON" --arg lxk "$EXCLUDE_VENDORED" \
-     --arg lxs "scripts/$STRUCTURE_DIR" \
-     "$WRITE_SWITCH_JQ$LINT_EXCLUDE_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
+     "$WRITE_SWITCH_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
       | (if $own == "1" then .name = $name | .environments.dev.deploy = $dd | .environments.prod.deploy = $pd | .smoke = $sd | .smoke_prod = $sp else . end)
       | (if $da != "" then .environments.dev.address = $da else . end) | (if $pa != "" then .environments.prod.address = $pa else . end) | .test_paths = $tp | .runtime_paths = $rp | .risk_paths = [] | .preview = $pv | .preview_stop = $ps
       | (if $parts != null then .parts = $parts else . end) | (if $rl != "" then .repo_layout = $rl else . end)
@@ -1552,7 +1553,7 @@ write_agent_kit_json() {
       | (if $fd != "" then .feature_docs = $fd else . end)
       | (if $fda != null then .feature_docs_approvers = $fda else . end)
       | (if $prof[""] != null then .layout.profile = $prof[""] else . end)
-      | without_copies($lx; $lxd; $lxs; $lxk; $lxr) | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
+      | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
 }
 
 write_mcp_json() {
@@ -1712,6 +1713,7 @@ kit_entries() {   # key TAB shown path TAB line, for what the kit adds
   printf '%s\t%s\t%s\n' "$STRUCTURE_BASELINE" "$STRUCTURE_BASELINE" "The folders that were already over a limit when the project started. It may only shrink."
   if [ "$lint_literals" = 1 ]; then printf '%s\t%s\t%s\n' "$LITERALS_BASELINE" "$LITERALS_BASELINE" "The values written in code when the project started. It may only shrink."; fi
   if [ "$lint_vue" = 1 ]; then printf '%s\t%s\t%s\n' "$VUE_BASELINE" "$VUE_BASELINE" "The logic and text in Vue templates when the project started. It may only shrink."; fi
+  if formats .; then printf '%s\t%s\t%s\n' "$FORMAT_IGNORE" "$FORMAT_IGNORE" "What the formatter leaves as it is: the copied checks."; fi
   printf '%s\t%s\t%s\n' private 'private/' "Your private notes and work files. Git ignores this folder, so nothing in it is shared."
   if [ "$own_machine" = 1 ]; then
     case "$A_code_host" in
@@ -1852,6 +1854,7 @@ step_kit_files() {
   merge_gitignore
   copy_scripts
   copy_code_checks
+  if formats "$target"; then touch "$FORMAT_IGNORE"; ignore_copies "$FORMAT_IGNORE"; fi
   if [ "$mono" = 1 ]; then mono_files; fi
   write_choice_adrs
   if [ "$web_analytics" = 1 ]; then
@@ -2080,11 +2083,24 @@ adapt_layout() {
   fi
 }
 
+# private_needs_main: the calls of a private layout find private/ beside the common git folder, from any linked worktree
+private_needs_main() {
+  local common main
+  common="$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)"
+  [ "$(phys "$common/..")" != "$(phys "$target")" ] || return 0
+  main="$(git -C "$target" worktree list --porcelain | sed -n '1s/^worktree //p')"
+  if [ "$(phys "$main")" != "$(phys "$target")" ]; then
+    die "$target is a linked worktree, and the private layout keeps its files in the main one only. Run this in $main instead. Nothing was written."
+  fi
+  die "the git folder of $target lies outside it, and the private layout's calls look for private/ beside that folder. Choose the committed layout. Nothing was written."
+}
+
 adapt_check_target() {
   local top d found=""
   [ -d "$target" ] || die "the folder $target does not exist. Adapt mode works in a project that already exists."
   if top="$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)"; then
     [ "$top" = "$(phys "$target")" ] || die "$target is inside the git repository $top, not at its top. Give $top as the target."
+    if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then private_needs_main; fi
     return 0
   fi
   for d in "$target"/*/; do
@@ -2116,9 +2132,7 @@ adapt_ak_candidate() {
     --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
     --arg fdp "$FEATURE_DOCS_PRIVATE" --arg fds "$FEATURE_DOCS_SHARED" \
     --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" \
-    --arg lx "$(lint_excluded "$target")" --arg lxd "scripts/$LINT_DIR" --arg lxr "$LINT_EXCLUDE_REASON" --arg lxk "$EXCLUDE_VENDORED" \
-    --arg lxs "scripts/$STRUCTURE_DIR" \
-    "$WRITE_SWITCH_JQ$LINT_EXCLUDE_JQ"'
+    "$WRITE_SWITCH_JQ"'
     $t[0] as $t | $a[0] as $an
     | def pfx: if type != "string" then .
         elif test("^" + $lead + "scripts/") then sub("^(?<a>" + $lead + ")scripts/"; .a + $lp + "scripts/")
@@ -2164,7 +2178,7 @@ adapt_ak_candidate() {
     | (if (($fd | type) == "string" and $fd != "") then .feature_docs = $fd else . end)
     | (if $fda != null then .feature_docs_approvers = $fda else . end)
     | (if $fd == $fdp and $ex.feature_docs == $fds then del(.feature_docs_approvers) else . end)
-    | without_copies($lx; $lxd; $lxs; $lxk; $lxr) | switched($sw)' >"$cand/ak"
+    | switched($sw)' >"$cand/ak"
 }
 
 # adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
@@ -2179,7 +2193,7 @@ adapt_check() {
     calls+=("$(code_check_call "$scripts_rel" "$n" "${settings:+$lp$(baseline_of "$n")}")")
   done
   if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
-  join_and "${calls[@]}" "( $own )"
+  join_and "${calls[@]}" "$(wrapped "$own")"
 }
 
 # adapt_instr_candidate: the instructions file with the Task tracking section, new or replaced between its markers.
@@ -2228,6 +2242,11 @@ adapt_candidates() {
   ign="$ign_abs"; if [ -n "$csrc" ]; then ign="$csrc/.gitignore"; fi
   if [ -f "$ign" ]; then cp "$ign" "$cand/ign"; else : >"$cand/ign"; fi
   merge_ignore "$cand/ign"
+  rm -f "$cand/format"
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && formats "${csrc:-$target}"; then
+    if [ -f "${csrc:-$target}/$FORMAT_IGNORE" ]; then cp "${csrc:-$target}/$FORMAT_IGNORE" "$cand/format"; else : >"$cand/format"; fi
+    ignore_copies "$cand/format"
+  fi
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then add_ignore "$cand/ign" "# Claude's local instructions (agent-kit)" "CLAUDE.local.md"; fi
 }
 
@@ -2263,6 +2282,7 @@ adapt_changed() {   # true when a run would write anything
   if adapt_differs "$cand/instr" "$target/$instr_rel"; then return 0; fi
   if [ -f "$cand/claude" ]; then return 0; fi
   if adapt_differs "$cand/ign" "$ign_abs"; then return 0; fi
+  if [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$FORMAT_IGNORE"; then return 0; fi
   if [ ! -e "$target/$lp$STRUCTURE_BASELINE" ]; then return 0; fi
   for n in $(code_checks); do
     if [ ! -e "$target/$lp$(baseline_of "$n")" ]; then return 0; fi
@@ -2329,6 +2349,7 @@ adapt_kit_files() {
   adapt_put "$cand/instr" "$target/$instr_rel"
   if [ -f "$cand/claude" ]; then adapt_put "$cand/claude" "$target/CLAUDE.md"; fi
   if [ -s "$cand/ign" ]; then mkdir -p "$(dirname "$ign_abs")"; adapt_put "$cand/ign" "$ign_abs"; fi
+  if [ -f "$cand/format" ]; then adapt_put "$cand/format" "$target/$FORMAT_IGNORE"; fi
   mkdir -p "$target/$scripts_rel"
   while read -r n src; do
     if [ ! -e "$target/$n" ]; then
@@ -2346,7 +2367,7 @@ adapt_kit_files() {
 # adapt_written_paths: every path, relative to the project, that the kit-files step writes in the committed layout.
 adapt_written_paths() {
   local n src
-  { printf '%s\n' "$ak_rel" "$instr_rel" CLAUDE.md "${ign_abs#"$target"/}"
+  { printf '%s\n' "$ak_rel" "$instr_rel" CLAUDE.md "${ign_abs#"$target"/}" "$FORMAT_IGNORE"
     while read -r n src; do printf '%s\n' "$n"; done < <(adapt_scripts); } | awk '!seen[$0]++'
 }
 
@@ -2373,12 +2394,13 @@ adapt_record_written() {
 }
 
 adapt_handover() {
-  local n src k tv v ak="$target/$ak_rel" lines first
+  local n src k tv v ak="$target/$ak_rel" lines first ready="Done. "
+  if [ -n "$(st_get unsolved)" ]; then ready=""; fi
   say ""
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
-    say "Done. The kit's files are under private/, and CLAUDE.local.md holds the Task tracking section. Git ignores all of it, nothing is committed and no branch was made."
+    say "${ready}The kit's files are under private/, and CLAUDE.local.md holds the Task tracking section. Git ignores all of it, nothing is committed and no branch was made."
   elif [ -n "$(st_get branch)" ] && [ -n "$(st_get commit_sha)" ]; then
-    say "Done. The kit's files are in one commit ($(st_get commit_sha)) on the branch $KIT_BRANCH. Your branch $(st_get orig) is as it was."
+    say "${ready}The kit's files are in one commit ($(st_get commit_sha)) on the branch $KIT_BRANCH. Your branch $(st_get orig) is as it was."
     say "To use them, review that commit and merge it: git merge $KIT_BRANCH, or open a pull request from $KIT_BRANCH."
   else
     say "The project already has the kit's files as the answers describe, so nothing changed and no commit was made."
@@ -2414,6 +2436,8 @@ adapt_handover() {
      jq -e '[.tracker.moments[]? | strings | select(test("tracker\\.sh move"))] | length > 0' "$ak" >/dev/null; then
     say "  $scripts_rel/tracker.sh has no move command, and the moments in agent-kit.json call \`$scripts_rel/tracker.sh move <N> <status>\`. Add that command, or change the moments."
   fi
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && formats "$target"; then ignore_says; fi
+  if [ -n "$(st_get unsolved)" ]; then unsolved_says; fi
 }
 
 adapt_doctor() {
@@ -2465,7 +2489,7 @@ adapt_prove_paths() {
   local base bd rel n src bad="" keep_cand="$cand"
   base="$(st_get base)"
   bd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
-  for rel in "$ak_rel" "$instr_rel" CLAUDE.md .gitignore; do
+  for rel in "$ak_rel" "$instr_rel" CLAUDE.md .gitignore package.json "$FORMAT_IGNORE"; do
     if git cat-file -e "$base:$rel" 2>/dev/null; then mkdir -p "$bd/$(dirname "$rel")"; git show "$base:$rel" >"$bd/$rel"; fi
   done
   cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"; csrc="$bd"
@@ -2480,6 +2504,7 @@ adapt_prove_paths() {
   prove_one "$instr_rel" "$cand/instr"
   if [ "$instr_rel" != "$CLAUDE_MD" ]; then prove_one "$CLAUDE_MD" "$cand/claude"; fi
   prove_one "${ign_abs#"$target"/}" "$cand/ign"
+  prove_one "$FORMAT_IGNORE" "$cand/format"
   while read -r n src; do prove_one "$n" "$src"; done < <(adapt_scripts)
   rm -rf "$cand" "$bd"; cand="$keep_cand"
   [ -z "$bad" ] || die "an earlier run of this script stopped while it wrote the kit's files, and these paths differ from the commit it started from in a way I cannot prove I wrote: $bad. They may hold your edits, so I will not build on them. Your files were left alone and nothing was changed. $(adapt_start_over)" "$EXIT_REFUSAL"
@@ -2498,7 +2523,7 @@ adapt_resume_check() {
   elif st_has kit-files; then
     [ "$now" != "$(st_get tree)" ] || return 0
   else
-    allowed=" $ak_rel $instr_rel CLAUDE.md ${ign_abs#"$target"/} "
+    allowed=" $ak_rel $instr_rel CLAUDE.md ${ign_abs#"$target"/} $FORMAT_IGNORE "
     while read -r n src; do allowed="$allowed$n "; done < <(adapt_scripts)
     while IFS= read -r line; do
       [ -n "$line" ] || continue
@@ -2567,7 +2592,7 @@ adapt_exclude_copies() {
     if [ "${n%/*}" = "$scripts_rel" ] && ! git cat-file -e "$(st_get base):$n" 2>/dev/null; then copies+=("$n"); fi
   done < <(adapt_scripts)
   [ "${#copies[@]}" -gt 0 ] || return 0
-  updated="$(jq --arg kind "$EXCLUDE_VENDORED" --arg reason "$LINT_EXCLUDE_REASON" \
+  updated="$(jq --arg kind "$EXCLUDE_VENDORED" --arg reason "$COPIES_EXCLUDE_REASON" \
     '.layout.exclude = ((.layout.exclude // []) + [$ARGS.positional[] | {path: ., kind: $kind, reason: $reason}])' \
     "$ak_rel" --args "${copies[@]}")" || die "I could not add the exclusions to $ak_rel" "$EXIT_FAILED"
   printf '%s\n' "$updated" >"$ak_rel"
@@ -2584,6 +2609,26 @@ adapt_baselines() {
   if [ -n "$(st_get branch)" ]; then git add -A; adapt_exclude_copies; fi
   write_baselines "$scripts_rel" "$settings" || say "A check could not record today's cases. The lines above say why; the project's check fails until it can."
   if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
+  st_update '.unsolved = $u' --arg u "$(adapt_unsolved "$settings")"
+}
+
+# adapt_unsolved SETTINGS: what the new calls still report with the baselines written, so no baseline can hold it
+adapt_unsolved() {
+  local name call out rc calls=()
+  calls+=("$(structure_call "$scripts_rel" "$1")")
+  for name in $(code_checks); do calls+=("$(code_check_call "$scripts_rel" "$name" "${1:+$lp$(baseline_of "$name")}")"); done
+  for call in "${calls[@]}"; do
+    rc=0
+    out="$(sh -c "$call" 2>&1)" || rc=$?
+    [ "$rc" = 0 ] || printf '%s\n' "$out" | grep -E '^(check-structure|code-checks)[: ]' || printf '%s failed (exit %s)\n' "$call" "$rc"
+  done
+}
+# unsolved_says: the end of the hand-over when the check cannot pass yet
+unsolved_says() {
+  say ""
+  say "The project's check fails until these findings, which no baseline can hold, are solved:"
+  say "$(st_get unsolved)"
+  say "Solve each as its line says: move the files, or name their folder in layout.roots with a profile that covers them, or in layout.exclude, in $ak_rel (kit-docs/structure.md)."
 }
 
 adapt_commit() {
@@ -2892,6 +2937,7 @@ if [ "$yes" = 1 ]; then
   analytics_handover
   layout_handover
   profiles_says agent-kit.json
+  if formats "$target"; then ignore_says; fi
 fi
 
 if [ "$do_remote" = 1 ] || [ "$do_tracker" = 1 ]; then

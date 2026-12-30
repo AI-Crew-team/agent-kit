@@ -1,6 +1,6 @@
 # Folder structure check
 
-One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. `/scaffold` copies it to `scripts/structure/`, puts the call in front of the project's `check` command, sets the profile and writes the baseline. In the private layout the folder is `private/scripts/structure/`, the settings are `private/agent-kit.json` and the baseline is `private/structure-baseline.json`. Only the main worktree holds `private/`, so the call names both files through `$(git rev-parse --path-format=absolute --git-common-dir)/..` and judges the worktree it runs in. All worktrees of a private layout share that one baseline: an `--update-baseline` in one changes it for the others. When the kit's own scripts would push an adapted project's `scripts/` past the limit, `/scaffold` lists those copies in `layout.exclude` as `vendored`.
+One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. `/scaffold` copies it to `scripts/structure/` (and lists that folder in `.prettierignore` when the project formats with oxfmt or prettier), puts the call in front of the project's `check` command, sets the profile and writes the baseline. In the private layout the folder is `private/scripts/structure/`, the settings are `private/agent-kit.json` and the baseline is `private/structure-baseline.json`. Only the main worktree holds `private/`, so the call names both files through `$(git rev-parse --path-format=absolute --git-common-dir)/..` and judges the worktree it runs in. All worktrees of a private layout share that one baseline: an `--update-baseline` in one changes it for the others. When the kit's own scripts would push an adapted project's `scripts/` past the limit, `/scaffold` lists those copies in `layout.exclude` as `vendored`.
 
 ```sh
 bash scripts/structure/check-structure.sh [DIR] [--config FILE] [--baseline FILE] [--base REF] [--update-baseline] [--list]
@@ -17,6 +17,8 @@ It reads names, modes and contents from git's index, so it judges what is staged
 | 2 | The check could not run: bad settings, no git, no Node, an unreadable baseline or an unknown option |
 
 A clean run prints nothing but lines that start with `note:`. `--list` prints every case, marks the baselined ones with `(baseline)`, adds the warnings and exits 0. Only `--update-baseline` writes a file.
+
+To add it by hand in front of a `check` command that is there, wrap that command: `bash scripts/structure/check-structure.sh && ( <the command that is there> )`.
 
 ## What it judges
 

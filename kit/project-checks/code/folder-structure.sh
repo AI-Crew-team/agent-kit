@@ -53,7 +53,7 @@ for name in ${bare[@]+"${bare[@]}"}; do
   if [ "$name" = - ]; then echo "Add to ${private}$ADAPTER_NAME: \"layout\": {\"profile\": \"<profile>\"}"
   else echo "Add to ${private}$ADAPTER_NAME: \"profile\": \"<profile>\" in parts.$name"; fi
 done
-[ "$called" = 1 ] || echo "Add to the front of \"check\" in ${private}$ADAPTER_NAME: $call &&"
+[ "$called" = 1 ] || echo "Add to the front of \"check\" in ${private}$ADAPTER_NAME, with the command that is there wrapped in ( ): $call && ( <the command that is there> )"
 if [ -z "$private" ]; then echo "Then adopt today's cases and commit the baseline file it writes: $call --update-baseline"
 else echo "Then adopt today's cases: $call --update-baseline"; fi
 exit "$EXIT_MISSING"
