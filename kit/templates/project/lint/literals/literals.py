@@ -104,7 +104,7 @@ def keys_in(node):
 
 
 def names_as_written(node, message_arguments):
-    """The strings at this node that code or a translation tool needs where they stand."""
+    """The constants at this node that code or a translation tool needs where they stand."""
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         if any(name_of(target) == EXPORTS_NAME for target in targets):
@@ -114,7 +114,7 @@ def names_as_written(node, message_arguments):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         yield from strings_in(node.returns)
     if isinstance(node, ast.Subscript) and name_of(node.value) == LITERAL_TYPE:
-        yield from strings_in(node.slice)
+        yield from (sub for sub in ast.walk(node.slice) if isinstance(sub, ast.Constant))
     if isinstance(node, ast.Call):
         for argument in node.args[: message_arguments.get(name_of(node.func), 0)]:
             yield from keys_in(argument)

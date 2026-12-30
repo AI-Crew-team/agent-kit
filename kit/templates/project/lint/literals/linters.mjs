@@ -75,8 +75,8 @@ const SLASH = "/";
 // a line comment, or a block comment read to its end; each with its rule list
 const RULE_LIST = Object.freeze({ line: "lineRules", block: "blockRules" });
 const DISABLE_COMMENT =
-  /\/\/[ \t]*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<lineRules>[^\n]*)|\/\*\s*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<blockRules>[\s\S]*?)\*\//g;
-const DESCRIPTION = /(?:^|\s)--(?:\s[\s\S]*)?$/;
+  /\/\/[^\S\n]*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<lineRules>[^\n]*)|\/\*\s*(?:eslint|oxlint)-disable(?:-next-line|-line)?(?![-\w])(?<blockRules>[\s\S]*?)\*\//g;
+const DESCRIPTION = /-{2,}[\s\S]*$/;
 const WHITESPACE_RUN = /\s+/g;
 const TEMPLATE_GAP = "${…}";
 const RULE_LIST_GAP = /[,\s]+/;

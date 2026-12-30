@@ -31,6 +31,8 @@ const TypeOf = Object.freeze({ BIGINT: "bigint", BOOLEAN: "boolean", NUMBER: "nu
 const MODULE_PATH_CALLS = new Set(["require", "vi.mock", "vi.doMock", "vi.importActual", "vi.importMock", "jest.mock"]);
 const SNAPSHOT_MATCHERS = new Set(["toMatchInlineSnapshot", "toThrowErrorMatchingInlineSnapshot"]);
 const URL_CLASS = "URL";
+// Vue reads the name of the model from the source
+const MODEL_MACRO = "defineModel";
 const NAME_JOIN = ".";
 const Meta = Object.freeze({ GLOB: "glob", URL: "url" });
 
@@ -63,6 +65,8 @@ const Node = Object.freeze({
   TS_ABSTRACT_METHOD: "TSAbstractMethodDefinition",
   TS_ABSTRACT_PROPERTY: "TSAbstractPropertyDefinition",
   TS_ENUM_MEMBER: "TSEnumMember",
+  IMPORT_ATTRIBUTE: "ImportAttribute",
+  TS_EXTERNAL_MODULE: "TSExternalModuleReference",
   TS_IMPORT_TYPE: "TSImportType",
   TS_LITERAL_TYPE: "TSLiteralType",
   TS_METHOD_SIGNATURE: "TSMethodSignature",
@@ -147,7 +151,9 @@ function isReadFromSource(node) {
   if (p.type === Node.NEW && p.arguments[0] === node && p.callee.name === URL_CLASS) {
     return !!p.arguments[1] && isImportMeta(p.arguments[1], Meta.URL);
   }
+  if (p.type === Node.CALL && p.arguments[0] === node && calleeName(p.callee) === MODEL_MACRO) return true;
   for (let child = node, cur = p; cur && !FUNCTION_NODES.has(cur.type); child = cur, cur = cur.parent) {
+    if (cur.type === Node.IMPORT_EXPRESSION && cur.options === child) return true;
     if (cur.type === Node.CALL && cur.callee !== child && isImportMeta(cur.callee, Meta.GLOB)) return true;
   }
   return false;
@@ -184,6 +190,7 @@ function isStructural(node) {
   const p = node.parent;
   if (!p) return false;
   if (SOURCE_NODES.has(p.type) && p.source === node) return true;
+  if (p.type === Node.IMPORT_ATTRIBUTE || p.type === Node.TS_EXTERNAL_MODULE) return true;
   if (p.type === Node.EXPRESSION_STATEMENT && p.directive) return true;
   if (KEY_NODES.has(p.type) && p.key === node && !p.computed) return true;
   if (p.type === Node.JSX_ATTRIBUTE && !TEXT_ATTRIBUTES.has(p.name.name)) return true;
