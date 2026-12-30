@@ -1509,6 +1509,12 @@ def win_hooks($exec_form; $bash; $run; $kit; $profile):
     else . end);
 '
 
+# --- messages of a script that changes a profile ----------------------------------------------------------------------
+# Shows one message, and never fails: under `set -e` a message that cannot be written would leave a half-done profile.
+# bash 3.2 gives up a write when a signal arrives during it, so the write is tried once more. Each try is a subshell: the
+# text of a failed write would otherwise stay in bash's buffer and turn up in a later $(...).
+lib_say() { (printf '%s\n' "$*") 2>/dev/null || (printf '%s\n' "$*") 2>/dev/null || true; }
+
 # --- replacing a file in one step ---------------------------------------------------------------------------------
 # The temp file a replace_file has open, for the caller's exit trap: an interrupt leaves it otherwise.
 LIB_REPLACE_TMP=""

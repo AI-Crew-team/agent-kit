@@ -196,6 +196,7 @@ if [ "$brain_flag" = "$FLAG_GIVEN" ]; then
   brain="$(cd "$brain" && pwd)"
 fi
 
+. "$(dirname "$0")/lib.sh"
 kit="$(cd "$(dirname "$0")/.." && pwd)"
 # Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
 [ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
@@ -218,7 +219,7 @@ union_jq='.[0] as $a | .[1] as $b | $a + $b + {
   toml: (($a.toml // []) + ($b.toml // []) | unique)}'
 if [ -f "$pending" ]; then
   jq -e -s 'length == 1 and .[0]' >/dev/null 2>&1 <"$pending" || { echo "install: pending manifest is not valid JSON: $pending" >&2; exit "$EXIT_USAGE"; }
-  echo "install: a previous run did not finish; taking over what it owned"
+  lib_say "install: a previous run did not finish; taking over what it owned"
   old="$(jq -s "$union_jq" <(cat <<<"$old") "$pending")"
 fi
 was="$(jq -r '.target // "claude"' <<<"$old")"
@@ -254,7 +255,7 @@ if [ "$uninstall" -eq 0 ] && [ ! -f "$manifest" ] && [ -f "$remembered" ]; then
     for pr in $projects; do used="$used --project $pr"; done
   fi
   used="$(echo $used)"
-  [ -z "$used" ] || echo "install: using what uninstall remembered: $used"
+  [ -z "$used" ] || lib_say "install: using what uninstall remembered: $used"
 fi
 # Where a project's folder is.
 project_dir() { echo "$brain/$PROJECTS_FOLDER/$1"; }
@@ -269,7 +270,6 @@ if [ -f "$manifest" ] && [ "$was" != "$target" ]; then
   echo "install: $profile was installed as --target $was; uninstall that first" >&2; exit "$EXIT_USAGE"
 fi
 
-. "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/landing/timer-linux.sh"
 if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$uninstall" -eq 0 ] && is_windows; then
   echo "install: --target antigravity is not supported on Windows yet, because its hooks fail open; nothing written" >&2
@@ -285,7 +285,7 @@ shown() {   # a link source as the plan shows it: kit-relative, brain/..., or as
 }
 
 conflicts=0
-say() { echo "  $*"; }
+say() { lib_say "  $*"; }
 # The auto-land timer is one launchd job per user, and its plist names the kit-bin link of the profile that installed it. Uninstall
 # takes it out only when that link is in this profile's agent folder, compared with links resolved; another profile's timer stays,
 # with a line saying so. A step that fails is reported and never ends the uninstall.
@@ -366,9 +366,9 @@ fi
 
 if [ -n "$dropped_private" ] && [ "$uninstall" -eq 0 ]; then
   # shellcheck disable=SC2059  # GONE_NOTICE is the format
-  printf "$GONE_NOTICE\n" "$dropped_private"
+  lib_say "$(printf "$GONE_NOTICE" "$dropped_private")"
 fi
-echo "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstall" -eq 1 ] && echo ' (uninstall)')"
+lib_say "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstall" -eq 1 ] && echo ' (uninstall)')"
 
 if [ "$target" = "$TARGET_CODEX" ] && [ "$uninstall" -eq 0 ]; then
   say "· by hand: run a Codex session once to confirm AGENTS.md and the skills load (README, Codex section)"
@@ -960,7 +960,7 @@ if [ "$target" = "$TARGET_CLAUDE" ] && [ "$uninstall" -eq 0 ] && [ "${AGENT_KIT_
     say "git: ${hooks_state#commit-hooks: }"
   fi
 fi
-if [ "$dry" -eq 1 ]; then echo "install: dry run; nothing written"; exit 0; fi
+if [ "$dry" -eq 1 ]; then lib_say "install: dry run; nothing written"; exit 0; fi
 
 # --- apply ------------------------------------------------------------------
 mkdir -p "$state"
@@ -1162,9 +1162,9 @@ if [ "$uninstall" -eq 1 ]; then
       >"$remembered$TMP_SUFFIX"
     mv "$remembered$TMP_SUFFIX" "$remembered"
     flags="$([ -z "$brain" ] || echo "--brain $brain")"; for pr in $projects; do flags="$flags --project $pr"; done
-    echo "install: remembered for the next install: $(echo $flags)"
+    lib_say "install: remembered for the next install: $(echo $flags)"
   fi
-  echo "install: uninstalled (settings backups kept in $state/backups)"
+  lib_say "install: uninstalled (settings backups kept in $state/backups)"
   exit 0
 fi
 printf '%s\n' "$new" >"$manifest$TMP_SUFFIX"
@@ -1175,4 +1175,4 @@ if [ "$machine_hooks" -eq 1 ]; then
   if hooks_out="$("$kit/bin/checks/commit-hooks" machine 2>&1)"; then say "git: ${hooks_out//commit-hooks: /}"
   else say "! git: ${hooks_out//commit-hooks: /}"; fi
 fi
-echo "install: done; manifest $manifest"
+lib_say "install: done; manifest $manifest"

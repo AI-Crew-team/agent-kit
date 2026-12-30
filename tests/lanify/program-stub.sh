@@ -15,10 +15,11 @@ readonly LP_PROGRAM_REL=.local/bin/lanify
 readonly LP_CONNECT_ARGS="-fsSL https://lanify.app/connect.sh"
 readonly LP_CURL_SAYS="Connected to Lanify."
 readonly LP_MS_PER_SECOND=1000
+readonly LP_WARM_UP=warm-up   # with this argument the stand-in ends at once and logs nothing
 
 lanify_program_start() {
   lp_state="$1"; mkdir -p "$lp_state/bin"; : >"$lp_state/calls"; : >"$lp_state/curl.log"; : >"$lp_state/linked"
-  { printf '#!/bin/sh\nstate="%s"\n' "$lp_state"
+  { printf '#!/bin/sh\n[ "${1-}" != %s ] || exit 0\nstate="%s"\n' "$LP_WARM_UP" "$lp_state"
     cat <<'PROGRAM'
 here="$(pwd -P)"
 printf '%s\t%s\n' "$here" "$*" >>"$state/calls"
@@ -63,6 +64,8 @@ lanify_program_mode() { printf '%s\n' "$1" >"$lp_state/mode"; }
 lanify_program_install() {
   lanify_program_mode "$1"
   mkdir -p "$(dirname "$HOME/$LP_PROGRAM_REL")"; cp "$lp_state/program" "$HOME/$LP_PROGRAM_REL"; chmod +x "$HOME/$LP_PROGRAM_REL"
+  # macOS checks a new program at its first start, which can take longer than the second the kit waits for an answer.
+  "$HOME/$LP_PROGRAM_REL" "$LP_WARM_UP"
 }
 
 lanify_program_remove() { rm -f "$HOME/$LP_PROGRAM_REL"; }

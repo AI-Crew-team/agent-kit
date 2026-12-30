@@ -5,6 +5,7 @@
 # fake homes under mktemp; never a real tool folder, no model run.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/fake-kit.sh"
+source "$(dirname "$0")/../lib/dead-run.sh"
 readonly EXIT_CONFLICT=1 T3_NAME_CHARS=64
 readonly GUARDLESS_PAIRS=2   # the targets the made-up old release gives no hooks file: codex and grok
 # The places of the groups in Codex's hooks.json: the person's, the kit's, the connector's.
@@ -107,6 +108,13 @@ out="$(up "$home" --tag v1.1.0)"; check "codex hand-over that fails" "$EXIT_CONF
 same_bytes "hooks.json after the failed hand-over" "$tmp/codex.guarded.json" "$hooks"
 contains "says it put the hook back" "put the kit's hook back" "$out"
 [ "$(settings_name "$home" command-guard)" = 1 ] || { echo "  the manifest forgot the hook it put back"; fails=$((fails+1)); }
+# The same when update cannot write its messages: they never keep the guard out.
+lost_messages_tools "$tmp/lost"
+out="$(losing every "$tmp/lost" "update: " up "$home" --tag v1.1.0)"; check "codex hand-over that fails, with no message written" "$EXIT_CONFLICT" $?
+same_bytes "hooks.json after the failed hand-over with no message written" "$tmp/codex.guarded.json" "$hooks"
+[ "$(settings_name "$home" command-guard)" = 1 ] || { echo "  with no message written, the manifest forgot the hook it put back"; fails=$((fails+1)); }
+out="$(losing first "$tmp/lost" "update: " up "$home" --tag v1.1.0)"; check "codex hand-over that fails, each message written at the second try" "$EXIT_CONFLICT" $?
+contains "the second try says it put the hook back" "put the kit's hook back" "$out"
 # One that fails after the release moved kit-bin: the hook would name a missing file, so it stays out, and that is said.
 out="$(up "$home" --tag v1.2.0)"; check "codex hand-over that fails halfway" "$EXIT_CONFLICT" $?
 expect_runs "a hook that cannot run came back" "$hooks" command-guard 0

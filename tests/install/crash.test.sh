@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # kit/bin/install dying halfway: nothing the run wrote may end up unowned.
 # An ln or an rm that fails in skills/ stops the run after settings.json was written.
+# A message that cannot be written ends no run: it is written once more, then left out.
 # Never touches a real profile.
 # shellcheck disable=SC2034  # out="$(inst)" keeps install output out of the test log, read or not
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/dead-run.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-dead_run_tools "$tmp/tools"
+dead_run_tools "$tmp/tools"; lost_messages_tools "$tmp/lost"
+readonly INSTALL_SAYS="install: |  "   # how each message of install starts
 
 setup() {   # fresh kit and profile under $tmp/$1
   kit="$tmp/$1/kit"; prof="$tmp/$1/profile"
@@ -67,5 +69,20 @@ same_as_original "uninstall rerun"
 [ ! -e "$prof/skills/alpha" ] || { echo "  uninstall rerun left the skill link"; fails=$((fails+1)); }
 [ ! -e "$prof/.agent-kit/manifest.json" ] && [ ! -e "$prof/.agent-kit/manifest.pending" ] \
   || { echo "  uninstall rerun left a manifest"; fails=$((fails+1)); }
+
+# 4. A message whose write fails: the install and the uninstall finish, and a second try shows every line.
+plain() { sed "s#$tmp/[a-z]*/#/#g" <<<"$1"; }   # the output with the case's folder left out
+setup said; want_in="$(plain "$(inst)")"; want_out="$(plain "$(inst --uninstall)")"
+for how in first every; do
+  setup "$how"
+  out="$(losing "$how" "$tmp/lost" "$INSTALL_SAYS" inst)"; rc=$?; check "install, $how write fails" 0 "$rc"
+  [ "$how" = every ] || [ "$(plain "$out")" = "$want_in" ] || { echo "  install, first write fails: lines are missing: $out"; fails=$((fails+1)); }
+  [ -f "$prof/.agent-kit/manifest.json" ] && [ ! -e "$prof/.agent-kit/manifest.pending" ] && [ -e "$prof/skills/alpha" ] \
+    || { echo "  install, $how write fails: the install is not finished"; fails=$((fails+1)); }
+  inst >/dev/null
+  out="$(losing "$how" "$tmp/lost" "$INSTALL_SAYS" inst --uninstall)"; rc=$?; check "uninstall, $how write fails" 0 "$rc"
+  [ "$how" = every ] || [ "$(plain "$out")" = "$want_out" ] || { echo "  uninstall, first write fails: lines are missing: $out"; fails=$((fails+1)); }
+  same_as_original "uninstall, $how write fails"
+done
 
 exit "$fails"

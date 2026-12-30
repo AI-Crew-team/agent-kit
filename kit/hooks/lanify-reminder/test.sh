@@ -11,6 +11,7 @@ readonly PUBLIC_URL=https://lanify.app/connect.sh
 readonly CONNECT_COMMAND="curl -fsSL $PUBLIC_URL | sh"
 # shellcheck disable=SC2088  # the line shows the tilde as it is
 readonly ON_COMMAND="~/.local/bin/lanify on $KEY"
+readonly WARM_UP=warm-up   # with this argument the stand-in ends at once
 readonly OLD_EXIT=2 HANG_SECONDS=30 MS_PER_SECOND=1000
 # No tool gets a field that blocks, denies or ends a turn.
 readonly BLOCKING='["decision", "continue", "stopReason", "terminationBehavior", "errorMessage"]'
@@ -32,13 +33,16 @@ fail() { echo "  $*"; fails=$((fails + 1)); }
 # connector MODE: the program, playing off, on, old (before v0.5.0) or hang
 connector() {
   mkdir -p "$(dirname "$program")"
+  { printf '#!/bin/sh\n[ "${1-}" != %s ] || exit 0\n' "$WARM_UP"
   case "$1" in
-    off) printf '#!/bin/sh\necho %s\n' "'{\"on\":false,\"project\":null}'" ;;
-    on) printf '#!/bin/sh\necho %s\n' "'{\"on\":true,\"project\":{\"id\":\"project-1\",\"key\":\"$KEY\"}}'" ;;
-    old) printf '#!/bin/sh\necho "Usage: lanify on" >&2\nexit %s\n' "$OLD_EXIT" ;;
-    hang) printf '#!/bin/sh\nsleep %s\n' "$HANG_SECONDS" ;;
-  esac >"$program"
+    off) printf 'echo %s\n' "'{\"on\":false,\"project\":null}'" ;;
+    on) printf 'echo %s\n' "'{\"on\":true,\"project\":{\"id\":\"project-1\",\"key\":\"$KEY\"}}'" ;;
+    old) printf 'echo "Usage: lanify on" >&2\nexit %s\n' "$OLD_EXIT" ;;
+    hang) printf 'sleep %s\n' "$HANG_SECONDS" ;;
+  esac; } >"$program"
   chmod +x "$program"
+  # macOS checks a new program at its first start, which can take longer than the second the hook waits for an answer.
+  "$program" "$WARM_UP"
 }
 project() {   # project DIR [TRACKER]: a repository with a committed adapter; no TRACKER, no adapter
   git init -q -b main "$1"

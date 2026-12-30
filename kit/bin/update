@@ -133,7 +133,7 @@ take_out() {   # take_out COPY-DIR
       die "$file is not JSON the kit can read, so the kit's hook cannot come out of it, and release $tag cannot run that hook. Fix the file, then run this again; nothing was installed"
     fi
     ! jq -e --slurpfile was "$handover/$n.orig" '. == $was[0]' "$handover/now" >/dev/null || continue
-    if [ "$dry" -eq 1 ]; then echo "update: dry run; would take the kit's hook out of $file: release $tag cannot run it"; continue; fi
+    if [ "$dry" -eq 1 ]; then lib_say "update: dry run; would take the kit's hook out of $file: release $tag cannot run it"; continue; fi
     mkdir -p "$profile/$BACKUPS_PATH"; cp -p "$handover/$n.orig" "$profile/$BACKUPS_PATH/${name//\//-}.$stamp"
     # Another program may write to this file too: what it added since the read is never overwritten.
     [ "$(file_hash "$file")" = "$(file_hash "$handover/$n.orig")" ] || die "$file changed during the run; nothing was installed, run again"
@@ -145,9 +145,9 @@ take_out() {   # take_out COPY-DIR
       printf '%s\t%s\t%s\n' "$n" "$name" "$(file_hash "$handover/now")" >>"$handover/files"
       replace_file "$handover/now" "$file" || die "could not write $file; nothing was installed"
     fi
-    echo "update: took the kit's hook out of $file: release $tag cannot run it"
+    lib_say "update: took the kit's hook out of $file: release $tag cannot run it"
     if [ "$target" = "$TARGET_CODEX" ] && jq -e --argjson gone "$gone" "$LIB_DROP_HOOKS_JQ"'any(.hooks[]?; shared_group(IN($gone[])))' "$handover/$n.orig" >/dev/null; then
-      echo "update: a hook of yours in the same group may have a new place: run /hooks in Codex and trust it again"
+      lib_say "update: a hook of yours in the same group may have a new place: run /hooks in Codex and trust it again"
     fi
   done < <(jq -r --argjson gone "$gone" \
     '[.[] | select([.item | .. | objects | .command? // empty] | any(IN($gone[]))) | .file] | unique[]' <<<"$records")
@@ -173,15 +173,15 @@ put_back() {
     done <<<"$held"
     if [ "$runs" -eq 1 ] && [ "$(file_hash "$file")" = "$hash" ] &&
       { if [ -f "$file" ]; then replace_file "$orig" "$file"; else cp -p "$orig" "$file"; fi; }; then
-      echo "update: the install failed; put the kit's hook back in $file" >&2
+      lib_say "update: the install failed; put the kit's hook back in $file" >&2
       while IFS= read -r f; do
         edit_manifest "$f" --slurpfile r "$handover/removed" --arg file "$name" \
           '.settings = ((.settings // []) + [$r[0][] | select(.file == $file)] | unique)' || true
       done < <(manifests)
     elif [[ "$held" == *"$LIB_GUARD_RUN"* || "$held" == *"$LIB_ANTIGRAVITY_GUARD_LEGACY_RUN"* ]]; then
-      echo "update: the install failed and could not put the kit's hook back in $file: $target runs without the kit's guard; run update again" >&2
+      lib_say "update: the install failed and could not put the kit's hook back in $file: $target runs without the kit's guard; run update again" >&2
     else
-      echo "update: the install failed and could not put the kit's hook back in $file; run update again" >&2
+      lib_say "update: the install failed and could not put the kit's hook back in $file; run update again" >&2
     fi
   done <"$handover/files"
   rm -rf "$handover"; handover=""
@@ -214,12 +214,12 @@ run_install() {   # run_install COPY-DIR
   [ "$dry" -eq 0 ] || args+=(--dry-run)
   [ "$keep_own" -eq 0 ] || args+=(--keep-own-rules)
   take_out "$1"
-  echo "update: installing from $1"
+  lib_say "update: installing from $1"
   AGENT_KIT_SOURCE="$top" "$1/$KIT_FOLDER/bin/install" "${args[@]}" || exit $?
   [ -n "$handover" ] || return 0
   while IFS="$(printf '\t')" read -r _ name _; do
     file="$(settings_path "$profile" "$name")"
-    has_guard "$file" || echo "update: $file has no guard now: this release put none there, so $target runs without the kit's guard until you update again"
+    has_guard "$file" || lib_say "update: $file has no guard now: this release put none there, so $target runs without the kit's guard until you update again"
   done <"$handover/files"
   rm -rf "$handover"; handover=""
 }
@@ -263,7 +263,7 @@ if [ -e "$copy" ]; then
   why="$(release_check "$copy")" || die "$why"
   [ "$(jq -r '.sha' "$copy/$RELEASE_FILE")" = "$sha" ] || die "release copy $copy: RELEASE names a different commit than tag $tag ($sha); sha mismatch"
   [ "$(jq -r '.tag' "$copy/$RELEASE_FILE")" = "$tag" ] || die "release copy $copy: RELEASE names another tag than $tag"
-  echo "update: using the existing copy $copy"
+  lib_say "update: using the existing copy $copy"
 else
   # Build next to the final place (a dry run builds in a temp folder instead) and move it in one step.
   if [ "$dry" -eq 1 ]; then stage="$(mktemp -d)"; else mkdir -p "$releases"; stage="$(mktemp -d "$releases/$BUILD_TEMPLATE")"; fi
@@ -280,13 +280,13 @@ else
   jq -n --arg t "$tag" --arg s "$sha" --arg h "$(tree_hash "$stage/$KIT_FOLDER")" '{tag: $t, sha: $s, hash: $h}' >"$stage/$RELEASE_FILE"
   if [ "$dry" -eq 1 ]; then
     copy="$stage"
-    echo "update: dry run; built $tag in a temp folder, nothing under $releases"
+    lib_say "update: dry run; built $tag in a temp folder, nothing under $releases"
   else
     chmod -R a-w "$stage"
     [ ! -e "$copy" ] || die "release copy $copy appeared while building; run again"
     mv "$stage" "$copy"
     stage=""
-    echo "update: built $copy"
+    lib_say "update: built $copy"
   fi
 fi
 [ "$build_only" -eq 1 ] || run_install "$copy"
