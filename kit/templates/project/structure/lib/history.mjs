@@ -142,10 +142,12 @@ function growth(current, past, renames, excepted) {
 
 const filesIn = (tree, folder) => [...tree.sources].filter((path) => parentOf(path) === folder);
 
-// the folder a package had at the base: its own, or when that held no file, the one it was renamed from
+// the folder a package had at the base: its own, or when that held no file, the one it was renamed from. Only the moved
+// files vote, so many new files in the same change cannot hide where the package came from
 function packageBefore(path, current, past, renames) {
   if (filesIn(past, path).length) return path;
-  return renamedFrom(filesIn(current, path), renames, parentOf) ?? path;
+  const moved = filesIn(current, path).filter((file) => renames.has(file));
+  return renamedFrom(moved, renames, parentOf) ?? path;
 }
 
 // a side that was already over the limit keeps at most that ceiling
