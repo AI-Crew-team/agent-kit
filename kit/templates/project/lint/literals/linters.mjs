@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted } from "../settings.mjs";
+import { shippedByKit } from "./shipped.mjs";
 
 const ENCODING = "utf8";
 const PLUGIN_FILE = fileURLToPath(new URL("./plugin.js", import.meta.url));
@@ -26,8 +27,6 @@ const UNREADABLE_CONFIG = ".ts";
 const OXLINT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const BINARIES = Object.freeze(["node_modules", ".bin"]);
 const HIDDEN_PREFIX = ".";
-// A copy of one of the kit's check folders (this one, or the folder structure check) holds its program file
-const KIT_COPY_MARKERS = Object.freeze(["code-checks.mjs", "check-structure.mjs"]);
 const NAMED_FILES = 5;
 const TEMP_PREFIX = "code-checks-";
 const ESLINT_CONFIG_NAME = "eslint.config.mjs";
@@ -158,9 +157,6 @@ function strayLinter(root, override) {
   return kind && bare(kind, [kind]);
 }
 
-const inKitCopy = (file, root) =>
-  upward(dirname(file), root).some((folder) => folder !== root && KIT_COPY_MARKERS.some((name) => existsSync(join(folder, name))));
-
 function group(root, files, override) {
   const setups = new Map();
   const groups = new Map();
@@ -185,7 +181,7 @@ function group(root, files, override) {
     for (const file of strays) add(linter, file);
     return groups;
   }
-  const foreign = strays.filter((file) => !inKitCopy(resolve(root, file), root));
+  const foreign = strays.filter((file) => !shippedByKit(resolve(root, file), root));
   if (foreign.length) {
     const named = shown(foreign.slice(0, NAMED_FILES).join(LIST_JOIN));
     throw new CannotRun(fill(MESSAGES.NO_LINTER, { count: foreign.length, files: named }));
