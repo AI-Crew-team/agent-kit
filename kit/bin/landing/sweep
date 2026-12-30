@@ -551,7 +551,11 @@ load_merged() {
   [ -z "$only" ] && [ "$list_loaded" -eq 0 ] && [ "$host_state" = "$HOST_OK" ] || return 0
   list_loaded=1
   [ "$dry" -eq 0 ] && [ "$old_branches" -eq 0 ] || from=0
-  host_ask "$TOOL_CODE_HOST_MERGED" "$(project_key "$LIB_KEY_DEV_BRANCH")" "$(jq -rn --argjson t "$from" '$t | todate')" || return 0
+  if ! host_ask "$TOOL_CODE_HOST_MERGED" "$(project_key "$LIB_KEY_DEV_BRANCH")" "$(jq -rn --argjson t "$from" '$t | todate')"; then
+    # Exit 3 here says nothing of `branch`: a driver without this command must not end the protected and open checks.
+    [ "$host_state" != "$HOST_NONE" ] || host_state="$HOST_OK"
+    return 0
+  fi
   jq -es "$HOST_LIST" >/dev/null 2>&1 <<<"$HOST_OUT" &&
     jq -r --argjson since "$since" '.merged[] | [.branch, .head, (if (.merged_at | try fromdateiso8601 catch 0) > $since then 1 else 0 end)] | @tsv' \
       <<<"$HOST_OUT" >"$tmp/merged" 2>/dev/null ||

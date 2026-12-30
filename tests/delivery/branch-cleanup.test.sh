@@ -458,6 +458,18 @@ for mode in cut "$HOST_FAILED" "$HOST_NO_COMMAND" garbage; do
   lacks "after a landing: no other branch is asked about" "branch feat/b" "$(cat "$HOST_DIR/calls")"
   rm "$HOST_DIR/merged-mode"; run --branches >/dev/null; both_gone feat/b "control: the list is whole again"
 done
+# a driver that says 3 for the list alone still has its protected and open answers heeded
+hosted list-none; baseline "$BASELINE_ANCIENT"; ready feat/prot feat/openreq feat/control
+answer feat/prot true false; answer feat/openreq false true; echo "$HOST_NONE" >"$HOST_DIR/merged-mode"
+rm "$HOST_DIR/feat%control.json"
+run --branches >/dev/null; both_kept feat/control "no list: nothing by the scan"
+for n in feat/prot feat/openreq; do
+  run --landed "$OPT_JUST" "$n" "$(sha_of "$n")" >/dev/null; both_kept "$n" "no list, a claim: $n"
+done
+run --branches "$OPT_OLD" >/dev/null
+both_kept feat/prot "no list, --old-branches: protected"; both_kept feat/openreq "no list, --old-branches: an open request"
+branch_gone feat/control "no list: --old-branches takes what git proves"
+
 # only a branch the list names is asked about
 hosted asked; baseline "$BASELINE_ANCIENT"; ready feat/listed; work feat/unlisted
 run --branches >/dev/null; both_gone feat/listed "a listed branch"
