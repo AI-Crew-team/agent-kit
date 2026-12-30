@@ -39,7 +39,7 @@ remove-package)
   out="$(apk -U upgrade 2>&1)" || rc=$?
   printf '%s\n' "$out"
   [ "$rc" -eq 0 ] || fail "the upgrade after the removal ended with $rc"
-  ! printf '%s\n' "$out" | grep -Eiq '^(WARNING|ERROR).*(agent-kit|localhost)' ||
+  ! printf '%s\n' "$out" | grep -Eiq "^(WARNING|ERROR).*(agent-kit|$SERVE_HOST)" ||
     fail "warnings or errors about agent-kit after the removal"
   left=""
   for file in $files $FOLDERS_OF_PACKAGE; do

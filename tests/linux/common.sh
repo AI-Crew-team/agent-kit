@@ -4,8 +4,9 @@
 readonly OLD_VERSION=v9000.0.0 NEW_VERSION=v9000.0.1
 # What dpkg-query and rpm report for the two test packages.
 readonly OLD_PACKAGE=9000.0.0-1 NEW_PACKAGE=9000.0.1-1 RPM_OLD_NAME=agent-kit-9000.0.0
-readonly SERVE_PORT=8000
-readonly REPO_URL="http://localhost:$SERVE_PORT" RELEASE_HOST=https://github.com
+# The address, not the name: busybox's wget takes ::1 for localhost and tries no other.
+readonly SERVE_HOST=127.0.0.1 SERVE_PORT=8000
+readonly REPO_URL="http://$SERVE_HOST:$SERVE_PORT" RELEASE_HOST=https://github.com
 # Where the first-install files are served: the path of the real address.
 readonly FIRST_PATH=AI-Crew-team/agent-kit/releases/latest/download
 readonly SITE_OLD=site-old SITE_NEW=site-new SITE_TAMPERED=site-tampered SITE_BADMETA=site-badmeta SITE_LIVE=current

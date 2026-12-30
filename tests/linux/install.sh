@@ -36,7 +36,7 @@ mkdir "$notes"; : >"$notes/notes"; chmod "$NOTES_MODE" "$work" "$notes" "$notes/
 # serve SITE: from now on the web server answers with this site.
 serve() { ln -sfn "$sites/$1" "$sites/$SITE_LIVE"; echo "== serving $1"; }
 serve "$SITE_OLD"
-python3 -m http.server "$SERVE_PORT" --directory "$sites/$SITE_LIVE" >"$work/server.log" 2>&1 &
+python3 -m http.server "$SERVE_PORT" --bind "$SERVE_HOST" --directory "$sites/$SITE_LIVE" >"$work/server.log" 2>&1 &
 server=$!
 for ((try = 0; try < SERVER_TRIES; try++)); do
   ! curl -fsS -o /dev/null "$REPO_URL/agent-kit.asc" || break

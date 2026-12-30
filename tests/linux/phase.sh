@@ -215,8 +215,9 @@ upgrade-refused)
     rpm:packages) reason='checksum|does not match|Cannot download|Downloading failed' ;;
     zypper:packages) reason='digest|checksum|does not match|Download.*failed|corrupt' ;;
     zypper:metadata) reason='Signature verification failed|GPG|signature' ;;
-    apk:packages) reason='BAD|integrity|I/O error|IO ERROR|UNTRUSTED|checksum' ;;
-    apk:metadata) reason='UNTRUSTED|BAD|signature|I/O error|IO ERROR|format' ;;
+    # apk 3 words a damaged file differently from apk 2.
+    apk:packages) reason='BAD|integrity|I/O error|IO ERROR|UNTRUSTED|checksum|format (error|is invalid)|unexpected end' ;;
+    apk:metadata) reason='UNTRUSTED|BAD|signature|I/O error|IO ERROR|format|unexpected end' ;;
     *) reason='GPG|signature' ;;
   esac
   case "$FAMILY" in
@@ -242,7 +243,7 @@ remove-package)
     files="$(dpkg -L agent-kit)"
     apt_get remove -y agent-kit
     run bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y'
-    bad='^(W|E):.*(agent-kit|localhost)'
+    bad="^(W|E):.*(agent-kit|$SERVE_HOST)"
   else
     files="$(rpm -ql agent-kit)"
     if [ "$FAMILY" = zypper ]; then
@@ -253,7 +254,7 @@ remove-package)
       dnf remove -y agent-kit
       run dnf upgrade -y
     fi
-    bad='(warning|error|failed).*(agent-kit|localhost)|(agent-kit|localhost).*(warning|error|failed)'
+    bad="(warning|error|failed).*(agent-kit|$SERVE_HOST)|(agent-kit|$SERVE_HOST).*(warning|error|failed)"
   fi
   [ "$rc" -eq 0 ] || fail "the upgrade after the removal ended with $rc"
   ! grep -Eiq "$bad" <<<"$out" || fail "warnings or errors about agent-kit after the removal"
