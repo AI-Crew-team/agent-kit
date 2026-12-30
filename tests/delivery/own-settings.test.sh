@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A request that changes the check's own settings: its pass is found from the project's main folder (kit/bin/lib.sh
-# check_pass_valid, kit/bin/landing/auto-land, kit/bin/gates/playtest-verdict), and a change of `check`, `check_passed` or the
-# `check_inputs` list is left for the owner's merge. Passes are made by kit/bin/checks/check-commit in the request's linked
+# check_pass_valid, kit/bin/landing/auto-land, kit/bin/gates/playtest-verdict) as long as the dev branch has not changed those
+# settings since the request branched off, and a change of `check`, `check_passed` or the `check_inputs` list is left for the
+# owner's merge. Passes are made by kit/bin/checks/check-commit in the request's linked
 # worktree; auto-land runs in the main folder against a made-up code host.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly ITEM=7
@@ -43,6 +44,10 @@ readonly WORD_MERGE=merge
 readonly WOULD_MERGE="would merge"
 readonly DRY=--dry-run
 readonly NOW_FLAG=--now
+readonly WORD_NOTIFIED="notified:"
+readonly STUCK_FIRST=0
+readonly STUCK_SECOND=10
+readonly STUCK_DUE=60   # max(after_minutes, 30) minutes since the first of at least three runs
 
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME" "$tmp/scratch"
@@ -60,8 +65,13 @@ export AGENT_KIT_AUTO_LAND_LOCK_DIR="$tmp/lock"
 export AGENT_KIT_OUTCOME_LOG="$tmp/outcomes.jsonl"
 export AGENT_KIT_CHECK_LOG="$tmp/checks.jsonl"
 export AGENT_KIT_CHECK_LOCK_DIR="$tmp/check-lock"
-AGENT_KIT_AUTO_LAND_NOW="$(( $(jq -nr --arg t "$T_HEAD" '$t | fromdateiso8601') + NOW_AFTER_HEAD_MIN * SECONDS_PER_MINUTE ))"
-export AGENT_KIT_AUTO_LAND_NOW
+NOW_BASE="$(( $(jq -nr --arg t "$T_HEAD" '$t | fromdateiso8601') + NOW_AFTER_HEAD_MIN * SECONDS_PER_MINUTE ))"
+export AGENT_KIT_AUTO_LAND_NOW="$NOW_BASE"
+# A fake osascript is first on PATH: no case can show a real notification. Each call is one line in OSA_LOG.
+export OSA_LOG="$tmp/osa.log"
+mkdir -p "$tmp/osabin"
+printf '#!/usr/bin/env bash\necho call >>"$OSA_LOG"\n' >"$tmp/osabin/osascript"; chmod +x "$tmp/osabin/osascript"
+export PATH="$tmp/osabin:$PATH"
 eq() { [ "$2" = "$3" ] || { echo "  $1: expected '$2', got '$3'"; fails=$((fails+1)); }; }
 
 # The project's code host: answers from <git dir>/fix; `merge` makes one squash commit on the bare origin.
@@ -154,6 +164,9 @@ pass() {   # pass: a real pass of the request's head, made in its worktree
   out="$(cd "$W" && "$CC" "$HEAD_SHA" 2>&1)"; rc=$?
   [ "$rc" -eq 0 ] || { echo "  check-commit in the fixture: $out"; fails=$((fails+1)); }
 }
+pass_as_main() {   # pass_as_main: a real pass of the request's head under the main folder's identity
+  AGENT_KIT_PROJECT="$P/$ADAPTER"; export AGENT_KIT_PROJECT; pass; unset AGENT_KIT_PROJECT
+}
 run() { out="$(cd "$P" && TMPDIR="$tmp/scratch" "$AL" "$@" 2>&1)"; rc=$?; }
 dry() { run "$DRY"; }
 now_dry() { run "$DRY" "$NOW_FLAG" "$CR1"; }
@@ -167,6 +180,7 @@ would_merge() {   # would_merge LABEL: the request merges, as the last run said
   check "$1: exit" 0 "$rc"
   eq "$1" "$(basename "$P") $CR1: $WOULD_MERGE" "$out"
 }
+waits() { contains "$1: waits" "$PREFIX_WAITS" "$out"; lacks "$1: does not merge" "$WOULD_MERGE" "$out"; }
 no_pass() { contains "$1" "$REASON_NO_PASS" "$out"; lacks "$1" "$WOULD_MERGE" "$out"; }
 names() { grep -qE -- "(^|[^A-Za-z_-])$1([^A-Za-z_-]|\$)" <<<"${2#*"$PREFIX_WAITS"}"; }
 # held LABEL KEY...: the last run left the request for the owner, naming each changed KEY.
@@ -250,12 +264,25 @@ fresh; commit; pass; edit_adapter --argjson p "$PARTS_NEW" '.parts = $p'; stale 
 fresh; commit; pass; write "$IN_FILE" two; stale "a pass from before the last commit changed an input"
 fresh; commit; pass; write "$IN_DIR_ADDED" one; stale "a pass from before the last commit added to an input folder"
 fresh; commit; pass; write "$IN_SPACE" two; stale "a pass from before the last commit changed the spaced input"
-# REV's adapter gives no identity
-fresh; commit; pass; echo 'not json {' >"$W/$ADAPTER"; stale "a head with an adapter that is no JSON"
-fresh; commit; pass; echo '[1]' >"$W/$ADAPTER"; stale "a head with an adapter that is no object"
-fresh; commit; pass; cat "$W/$ADAPTER" "$W/$ADAPTER" >"$tmp/two.json"; cp "$tmp/two.json" "$W/$ADAPTER"; stale "a head with two objects in its adapter"
-fresh; commit; pass; edit_adapter 'del(.check)'; stale "a head with no check"
-fresh; commit; pass; git -C "$W" rm -q "$ADAPTER"; stale "a head with no adapter"
+# REV's adapter gives no identity: the parent's pass does not count, and the hourly run leaves it for a person
+no_identity() {
+  commit; not_found "$1"; dry; waits "$1"
+}
+fresh; commit; pass; echo 'not json {' >"$W/$ADAPTER"; no_identity "a head with an adapter that is no JSON"
+fresh; commit; pass; echo '[1]' >"$W/$ADAPTER"; no_identity "a head with an adapter that is no object"
+fresh; commit; pass; cat "$W/$ADAPTER" "$W/$ADAPTER" >"$tmp/two.json"; cp "$tmp/two.json" "$W/$ADAPTER"; no_identity "a head with two objects in its adapter"
+fresh; commit; pass; edit_adapter 'del(.check)'; no_identity "a head with no check"; held "a head with no check" "$KEY_CHECK"
+fresh; commit; pass; git -C "$W" rm -q "$ADAPTER"; no_identity "a head with no adapter"; held "a head with no adapter" "$KEY_CHECK"
+
+# a broken adapter in the head: a pass under the main folder's identity still counts, the hourly run still waits
+main_pass_only() {   # main_pass_only LABEL
+  commit; pass_as_main
+  found "$1: the main folder's identity"
+  dry; waits "$1"; lacks "$1: not for a missing pass" "$REASON_NO_PASS" "$out"
+  now_dry; would_merge "$1: --now"
+}
+fresh; echo 'not json {' >"$W/$ADAPTER"; main_pass_only "a head whose adapter is no JSON"
+fresh; echo '[1]' >"$W/$ADAPTER"; main_pass_only "a head whose adapter is no object"
 
 # ====================================================================================================================
 # Rule 1: only when the adapter in use is the checked-in one
@@ -300,13 +327,13 @@ green_held() {   # green_held LABEL KEY...
 }
 fresh; edit_adapter 'del(.check)'; green_held "removed check" "$KEY_CHECK"; now_dry; would_merge "removed check: --now"
 fresh; git -C "$W" rm -q "$ADAPTER"; green_held "removed adapter" "$KEY_CHECK"
-fresh; echo 'not json {' >"$W/$ADAPTER"; commit "$GREEN"; dry
-contains "a head whose adapter cannot be read" "$PREFIX_WAITS" "$out"; lacks "a head whose adapter cannot be read" "$WOULD_MERGE" "$out"
-fresh; echo '[1]' >"$W/$ADAPTER"; commit "$GREEN"; dry
-contains "a head whose adapter is no object" "$PREFIX_WAITS" "$out"; lacks "a head whose adapter is no object" "$WOULD_MERGE" "$out"
 
-# --now still asks for the pass
-fresh; edit_adapter --arg c "$CHECK_OTHER" '.check = $c'; commit; now_dry; no_pass "changed check, no pass, --now"
+# with the pass missing too, the change is the reason; --now still asks for the pass
+fresh; edit_adapter --arg c "$CHECK_OTHER" '.check = $c'; commit
+dry; held "changed check, no pass" "$KEY_CHECK"
+now_dry; no_pass "changed check, no pass, --now"
+fresh; edit_adapter --arg i "$IN_FILE" '.check_inputs += [$i]'; commit
+dry; held "longer check_inputs, no pass" "$KEY_INPUTS"
 
 # a real --now merges it
 mkproj nowmerge; edit_adapter --arg c "$CHECK_OTHER" '.check = $c'; commit; pass
@@ -327,12 +354,30 @@ mkproj brokenbase
 echo 'not json {' >"$P/$ADAPTER"; git -C "$P" commit -qam "chore: break the adapter"
 git -C "$W" reset -q --hard "$DEV"
 git -C "$P" checkout -q "$DEV~1" -- "$ADAPTER"; git -C "$P" commit -qm "chore: mend the adapter"; git -C "$P" push -q origin "$DEV"
-git -C "$W" checkout -q "$DEV" -- "$ADAPTER"; commit "$GREEN"; dry
+git -C "$W" checkout -q "$DEV" -- "$ADAPTER"; edit_adapter --argjson p "$PARTS_NEW" '.parts = $p'; commit "$GREEN"; pass
+not_found "an unreadable adapter at the merge base"
+dry
 contains "an unreadable adapter at the merge base" "$PREFIX_WAITS" "$out"; lacks "an unreadable adapter at the merge base" "$WOULD_MERGE" "$out"
 mkproj orphan
 git -C "$W" checkout -q --orphan other; git -C "$W" branch -qD "$BR"; git -C "$W" branch -qm "$BR"
-commit "$GREEN"; dry
+edit_adapter --argjson p "$PARTS_NEW" '.parts = $p'; commit "$GREEN"; pass
+not_found "no merge base"
+dry
 contains "no merge base" "$PREFIX_WAITS" "$out"; lacks "no merge base" "$WOULD_MERGE" "$out"
+
+# a rule 3 wait counts as stuck and notifies, like the other reasons that need a person
+run_at() { AGENT_KIT_AUTO_LAND_NOW=$((NOW_BASE + $1 * SECONDS_PER_MINUTE)) run; }
+notices() { if [ -f "$OSA_LOG" ]; then wc -l <"$OSA_LOG" | tr -d ' '; else echo 0; fi; }
+stuck() {   # stuck LABEL: three hourly runs on the same head, the third an hour after the first
+  rm -f "$OSA_LOG"
+  run_at "$STUCK_FIRST"; run_at "$STUCK_SECOND"; eq "$1: no notice yet" 0 "$(notices)"
+  run_at "$STUCK_DUE"; eq "$1: one notice" 1 "$(notices)"
+  contains "$1: says it notified" "$WORD_NOTIFIED" "$out"
+  lacks "$1: not for a missing pass" "$REASON_NO_PASS" "$out"
+  eq "$1: no merge call" 0 "$(merges)"
+}
+mkproj stuckpass; edit_adapter --arg c "$CHECK_OTHER" '.check = $c'; commit "$GREEN"; pass; stuck "changed check"
+mkproj stucknopass; edit_adapter --arg c "$CHECK_OTHER" '.check = $c'; commit; stuck "changed check, no pass"
 
 # ====================================================================================================================
 # Rule 4: parts, other keys and input contents do not make it wait
@@ -347,14 +392,76 @@ fresh; edit_adapter '.coverage = {command: "true"} | .auto_merge.after_minutes =
 fresh; write "$IN_FILE" two; free "only an input's content"
 fresh; jq -cS . "$W/$ADAPTER" >"$tmp/adapter.t"; cp "$tmp/adapter.t" "$W/$ADAPTER"; free "key order and formatting"
 
-# the dev branch changed `check` after the request branched off: the request did not change it
-mkproj devmoved
-commit; pass
-jq --arg c "$CHECK_OTHER" '.check = $c' "$P/$ADAPTER" >"$tmp/adapter.t"; cp "$tmp/adapter.t" "$P/$ADAPTER"
-git -C "$P" commit -qam "chore: another check"; git -C "$P" push -q origin "$DEV"
-found "dev changed check since"
-dry; would_merge "dev changed check since"
-snap "$GREEN"; dry; would_merge "dev changed check since, green host check"
+# ====================================================================================================================
+# Rule 1: the dev branch changed the settings after the request branched off
+# ====================================================================================================================
+dev_commit() { git -C "$P" add -A; git -C "$P" commit -qm "chore: move on"; git -C "$P" push -q origin "$DEV"; }
+dev_adapter() { jq "$@" "$P/$ADAPTER" >"$tmp/adapter.t" && cp "$tmp/adapter.t" "$P/$ADAPTER"; }
+dev_write() { echo "$2" >"$P/$1"; }
+# The request's own change is an input's content or parts, one that does not conflict with what dev changes.
+own_input() { write "$1" two; commit; pass; }
+own_parts() { edit_adapter --argjson p "$PARTS_NEW" '.parts = $p'; commit; pass; }
+# outdated LABEL: the pass on the old settings counts no more, until the request has taken dev in and passed again.
+outdated() {
+  dev_commit
+  not_found "$1"
+  dry; no_pass "$1"
+  now_dry; no_pass "$1, --now"
+  git -C "$W" merge -q --no-edit "$DEV" >/dev/null 2>&1 || { echo "  $1: the fixture cannot merge $DEV"; fails=$((fails+1)); }
+  git -C "$W" push -qf origin "$BR"; HEAD_SHA="$(git -C "$W" rev-parse HEAD)"; snap "$NO_CHECKS"
+  dry; no_pass "$1, dev taken in, before a new pass"
+  pass
+  found "$1, passed again"
+  dry; would_merge "$1, passed again"
+}
+# moved NAME LABEL REQUEST INPUT: a new project whose request has its own pass, found before dev moves.
+moved() { mkproj "$1"; "$3" "$4"; found "$2, before dev moved"; dry; would_merge "$2, before dev moved"; }
+moved devcheck "dev changed check" own_input "$IN_SPACE"
+dev_adapter --arg c "$CHECK_OTHER" '.check = $c'; outdated "dev changed check"
+moved devpassed "dev added check_passed" own_input "$IN_SPACE"
+dev_adapter --arg c "$PASSED_CMD" '.check_passed = $c'; outdated "dev added check_passed"
+moved devlist "dev changed check_inputs" own_input "$IN_SPACE"
+dev_adapter '.check_inputs |= reverse'; outdated "dev changed check_inputs"
+moved devparts "dev changed parts" own_input "$IN_SPACE"
+dev_adapter --argjson p "$PARTS_NEW" '.parts = $p'; outdated "dev changed parts"
+moved devfile "dev changed an input file" own_parts ""
+dev_write "$IN_FILE" three; outdated "dev changed an input file"
+moved devfolder "dev added to an input folder" own_parts ""
+dev_write "$IN_DIR_ADDED" three; outdated "dev added to an input folder"
+moved devspace "dev changed the spaced input" own_parts ""
+dev_write "$IN_SPACE" three; outdated "dev changed the spaced input"
+
+# other keys, other files and formatting on dev do not matter
+moved devother "dev changed other things" own_parts ""
+dev_adapter -cS '.coverage = {command: "true"} | .auto_merge.after_minutes = 1'; dev_write other.txt three; dev_commit
+found "dev changed other things"; dry; would_merge "dev changed other things"
+
+# it is origin's dev branch that counts, also when the main folder has not taken it in
+behind() { dev_commit; git -C "$P" reset -q --hard "$DEV~1"; }
+moved devorigin "origin moved, the main folder behind" own_input "$IN_SPACE"
+dev_adapter --arg c "$CHECK_OTHER" '.check = $c'; behind
+not_found "origin moved, the main folder behind"; dry; no_pass "origin moved, the main folder behind"
+mkproj devcurrent; commit; pass
+dev_adapter --arg c "$CHECK_OTHER" '.check = $c'; behind
+found "origin moved, the main folder's identity still counts"; dry; would_merge "origin moved, the main folder's identity still counts"
+
+# what cannot be worked out at origin's dev branch leaves only the main folder's identity
+moved noorigin "no origin ref" own_input "$IN_SPACE"
+git -C "$P" update-ref -d "refs/remotes/origin/$DEV"; not_found "no origin ref"
+moved devbroken "an unreadable adapter on origin" own_input "$IN_SPACE"
+echo 'not json {' >"$P/$ADAPTER"; behind; not_found "an unreadable adapter on origin"
+moved devnocheck "no check on origin" own_input "$IN_SPACE"
+dev_adapter 'del(.check)'; behind; not_found "no check on origin"
+
+# an agent-kit.json that is not checked in: the request's commit lacks it, so only the main folder's identity counts
+mkproj untracked
+git -C "$P" rm -q --cached "$ADAPTER"; echo "$ADAPTER" >>"$P/.git/info/exclude"
+git -C "$P" commit -qm "chore: stop tracking the adapter"; git -C "$P" push -q origin "$DEV"
+git -C "$W" reset -q --hard "$DEV"
+cp "$P/$ADAPTER" "$W/$ADAPTER"; commit; pass
+found "an untracked adapter, the same settings"
+jq --argjson p "$PARTS_NEW" '.parts = $p' "$P/$ADAPTER" >"$W/$ADAPTER"; commit; pass
+not_found "an untracked adapter, settings the main folder does not have"
 
 # ====================================================================================================================
 # A workflow request: the pass is asked for through playtest-verdict
