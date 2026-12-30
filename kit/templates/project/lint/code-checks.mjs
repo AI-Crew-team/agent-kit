@@ -1,5 +1,6 @@
 // The code checks of a project, one command. See README.md.
 //   node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
+//     [--baseline FILE]
 // Exit codes: 0 clean, 1 findings, 2 cannot run. A check that could not look at everything never passes.
 import { spawnSync } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
@@ -107,13 +108,13 @@ const UNCOVERED_SHEBANGS = Object.freeze([
   ["Fish", /^#!.*\bfish\b/],
 ]);
 const Scan = Object.freeze({ python: "py", shell: "sh" });
-const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config" });
+const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config", BASELINE: "--baseline" });
 const SCHEMA = Object.freeze({
   literals: { exclude: Type.STRINGS, text: Type.BOOLEAN, keyFunctions: Type.STRINGS, linter: Type.COMMAND },
   vue_template: { exclude: Type.STRINGS, keyFunctions: Type.STRINGS },
 });
 const MESSAGES = Object.freeze({
-  USAGE: "usage: node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]",
+  USAGE: "usage: node code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE] [--baseline FILE]",
   UNKNOWN_CHECK: "unknown check {name}",
   UNKNOWN_OPTION: "unknown option {name}",
   NO_VALUE: "{name} needs a value",
@@ -150,6 +151,7 @@ function parseArgs(args) {
     else if (arg === Option.LIST) given.list = true;
     else if (arg === Option.BASE) given.base = value(arg);
     else if (arg === Option.CONFIG) given.config = value(arg);
+    else if (arg === Option.BASELINE) given.baseline = value(arg);
     else if (arg.startsWith(FLAG_PREFIX)) throw new CannotRun(fill(MESSAGES.UNKNOWN_OPTION, { name: arg }));
     else given.positional.push(arg);
   }
@@ -303,7 +305,8 @@ function run(args) {
   }
   const { project, settings } = loadSettings({ root, key: SETTINGS_KEY, schema: SCHEMA, configFile: given.config });
   const own = settings[check.section] ?? {};
-  const baseline = readBaseline(root, check.baseline, BASELINE_FIELDS);
+  const baselineFile = given.baseline ? posix(relative(root, resolve(given.baseline))) : check.baseline;
+  const baseline = readBaseline(root, baselineFile, BASELINE_FIELDS);
   const result = check.findings(root, projectFiles(root, own.exclude ?? []), own);
   const found = result.found.sort(byPlace);
   const notes = result.notes.map((text) => fill(MESSAGES.NOTE, { text }));
@@ -325,10 +328,10 @@ function run(args) {
   }
   if (given.update) {
     if (baseline && grown.length) {
-      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: check.baseline }), ...notes], code: EXIT_FINDINGS };
+      return { lines: [...lines, fill(MESSAGES.REFUSED, { file: baselineFile }), ...notes], code: EXIT_FINDINGS };
     }
-    const count = writeBaseline(root, check.baseline, cases, BASELINE_FIELDS);
-    const written = fill(MESSAGES.WRITTEN, { file: check.baseline, count });
+    const count = writeBaseline(root, baselineFile, cases, BASELINE_FIELDS);
+    const written = fill(MESSAGES.WRITTEN, { file: baselineFile, count });
     const code = never.length ? EXIT_FINDINGS : EXIT_CLEAN;
     return { lines: [...never.map((item) => lineOf(item)), written, ...notes], code };
   }
@@ -336,9 +339,9 @@ function run(args) {
   if (baseline) {
     const values = (item, now, allowed) => ({ key: item.key, now, allowed });
     for (const { item, now, allowed } of stale) {
-      lines.push(line(Rule.STALE, check.baseline, baseline.lineOf(item), fill(MESSAGES.STALE, values(item, now, allowed))));
+      lines.push(line(Rule.STALE, baselineFile, baseline.lineOf(item), fill(MESSAGES.STALE, values(item, now, allowed))));
     }
-    const base = baselineAtBase(root, check.baseline, BASELINE_FIELDS, {
+    const base = baselineAtBase(root, baselineFile, BASELINE_FIELDS, {
       base: given.base ?? setting(project, BASE_KEY),
       devBranch: setting(project, DEV_BRANCH_KEY),
     });
@@ -346,7 +349,7 @@ function run(args) {
     if (base.entries) {
       for (const { item, now, allowed } of growth(baseline.entries, base.entries, BASELINE_FIELDS)) {
         const message = fill(MESSAGES.GROWTH, { ...values(item, now, allowed), commit: base.commit });
-        lines.push(line(Rule.GROWTH, check.baseline, baseline.lineOf(item), message));
+        lines.push(line(Rule.GROWTH, baselineFile, baseline.lineOf(item), message));
       }
     }
   }

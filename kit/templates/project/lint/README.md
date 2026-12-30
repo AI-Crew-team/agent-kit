@@ -6,6 +6,8 @@ The rest of this folder fails a project on values written in place (`literals`) 
 
 ## Add the checks to a project
 
+`/scaffold` does this for a new or adapted project that has code the checks can read: it copies the folder to `scripts/lint/`, writes the baselines and puts the calls in the `check` command, behind the folder structure check. In the private layout the folder is `private/scripts/lint/`, and each call ends with `--baseline private/<name>-baseline.json`. To do it by hand:
+
 1. Copy this whole folder to the project's `lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
 2. Have Node 22 or newer, git, `python3` for Python and shell files, and `go` for Go files (Swift needs no tool). The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
 3. Adopt today's cases, then commit the baseline files:
@@ -20,7 +22,7 @@ node lint/code-checks.mjs vue-template --update-baseline
 The kit's project checks `code-literals` and `vue-template` report a project that does not run them. A call counts in a file that runs things and in the `check` of `agent-kit.json` or `private/agent-kit.json`. A call that cannot fail does not count: one followed by a pipe or by `||` (also on the next line; `|| exit 1` and other failing exits keep the failure), or by `;` and `exit 0`, `true`, `:`, `echo` or `printf`; a Makefile line with a `-` prefix; one that `echo` or `printf` only prints; one in a CI step or job with `continue-on-error: true`; and one in a CI job with `allow_failure: true` of its own (under `rules:` it does not count). `vue-template` does not apply to a Vue 2 project, nor to one whose templates are all in another language than HTML. A project whose only ESLint config is a `.eslintrc*` file needs oxlint or a flat config before the runner can use it.
 
 ```sh
-node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE]
+node lint/code-checks.mjs <literals|vue-template> [ROOT] [--update-baseline] [--list] [--base REF] [--config FILE] [--baseline FILE]
 ```
 
 Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter, a file the linter did not lint or cannot parse, a linter that fails or gives no report, a bad setting or baseline. `--list` prints every case, marks the baselined ones and exits 0.
@@ -50,7 +52,7 @@ The linter has to be able to read each file it gets. ESLint needs a TypeScript p
 
 ## The baseline
 
-`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` hold the cases the project had when it adopted a check. A case is its rule and its value or expression. The kind of quotes is not part of it (`'a'`, `"a"` and a template without placeholders are one case), so a formatter changes nothing; a number counts as written. Only the total for each case counts, so moving or renaming a file passes.
+`literals-baseline.json` and `vue-template-baseline.json` in `ROOT` (or the file named with `--baseline`) hold the cases the project had when it adopted a check. A case is its rule and its value or expression. The kind of quotes is not part of it (`'a'`, `"a"` and a template without placeholders are one case), so a formatter changes nothing; a number counts as written. Only the total for each case counts, so moving or renaming a file passes.
 
 - One more case than the baseline allows fails, and the report names the files that grew.
 - One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.

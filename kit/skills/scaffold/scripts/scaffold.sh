@@ -119,6 +119,28 @@ readonly PARTS_CHECK_CMD="bash scripts/check-parts.sh && bash scripts/check-test
 # joins the commands of a check, one per line, so that the kit's project checks read each call by itself
 readonly AND_LINE=$' &&\n'
 readonly UPDATE_BASELINE="--update-baseline"
+# the code checks a project carries where they apply: the folder, the runner, its check names and their baselines
+readonly LINT_DIR="lint"
+readonly LINT_SCRIPT="code-checks.mjs"
+readonly LITERALS_CHECK="literals" VUE_CHECK="vue-template"
+readonly LITERALS_BASELINE="literals-baseline.json" VUE_BASELINE="vue-template-baseline.json"
+# the kit's own project checks that say whether a code check applies, below kit/bin
+readonly CODE_PROJECT_CHECKS="../project-checks/code"
+readonly LITERALS_PROJECT_CHECK="code-literals.sh" VUE_PROJECT_CHECK="vue-template.sh"
+readonly CHECK_NOT_APPLICABLE=2
+readonly ADAPTER_FILE="agent-kit.json"
+readonly EXCLUDE_VENDORED="vendored"
+readonly LINT_EXCLUDE_REASON="copied from agent-kit"
+# the checks leave the copied folders out: a layout exclusion for the structure check, and the literals check's own list
+readonly LINT_EXCLUDE_JQ='def without_copies($on; $lint; $structure; $kind; $reason):
+  if $on != "1" then . else
+    (if ([.layout.exclude[]?.path] | index($lint)) == null
+     then .layout.exclude = ((.layout.exclude // []) + [{path: $lint, kind: $kind, reason: $reason}]) else . end)
+    | .code_checks.literals.exclude = ((.code_checks.literals.exclude // []) as $have | $have + (["\($lint)/**", "\($structure)/**"] - $have))
+  end;
+'
+# set where the files to judge are known
+lint_literals=0 lint_vue=0
 readonly MONO_MIN_PARTS=2
 readonly TASK_NAMES="check test lint format up"
 readonly PM_NPM="npm"
@@ -899,6 +921,7 @@ print_plan() {
   say "  scripts/land.sh         merges a finished item into develop"
   say "  scripts/check-tests.sh  refuses a test change that is not marked as one"
   say "  scripts/structure/, structure-baseline.json  refuses a folder over 12 source files and other breaks of the folder structure"
+  say "  scripts/lint/, literals-baseline.json, vue-template-baseline.json  refuse values written in code and logic in Vue templates; each only for code it can read"
   if [ "$own_machine" = 1 ]; then
     say "  scripts/pipeline.sh, deploy.sh, smoke.sh  the steps a pipeline runs: check, deploy with Docker Compose, smoke test"
     say "  environments.dev and environments.prod in agent-kit.json get these deploy and smoke commands and the two addresses"
@@ -949,6 +972,7 @@ print_plan_adapt() {
   say ""
   say "Folder: $target. It is a git repository that already has a project, so the kit adds files and creates nothing new."
   say "It never deletes or overwrites a file of the project. These are the only files it writes:"
+  code_checks_of "$target"
   if [ "$own_machine" = 1 ]; then
     say "Hosting is $HOSTING_OWN: it also adds scripts/pipeline.sh, deploy.sh and smoke.sh, real deploy and smoke commands for the keys that hold a placeholder, and the two addresses."
     if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then plan_pipeline_line; fi
@@ -957,6 +981,7 @@ print_plan_adapt() {
     say "  private/agent-kit.json   the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
     say "  private/scripts/         the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
     say "  private/structure-baseline.json  the folders that are over a limit today"
+    if lint_applies; then say "  private/scripts/lint/, private/*-baseline.json  the code checks for hard-coded values and Vue templates, and what they find today"; fi
     say "  CLAUDE.local.md          the Task tracking section, between two marker lines; the rest of the file stays as it is"
     say "  .git/info/exclude        the lines private/, .worktrees/ and CLAUDE.local.md, so git ignores all of it"
     say "Nothing is committed and no branch is made. The folder stays as it is for git."
@@ -964,6 +989,7 @@ print_plan_adapt() {
     say "  agent-kit.json           the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
     say "  scripts/                 the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
     say "  structure-baseline.json  the folders that are over a limit today"
+    if lint_applies; then say "  scripts/lint/, *-baseline.json  the code checks for hard-coded values and Vue templates, and what they find today"; fi
     say "  AGENTS.md                the Task tracking section, between two marker lines; the rest of the file stays as it is (CLAUDE.md when there is no AGENTS.md)"
     say "  .gitignore               the lines private/ and .worktrees/"
     say "  .git/info/exclude        the line private/, so git ignores the script's own answers and state on your branch"
@@ -1358,6 +1384,13 @@ copy_scripts() {
   if [ -f scripts/tracker.sh ]; then chmod "$MODE_EXECUTABLE" scripts/tracker.sh; fi
 }
 
+# The code checks go in where they apply to what the generator made.
+copy_code_checks() {
+  git add -A
+  code_checks_of "$target"
+  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; fi
+}
+
 # The five tracker keys for a tracker with no adapter, as agent: lines. The wording is fixed; only the name changes.
 # The moments are not here: they come from the answers.
 agent_tracker_json() {
@@ -1377,6 +1410,41 @@ mutation_json() {
               + {tool: .mutation_tool, reader: .mutation_reader, test: .mutation_test} end' "$answers"
 }
 
+# code_checks_of DIR: which code checks apply to the files git has in DIR, as the kit's own project checks decide; exit 2
+# is "does not apply". Sets lint_literals and lint_vue.
+code_checks_of() {
+  local rc=0
+  lint_literals=0 lint_vue=0
+  bash "$kit_bin/$CODE_PROJECT_CHECKS/$VUE_PROJECT_CHECK" "$1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = "$CHECK_NOT_APPLICABLE" ] || lint_vue=1
+  rc=0
+  bash "$kit_bin/$CODE_PROJECT_CHECKS/$LITERALS_PROJECT_CHECK" "$1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = "$CHECK_NOT_APPLICABLE" ] || lint_literals=1
+  # the copied lint/ folder has its own package.json, which makes the literals check apply too
+  if [ "$lint_vue" = 1 ] && [ "${A_layout:-}" != "$LAYOUT_PRIVATE" ]; then lint_literals=1; fi
+}
+lint_applies() { [ "$lint_literals" = 1 ] || [ "$lint_vue" = 1 ]; }
+# code_checks: the names of the checks that apply, one per line
+code_checks() {
+  if [ "$lint_literals" = 1 ]; then echo "$LITERALS_CHECK"; fi
+  if [ "$lint_vue" = 1 ]; then echo "$VUE_CHECK"; fi
+}
+baseline_of() { if [ "$1" = "$LITERALS_CHECK" ]; then echo "$LITERALS_BASELINE"; else echo "$VUE_BASELINE"; fi; }
+# code_check_call SCRIPTS_DIR NAME [BASELINE]: the command that runs one code check
+code_check_call() { printf 'node %s/%s/%s %s .%s' "$1" "$LINT_DIR" "$LINT_SCRIPT" "$2" "${3:+ --baseline $3}"; }
+
+# lint_folder_is_ours DIR: DIR holds no file but the kit's, so the checks may leave it out
+lint_folder_is_ours() {
+  local f
+  [ -d "$1" ] || return 0
+  while IFS= read -r f; do [ -f "$tpl/$LINT_DIR/$f" ] || return 1; done < <(cd "$1" && find . -type f -not -path '*/node_modules/*')
+}
+# lint_excluded DIR: 1 when the settings leave the copied checks in DIR/scripts out, else 0. The private layout commits
+# nothing, so its copies are in nobody's file list.
+lint_excluded() {
+  if lint_applies && [ "${A_layout:-}" != "$LAYOUT_PRIVATE" ] && lint_folder_is_ours "$1/scripts/$LINT_DIR"; then echo 1; else echo 0; fi
+}
+
 # structure_call SCRIPTS_DIR [SETTINGS]: the command that runs the folder structure check; SETTINGS names the adapter it reads
 # when that is not agent-kit.json
 structure_call() { printf 'bash %s/%s/%s%s' "$1" "$STRUCTURE_DIR" "$STRUCTURE_SCRIPT" "${2:+ --config $2}"; }
@@ -1388,13 +1456,15 @@ join_and() {
   printf '%s' "$out"
 }
 
-# The check of a new project: the structure check, then the stack's own check and the test rule. With parts, the layout rule
+# The check of a new project: the structure and code checks, then the stack's own check and the test rule. With parts, the layout rule
 # comes first and the parts and the tests last.
 check_cmd() {
-  local calls; calls="$(structure_call scripts)"
-  if [ "$mono" = 1 ]; then join_and "$LAYOUT_CHECK_CMD" "$calls" "$PARTS_CHECK_CMD"; return; fi
-  if [ -n "$flat_lint" ]; then join_and "$calls" "( $flat_lint )" "( $A_check ) && scripts/check-tests.sh"
-  else join_and "$calls" "( $A_check ) && scripts/check-tests.sh"; fi
+  local calls=() n
+  calls+=("$(structure_call scripts)")
+  for n in $(code_checks); do calls+=("$(code_check_call scripts "$n")"); done
+  if [ "$mono" = 1 ]; then join_and "$LAYOUT_CHECK_CMD" "${calls[@]}" "$PARTS_CHECK_CMD"; return; fi
+  if [ -n "$flat_lint" ]; then calls+=("( $flat_lint )"); fi
+  join_and "${calls[@]}" "( $A_check ) && scripts/check-tests.sh"
 }
 # check_line: the check of a new project on one line, for the instructions
 check_line() { check_cmd | tr '\n' ' '; }
@@ -1431,7 +1501,9 @@ write_agent_kit_json() {
      --arg am "$auto_merge" --arg amoff "$AUTO_MERGE_OFF" --arg amon "$AUTO_MERGE_ON" --argjson amkey "$AUTO_MERGE_JSON" --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" \
      --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
      --arg sw "$(write_switch)" --argjson prof "$profiles_json" \
-     "$WRITE_SWITCH_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
+     --arg lx "$(lint_excluded .)" --arg lxd "scripts/$LINT_DIR" --arg lxr "$LINT_EXCLUDE_REASON" --arg lxk "$EXCLUDE_VENDORED" \
+     --arg lxs "scripts/$STRUCTURE_DIR" \
+     "$WRITE_SWITCH_JQ$LINT_EXCLUDE_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
       | (if $own == "1" then .name = $name | .environments.dev.deploy = $dd | .environments.prod.deploy = $pd | .smoke = $sd | .smoke_prod = $sp else . end)
       | (if $da != "" then .environments.dev.address = $da else . end) | (if $pa != "" then .environments.prod.address = $pa else . end) | .test_paths = $tp | .runtime_paths = $rp | .risk_paths = [] | .preview = $pv | .preview_stop = $ps
       | (if $parts != null then .parts = $parts else . end) | (if $rl != "" then .repo_layout = $rl else . end)
@@ -1443,7 +1515,7 @@ write_agent_kit_json() {
       | (if $fd != "" then .feature_docs = $fd else . end)
       | (if $fda != null then .feature_docs_approvers = $fda else . end)
       | (if $prof[""] != null then .layout.profile = $prof[""] else . end)
-      | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
+      | without_copies($lx; $lxd; $lxs; $lxk; $lxr) | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
 }
 
 write_mcp_json() {
@@ -1601,6 +1673,8 @@ kit_entries() {   # key TAB shown path TAB line, for what the kit adds
   printf '%s\t%s\t%s\n' agent-kit.json agent-kit.json "The commands the delivery flow runs: check the code, start the app, track items."
   printf '%s\t%s\t%s\n' scripts 'scripts/' "Small programs the flow uses to file items, upload code and check tests and folders."
   printf '%s\t%s\t%s\n' "$STRUCTURE_BASELINE" "$STRUCTURE_BASELINE" "The folders that were already over a limit when the project started. It may only shrink."
+  if [ "$lint_literals" = 1 ]; then printf '%s\t%s\t%s\n' "$LITERALS_BASELINE" "$LITERALS_BASELINE" "The values written in code when the project started. It may only shrink."; fi
+  if [ "$lint_vue" = 1 ]; then printf '%s\t%s\t%s\n' "$VUE_BASELINE" "$VUE_BASELINE" "The logic and text in Vue templates when the project started. It may only shrink."; fi
   printf '%s\t%s\t%s\n' private 'private/' "Your private notes and work files. Git ignores this folder, so nothing in it is shared."
   if [ "$own_machine" = 1 ]; then
     case "$A_code_host" in
@@ -1740,6 +1814,7 @@ step_kit_files() {
   if [ ! -d .git ]; then git init -q -b main; fi
   merge_gitignore
   copy_scripts
+  copy_code_checks
   if [ "$mono" = 1 ]; then mono_files; fi
   write_choice_adrs
   if [ "$web_analytics" = 1 ]; then
@@ -1805,17 +1880,27 @@ readme_complete() {
   done
 }
 
+# calls_check SETTINGS NAME: the check command in SETTINGS runs that code check
+calls_check() { jq -e --arg c "$LINT_SCRIPT $2" '.check // "" | contains($c)' "$1" >/dev/null 2>&1; }
 # write_baselines SCRIPTS_DIR SETTINGS: record today's cases, once the dependencies are installed. SETTINGS is the adapter
 # when it is not agent-kit.json. A baseline that exists stays. 1 when a check could not run.
 write_baselines() {
-  local rc=0 dir="${2%/*}"
+  local rc=0 dir="${2%/*}" name file failed=0
   [ -n "$2" ] || dir="."
   if [ ! -f "$dir/$STRUCTURE_BASELINE" ]; then
     say "Recording today's cases of the folder structure check."
     # exit 1 means findings no baseline may hold: they are printed, and the check reports them again
     bash "$1/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" ${2:+--config "$2"} "$UPDATE_BASELINE" || rc=$?
-    [ "$rc" -le 1 ] || return 1
+    [ "$rc" -le 1 ] || failed=1
   fi
+  for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
+    file="$dir/$(baseline_of "$name")" rc=0
+    if [ -f "$file" ] || ! calls_check "${2:-$ADAPTER_FILE}" "$name"; then continue; fi
+    say "Recording today's cases of the $name check."
+    node "$1/$LINT_DIR/$LINT_SCRIPT" "$name" . --baseline "$file" "$UPDATE_BASELINE" || rc=$?
+    [ "$rc" -le 1 ] || failed=1
+  done
+  return "$failed"
 }
 
 step_commit() {
@@ -1824,7 +1909,7 @@ step_commit() {
   if git rev-parse -q --verify HEAD >/dev/null 2>&1; then finish commit; return 0; fi
   say "Making the first commit on main."
   git add -A
-  write_baselines scripts "" || die "the folder structure check could not record today's cases. The lines above say why. The folder is still there: $target" "$EXIT_FAILED"
+  write_baselines scripts "" || die "a check could not record today's cases. The lines above say why. The folder is still there: $target" "$EXIT_FAILED"
   git add -A
   readme_complete
   git add README.md
@@ -1993,7 +2078,10 @@ adapt_ak_candidate() {
     --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" --arg am "$auto_merge" --arg amon "$AUTO_MERGE_ON" --arg amoff "$AUTO_MERGE_OFF" --argjson amkey "$AUTO_MERGE_JSON" \
     --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
     --arg fdp "$FEATURE_DOCS_PRIVATE" --arg fds "$FEATURE_DOCS_SHARED" \
-    --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" "$WRITE_SWITCH_JQ"'
+    --arg sw "$(write_switch)" --arg lead "$SCRIPT_LEAD_RE" \
+    --arg lx "$(lint_excluded "$target")" --arg lxd "scripts/$LINT_DIR" --arg lxr "$LINT_EXCLUDE_REASON" --arg lxk "$EXCLUDE_VENDORED" \
+    --arg lxs "scripts/$STRUCTURE_DIR" \
+    "$WRITE_SWITCH_JQ$LINT_EXCLUDE_JQ"'
     $t[0] as $t | $a[0] as $an
     | def pfx: if type != "string" then .
         elif test("^" + $lead + "scripts/") then sub("^(?<a>" + $lead + ")scripts/"; .a + $lp + "scripts/")
@@ -2039,15 +2127,19 @@ adapt_ak_candidate() {
     | (if (($fd | type) == "string" and $fd != "") then .feature_docs = $fd else . end)
     | (if $fda != null then .feature_docs_approvers = $fda else . end)
     | (if $fd == $fdp and $ex.feature_docs == $fds then del(.feature_docs_approvers) else . end)
-    | switched($sw)' >"$cand/ak"
+    | without_copies($lx; $lxd; $lxs; $lxk; $lxr) | switched($sw)' >"$cand/ak"
 }
 
 # adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
 adapt_check() {
-  local own settings="" calls=()
+  local own settings="" calls=() n
   own="$(jq -r .check "$answers")"
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
   [[ "$own" == *"$STRUCTURE_SCRIPT"* ]] || calls+=("$(structure_call "$scripts_rel" "$settings")")
+  for n in $(code_checks); do
+    [[ "$own" == *"$LINT_SCRIPT $n"* ]] && continue
+    calls+=("$(code_check_call "$scripts_rel" "$n" "${settings:+$lp$(baseline_of "$n")}")")
+  done
   if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
   join_and "${calls[@]}" "( $own )"
 }
@@ -2091,6 +2183,7 @@ adapt_instr_candidate() {
 adapt_candidates() {
   local ign
   [ -n "$cand" ] || cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
+  code_checks_of "$target"
   adapt_ak_candidate
   adapt_instr_candidate
   ign="$ign_abs"; if [ -n "$csrc" ]; then ign="$csrc/.gitignore"; fi
@@ -2111,6 +2204,7 @@ adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is
   if [ -n "$tracker_adapter" ]; then printf '%s %s\n' "$scripts_rel/tracker.sh" "$tpl/$tracker_template"; fi
   printf '%s %s\n' "$scripts_rel/code-host.sh" "$tpl/code-hosts/$A_code_host.sh"
   adapt_folder "$STRUCTURE_DIR"
+  if lint_applies; then adapt_folder "$LINT_DIR"; fi
   if [ "$own_machine" = 1 ]; then
     for n in $PIPELINE_SCRIPTS; do printf '%s %s\n' "$scripts_rel/$n" "$tpl/$n"; done
     # the pipeline file sits at the project root, so the private layout (which commits nothing) leaves it out
@@ -2131,6 +2225,9 @@ adapt_changed() {   # true when a run would write anything
   if [ -f "$cand/claude" ]; then return 0; fi
   if adapt_differs "$cand/ign" "$ign_abs"; then return 0; fi
   if [ ! -e "$target/$lp$STRUCTURE_BASELINE" ]; then return 0; fi
+  for n in $(code_checks); do
+    if [ ! -e "$target/$lp$(baseline_of "$n")" ]; then return 0; fi
+  done
   while read -r n src; do
     if [ ! -e "$target/$n" ]; then return 0; fi
   done < <(adapt_scripts)
@@ -2694,7 +2791,7 @@ layout_handover() {
   local p first=1
   [ -n "$part_list" ] || return 0
   if [ "$mono" = 1 ]; then
-    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $(check_line)."
+    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $(jq -r .check "$target/$ADAPTER_FILE" | tr '\n' ' ')."
     say "The browser tooling (.mcp.json) is not set up for parts in one repo yet."
   elif [ "$repo_layout" = "$LAYOUT_PER_PART" ]; then
     for p in $part_list; do
