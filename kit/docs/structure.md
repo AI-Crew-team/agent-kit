@@ -18,7 +18,7 @@ It reads names, modes and contents from git's index, so it judges what is staged
 
 A clean run prints nothing but lines that start with `note:`. `--list` prints every case, marks the baselined ones with `(baseline)`, adds the warnings and exits 0. Only `--update-baseline` writes a file.
 
-To add it by hand in front of a `check` command that is there, wrap that command. As a JSON string holds it: `bash scripts/structure/check-structure.sh && (\n<the command that is there>\n)`. The line break before the closing bracket keeps the wrap closed after a command that ends in a comment. In an existing project a person merges the change request that adopts the check: it changes `check` or `parts` in `agent-kit.json`.
+To add it by hand in front of a `check` command that is there, wrap that command. As a JSON string holds it: `bash scripts/structure/check-structure.sh && (\n<the command that is there>\n)`. The line break before the closing bracket keeps the wrap closed after a command that ends in a comment. In an existing project a person merges the change request that adopts the check: it changes `check` in `agent-kit.json`.
 
 ## What it judges
 
