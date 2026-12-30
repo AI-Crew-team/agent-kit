@@ -15,6 +15,9 @@ real_go_cache="$(go env GOCACHE)"
 source "$(dirname "${BASH_SOURCE[0]}")/adapt.sh"
 export GOCACHE="$real_go_cache" GOTOOLCHAIN=local GOPROXY=off
 unset GOFLAGS GOWORK
+# a suite may have sourced it already, and its names are readonly
+# shellcheck source=tests/lib/cases.sh
+declare -F case_slot >/dev/null || source "$src/tests/lib/cases.sh"
 
 readonly EXIT_STOPPED=1 EXIT_KILLED=137 SLOW_SECONDS=2
 readonly MARK='stand-in: this run failed'
@@ -91,12 +94,13 @@ path_without() {
   printf '%s' "$path"
 }
 
-# later NAME FUNCTION ARGS...: the case runs beside the others; gather prints what each said and counts its failures
+# later NAME FUNCTION ARGS...: the case runs beside the others, a few at a time (tests/lib/cases.sh); gather prints what each said and counts its failures
 jobs_started=()
 later() {
   local name="$1"; shift
+  case_slot
   ( fails=0; "$@"; exit "$fails" ) >"$tmp/case-$name.out" 2>&1 &
-  jobs_started+=("$!:$name")
+  jobs_started+=("$!:$name"); case_pids="$case_pids $!"
 }
 gather() {
   local job rc
