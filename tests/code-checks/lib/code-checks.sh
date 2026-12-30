@@ -102,3 +102,22 @@ broken() {
   [ -z "${2:-}" ] || grep -qF -- "$2" <<<"$err" || fail "$1: stderr lacks '$2': $err"
   total "$1" 0
 }
+
+# --- marked fixtures (Go and Swift) -----------------------------------------------------------------------------------
+# A line of a fixture that must be reported carries `//~` (or `/*~*/` before a string that runs over lines), one `~`
+# per finding. A fixture line without a mark must not be reported.
+marks() { awk 'match($0, /\/[\/*]~+/) { for (i = length("//"); i < RLENGTH; i++) print NR }' "$R/$1"; }
+reported() { findings | sed -n "s|^${FINDING_PREFIX}literal $1:\([0-9]*\): .*|\1|p" | sort -n; }
+# marked LABEL PATH...: the findings are the marked lines of these files, and there are no others
+marked() {
+  local label="$1" path want got all_marks=0; shift
+  for path in "$@"; do
+    want="$(marks "$path")"; got="$(reported "$path")"
+    [ "$want" = "$got" ] || fail "$label: $path: lines only marked (<) or only reported (>): $(diff <(echo "$want") <(echo "$got") | grep '^[<>]' | tr '\n' ' ')"
+    all_marks=$((all_marks + $(grep -c . <<<"$want")))
+  done
+  total "$label: no other finding" "$all_marks"
+  if [ "$all_marks" -gt 0 ]; then exits "$label" "$EXIT_FINDINGS"; else exits "$label" "$EXIT_CLEAN"; fi
+}
+# source_file PATH: stdin into PATH of the repository
+source_file() { mkdir -p "$(dirname "$R/$1")"; cat >"$R/$1"; }

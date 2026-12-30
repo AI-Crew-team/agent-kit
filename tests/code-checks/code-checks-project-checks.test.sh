@@ -27,8 +27,9 @@ want() { run "$2"; check "$1 ($2)" "$3" "$rc"; }
 
 # --- does not apply ----------------------------------------------------------------------------------------------------------
 fresh; want "an empty folder" "$LITERALS" "$EXIT_NOT_APPLICABLE"; want "an empty folder" "$TEMPLATE" "$EXIT_NOT_APPLICABLE"
-fresh; put go.mod 'module x'; put main.go 'package main'; want "a Go project" "$LITERALS" "$EXIT_NOT_APPLICABLE"
-fresh; put README.md '# x'; put run.sh 'echo'; want "shell and docs only" "$LITERALS" "$EXIT_NOT_APPLICABLE"
+fresh; put go.mod 'module x'; want "a go.mod and no source" "$LITERALS" "$EXIT_NOT_APPLICABLE"
+fresh; put README.md '# x'; put docs/a.yaml 'a: 1'; want "docs and data only" "$LITERALS" "$EXIT_NOT_APPLICABLE"
+fresh; put main.go 'package main'; out="$(bash "$checks/$LITERALS.sh" "$p" 2>/dev/null)"; check "untracked source only" "$EXIT_NOT_APPLICABLE" $?
 fresh; put a/b/c/package.json '{}'; want "a package.json three levels down" "$LITERALS" "$EXIT_NOT_APPLICABLE"
 fresh; put .gitignore 'node_modules/'; put node_modules/pkg/package.json '{}'; put node_modules/pkg/A.vue '<template />'
 want "only a dependency's package.json" "$LITERALS" "$EXIT_NOT_APPLICABLE"
@@ -44,6 +45,26 @@ for file in package.json web/package.json apps/web/package.json .oxlintrc.json e
   fresh; put "$file" '{}'; want "$file" "$LITERALS" "$EXIT_MISSING"
 done
 fresh; put web/src/App.vue '<template />'; want "a .vue file in a folder" "$TEMPLATE" "$EXIT_MISSING"
+
+# any tracked source in a covered language, package.json or not, at any depth
+for file in main.go a/b/c/d/main.go App.swift ios/Sources/App/App.swift run.sh tool.py a/b/c/index.ts web/x.js web/x.vue; do
+  fresh; put "$file" ''; want "source alone: $file" "$LITERALS" "$EXIT_MISSING"
+done
+fresh; put bin/tool '#!/usr/bin/env bash'; want "a shell script without an extension" "$LITERALS" "$EXIT_MISSING"
+fresh; put main.go 'package main'; runner_script; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "a Go project that runs it" "$LITERALS" "$EXIT_DONE"
+fresh; put App.swift ''; runner_script; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "a Swift project that runs it" "$LITERALS" "$EXIT_DONE"
+
+# a language the check cannot read is named, never passed in silence
+fresh; put src/main.rs 'fn main() {}'; put src/lib.rs ''; run "$LITERALS"
+check "only uncovered code" "$EXIT_MISSING" "$rc"
+contains "only uncovered code: the language is named" Rust "$out"
+matches "only uncovered code: said to be not covered" 'not covered' "$out"
+fresh; put package.json '{}'; put src/A.kt ''; put src/a.ts ''; run "$LITERALS"
+check "covered and uncovered code, unwired" "$EXIT_MISSING" "$rc"
+contains "unwired: names the uncovered language" Kotlin "$out"
+matches "unwired: said to be not covered" 'not covered' "$out"
+fresh; put package.json '{}'; put src/a.ts ''; run "$LITERALS"
+lacks "no note without an uncovered language" 'not covered' "$out"
 
 # --- done: each kind of file that runs things --------------------------------------------------------------------------------
 # wired NAME CALL: the project runs CALL in each of these files, one at a time

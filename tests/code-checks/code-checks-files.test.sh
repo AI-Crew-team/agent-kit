@@ -81,7 +81,8 @@ stage
 run
 finds "a number in a .sh file" "a.sh:$TWO"
 finds "a shell shebang without extension" "tool:$TWO"
-total "numbers only, and Go is not covered" "$TWO"
+finds "a Go file" "main.go:$TWO"
+total "numbers only in shell, and the Go value" "$THREE"
 
 # settings the command cannot use
 new_repo bad
