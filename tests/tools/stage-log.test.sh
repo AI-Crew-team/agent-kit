@@ -223,6 +223,9 @@ meta -fix-a sess-1 a4 '{"agentType":"brief-reader","description":"Read the brief
 # Not kit agents: skipped however finished.
 meta -fix-a sess-1 g1 '{"agentType":"general-purpose","description":"#'"$ITEM_PRIMARY"' r1 something else","finished":true}'
 { tr_user 2026-11-27T12:00:00.000Z; tr_asst 2026-11-27T12:00:10.000Z g1m general-model 1 1 1 1 text; } | transcript -fix-a sess-1 g1
+# Nor is a file with more than one object.
+meta -fix-a sess-1 g2 '{"agentType":"builder","description":"#'"$ITEM_PRIMARY"' r1 build","finished":true} {"finished":true}'
+{ tr_user 2026-11-27T12:00:00.000Z; tr_asst 2026-11-27T12:00:10.000Z g2m general-model 1 1 1 1 text; } | transcript -fix-a sess-1 g2
 # Unfinished: no finished key, and finished false.
 meta -fix-a sess-1 u1 '{"agentType":"builder","description":"#'"$ITEM_PRIMARY"' r1 build"}'
 { tr_user 2026-11-27T12:"$U1_START_MINUTE":00.000Z; tr_asst 2026-11-27T12:"$U1_START_MINUTE":20.000Z u1m claude-sonnet-5-5 1 1 1 1 text; } | transcript -fix-a sess-1 u1

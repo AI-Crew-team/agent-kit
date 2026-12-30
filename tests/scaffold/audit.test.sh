@@ -120,6 +120,9 @@ done
 base_web secret-wt; printf 'aws_access_key_id = AKIA%s\naws_secret_access_key = %s\n' "$SECRET_KEY_PART" "$SECRET_VALUE_PART" >"$r/config.txt"
 crit "secret-in-repo (working tree)" secret-in-repo
 
+base_web two-objects; printf '{"name":"x","scripts":{"test":"true"}} {}\n' >"$r/package.json"; commit_all
+crit "no-check (package.json holds more than one object)" no-check
+
 base_web nolock; git -C "$r" rm -q pnpm-lock.yaml; git -C "$r" commit -q -m nolock
 crit "no-lockfile" no-lockfile
 for lf in package-lock.json yarn.lock bun.lock bun.lockb; do

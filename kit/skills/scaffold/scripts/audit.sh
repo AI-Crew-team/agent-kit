@@ -87,7 +87,7 @@ has_dep_of() { local w n; for w in $1; do for n in $deps; do [ "$n" = "$w" ] && 
 has_script() {   # has_script NAME: some package.json defines the script
   local f
   while IFS= read -r f; do
-    [ -n "$f" ] && jq -e -s --arg s "$1" 'any(.[]; .scripts[$s])' "$dir/$f" >/dev/null 2>&1 && return 0
+    [ -n "$f" ] && jq -e -s --arg s "$1" 'length == 1 and .[0].scripts[$s]' "$dir/$f" >/dev/null 2>&1 && return 0
   done <<<"$(package_files)"
   return 1
 }
@@ -298,7 +298,7 @@ apply_fix() {
 
 # project_pm: npm when the repository has package-lock.json or its package.json says packageManager npm, else pnpm
 project_pm() {
-  if [ -f "$dir/$NPM_LOCKFILE" ] || jq -e -s 'any(.[]; (.packageManager // "") | startswith("npm@"))' "$dir/package.json" >/dev/null 2>&1; then
+  if [ -f "$dir/$NPM_LOCKFILE" ] || jq -e -s 'length == 1 and (.[0].packageManager // "" | startswith("npm@"))' "$dir/package.json" >/dev/null 2>&1; then
     echo "$PM_NPM_NAME"
   else
     echo "$PM_PNPM_NAME"

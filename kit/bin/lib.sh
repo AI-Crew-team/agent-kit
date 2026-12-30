@@ -1318,7 +1318,7 @@ grok_guard_registered_in() {   # grok_guard_registered_in HOOKS-JSON RUN-SH
   local script="$2"
   if is_windows; then script="$(ps_quoted "$(win_path "$2")")"; script="${script#?}"; script="${script%?}"; fi
   jq -e -s --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
-    any(.[] | .hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
+    length == 1 and any(.[0].hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
       (.command // "" | contains($run)) and (.timeout // 0) >= $limit and .failClosed == true))
   ' "$1" >/dev/null 2>&1
 }

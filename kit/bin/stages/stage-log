@@ -184,7 +184,7 @@ names="$(for f in "$kit/$AGENTS_DIR"/*"$AGENT_EXT"; do [ -f "$f" ] && basename "
 [ -d "$profile/$PROJECTS_DIR" ] || exit 0
 
 metas() { find "$profile/$PROJECTS_DIR" -mindepth "$META_DEPTH" -maxdepth "$META_DEPTH" -path "$META_GLOB" | LC_ALL=C sort; }
-is_kit_run() { jq -e -s --argjson k "$names" 'any(.[]; .agentType | IN($k[]))' "$1" >/dev/null 2>&1; }
+is_kit_run() { jq -e -s --argjson k "$names" 'length == 1 and (.[0].agentType | IN($k[]))' "$1" >/dev/null 2>&1; }
 is_finished() { jq -e '.finished == true' "$1" >/dev/null 2>&1; }
 
 if [ "$mode" = "$MODE_RUNNING" ]; then
