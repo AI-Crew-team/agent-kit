@@ -171,7 +171,7 @@ readonly PROTECTION_OK='(.allow_force_pushes.enabled // false) == false and (.al
 
 protect_branch() {   # protect_branch BRANCH: no force push, no deletion; a good protection already there is kept
   local current
-  if current="$(gh api "$PROTECTION_API/$1/protection" 2>/dev/null)" && jq -e "$PROTECTION_OK" <<<"$current" >/dev/null 2>&1; then return 0; fi
+  if current="$(gh api "$PROTECTION_API/$1/protection" 2>/dev/null)" && jq -e -s "length == 1 and (.[0] | $PROTECTION_OK)" <<<"$current" >/dev/null 2>&1; then return 0; fi
   printf '%s\n' "$PROTECTION_BODY" | gh api -X PUT "$PROTECTION_API/$1/protection" --input - >/dev/null ||
     die "gh could not protect $1 (a private repository on a free personal account needs GitHub Pro, a team plan, or to be public)" "$EXIT_FAILED"
 }
@@ -260,12 +260,12 @@ case "$cmd" in
     requests="$(gh pr list --head "$dev" --base "$prod" --state open --json number,headRefOid,headRefName,baseRefName,state)" ||
       die "gh could not list pull requests" "$EXIT_FAILED"
     jq -e --argjson id "$number" --arg head "$expected" --arg dev "$dev" --arg prod "$prod" \
-      'any(.[]; .number == $id and .headRefOid == $head and .headRefName == $dev and .baseRefName == $prod and .state == "OPEN")' \
+      -s 'length == 1 and any(.[0][]; .number == $id and .headRefOid == $head and .headRefName == $dev and .baseRefName == $prod and .state == "OPEN")' \
       <<<"$requests" >/dev/null || die "request #$number is not open from $dev into $prod at the reviewed head" "$EXIT_FAILED"
     gh pr merge "$number" --merge --match-head-commit "$expected" >&2 || die "gh could not merge request #$number" "$EXIT_FAILED"
     done_json="$(gh pr view "$number" --json state,mergeCommit,headRefOid)" ||
       die "gh could not read the merged request" "$EXIT_FAILED"
-    jq -er --arg sha_pattern "$FULL_COMMIT_SHA" --arg head "$expected" 'select(.state == "MERGED" and .headRefOid == $head) | .mergeCommit.oid |
+    jq -er --arg sha_pattern "$FULL_COMMIT_SHA" --arg head "$expected" -s 'select(length == 1) | .[0] | select(.state == "MERGED" and .headRefOid == $head) | .mergeCommit.oid |
       select(type == "string" and test($sha_pattern)) | "merged " + .' <<<"$done_json" ||
       die "request #$number has no confirmed merge commit for the reviewed head" "$EXIT_FAILED"
     ;;

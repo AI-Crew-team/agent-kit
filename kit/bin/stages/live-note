@@ -174,7 +174,7 @@ is_slice() {
   while IFS= read -r d; do
     for f in $HANDOFFS; do
       [ -f "$d/$f" ] || continue
-      perl -e "$SLICES_PERL" "$d/$f" | grep -qxF -- "$2" && return 0
+      grep -qxF -- "$2" < <(perl -e "$SLICES_PERL" "$d/$f") && return 0
     done
   done < <(item_dirs "$1")
   return 1

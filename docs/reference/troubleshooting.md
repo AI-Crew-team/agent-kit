@@ -27,7 +27,15 @@ sudo dnf install git jq perl perl-Digest-SHA
 
 On another Linux, install the missing programs with its own package manager.
 
+With the Linux package you have these programs already.
+
 Then paste the install line again. Nothing was changed before.
+
+### I used the script before and now installed the Linux package
+
+Run `/usr/bin/agent-kit` once. Type the full path, because your terminal may still find the script's command in `~/.local/bin` first. The package then takes over your copy of the kit and removes that old command.
+
+If it says that your download is newer than the package, your download stays as it is. The package takes over once it is as new.
 
 ### "found none of Claude Code, Codex, Antigravity or Grok"
 
@@ -105,7 +113,7 @@ Rules in `~/brain/rules.local.md` and `AGENTS.own.md` reach a session after `age
 
 The check needs `gitleaks` and `node`. You can use the kit without them, with one exception: if your task list is in Lanify, the kit needs `gitleaks` to look for passwords in every text before it sends it. Without `gitleaks` nothing is sent.
 
-Homebrew installed them if you installed the kit with it. Otherwise, on a Mac:
+With the Linux package you have these already. Homebrew installed them if you installed the kit with it. Otherwise, on a Mac:
 
 ```sh
 brew install gitleaks node
@@ -133,6 +141,8 @@ On Linux the check may also name `lsof`, `sqlite3` or `notify-send`:
 | `sqlite3`, in Fedora the package `sqlite` | A "merge" typed in T3 Code does not count. Without T3 Code you don't need it |
 | `notify-send`, in the package `libnotify-bin` or in Fedora `libnotify` | You get no notification when a merge by itself is stuck |
 
+With the Linux package you have `lsof` and `sqlite3` already. `notify-send` is recommended and not required, so your system may have left it out. On Alpine the package does not install it.
+
 ### "the guard hook is registered in hooks.json but not trusted"
 
 `agent-kit check` says this about a Codex account. Codex skips the kit's refusals until you trust them. Start a Codex session, type `/hooks` and trust the entry with `command-guard`. "changed since it was trusted" has the same answer.
@@ -140,6 +150,63 @@ On Linux the check may also name `lsof`, `sqlite3` or `notify-send`:
 ### "undoing a release needs 2.40 or newer"
 
 Your `git` is too old for that one job, as in Debian 12, which has 2.39. Everything else works. Install a newer `git` if you want the agent to be able to undo a release.
+
+### Install an older version of the Linux package
+
+The package repository keeps the five newest versions. Put the version you want in place of `1.2.3`, install it, and then run `agent-kit update`.
+
+| System | Command |
+|---|---|
+| Ubuntu, Debian | `sudo apt-get install --allow-downgrades agent-kit=1.2.3-1` |
+| Fedora, RHEL 10 and relatives | `sudo dnf downgrade agent-kit-1.2.3` |
+| openSUSE | `sudo zypper install --oldpackage agent-kit=1.2.3-1` |
+| Alpine, as root | `apk add agent-kit=1.2.3-r1` |
+
+The next system update brings the newest version back. Alpine is different: it stays on the version you named until you run `apk add agent-kit`.
+
+### apt says "is not signed", `NO_PUBKEY` or `EXPKEYSIG`
+
+The signing key is renewed every year, and the key on your computer is older than the renewal. Download the newest package from the [release page](https://github.com/AI-Crew-team/agent-kit/releases/latest), under **Assets**, and install that file once. It brings the new key.
+
+## Removing
+
+### Remove the Linux package
+
+First take the kit out of your accounts:
+
+```sh
+agent-kit remove
+```
+
+Then remove the package.
+
+Ubuntu or Debian. `purge` also removes the entry for the package repository:
+
+```sh
+sudo apt purge agent-kit
+```
+
+Fedora, RHEL 10 and relatives:
+
+```sh
+sudo dnf remove agent-kit
+```
+
+openSUSE:
+
+```sh
+sudo zypper remove agent-kit
+```
+
+Alpine, as root. The last two lines remove the repository and its key, which you added yourself:
+
+```sh
+apk del agent-kit
+sed -i '\#packages.ai-crew.dev/apk#d' /etc/apk/repositories
+rm /etc/apk/keys/agent-kit.rsa.pub
+```
+
+Your brain and your tools' settings folders stay.
 
 ## In a session
 

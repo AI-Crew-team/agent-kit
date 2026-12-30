@@ -109,7 +109,7 @@ if [ -n "$item" ]; then
   fi
   [ -n "$sha" ] || refuse "item $item has no landing commit (no landed event, and no commit with 'Refs: #$item' on the dev branch)"
   git -C "$top" rev-parse --verify --quiet "$sha^{commit}" >/dev/null || refuse "the landing commit $sha of item $item is not in this repository"
-  if jq -e --arg p "$project" --arg i "$item" --arg c "$sha" --arg e "$EVENT_REVERTED" 'select(.project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1; then
+  if outcome_has "$project" "$item" "$EVENT_REVERTED" "$sha"; then
     echo "revert: item $item is already recorded as reverted (${sha:0:$SHORT_SHA})"; exit 0
   fi
   [ "$(current_branch)" = "$dev" ] || refuse "check out the dev branch '$dev' first (now on '$(current_branch)')"

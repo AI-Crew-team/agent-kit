@@ -218,7 +218,7 @@ ask_guard() {
 check() {
   local tool="$TOOL" info fields
   guard_rest || exit 1
-  info="$(jq -ce --arg t "$tool" '.[$t]' "$HERE/$TOOLS_FILE")" || exit 1
+  info="$(jq -ces --arg t "$tool" 'select(length == 1) | .[0][$t]' "$HERE/$TOOLS_FILE")" || exit 1
   local label shape background home_dir env_name keys settings home
   fields="$(jq -r '[.label, .denial, .background, .home_dir, .home_env, (.path_keys // {} | tojson), (.settings // [] | tojson)] | join("\u001f")' <<<"$info")" || exit 1
   IFS="$UNIT_SEP" read -r label shape background home_dir env_name keys settings <<<"$fields"

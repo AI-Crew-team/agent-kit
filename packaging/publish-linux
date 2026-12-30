@@ -1,0 +1,481 @@
+#!/usr/bin/env bash
+# Signs, builds and uploads the Linux packages of one release, or puts the repositories of the publish before the
+# last one back.
+#
+# Usage: packaging/publish-linux VERSION WORK_DIR
+#        packaging/publish-linux --undo WORK_DIR
+#   VERSION is vX.Y.Z of the current commit. WORK_DIR/release gets the files for the GitHub release.
+# Environment: PACKAGES_SIGNING_KEY (the armoured secret subkey), PACKAGES_SIGNING_PASSPHRASE, PACKAGES_ALPINE_KEY
+# (the RSA private key of the apks, in PEM), R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT and R2_BUCKET.
+# --undo needs only the four R2 ones.
+# Each upload is tried UPLOAD_TRIES times, with a pause that grows from try to try, about a minute in all. A run that
+# stops half way is finished by the same command. Until then the repositories work, with one exception: when it stopped
+# between a repomd.xml and its repomd.xml.asc, dnf and zypper refuse that rpm repository.
+#
+# Linux only. Needs: bash, git, gpg, gpgv, openssl, python3, tar, aws, and what the package and repository builders need.
+set -euo pipefail
+export LC_ALL=C
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+shopt -s nullglob
+
+readonly PROGRAM=publish-linux USAGE_LINES=2,15p ARGS=2
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+
+readonly RELEASE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+readonly -a STORE_VARS=(R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT R2_BUCKET)
+readonly -a SIGNING_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY)
+readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/linux/agent-kit.rsa.pub
+readonly MIN_SUBKEY_DAYS=90 SECONDS_PER_DAY=86400
+readonly REGION=auto CHECKSUMS=when_required
+readonly UPLOAD_TRIES=6 FIRST_PAUSE_SECONDS=2 PAUSE_GROWTH=2
+readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
+# The store is not trusted: whatever is taken from it again has to verify with the keys of the repository.
+# MANIFEST has one line "SHA256  PATH" for each package file, and MANIFEST.asc signs it. MANIFEST_NEXT holds the new
+# signature while the pair is replaced. CURRENT holds the metadata of the live repositories and ARCHIVE that of the
+# publish before, each in one signed tar. MARKER is there while the metadata in the store may be half replaced.
+readonly MANIFEST=agent-kit.packages MANIFEST_NEXT=undo/agent-kit.packages.asc.next
+readonly CURRENT=undo/current.tar ARCHIVE=undo/metadata.tar MARKER=undo/publishing
+readonly DIST=apt/dists/stable DEB_POOL=apt/pool/main/a/agent-kit APK_POOL=apk/stable
+readonly SIGNING_DIGEST=SHA512
+# The only paths this script gives a package.
+readonly N='[0-9]+\.[0-9]+\.[0-9]+'
+readonly DEB_PATH_RE="$DEB_POOL/agent-kit_$N-[0-9]+_(amd64|arm64)\\.deb"
+readonly RPM_PATH_RE="rpm/(x86_64/agent-kit-$N-[0-9]+\\.x86_64|aarch64/agent-kit-$N-[0-9]+\\.aarch64)\\.rpm"
+readonly APK_PATH_RE="$APK_POOL/(x86_64|aarch64)/agent-kit-$N-r[0-9]+\\.apk"
+readonly MANIFEST_LINE_RE="^[0-9a-f]{64}  ($DEB_PATH_RE|$RPM_PATH_RE|$APK_PATH_RE)\$"
+
+readonly RANK_PACKAGE=1 RANK_HASHED=2 RANK_LIST=3 RANK_RELEASE=4 RANK_SIGNATURE=5 RANK_ENTRY=6 RANK_APK_INDEX=7
+
+# The store: every call to it goes through these functions.
+store() {
+  local operation="$1"
+  shift
+  AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$key_secret" \
+    AWS_REQUEST_CHECKSUM_CALCULATION="$CHECKSUMS" AWS_RESPONSE_CHECKSUM_VALIDATION="$CHECKSUMS" \
+    aws s3api "$operation" --bucket "$R2_BUCKET" --endpoint-url "$R2_ENDPOINT" --region "$REGION" "$@"
+}
+store_list() {
+  store list-objects-v2 --query 'Contents[].Key' --output text >"$temp/list.raw" || stop "cannot read the store"
+  tr '\t' '\n' <"$temp/list.raw" | sed '/^None$/d' >"$temp/listing"
+}
+store_has() { grep -qxF -- "$1" "$temp/listing"; }
+store_get() {   # store_get KEY FILE
+  mkdir -p "$(dirname "$2")"
+  store get-object --key "$1" "$2" >/dev/null || stop "cannot fetch $1 from the store"
+}
+store_put() {   # store_put FILE KEY
+  local cache="$REVALIDATE" try pause="$FIRST_PAUSE_SECONDS"
+  case "$2" in *.deb|*.rpm|*.apk) cache="$IMMUTABLE" ;; esac
+  for ((try = 0; try < UPLOAD_TRIES; try++)); do
+    if [ "$try" -gt 0 ]; then sleep "$pause"; pause=$((pause * PAUSE_GROWTH)); fi
+    ! store put-object --key "$2" --body "$1" --cache-control "$cache" >/dev/null || return 0
+  done
+  stop "cannot upload $2"
+}
+store_delete() { store delete-object --key "$1" >/dev/null || stop "cannot delete $1"; }
+
+files_in() { (cd "$1" && find . -type f -printf '%P\n' | sort); }
+metadata_in() { files_in "$1" | grep -vE '\.(deb|rpm|apk)$'; }
+
+# The order that never lets a reader see a list that names a missing file.
+upload_rank() {
+  case "$1" in
+    *.deb|*.rpm|*.apk) echo "$RANK_PACKAGE" ;;
+    */APKINDEX.tar.gz) echo "$RANK_APK_INDEX" ;;
+    */by-hash/*) echo "$RANK_HASHED" ;;
+    */Release) echo "$RANK_RELEASE" ;;
+    */InRelease) echo "$RANK_ENTRY" ;;
+    */Release.gpg|*/repomd.xml|*/repomd.xml.asc) echo "$RANK_SIGNATURE" ;;
+    *) echo "$RANK_LIST" ;;
+  esac
+}
+
+# put_manifest DIR: the manifest and its signature go up first, so that no package is ever in a store that does not
+# name it. A stop between any two of these writes leaves a manifest that one of the two signatures fits.
+put_manifest() {
+  [ -z "$half_signature" ] || store_put "$half_signature" "$MANIFEST.asc"
+  store_put "$1/$MANIFEST.asc" "$MANIFEST_NEXT"
+  store_put "$1/$MANIFEST" "$MANIFEST"
+  echo "uploaded $MANIFEST"
+  store_put "$1/$MANIFEST.asc" "$MANIFEST.asc"
+  echo "uploaded $MANIFEST.asc"
+  store_delete "$MANIFEST_NEXT"
+}
+
+# upload DIR: every file of DIR. A package that the store has stays as it is.
+upload() {
+  local path paths
+  put_manifest "$1"
+  paths="$(files_in "$1" | grep -vxE "$MANIFEST(\.asc)?" |
+    while read -r path; do echo "$(upload_rank "$path") $path"; done | sort | cut -d' ' -f2-)"
+  for path in $paths; do
+    case "$path" in *.deb|*.rpm|*.apk) ! store_has "$path" || continue ;; esac
+    store_put "$1/$path" "$path"
+    echo "uploaded $path"
+  done
+}
+
+mark() { : >"$temp/marker"; store_put "$temp/marker" "$MARKER"; }
+unmark() { store_delete "$MARKER"; }
+
+# read_rpm FILE BODY HEADER SIGNATURE: what follows the signature header, the main header, and its RSA signature.
+read_rpm() {
+  python3 -I - "$@" <<'PYTHON'
+import struct
+import sys
+
+LEAD_SIZE, ALIGN, RSA_HEADER_TAG = 96, 8, 268
+MAGIC = b"\x8e\xad\xe8\x01"
+PREAMBLE, ENTRY = struct.Struct(">4s4xII"), struct.Struct(">IIiI")
+
+
+def header(data, offset):
+    magic, count, size = PREAMBLE.unpack_from(data, offset)
+    if magic != MAGIC:
+        raise SystemExit("not an rpm")
+    index = offset + PREAMBLE.size
+    store = index + count * ENTRY.size
+    entries = (ENTRY.unpack_from(data, index + number * ENTRY.size) for number in range(count))
+    return {tag: data[store + where:store + where + length] for tag, _, where, length in entries}, store + size
+
+
+path, body, main, signature = sys.argv[1:]
+with open(path, "rb") as handle:
+    data = handle.read()
+tags, end = header(data, LEAD_SIZE)
+start = (end + ALIGN - 1) // ALIGN * ALIGN
+for target, content in ((body, data[start:]), (main, data[start:header(data, start)[1]]),
+                        (signature, tags.get(RSA_HEADER_TAG, b""))):
+    with open(target, "wb") as handle:
+        handle.write(content)
+PYTHON
+}
+
+# verify SIGNATURE [DATA]: against the public key of the repository.
+verify() { gpgv --keyring "$temp/ring.gpg" "$@" >/dev/null 2>&1; }
+
+apk_tool() { python3 -I "$root/packaging/apk.py" "$@"; }
+
+# A rebuilt rpm or apk carries a new signature, so only what follows the signature has to be the same.
+same_package() {
+  case "$1" in
+    *.deb) cmp -s "$1" "$2" ;;
+    *.apk) apk_tool same "$1" "$2" 2>/dev/null ;;
+    *)
+      read_rpm "$1" "$temp/built.body" "$temp/header" "$temp/signature" &&
+        read_rpm "$2" "$temp/stored.body" "$temp/header" "$temp/signature" &&
+        cmp -s "$temp/built.body" "$temp/stored.body" ;;
+  esac
+}
+
+gpg_batch() { gpg --batch --quiet --pinentry-mode loopback "$@"; }
+
+# committed PATH FILE: the file as the commit holds it.
+committed() { git -C "$root" show "HEAD:$1" >"$2" 2>/dev/null || stop "the commit holds no $1"; }
+
+# Sets fingerprint, the primary key's, and fills $temp/ring.gpg with the public key.
+prepare_ring() {
+  committed "$REPO_KEY" "$temp/public.asc"
+  mkdir -m u=rwx,go= "$temp/public"
+  export GNUPGHOME="$temp/public"
+  gpg_batch --import "$temp/public.asc" 2>/dev/null || stop "$REPO_KEY is not a public key"
+  fingerprint="$(gpg_batch --with-colons --list-keys | awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
+  gpg_batch --output "$temp/ring.gpg" --export "$fingerprint"
+}
+
+# Leaves the signing subkey without its passphrase in GNUPGHOME and in $temp/sign.asc, which is what nFPM can use.
+prepare_keys() {
+  local status valid subkey expires
+  prepare_ring
+  mkdir -m u=rwx,go= "$temp/gnupg"
+  export GNUPGHOME="$temp/gnupg"
+  printf '%s\n' "$signing_key" | gpg_batch --import 2>/dev/null || stop "PACKAGES_SIGNING_KEY is not a key"
+  gpg_batch --list-secret-keys "$fingerprint" >/dev/null 2>&1 ||
+    stop "PACKAGES_SIGNING_KEY does not belong to the public key in $REPO_KEY"
+  # gpg complains about the absent primary key, so the signature below is the proof, after a new agent.
+  printf '%s\n\n\n' "$signing_passphrase" |
+    gpg --batch --pinentry-mode loopback --command-fd 0 --change-passphrase "$fingerprint" >/dev/null 2>&1 || true
+  gpgconf --kill all
+  : >"$temp/probe"
+  gpg_batch --passphrase "" --local-user "$fingerprint" --output "$temp/probe.sig" --detach-sign "$temp/probe" 2>/dev/null ||
+    stop "cannot sign: PACKAGES_SIGNING_PASSPHRASE is wrong, or the key has no usable signing subkey"
+  status="$(gpgv --keyring "$temp/ring.gpg" --status-fd 1 "$temp/probe.sig" "$temp/probe" 2>/dev/null)" ||
+    stop "a signature of PACKAGES_SIGNING_KEY does not verify with the key in $REPO_KEY (expired, or another subkey)"
+  valid="$(grep ' VALIDSIG ' <<<"$status")"
+  read -r _ _ subkey _ <<<"$valid"
+  expires="$(GNUPGHOME="$temp/public" gpg_batch --with-colons --list-keys |
+    awk -F: -v want="$subkey" '$1 == "pub" || $1 == "sub" { expires = $7 } $1 == "fpr" && $10 == want { print expires }')"
+  [ -z "$expires" ] || [ "$((expires - $(date +%s)))" -ge "$((MIN_SUBKEY_DAYS * SECONDS_PER_DAY))" ] ||
+    stop "the signing subkey in $REPO_KEY expires in less than $MIN_SUBKEY_DAYS days; renew it first"
+  gpg_batch --passphrase "" --armor --output "$temp/sign.asc" --export-secret-subkeys "$fingerprint"
+}
+
+# Leaves the key of the apks in $temp/apk.pem, and the public key of the commit in $temp/apk.pub.
+prepare_apk_key() {
+  committed "$APK_REPO_KEY" "$temp/apk.pub"
+  printf '%s\n' "$apk_key" >"$temp/apk.pem"
+  openssl pkey -in "$temp/apk.pem" -passin pass: -pubout -out "$temp/apk.derived" 2>/dev/null ||
+    stop "PACKAGES_ALPINE_KEY is not a private key without a passphrase"
+  [ "$(openssl pkey -pubin -in "$temp/apk.pub" -pubout 2>/dev/null)" = "$(cat "$temp/apk.derived")" ] ||
+    stop "PACKAGES_ALPINE_KEY does not belong to the public key in $APK_REPO_KEY"
+}
+
+# sign FILE: leaves FILE.asc, with the signing subkey.
+sign() {
+  gpg_batch --passphrase "" --local-user "$fingerprint" --digest-algo "$SIGNING_DIGEST" --armor --output "$1.asc" \
+    --detach-sign "$1" || stop "cannot sign ${1##*/}"
+}
+
+# Fetches the manifest and succeeds when a signature in the store fits it. half_signature is that signature when it
+# is only the one of a publish that stopped before it replaced MANIFEST.asc.
+live_manifest() {
+  local signature
+  half_signature=""
+  store_has "$MANIFEST" || return 1
+  store_get "$MANIFEST" "$temp/before/$MANIFEST"
+  for signature in "$MANIFEST.asc" "$MANIFEST_NEXT"; do
+    store_has "$signature" || continue
+    store_get "$signature" "$temp/before/$signature"
+    verify "$temp/before/$signature" "$temp/before/$MANIFEST" || continue
+    [ "$signature" = "$MANIFEST.asc" ] || half_signature="$temp/before/$signature"
+    return 0
+  done
+  return 1
+}
+
+# fetch_archive KEY FILE: one of the two signed tars of metadata.
+fetch_archive() {
+  store_has "$1.asc" || stop "$1: the store has no $1.asc"
+  fetch_signed "$1" "$2" || stop "$1: the signature does not verify with $REPO_KEY"
+}
+# fetch_signed KEY FILE: fails when the store has no signature that fits KEY.
+fetch_signed() {
+  store_has "$1.asc" || return 1
+  store_get "$1" "$2"
+  store_get "$1.asc" "$2.asc"
+  verify "$2.asc" "$2"
+}
+
+# fetch_current: the copy of the live metadata, which becomes the undo copy. After a run that stopped it counts only
+# when it is whole and describes the live repositories: that run then stopped before it changed them, or after it had
+# finished them. Otherwise the undo copy the store has stays.
+fetch_current() {
+  store_has "$CURRENT" || return 0
+  if ! store_has "$MARKER"; then fetch_archive "$CURRENT" "$temp/current.tar"; return; fi
+  if fetch_signed "$CURRENT" "$temp/current.tar" &&
+    tar -xOf "$temp/current.tar" "$MANIFEST" | cmp -s - "$temp/before/$MANIFEST"; then return; fi
+  rm -f "$temp/current.tar"
+}
+
+# put_archive FILE KEY
+put_archive() {
+  store_put "$1" "$2"
+  store_put "$1.asc" "$2.asc"
+}
+
+# Downloads the packages the signed manifest names to $temp/site, and checks each one. Nothing else in the store is
+# read, except the copy of the live metadata.
+fetch_site() {
+  local line hash path
+  mkdir -p "$temp/before" "$temp/site"
+  store_list
+  half_signature=""
+  # A store with nothing in it yet, or with nothing but what a first publish wrote before its first package.
+  grep -qE '^(apt|rpm|apk)/' "$temp/listing" || return 0
+  live_manifest ||
+    stop "the store has files, but no $MANIFEST with a signature in $MANIFEST.asc that verifies with $REPO_KEY"
+  while IFS= read -r line; do
+    [[ "$line" =~ $MANIFEST_LINE_RE ]] || stop "$MANIFEST names what is no package of ours: $line"
+  done <"$temp/before/$MANIFEST"
+  while read -r hash path; do
+    if ! store_has "$path"; then
+      # Missing only while a publish that stopped has not uploaded it yet.
+      store_has "$MARKER" || stop "the store lacks $path, which $MANIFEST names"
+      continue
+    fi
+    store_get "$path" "$temp/site/$path" </dev/null
+    [ "$(sha256 "$temp/site/$path")" = "$hash" ] || stop "$path: its contents are not the ones $MANIFEST names"
+  done <"$temp/before/$MANIFEST"
+  fetch_current
+}
+
+# Sets packages: the built files to publish. A package the store has already is taken from there.
+settle_packages() {
+  local file name path stored
+  packages=()
+  for file in "$temp/built/"*.deb "$temp/built/"*.rpm "$temp/built/"*.apk; do
+    name="${file##*/}"
+    case "$name" in
+      *.deb) path="$DEB_POOL/$name" ;;
+      *.rpm) path="${name%.rpm}" path="rpm/${path##*.}/$name" ;;
+      # The file for the GitHub release names the architecture, the one in the repository has it as its folder.
+      *) path="${name%.apk}" path="$APK_POOL/${path##*.}/${path%.*}.apk" ;;
+    esac
+    # One the manifest names is here already, checked. One it does not name, as after an undo, is fetched now.
+    stored="$temp/site/$path"
+    if [ ! -f "$stored" ] && store_has "$path"; then
+      stored="$temp/stored/$name"
+      store_get "$path" "$stored"
+    fi
+    if [ -f "$stored" ]; then
+      same_package "$file" "$stored" || stop "$name: the store has this package with other contents"
+      cp "$stored" "$file"
+    fi
+    case "$name" in
+      *.rpm)
+        read_rpm "$file" "$temp/built.body" "$temp/header" "$temp/signature" || stop "$name: not a readable rpm"
+        verify "$temp/signature" "$temp/header" || stop "$name: the signature does not verify with $REPO_KEY" ;;
+    esac
+    packages+=("$file")
+  done
+}
+
+verify_site() {
+  local repomd index
+  for index in "$temp/site/$APK_POOL/"*/APKINDEX.tar.gz; do
+    apk_tool verify "$index" "$temp/apk.pub" || stop "${index#"$temp/site/"} does not verify with $APK_REPO_KEY"
+  done
+  verify "$temp/site/$DIST/InRelease" || stop "InRelease does not verify with $REPO_KEY"
+  verify "$temp/site/$DIST/Release.gpg" "$temp/site/$DIST/Release" || stop "Release.gpg does not verify with $REPO_KEY"
+  for repomd in "$temp/site/rpm/"*/repodata/repomd.xml; do
+    verify "$repomd.asc" "$repomd" || stop "${repomd#"$temp/site/"}: the signature does not verify with $REPO_KEY"
+  done
+}
+
+# The copy of the live metadata becomes the undo copy. Not when fetch_current found none to trust, and not when this run
+# adds nothing: the undo copy then still holds what an undo should go back to. Either way $temp/metadata.tar ends
+# up as the verified undo copy, when there is one.
+keep_for_undo() {
+  if [ -f "$temp/current.tar" ] && ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST"; then
+    cp "$temp/current.tar" "$temp/metadata.tar"
+    cp "$temp/current.tar.asc" "$temp/metadata.tar.asc"
+    put_archive "$temp/metadata.tar" "$ARCHIVE"
+  elif store_has "$ARCHIVE"; then
+    fetch_archive "$ARCHIVE" "$temp/metadata.tar"
+  fi
+}
+
+# named_by DIR: the files with changing names that the metadata in DIR names.
+named_by() {
+  local repomd base
+  awk '{ print $2 }' "$1/$MANIFEST"
+  awk -v dist="$DIST" '/^SHA256:/ { on = 1; next }
+    on && /^ / { dir = $3; sub(/\/[^\/]*$/, "", dir); print dist "/" dir "/by-hash/SHA256/" $1 }' "$1/$DIST/Release"
+  for repomd in "$1/rpm/"*/repodata/repomd.xml; do
+    base="${repomd#"$1/"}"
+    { grep -o 'href="[^"]*"' "$repomd" || true; } | cut -d'"' -f2 | sed "s|^|${base%/repodata/repomd.xml}/|"
+  done
+}
+
+# Deletes what neither the new repositories nor the metadata in the archive name.
+prune() {
+  local path
+  files_in "$temp/site" >"$temp/keep"
+  if [ -f "$temp/metadata.tar" ]; then
+    mkdir "$temp/archive"
+    tar -C "$temp/archive" -xf "$temp/metadata.tar"
+    named_by "$temp/archive" >>"$temp/keep"
+  fi
+  { grep -E '^(apt|rpm|apk)/' "$temp/listing" || true; } | { grep -vxF -f "$temp/keep" || true; } >"$temp/old"
+  while read -r path; do
+    store_delete "$path" </dev/null
+    echo "deleted $path"
+  done <"$temp/old"
+}
+
+publish() {
+  local file name
+  prepare_apk_key
+  prepare_keys
+  fetch_site
+  "$root/packaging/fetch-linux-tools"
+  "$root/packaging/build-linux-packages" "$version" "$temp/built" --repo-key "$temp/public.asc" --sign-key "$temp/sign.asc" \
+    --apk-sign-key "$temp/apk.pem"
+  settle_packages
+  "$root/packaging/build-linux-repo" "$temp/site" --key "$fingerprint" --apk-key "$temp/apk.pem" "${packages[@]}"
+  (cd "$temp/site" && find apt rpm apk -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.apk' \) | sort |
+    xargs sha256sum) >"$temp/site/$MANIFEST"
+  sign "$temp/site/$MANIFEST"
+  verify_site
+  metadata_in "$temp/site" >"$temp/metadata"
+  tar -C "$temp/site" -cf "$temp/new.tar" -T "$temp/metadata"
+  sign "$temp/new.tar"
+
+  keep_for_undo
+  mark
+  upload "$temp/site"
+  put_archive "$temp/new.tar" "$CURRENT"
+  prune
+  unmark
+
+  rm -rf "${work:?}/release"
+  mkdir -p "$work/release"
+  for file in "${packages[@]}"; do
+    name="${file##*/}"
+    cp "$file" "$work/release/$name"
+    # The builder's copy without the version: agent-kit_amd64.deb or agent-kit.x86_64.rpm.
+    case "$name" in
+      *.deb) name="agent-kit_${name##*_}" ;;
+      *.rpm) name="${name%.rpm}" name="agent-kit.${name##*.}.rpm" ;;
+      *) name="${name%.apk}" name="agent-kit.${name##*.}.apk" ;;
+    esac
+    cp "$file" "$work/release/$name"
+  done
+}
+
+undo() {
+  local path
+  store_list
+  if ! store_has "$ARCHIVE"; then
+    echo "$PROGRAM: there is nothing to undo to; the store is unchanged"
+    return
+  fi
+  prepare_ring
+  committed "$APK_REPO_KEY" "$temp/apk.pub"
+  mkdir "$temp/before" "$temp/site"
+  fetch_archive "$ARCHIVE" "$temp/metadata.tar"
+  tar -C "$temp/site" -xf "$temp/metadata.tar"
+  verify_site
+  while read -r _ path; do
+    store_has "$path" || stop "cannot undo: the store lacks $path"
+  done <"$temp/site/$MANIFEST"
+  # Only to learn whether a stopped publish left the manifest with the other signature.
+  live_manifest || true
+  mark
+  upload "$temp/site"
+  put_archive "$temp/metadata.tar" "$CURRENT"
+  unmark
+}
+
+[ $# -eq "$ARGS" ] || usage
+version="$1" work="$2"
+needed=("${STORE_VARS[@]}")
+if [ "$version" != --undo ]; then
+  [[ "$version" =~ $RELEASE_RE ]] || stop "only a release like v1.2.3 is published: $version"
+  needed+=("${SIGNING_VARS[@]}")
+fi
+for name in "${needed[@]}"; do
+  [ -n "${!name:-}" ] || stop "the variable $name is missing"
+done
+# The secrets stay in this shell: no program that is started inherits them.
+key_id="$R2_ACCESS_KEY_ID" key_secret="$R2_SECRET_ACCESS_KEY"
+signing_key="${PACKAGES_SIGNING_KEY:-}" signing_passphrase="${PACKAGES_SIGNING_PASSPHRASE:-}"
+apk_key="${PACKAGES_ALPINE_KEY:-}"
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$work"
+work="$(cd "$work" && pwd)"
+temp="$(mktemp -d)"
+# The temp folder holds the key: it goes on every exit, and so does the agent that knows it.
+cleanup() {
+  local home
+  for home in "$temp/gnupg" "$temp/public"; do
+    [ ! -d "$home" ] || gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+  done
+  rm -rf "${temp:?}"
+}
+trap cleanup EXIT
+
+if [ "$version" = --undo ]; then undo; else publish; fi

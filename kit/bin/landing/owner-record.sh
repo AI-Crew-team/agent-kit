@@ -203,7 +203,7 @@ or_typed_here() {
 # the terminals share.
 readonly OR_CODEX_ALONE=cli OR_CODEX_SHARED=vscode
 or_codex_from() {
-  head -n 1 "$1" | jq -e --arg s "$2" '.type == "session_meta" and .payload.originator == "codex-tui" and .payload.source == $s and .payload.thread_source == "user"' >/dev/null 2>&1
+  head -n 1 "$1" | jq -e -s --arg s "$2" 'length == 1 and (.[0] | .type == "session_meta" and .payload.originator == "codex-tui" and .payload.source == $s and .payload.thread_source == "user")' >/dev/null 2>&1
 }
 
 # or_codex_typed SESSION TEXTS: exit 0 when the last of TEXTS (or_messages) was typed in the terminal: it is the last one
@@ -318,7 +318,7 @@ or_says_typed() {
     "$OR_CODEX") or_codex_from "$3" "$OR_CODEX_ALONE" || or_codex_from "$3" "$OR_CODEX_SHARED" ;;
     "$OR_GROK") return 0 ;;
     *) root="${3%/brain/*}"
-      jq -e --arg i "$2" '.conversations[$i].summary | type == "object" and .Headless != true' "$root/cache/conversation_metadata.json" &&
+      jq -e -s --arg i "$2" 'length == 1 and (.[0] | .conversations[$i].summary | type == "object" and .Headless != true)' "$root/cache/conversation_metadata.json" &&
         jq -nRe --arg i "$2" 'any(inputs | fromjson? | objects; .conversationId == $i)' "$root/history.jsonl" ;;
   esac >/dev/null 2>&1
 }

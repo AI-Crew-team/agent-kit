@@ -205,8 +205,8 @@ settings --arg dir "$livedir" '
   | .permissions.additionalDirectories = ["/nonexistent-home/old/project", "/nonexistent-home/my dir"]
   | .autoMode = {environment: ["/nonexistent-home/auto-prose"]}
   | .model = "/nonexistent-home/model"
-  | .hooks.PreToolUse = [{matcher: "/nonexistent-home/matcher", hooks: [{type: "command", command: "/usr/bin/true", note: "/nonexistent-home/note"}]}]
-  | .statusLine = {type: "command", command: "/usr/bin/true", padding: "/nonexistent-home/padding"}'
+  | .hooks.PreToolUse = [{matcher: "/nonexistent-home/matcher", hooks: [{type: "command", command: "/usr/bin/env true", note: "/nonexistent-home/note"}]}]
+  | .statusLine = {type: "command", command: "/usr/bin/env true", padding: "/nonexistent-home/padding"}'
 out="$(doc)"; check "other values: exit" 0 $?
 count_is "values outside hook and status line commands: no new warning" "$base_warns" "$(nlines warn "$out")"
 for s in q8Zk3FAKEb64token nonexistent-home; do lacks "'$s' is not in any output" "$s" "$out"; done

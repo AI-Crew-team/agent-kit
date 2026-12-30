@@ -309,7 +309,8 @@ ship_allows() {   # ship_allows ARGS AT MERGES
 
 # Exit 0 when every merge of MERGES goes through the kit's own `code-host merge`, the one /auto-ship runs.
 only_front() {   # only_front MERGES
-  ! cut -d "$UNIT_SEP" -f1 <<<"$1" | grep -qvxF "$KIND_FRONT"
+  # Not as a pipe: under pipefail a cut that is cut off would read as "no other merge".
+  ! grep -qvxF "$KIND_FRONT" < <(cut -d "$UNIT_SEP" -f1 <<<"$1")
 }
 
 # The lines of named_requests as a person reads them.

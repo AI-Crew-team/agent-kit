@@ -184,7 +184,7 @@ names="$(for f in "$kit/$AGENTS_DIR"/*"$AGENT_EXT"; do [ -f "$f" ] && basename "
 [ -d "$profile/$PROJECTS_DIR" ] || exit 0
 
 metas() { find "$profile/$PROJECTS_DIR" -mindepth "$META_DEPTH" -maxdepth "$META_DEPTH" -path "$META_GLOB" | LC_ALL=C sort; }
-is_kit_run() { jq -e --argjson k "$names" '.agentType | IN($k[])' "$1" >/dev/null 2>&1; }
+is_kit_run() { jq -e -s --argjson k "$names" 'length == 1 and (.[0].agentType | IN($k[]))' "$1" >/dev/null 2>&1; }
 is_finished() { jq -e '.finished == true' "$1" >/dev/null 2>&1; }
 
 if [ "$mode" = "$MODE_RUNNING" ]; then
@@ -210,9 +210,11 @@ manifest="$profile/$MANIFEST_PATH"
 kit_rev=""
 [ ! -f "$manifest" ] || kit_rev="$(jq -r '.release // .kit_rev // empty' "$manifest" 2>/dev/null || true)"
 
+# Fedora and Arch have no hostname command by default.
+short_host_name() { if command -v hostname >/dev/null 2>&1; then hostname -s; else uname -n | cut -d. -f1; fi; }
 # This machine: the first characters of the SHA-256 of the lowercase short host name, unless $AGENT_KIT_MACHINE is set.
 machine="${!MACHINE_ENV:-}"
-[ -n "$machine" ] || machine="$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -d '\n' | shasum -a "$SHA_ALGORITHM" | cut -c"1-$MACHINE_CHARS")"
+[ -n "$machine" ] || machine="$(short_host_name | tr '[:upper:]' '[:lower:]' | tr -d '\n' | shasum -a "$SHA_ALGORITHM" | cut -c"1-$MACHINE_CHARS")"
 
 # One finished kit run as a row. kit_rev and agent_sha describe the profile now: only a run logged for the first time
 # keeps them as they are here; --rebuild puts an old row's values back.

@@ -70,7 +70,7 @@ cm() { git -C "$R" add -A; printf '%s\n' "$1" | git -C "$R" commit -q -F -; }   
 short() { git -C "$R" rev-parse --short "${1:-HEAD}"; }
 runit() { ( cd "$R" && bash "$script" "$@" 2>&1 ); }
 nlines() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
-has_line() { local l="$1" sha="$2" out="$3"; printf '%s\n' "$out" | grep -q "^$sha " || { echo "  $l: no line starting '$sha '"; fails=$((fails+1)); }; }
+has_line() { local l="$1" sha="$2" out="$3"; grep -q "^$sha " <<<"$out" || { echo "  $l: no line starting '$sha '"; fails=$((fails+1)); }; }
 is() { [ "$2" = "$3" ] || { echo "  $1: expected '$2', got '$3'"; fails=$((fails+1)); }; }
 
 [ -f "$script" ] || { echo "  check-tests.sh: $script does not exist"; fails=$((fails+1)); }

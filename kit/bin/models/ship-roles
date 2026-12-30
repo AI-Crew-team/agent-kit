@@ -152,7 +152,7 @@ case "$cmd" in
     [ -z "$family$model" ] || usage
     cfg="$(config)" || exit "$EXIT_USAGE"
     if [ -n "$catalog" ] && [ -z "$tool" ]; then
-      jq -e '.providers | type == "array"' "$catalog" >/dev/null 2>&1 || die "$catalog holds no providers list"
+      jq -e -s 'length == 1 and (.[0] | .providers | type == "array")' "$catalog" >/dev/null 2>&1 || die "$catalog holds no providers list"
       found="$(catalog_found "$catalog")" || die "cannot read $catalog"
     elif [ -n "$tool" ] && [ -z "$catalog" ]; then
       case "$tool" in "$TOOL_CLAUDE"|"$TOOL_CODEX"|"$TOOL_GROK"|"$TOOL_ANTIGRAVITY") ;; *) die "unknown tool $tool" ;; esac

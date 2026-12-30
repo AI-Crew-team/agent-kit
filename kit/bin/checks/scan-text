@@ -5,6 +5,8 @@
 #
 # Secrets: gitleaks with its default rules. A `gitleaks:allow` comment, a repo's .gitleaks.toml or .gitleaksignore and the
 #   GITLEAKS_CONFIG variables do not count. This pass always runs.
+#   A gitleaks before 8.19 has no `stdin` command: `detect` then reads a copy of the text. 8.16 is the oldest that works.
+#   A release whose `detect` reads in pieces can lose a secret, so one probe per call refuses it (exit 2; lib.sh).
 #   gitleaks guesses a file type from the bytes at the start and skips, without a word, what looks like a program or an
 #   archive. So every text gets blank lines in front that reach past every file signature, and a marker line behind it that
 #   gitleaks must report: no marker, and the text counts as not read (exit 2).
@@ -27,6 +29,8 @@ readonly LEAKS_EXIT=42   # asked of gitleaks, so that a hit and a gitleaks error
 readonly PHRASES_CLEAN=40   # not 0: a phrase pass that never ran must not pass for a clean one
 readonly INDEX_FILE="$HOME/.config/agent-kit/brain-denylists.txt"
 readonly SCANNER=gitleaks
+readonly OLDEST_SCANNER=8.16
+readonly ADVISED_SCANNER=8.22.1
 readonly PAIR=2
 # Further than the last signature gitleaks knows (ISO 9660, at byte 32773). A multiple of 10000, the read size of early 8.x,
 # so that their chunks of the text stay where they were.
@@ -39,15 +43,28 @@ readonly LINES_TO_MARKER=2   # the line of the marker: the newlines of the text,
 die() { echo "scan-text: $*" >&2; exit "$EXIT_CANNOT"; }
 
 [ "$#" -ge "$PAIR" ] && [ $(($# % PAIR)) -eq 0 ] || die "usage: scan-text NAME FILE [NAME FILE...]"
-for t in "$SCANNER" jq perl mktemp; do command -v "$t" >/dev/null 2>&1 || die "$t is not installed"; done
+# shellcheck source=../lib.sh
+source "$(dirname "$0")/../lib.sh" || die "the kit's lib.sh is missing"
+program="$(gitleaks_program)" || die "$SCANNER is not installed"
+for t in jq perl mktemp; do command -v "$t" >/dev/null 2>&1 || die "$t is not installed"; done
 work="$(mktemp -d 2>/dev/null)" || die "no temporary folder"
 trap 'rm -rf "$work"' EXIT
 trap 'exit "$EXIT_CANNOT"' INT TERM HUP
 printf '[extend]\nuseDefault = true\n[[rules]]\nid = "%s"\nregex = "%s"\n' "$MARKER_RULE" "$MARKER" >"$work/gitleaks.toml" \
   || die "could not write the scanner's settings"
+mkdir "$work/empty" || die "no temporary folder"
 perl -e 'print "\n" x shift' "$PAD_LINES" >"$work/pad" || die "could not write the blank lines in front of a text"
 
 hit=0
+old=0   # 1 once the scanner turns out to have no `stdin` command
+
+# scan ARGS...: runs the scanner from an empty folder, so that no settings file of the current folder counts. Sets code.
+scan() {
+  code=0
+  (cd "$work/empty" && exec "$program" "$@" --no-banner --log-level error --config "$work/gitleaks.toml" \
+    --redact --exit-code "$LEAKS_EXIT" --report-format json --report-path "$work/report.json") >/dev/null 2>&1 || code=$?
+}
+scanned() { [ "$code" -eq 0 ] || [ "$code" -eq "$LEAKS_EXIT" ]; }
 
 # secrets NAME FILE
 secrets() {
@@ -55,10 +72,20 @@ secrets() {
   rm -f "$work/report.json"
   newlines="$(wc -l <"$2")" && { cat "$work/pad" "$2" && printf '\n%s\n' "$MARKER"; } >"$work/scanned" \
     || die "could not prepare the text of $1"
-  "$SCANNER" stdin --no-banner --log-level error --config "$work/gitleaks.toml" --gitleaks-ignore-path "$work" \
-    --ignore-gitleaks-allow --redact --exit-code "$LEAKS_EXIT" --report-format json --report-path "$work/report.json" \
-    <"$work/scanned" >/dev/null 2>&1 || code=$?
-  case "$code" in 0 | "$LEAKS_EXIT") ;; *) die "$SCANNER failed (exit $code)" ;; esac
+  if [ "$old" -eq 0 ]; then
+    scan stdin --gitleaks-ignore-path "$work" --ignore-gitleaks-allow <"$work/scanned"
+    if ! scanned && ! gitleaks_has_command "$program" stdin; then
+      gitleaks_can_scan "$program" || die "$SCANNER cannot be used: $program. It is too old, or reads a file in pieces and \
+can miss a secret. Install $SCANNER $OLDEST_SCANNER, or $ADVISED_SCANNER or newer."
+      old=1
+    fi
+  fi
+  if [ "$old" -eq 1 ]; then
+    # 8.16 cannot be told to ignore an allow comment, so the copy that is scanned holds none.
+    perl -pe 's/gitleaks:allow/gitleaks allow/g' "$work/scanned" >"$work/unallowed" || die "could not prepare the text of $1"
+    scan detect --no-git --source "$work/unallowed" </dev/null
+  fi
+  scanned || die "$SCANNER failed (exit $code)"
   # A line counts from where the marker was found, which undoes the blank lines and the count from 0 of early 8.x.
   lines="$(jq -rs --arg rule "$MARKER_RULE" --arg unread "$UNREAD" --argjson marker "$((newlines + LINES_TO_MARKER))" '
     if length == 1 and (.[0] | type) == "array" then

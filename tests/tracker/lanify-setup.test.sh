@@ -87,7 +87,8 @@ fresh() {   # fresh NAME SYSTEM: an empty home and store
   mkdir -p "$HOME" "$STORE"; : >"$ARGS"; rm -f "${state:?}/access"; setmode ok
   machine="$HOME/.config/agent-kit/lanify"; secrets="$HOME/.config/agent-kit/secrets.txt"; shared="$HOME/.config/lanify-connect"
 }
-clean() { env -i "HOME=$HOME" "STORE=$STORE" "ARGS=$ARGS" "PATH=$tmp/$system:$common" "$@"; }
+package="$tmp/no-package"
+clean() { env -i "HOME=$HOME" "STORE=$STORE" "ARGS=$ARGS" "PATH=$tmp/$system:$common" "AGENT_KIT_PACKAGE_LIB=$package" "$@"; }
 in_terminal() { out="$(clean python3 -I "$tmp/term.py" "$1" "$setup" 2>&1)"; rc=$?; printf '%s\n' "$out" >>"$all"; }   # in_terminal ANSWERS
 bare() { out="$(clean python3 -I -c 'import os,sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$setup" "$@" 2>&1 </dev/null)"; rc=$?; printf '%s\n' "$out" >>"$all"; }   # no terminal at all
 call() { out="$(cd "$tmp" && clean AGENT_KIT_LANIFY_PROJECT=DEM "$runner" "$@" 2>&1 </dev/null)"; rc=$?; printf '%s\n' "$out" >>"$all"; }
@@ -192,6 +193,14 @@ mv "$shared/token" "$shared/real"; chmod "$PRIVATE" "$shared/real"; ln -s real "
 fresh broken linux; connector "$token" "$url"; echo '{' >"$shared/config.json"; bare; check "a broken config.json" "$EXIT_FAILED" "$rc"; nothing_saved "a broken config.json"
 # a connection of the kit's own gives way to the connector's
 fresh change mac; in_terminal "$url|$token"; connector "$token" "$url"; echo 'project=DEM' >>"$machine"; bare; check "own, then shared" 0 "$rc"; eq "own, then shared: the machine file" "project=DEM"$'\n'"connection=connector" "$(cat "$machine")"
+
+# --- the last hint: gitleaks is asked for only when the kit finds none, packaged or on PATH ----------------------------------------------------
+readonly GITLEAKS_HINT="Install gitleaks"
+rm "$common/gitleaks"
+fresh no-gitleaks mac; connector "$token" "$url"; bare; check "no gitleaks" 0 "$rc"; contains "no gitleaks: the hint" "$GITLEAKS_HINT" "$out"
+mkdir -p "$tmp/package/bin"; printf '#!/bin/sh\nexit 0\n' >"$tmp/package/bin/gitleaks"; chmod +x "$tmp/package/bin/gitleaks"
+package="$tmp/package"
+fresh packaged-gitleaks mac; connector "$token" "$url"; bare; check "a packaged gitleaks" 0 "$rc"; lacks "a packaged gitleaks: no hint" "$GITLEAKS_HINT" "$out"
 
 lacks "no token in any output" "$token" "$(cat "$all")"; lacks "nor the earlier one" "$OLD_TOKEN" "$(cat "$all")"; lacks "no refused token either" "$BAD_TOKEN" "$(cat "$all")"
 exit "$fails"

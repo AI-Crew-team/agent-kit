@@ -185,7 +185,7 @@ trailer_key="$TRAILER_REFS"; [ "$part" -eq 0 ] || trailer_key="$TRAILER_PART"
 case "$item" in *[!0-9]*) trailer="$trailer_key: $item" ;; *) trailer="$trailer_key: #$item" ;; esac
 trail_text=""
 for l in ${trail[@]+"${trail[@]}"}; do trail_text="$trail_text$l"$'\n'; done
-if [ "$part" -eq 1 ] && /usr/bin/grep -qi "^${TRAILER_REFS}[[:space:]]*:" <<<"$trail_text"; then
+if [ "$part" -eq 1 ] && command -p grep -qi "^${TRAILER_REFS}[[:space:]]*:" <<<"$trail_text"; then
   refuse "change request $cr has a $TRAILER_REFS trailer, which says the item is finished: a part of an item ($OPT_PART) takes $TRAILER_PART instead"
 fi
 # A Refs trailer in that paragraph that already lists the item stands; text anywhere else never decides it.

@@ -12,6 +12,15 @@
 - **On GitHub, a merge no longer reports a failure after it worked.** The kit asked `gh` for a field it does not have, so every merge ended with an error and `hold` never worked. The hourly merge now also asks the host again when a merge command fails, and finishes a request that did merge. If the host gives no answer, the next run settles it.
 - In a shared project, a slice with a local ID such as `12.1` can merge into the integration branch of its item. It was refused there too.
 - Adapting an existing project: the plan now says the hourly merge is on when the project already turned it on. It said off.
+- The kit can be built as deb, rpm and apk packages for Linux, with everything it needs, gitleaks included. Publishing them is a separate step that needs approval.
+- **The secret scan works with gitleaks 8.16,** which Ubuntu and Debian ship. Before, every text bound for Lanify was refused there. Some releases before 8.19 read a text in pieces and can miss a secret, 8.18.4 among them: the scan and `doctor` refuse those and say what to install.
+- The stage log works on Fedora, which has no `hostname` command, and the count of later fixes no longer prints warnings with a newer awk.
+- **The kit works with jq 1.6,** which Debian 12 ships. The log of check runs is written again and the test of a skill's start works, both used names that jq 1.6 refuses. An empty file or answer no longer counts as a yes there, and a log with several lines is read as a whole: `revert --item` reverts once, not never or twice. A file with more than one JSON object in it is read as damaged where the kit looks for one, so it can no longer pass for a registered safety check.
+- Publishing a shared spec or plan works with gitleaks 8.16 too. A scan in which git fails now refuses the files instead of passing them.
+- An update no longer stops on git 2.51 and 2.52, which RHEL 10 ships, when an older version's tag has moved. Those releases then fetched no tag at all.
+- On Windows with a `shasum` of its own installed, the kit took every file for the same one, so it could not see that you had changed a file. By hand there: when the next update says that a kit file was edited and you did not edit it, move that file away and run the update again.
+- A check no longer now and then misses a line that is there. `playtest-verdict` could refuse a finished test record for that reason, most often on Alpine.
+- **The kit works on Alpine and with the newest `cut`.** It called `grep` at a place Alpine does not have, and took an Alpine user without a crontab for an error when it set up the hourly merge. And coreutils 9.11 could make an install or the merge check read a line that is there as missing.
 
 ## v0.0.6
 

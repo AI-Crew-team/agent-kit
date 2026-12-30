@@ -184,6 +184,13 @@ other="$d/other"; git clone -q "$origin" "$other" >/dev/null 2>&1; git -C "$othe
 ! git -C "$repo" fetch -q --tags --dry-run origin >/dev/null 2>&1 || { echo "  fixture: the fetch does not fail"; fails=$((fails+1)); }
 out="$(upd --tag v5)"; check "another tag moved: installed" 0 $?
 jq_ok "another tag moved: the profile is on it" '.release == "v5"' "$(man)"
+# git 2.51 and 2.52 bring no tag at all when one of them moved; this stand-in does the same for `fetch --tags`
+mkdir -p "$tmp/git252"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" != --tags ] || { echo "would clobber existing tag" >&2; exit 1; }; done\nexec "%s" "$@"\n' "$real_git" >"$tmp/git252/git"; chmod +x "$tmp/git252/git"
+fx t5moved252
+other="$d/other"; git clone -q "$origin" "$other" >/dev/null 2>&1; git -C "$other" tag v5 v2; git -C "$other" push -q origin v5 >/dev/null 2>&1
+out="$(PATH="$tmp/git252:$PATH" upd --tag v5)"; check "another tag moved, git 2.52: installed" 0 $?
+jq_ok "another tag moved, git 2.52: the profile is on it" '.release == "v5"' "$(man)"
 fx t5u2   # a tag nobody has
 rm -f "$GIT_SPY_LOG"; bp="$(snap "$prof")"; br="$(snap "$rel")"
 out="$(PATH="$tmp/gitspy:$PATH" upd --tag v9)"; rc=$?; check "tag nobody has: exit" "$EXIT_USAGE" "$rc"

@@ -83,7 +83,7 @@ case "$releases" in /*) ;; *) die "the releases folder must be an absolute path:
 old='{}'
 if [ -f "$manifest" ]; then
   old="$(cat "$manifest")"
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$old" || die "manifest is not valid JSON: $manifest"
+  jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 <<<"$old" || die "manifest is not valid JSON: $manifest"
 fi
 target="$(jq -r '.target // "claude"' <<<"$old")"
 if [ -n "$want" ]; then
@@ -238,6 +238,11 @@ if ! sha="$(tag_sha)"; then
   # A tag pushed from another machine is not here yet: ask origin once before giving up. A failed fetch changes nothing.
   # git also fails when another tag moved on origin, with the wanted tag fetched: so the tag decides, not the exit code.
   fetched=1; why="$(GIT_TERMINAL_PROMPT=0 git -C "$top" fetch --tags -q origin 2>&1 </dev/null)" || fetched=0
+  # Some releases, such as 2.52 of RHEL 10, then leave out the wanted tag as well: when origin has it, ask for it alone.
+  if [ "$fetched" -eq 0 ] && ! tag_sha >/dev/null &&
+    GIT_TERMINAL_PROMPT=0 git -C "$top" ls-remote --exit-code origin "refs/tags/$tag" >/dev/null 2>&1 </dev/null; then
+    GIT_TERMINAL_PROMPT=0 git -C "$top" fetch --no-tags -q origin "refs/tags/$tag:refs/tags/$tag" >/dev/null 2>&1 </dev/null || true
+  fi
   if ! sha="$(tag_sha)"; then
     [ "$fetched" -eq 1 ] || die "unknown tag $tag, and could not fetch the tags from origin (offline?); nothing changed in the profile: $(grep -m 1 -E "$GIT_REASON" <<<"$why" || head -n 1 <<<"$why")"
     die "tag $tag does not exist: not in this checkout, and not on origin after fetching its tags"

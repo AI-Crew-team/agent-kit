@@ -410,7 +410,7 @@ gql() {
     2??) ;;
     *) request_failure "Lanify answered HTTP $code$(error_codes)" "$op" ;;
   esac
-  jq -e 'type == "object"' "$RESP" >/dev/null 2>&1 || request_failure "Lanify returned invalid JSON" "$op"
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$RESP" >/dev/null 2>&1 || request_failure "Lanify returned invalid JSON" "$op"
   if jq -e '(.errors // []) | length > 0' "$RESP" >/dev/null 2>&1; then
     case "$op" in
       CreateTask | MoveTasks | UpdateTask) OUTCOME="$SENT_REFUSED"

@@ -13,7 +13,7 @@ fail() { echo "  $1"; fails=$((fails + 1)); }
 ok_exit() { [ "$2" = "$3" ] || fail "$1: expected exit $2, got $3"; }
 contains() { case "$3" in *"$2"*) ;; *) fail "$1: output lacks '$2': $3" ;; esac; }
 lacks() { case "$3" in *"$2"*) fail "$1: output has '$2'" ;; esac; }
-finish() { [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }; echo "ok"; }
+finish() { [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }; echo "ok"; exit 0; }
 
 # run_bounded CMD...: never hangs a suite on a question nobody answers.
 run_bounded() { perl -e 'alarm shift; exec @ARGV or die' "$COMMAND_SECONDS" "$@"; }
@@ -44,7 +44,7 @@ setup_home() {
   export GIT_CONFIG_GLOBAL="$home/.gitconfig"
   git config --file "$GIT_CONFIG_GLOBAL" gc.auto 0; git config --file "$GIT_CONFIG_GLOBAL" maintenance.auto false
   # Nothing of the person's own session may reach the launcher or the installer.
-  unset CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME CLAUDECODE CODEX_THREAD_ID AGENT_KIT_RELEASES AGENT_KIT_OS AGENT_KIT_FROM_BREW
+  unset CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME CLAUDECODE CODEX_THREAD_ID AGENT_KIT_RELEASES AGENT_KIT_OS AGENT_KIT_FROM_BREW AGENT_KIT_FROM_PACKAGE AGENT_KIT_BUNDLE
   export GIT_AUTHOR_NAME="$GIT_ID_NAME" GIT_AUTHOR_EMAIL="$GIT_ID_MAIL" GIT_COMMITTER_NAME="$GIT_ID_NAME" GIT_COMMITTER_EMAIL="$GIT_ID_MAIL"
   export AGENT_KIT_MACHINE_HOOKS=off AGENT_KIT_TOOLS="claude codex"
   export PATH="$tmp/stubs:$PATH"
@@ -63,7 +63,7 @@ snapshot() {
 }
 
 # --- a terminal for the list picker -----------------------------------------------------------------------------------
-readonly PICK_WAIT_TENTHS=300 KEY_PAUSE=0.5 PICK_ENDED=PICK-EXIT=
+readonly PICK_WAIT_TENTHS=300 TENTH=0.1 KEY_PAUSE=0.5 PICK_ENDED=PICK-EXIT=
 PICK_END_TENTHS=$PICK_WAIT_TENTHS   # a suite raises it when the command has a lot to do after its last key
 
 # script(1) gives the command a terminal. The two flavours take different arguments.
@@ -91,7 +91,7 @@ pick_wait() {
   local i
   for ((i = 0; i < PICK_WAIT_TENTHS; i++)); do
     ! grep -q -e "$1" -e "$PICK_ENDED" "$tmp/pick.out" || break
-    sleep 0.1
+    sleep "$TENTH"
   done
   sleep "$KEY_PAUSE"   # the list is drawn before the terminal is in key mode on a slow machine
 }
@@ -102,7 +102,7 @@ pick_close() {
   local i
   for ((i = 0; i < PICK_END_TENTHS; i++)); do
     ! grep -q "$PICK_ENDED" "$tmp/pick.out" || break
-    sleep 0.1
+    sleep "$TENTH"
   done
   grep -q "$PICK_ENDED" "$tmp/pick.out" || { fail "the command on the terminal did not end"; kill "$pick_pid" 2>/dev/null; }
   exec 3>&-
@@ -112,7 +112,7 @@ pick_close() {
 }
 # pick_with WAIT-TEXT KEYS ARGS...: starts agent-kit from $source_dir, sends KEYS once WAIT-TEXT shows. Sets picked.
 pick_with() {
-  local wait_for="$1" keys="$2"; shift 2
+  local wait_for="$1" keys="$2"; shift; shift
   pick_open bash "${source_dir:?}/agent-kit" "$@"
   pick_wait "$wait_for"
   pick_keys "$keys"

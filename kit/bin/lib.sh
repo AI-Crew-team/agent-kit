@@ -8,6 +8,47 @@ kit_tool() {
   printf "%s/%s\n" "$root" "$1"
 }
 
+# --- gitleaks --------------------------------------------------------------------------------------------------------
+# A Linux package of the kit brings its own gitleaks; AGENT_KIT_PACKAGE_LIB moves that folder for a test.
+readonly LIB_PACKAGE_LIB=/usr/lib/agent-kit
+# The gitleaks to run: the packaged one, else the one on PATH. Fails, with no output, when there is neither.
+gitleaks_program() {
+  local packaged="${AGENT_KIT_PACKAGE_LIB:-$LIB_PACKAGE_LIB}/bin/gitleaks"
+  if [ -f "$packaged" ] && [ -x "$packaged" ]; then printf '%s\n' "$packaged"; else type -P gitleaks; fi
+}
+gitleaks_has_command() { "$1" "$2" --help </dev/null >/dev/null 2>&1; }   # gitleaks_has_command PROGRAM NAME
+# Whether kit-bin/checks/scan-text can use PROGRAM: through `stdin`, else through `detect` when that reads a file whole.
+gitleaks_can_scan() { gitleaks_has_command "$1" stdin || gitleaks_reads_whole "$1"; }
+# Some releases without `stdin` (8.18.1 on) have a `detect` that reads 10000 bytes at a time and loses a secret across two
+# reads. Version texts vary between builds, so a probe decides: one finding far longer than any read, which only a reader
+# that took the file whole reports. Also fails for a release without the flags the kit passes (before 8.16).
+readonly LIB_PROBE_OPEN='#probe-open#' LIB_PROBE_CLOSE='#probe-end#' LIB_PROBE_FILL=x
+readonly LIB_PROBE_LENGTH=1000000 LIB_PROBE_FOUND=42
+gitleaks_reads_whole() {   # gitleaks_reads_whole PROGRAM
+  local dir rc=0
+  dir="$(mktemp -d 2>/dev/null)" || return 1
+  printf '[[rules]]\nid = "probe"\nregex = "%s%s*%s"\n' "$LIB_PROBE_OPEN" "$LIB_PROBE_FILL" "$LIB_PROBE_CLOSE" >"$dir/rules.toml" &&
+    perl -e 'my ($open, $fill, $count, $close) = @ARGV; print $open, $fill x $count, $close, "\n"' \
+      "$LIB_PROBE_OPEN" "$LIB_PROBE_FILL" "$LIB_PROBE_LENGTH" "$LIB_PROBE_CLOSE" >"$dir/probe" &&
+    (cd "$dir" && exec "$1" detect --no-git --source "$dir/probe" --config "$dir/rules.toml" --no-banner --log-level error \
+      --redact --exit-code "$LIB_PROBE_FOUND") </dev/null >/dev/null 2>&1 || rc=$?
+  rm -rf "$dir"
+  [ "$rc" -eq "$LIB_PROBE_FOUND" ]
+}
+
+# Scans the staged changes of the repository in the current folder, and prints what gitleaks says to stderr. Releases
+# before 8.19 have no `git` command and do this as `protect`. Gitleaks ends with 0 when the git it runs fails, so an
+# error in its log refuses too.
+readonly LIB_GITLEAKS_ERROR_MARK=ERR
+gitleaks_scan_staged() {
+  local program command=protect out rc=0
+  program="$(gitleaks_program)" || program=gitleaks
+  ! gitleaks_has_command "$program" git || command=git
+  out="$("$program" "$command" --staged --redact --no-banner 2>&1)" || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" >&2
+  [ "$rc" -eq 0 ] && [[ "$out" != *"$LIB_GITLEAKS_ERROR_MARK"* ]]
+}
+
 # --- native Windows (Git for Windows' bash) ------------------------------------------------------------------------
 # AGENT_KIT_OS=windows says so, any other non-empty value says not, else uname does. All Windows path work goes through
 # cygpath here, so a test on Linux drives it with a stub.
@@ -1251,8 +1292,8 @@ outcome_has() {
   local log
   log="$(outcome_log)"
   [ -f "$log" ] || return 1
-  jq -e --arg p "$1" --arg i "$2" --arg e "$3" --arg c "$4" \
-    'select(.project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1
+  jq -e -n --arg p "$1" --arg i "$2" --arg e "$3" --arg c "$4" \
+    'any(inputs; .project == $p and .item == $i and .event == $e and .commit == $c)' "$log" >/dev/null 2>&1
 }
 
 # Each T3 Code Antigravity folder, one path per line; nothing when T3 Code has made none. T3CODE_HOME wins over ~/.t3 when set and not empty.
@@ -1276,8 +1317,8 @@ settings_path() {   # settings_path PROFILE NAME
 grok_guard_registered_in() {   # grok_guard_registered_in HOOKS-JSON RUN-SH
   local script="$2"
   if is_windows; then script="$(ps_quoted "$(win_path "$2")")"; script="${script#?}"; script="${script%?}"; fi
-  jq -e --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
-    any(.hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
+  jq -e -s --arg run "$script' $LIB_TARGET_GROK" --argjson limit "$LIB_GUARD_LIMIT_S" '
+    length == 1 and any(.[0].hooks.PreToolUse[]?; has("matcher") == false and any(.hooks[]?;
       (.command // "" | contains($run)) and (.timeout // 0) >= $limit and .failClosed == true))
   ' "$1" >/dev/null 2>&1
 }
@@ -1444,8 +1485,8 @@ replace_file() {   # replace_file SRC DEST
 
 # Is the guard registered in this hooks file with this run.sh, and enabled?
 guard_registered_in() {   # guard_registered_in HOOKS-JSON RUN-SH
-  jq -e --arg n "$LIB_ANTIGRAVITY_GUARD" --arg run "$2" '
-    .[$n] | .enabled != false and any(.PreToolUse[]?; .matcher == "*" and any(.hooks[]?; .command | contains($run)))
+  jq -e -s --arg n "$LIB_ANTIGRAVITY_GUARD" --arg run "$2" '
+    length == 1 and (.[0][$n] | .enabled != false and any(.PreToolUse[]?; .matcher == "*" and any(.hooks[]?; .command | contains($run))))
   ' "$1" >/dev/null 2>&1
 }
 
@@ -1513,7 +1554,7 @@ def drop(e):
 
 # A skill goes to a tool when its frontmatter has "tools: [.., TOOL, ..]" (docs/metadata.md).
 skill_for_tool() {   # skill_for_tool SKILL.md TOOL
-  [ -f "$1" ] && frontmatter "$1" | grep -Eq "^[[:space:]]+tools:[[:space:]]*\\[([^]]*[, ])?$2([, ][^]]*)?\\]"
+  [ -f "$1" ] && grep -Eq "^[[:space:]]+tools:[[:space:]]*\\[([^]]*[, ])?$2([, ][^]]*)?\\]" < <(frontmatter "$1")
 }
 skill_for_codex() { skill_for_tool "$1" "$LIB_TARGET_CODEX"; }   # skill_for_codex SKILL.md
 
@@ -1570,8 +1611,8 @@ load_fields() {
   read -r ended load_end cpus <<<"$LIB_SAMPLE_END"
   if [[ $began =~ $LIB_EPOCH_RE && $ended =~ $LIB_EPOCH_RE ]] && [ "$ended" -ge "$began" ]; then ran=$((ended - began)); fi
   case "$cpus" in ''|"$LIB_LOAD_UNKNOWN") cpus="$cpus_start" ;; esac
-  jq -nc --arg ran "$ran" --arg start "$load_start" --arg end "$load_end" --arg cpus "$cpus" \
-    'def num: (tonumber? // null); {ran_s: ($ran | num), load_start: ($start | num), load_end: ($end | num), cpus: ($cpus | num)}'
+  jq -nc --arg ran "$ran" --arg load_start "$load_start" --arg load_end "$load_end" --arg cpus "$cpus" \
+    'def num: (tonumber? // null); {ran_s: ($ran | num), load_start: ($load_start | num), load_end: ($load_end | num), cpus: ($cpus | num)}'
 }
 lock_dir() { echo "${AGENT_KIT_CHECK_LOCK_DIR:-$HOME/$LIB_LOCK_DEFAULT_SUBDIR}"; }
 lock_perl() {
@@ -1653,7 +1694,7 @@ request_flow_sign() {
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
   file="$common/$LIB_REQUESTS_SUBDIR/$branch.json"
   if [ -f "$file" ]; then
-    if ! jq -e . "$file" >/dev/null 2>&1; then LIB_FLOW_SIGN="$file is not valid JSON"
+    if ! jq -e -s 'length == 1 and .[0]' "$file" >/dev/null 2>&1; then LIB_FLOW_SIGN="$file is not valid JSON"
     elif [ "$(jq -r '.origin? // empty' "$file")" = "$LIB_ORIGIN_WORKFLOW" ]; then LIB_FLOW_SIGN="$file says origin $LIB_ORIGIN_WORKFLOW"; fi
   fi
   pd="$(project_key "$LIB_KEY_PRIVATE_DIR")"

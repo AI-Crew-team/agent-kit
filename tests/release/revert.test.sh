@@ -173,6 +173,13 @@ run "$r6" "$revert" --item "$ITEM_DRY"; eq "--item $ITEM_DRY first time" 0 "$rc"
 eq "one event" 1 "$(nevents '.item == "'"$ITEM_DRY"'" and .event == "reverted"')"
 run "$r6" "$revert" --item "$ITEM_DRY"
 eq "asking again: still one event for the same commit" 1 "$(nevents '.item == "'"$ITEM_DRY"'" and .event == "reverted"')"
+# The log goes on with other items: the item is still known as reverted.
+seed /some/other/project "$ITEM_FOREIGN" landed 2026-11-02 "$(sha40 "$ITEM_FOREIGN")"
+h6="$(head_of "$r6")"
+run "$r6" "$revert" --item "$ITEM_DRY"; eq "asking again with later lines in the log" 0 "$rc"
+contains "asking again with later lines: says it is recorded" "already recorded as reverted" "$out"
+eq "asking again with later lines: no commit" "$h6" "$(head_of "$r6")"
+eq "asking again with later lines: still one event" 1 "$(nevents '.item == "'"$ITEM_DRY"'" and .event == "reverted"')"
 git -C "$r6" revert --abort >/dev/null 2>&1 || true
 
 # ======================================================== --release: a merge commit holding two items ===============================================

@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib/dist.sh"
 readonly V_OLD=v9.0.0 V_NEW=v9.0.1
 readonly TOKEN=hidden-login-text SESSION=old-session-text OWN_RULE=my-own-rule-text OWN_VALUE=my-own-setting
 readonly HINT="agent-kit add" NONE_YET="no accounts yet" LIST_DRAWN="esc quit" CHOOSE_TITLE="Choose an account"
-readonly MOVE_QUESTION="Move it" NEW_ACCOUNT="new account" HINT_NAME=fromhint ADD_END_TENTHS=1800
+readonly MOVE_QUESTION="Move it" NEW_ACCOUNT="new account" HINT_NAME=fromhint ADD_END_TENTHS=6000
 readonly TOOL_STUBS="claude codex agy grok" LAST_LINES=6 NEWLINE=$'\n'
 # shellcheck disable=SC2088  # the tilde is the text a row shows
 readonly TILDE="~"
