@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # read by the scripts that source this file
-# What the kit knows of the Lanify connector's connection, for lanify and lanify-setup. Source it; it runs nothing.
+# What the kit knows of the Lanify connector's connection, for lanify, lanify-setup and lanify-sessions. Source it; it runs nothing.
 readonly LANIFY_CONNECTOR=connector   # the word after connection= in the machine file
 readonly LANIFY_CONNECTOR_ITEM=lanify-connect@connect   # its token on a Mac: service and account in the Keychain
 readonly LANIFY_CONNECTOR_FOLDER="$HOME/.config/lanify-connect"
@@ -22,14 +22,17 @@ lanify_connector_server() {
 lanify_connector_serves() { grep -q "$LANIFY_CONNECTOR_RECORD" "$LANIFY_CONNECTOR_SETUP" 2>/dev/null; }
 
 # lanify_limited SECONDS COMMAND...: runs it in its own process group and ends the whole group at the limit; macOS has no timeout(1).
+# Returns 0 or 1. lanify_limited_status returns the command's own exit code instead; the limit is then 1 too.
 # shellcheck disable=SC2016  # Perl code, not shell
 readonly LANIFY_LIMITED_PERL='
-  my $limit = shift; my $pid = fork; exit 1 unless defined $pid;
+  my $keep = shift; my $limit = shift; my $pid = fork; exit 1 unless defined $pid;
   if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 1 }
   $SIG{ALRM} = sub { kill "KILL", -$pid, $pid; waitpid $pid, 0; exit 1 };
   $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill "TERM", -$pid, $pid; waitpid $pid, 0; exit 1 };
-  alarm $limit; waitpid $pid, 0; exit($? ? 1 : 0)'
-lanify_limited() { perl -e "$LANIFY_LIMITED_PERL" "$@"; }
+  alarm $limit; waitpid $pid, 0; exit($keep && !($? & 127) ? $? >> 8 : $? ? 1 : 0)'
+readonly LANIFY_STATUS_FLAT=0 LANIFY_STATUS_KEPT=1
+lanify_limited() { perl -e "$LANIFY_LIMITED_PERL" "$LANIFY_STATUS_FLAT" "$@"; }
+lanify_limited_status() { perl -e "$LANIFY_LIMITED_PERL" "$LANIFY_STATUS_KEPT" "$@"; }
 
 # A Mac keeps the connector's token in the Keychain; elsewhere it is a file.
 lanify_has_keychain() { command -v security >/dev/null 2>&1; }

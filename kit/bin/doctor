@@ -108,8 +108,8 @@ kit="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib.sh
 . "$kit/bin/lib.sh"
-# shellcheck source=host/lanify-connection.sh
-. "$kit/bin/host/lanify-connection.sh"
+# shellcheck source=host/lanify-shared/connection.sh
+. "$kit/bin/host/lanify-shared/connection.sh"
 budgets="$kit/$BUDGETS_FILE"
 profiles=() projects=() brain="" live=0 staged=0
 staged_paths=()   # kit-relative paths of the staged files (--staged)
