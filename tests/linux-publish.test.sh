@@ -88,6 +88,13 @@ else
   for var in R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do has "takes $var from the secrets" "$var: *\\\$\{\{ *secrets\.$var"; done
   for var in "${PLAIN_VARS[@]}"; do has "sets $var" "$var:"; done
 fi
+# Both hand the checkout the store's keys, so neither starts from a branch, whatever the environment allows.
+readonly RELEASE_TAG_ONLY="github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && "
+for name in publish undo; do
+  condition="$(grep -E '^    if: ' <<<"$(job_of_workflow "$name")")"
+  contains "linux.yml $name runs for a release tag only" "$RELEASE_TAG_ONLY" "$condition"
+  lacks "linux.yml $name has no other way in" "||" "$condition"
+done
 for name in build suites report; do
   grep -qE -- '^    if: .*!inputs\.undo' <<<"$(job_of_workflow "$name")" || fail "linux.yml $name also runs for an undo"
 done

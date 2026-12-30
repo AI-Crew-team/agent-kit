@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       undo:
-        description: Put the repositories of the publish before the last one back. Nothing else runs.
+        description: Put the repositories of the publish before the last one back. Start it from a release tag. Nothing else runs.
         type: boolean
         default: false
   push:
@@ -157,7 +157,7 @@ jobs:
           if-no-files-found: error
 
   undo:
-    if: github.event_name == 'workflow_dispatch' && inputs.undo && vars.LINUX_PACKAGES == 'on'
+    if: github.event_name == 'workflow_dispatch' && inputs.undo && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && vars.LINUX_PACKAGES == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: linux-packages
