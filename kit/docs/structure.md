@@ -66,7 +66,7 @@ Unproven means the import check has not run on a real app. The folder rules hold
 
 Test places: `vue` and `astro-worker` want `__tests__/`, or `e2e/`, `tests/` or `test/` directly under the root. `scripts` and `js-service` want a folder below `tests/`, `test/` or `__tests__/`. Swift wants `Tests/` or a folder ending in `Tests` or `UITests`. Android tests stay out of `src/main`. C# tests go below a folder ending in `Tests`. Python tests go below `tests/` or `test/`. Go and Rust leave it to the toolchain.
 
-Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. For a root without one, the check suggests a profile that covers the languages it finds, and says so when none does. It never picks one for you. `/scaffold` sets a profile when exactly one fits and asks otherwise.
+Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. For a root without one, the check suggests a profile that covers the languages it finds. When none that fits the root does, it names what each one lacks. A root with `.vue` or `.astro` files fits that profile even when its `package.json` does not name the framework. It never picks one for you. `/scaffold` sets a profile when exactly one fits and asks otherwise.
 
 Tauri, Electron and Kotlin Multiplatform have no profile. Give the part one profile and register each foreign child folder in `layout.roots`.
 

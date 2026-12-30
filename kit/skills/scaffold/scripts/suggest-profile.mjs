@@ -1,12 +1,12 @@
 // For scaffold.sh: the roots of a project that hold source and name no structure profile, with the profiles that fit each.
 //   node suggest-profile.mjs DIR SETTINGS_FILE
 // DIR is the top of the git work tree; files are read from its index. Prints a JSON list of
-// {"part": NAME or "" for a flat project, "profiles": [..], "languages": [..]}. Exit 2 when it cannot tell.
+// {"part": NAME or "" for a flat project, "profiles": [..], "short": [{"profile": NAME, "lacks": [LANGUAGE..]}]}. Exit 2 when it cannot tell.
 import { openRepository } from "../../../templates/project/structure/lib/git.mjs";
 import { loadProfiles } from "../../../templates/project/structure/lib/profiles.mjs";
 import { loadSettings } from "../../../templates/project/structure/lib/settings.mjs";
 import { classify } from "../../../templates/project/structure/lib/source.mjs";
-import { candidates, neededLanguages } from "../../../templates/project/structure/lib/suggest.mjs";
+import { candidates, shortfalls } from "../../../templates/project/structure/lib/suggest.mjs";
 import { ownership, parentOf } from "../../../templates/project/structure/lib/tree.mjs";
 
 const EXIT_CANNOT = 2;
@@ -26,11 +26,10 @@ function unprofiled(directory, config) {
     if (!roots.has(root)) roots.set(root, []);
     roots.get(root).push(file);
   }
-  return [...roots].map(([root, files]) => ({
-    part: root.name ?? "",
-    profiles: candidates(root, files, snapshot, tree, profiles),
-    languages: neededLanguages(files),
-  }));
+  return [...roots].map(([root, files]) => {
+    const fits = shortfalls(root, files, snapshot, tree, profiles);
+    return { part: root.name ?? "", profiles: candidates(fits), short: fits.filter((fit) => fit.lacks.length > 0) };
+  });
 }
 
 try {

@@ -254,8 +254,8 @@ Steps of adapt mode, in order, recorded the same way in <target>/private/scaffol
                   private layout: no commit. Both end with `doctor --project TARGET`, and show each line of it that is not ok.
 
 The folder structure check, both modes: scripts/structure/ (private/scripts/structure/ in the private layout) is copied
-whole, `check` calls it first, and after the dependencies are installed its baseline records today's cases
-(structure-baseline.json, committed; private/structure-baseline.json in the private layout). An existing baseline stays.
+whole and `check` calls it first. After the dependencies are installed, the cases it finds that day are written down and
+pass from then on: the file is committed, or stays in private/ in the private layout. One that exists already stays.
 
 Adapt mode never runs a generator or git init, and never deletes or empties anything. It refuses, exit 2, a target that is not a
 git repository (naming the repositories one level down), a committed layout on a repository with no commit ("make a first
@@ -1194,7 +1194,8 @@ derive_profiles() {
   found="$(node "$here/suggest-profile.mjs" "$1" "$2")" || die "I cannot tell which structure profile fits this project. The line above says why." "$EXIT_FAILED"
   unclear="$(jq -r --arg all "$shipped_profiles" '[ .[] | select((.profiles | length) != 1)
     | (if .part == "" then "this project" else "the part `\(.part)`" end) as $what
-    | (if (.profiles | length) == 0 then "no profile covers \(.languages | join(", ")) in \($what)"
+    | (if (.profiles | length) == 0
+       then "no profile that fits \($what) covers all its source (\(.short | map("\(.profile) lacks \(.lacks | join(", "))") | join("; ")))"
        else "\(.profiles | join(" and ")) both fit \($what)" end) ] | join("; ")
     | if . == "" then "" else "\(.). The profiles are: \($all | split(" ") | join(", "))" end' <<<"$found")"
   [ -z "$unclear" ] || die "I cannot pick the structure profile by myself: $unclear. Add the field \`profile\` (top level, or part_stacks.<part>.profile; in adapt mode parts.<part>.profile in agent-kit.json) and run again. No kit file was written."
@@ -1204,7 +1205,10 @@ derive_profiles() {
 # new_profiles: the profiles of a new project, read before a kit file is written, through a git folder of its own
 new_profiles() {
   local tmpd given
-  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-profile.XXXXXX")"
+  # beside the state file, not under TMPDIR: a new project writes nothing outside its own folder
+  tmpd="$(mktemp -d "$target/private/profile.XXXXXX")"
+  profile_tmp="$tmpd"
+  trap 'rm -rf "${profile_tmp:-}"; rm -f "${eff_tmp:-}"' EXIT
   if [ "$mono" = 1 ]; then
     given="$(jq -c '.part_stacks | with_entries(select(.value.profile != null) | .value = .value.profile)' "$answers")"
     jq -c --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson given "$given" '($cp | split(" ")) as $clients
@@ -1222,6 +1226,7 @@ new_profiles() {
   )
   GIT_DIR="$tmpd/git" GIT_WORK_TREE="$target" derive_profiles "$target" "$tmpd/settings.json" "$given"
   rm -rf "${tmpd:?}"
+  profile_tmp=""
 }
 
 # adapt_profiles ADAPTER_FILE: the profiles an existing project is missing. A profile it names stays.
@@ -2542,7 +2547,7 @@ $(adapt_start_over)" "$EXIT_REFUSAL"
 # path stays exactly as it is and is listed. Then go back to the original branch and delete kit-setup when it still points at its
 # base. It acts only when HEAD is on kit-setup and kit-setup is where the script left it. It runs no reset and no clean.
 adapt_rollback() {
-  local orig base problem p h k f left undone="" why
+  local orig base problem p h k f dir left undone="" why
   [ -n "$(st_get branch)" ] || return 0
   base="$(st_get base)"
   problem="$(adapt_branch_problem)"
@@ -2555,7 +2560,11 @@ adapt_rollback() {
   while IFS=$'\t' read -r p h k; do
     f="$target/$p"
     [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] || continue
-    if [ "$k" = "$WRITTEN_NEW" ]; then rm -f "$f"; rmdir "$(dirname "$f")" 2>/dev/null || true
+    if [ "$k" = "$WRITTEN_NEW" ]; then
+      rm -f "$f"
+      # and the folders that are empty now, up to the project's own
+      dir="$(dirname "$f")"
+      while [ "$dir" != "$target" ] && rmdir "$dir" 2>/dev/null; do dir="$(dirname "$dir")"; done
     else git show "$base:$p" >"$f"; fi
     undone="${undone:+$undone, }$p"
   done < <(jq -r '.written[]? | [.path, .hash, .kind] | @tsv' "$STATE")

@@ -7,10 +7,12 @@ import { nameOf, parentOf, RootKind, shown } from "./tree.mjs";
 import { CHOICE_JOIN, ENCODING, LIST_JOIN, PACKAGE_FILE, ProfileName, RULES_DOC, SETTINGS_FILE } from "./shared/names.mjs";
 import { fill } from "./shared/text.mjs";
 
+const SHORTFALL_JOIN = "; ";
 const Message = Object.freeze({
   FIT: "{profiles} fit",
   FITS: "{profile} fits",
-  NONE: "no profile covers {languages}; add one as {doc} says, or register the folders apart in layout.roots.",
+  NONE: "no profile that fits here covers all the source ({shortfalls}); add one as {doc} says, or register the folders apart in layout.roots.",
+  LACKS: "{profile} lacks {languages}",
   TO_PART: '"profile": "{profile}" to parts.{name}',
   TO_LAYOUT: '"layout": {"profile": "{profile}"}',
   TO_ROOT: '"profile": "{profile}" to the root {path} in layout.roots',
@@ -39,10 +41,15 @@ const BY_LANGUAGE = new Map([
   [Language.CSS, [ProfileName.ASSETS]],
 ]);
 
-function byPackage(snapshot, entry) {
+// a file in one of these belongs to that framework's app, whatever package.json names: Nuxt names no vue
+const BY_OWN_FILES = [Language.ASTRO, Language.VUE];
+
+function byPackage(snapshot, entry, files) {
   const text = snapshot.read([entry.sha]).get(entry.sha).toString(ENCODING);
   const found = BY_DEPENDENCY.find(([pattern]) => pattern.test(text));
-  return found ? [found[1]] : [ProfileName.JS_SERVICE, ProfileName.SCRIPTS];
+  if (found) return [found[1]];
+  const own = BY_OWN_FILES.find((language) => files.some((file) => file.language === language));
+  return own ? BY_LANGUAGE.get(own) : [ProfileName.JS_SERVICE, ProfileName.SCRIPTS];
 }
 
 function fitting(root, files, snapshot, tree) {
@@ -51,7 +58,7 @@ function fitting(root, files, snapshot, tree) {
     .sort((a, b) => a.path.length - b.path.length);
   for (const [pattern, profiles] of BY_BUILD) if (builds.some((entry) => pattern.test(nameOf(entry.path)))) return profiles;
   const manifest = builds.find((entry) => nameOf(entry.path) === PACKAGE_FILE);
-  if (manifest) return byPackage(snapshot, manifest);
+  if (manifest) return byPackage(snapshot, manifest, files);
   const counts = new Map();
   for (const file of files) counts.set(file.language, (counts.get(file.language) ?? 0) + 1);
   const [language] = [...counts].sort((a, b) => b[1] - a[1])[0];
@@ -64,16 +71,28 @@ export function neededLanguages(files) {
   return [...new Set(counted.map((file) => file.language))].sort();
 }
 
-// the profiles that fit the place and the build files of a root, and cover every language found in it
-export function candidates(root, files, snapshot, tree, profiles) {
+// each profile that fits the place and the build files of a root, with the languages found there that it does not cover
+export function shortfalls(root, files, snapshot, tree, profiles) {
   const needed = neededLanguages(files);
-  return fitting(root, files, snapshot, tree).filter((name) => needed.every((language) => profiles.get(name).languages.includes(language)));
+  return fitting(root, files, snapshot, tree).map((profile) => ({
+    profile,
+    lacks: needed.filter((language) => !profiles.get(profile).languages.includes(language)),
+  }));
+}
+
+// the profiles that fit the root and cover all of it
+export function candidates(fits) {
+  return fits.filter((fit) => fit.lacks.length === 0).map((fit) => fit.profile);
 }
 
 export function suggestion(root, files, snapshot, tree, known) {
-  const profiles = candidates(root, files, snapshot, tree, known);
+  const fits = shortfalls(root, files, snapshot, tree, known);
+  const profiles = candidates(fits);
   const [first] = profiles;
-  if (!first) return fill(Message.NONE, { languages: neededLanguages(files).join(LIST_JOIN), doc: RULES_DOC });
+  if (!first) {
+    const lacking = fits.map((fit) => fill(Message.LACKS, { profile: fit.profile, languages: fit.lacks.join(LIST_JOIN) }));
+    return fill(Message.NONE, { shortfalls: lacking.join(SHORTFALL_JOIN), doc: RULES_DOC });
+  }
   const which = profiles.length > 1
     ? fill(Message.FIT, { profiles: profiles.join(CHOICE_JOIN) })
     : fill(Message.FITS, { profile: first });
