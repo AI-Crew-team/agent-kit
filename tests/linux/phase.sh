@@ -175,7 +175,8 @@ hourly-merge)
 upgrade)
   case "$FAMILY" in
     deb) apt_get update; apt_get upgrade -y ;;
-    zypper) zypper_do refresh; zypper_do update ;;
+    # No refresh of its own: a user's update has to find the new version by itself.
+    zypper) zypper_do update ;;
     apk) apk -U upgrade ;;
     *) dnf upgrade -y --refresh ;;
   esac

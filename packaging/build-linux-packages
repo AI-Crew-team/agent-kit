@@ -64,7 +64,7 @@ stage_repository() {
     printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nSigned-By:\n' "$repo_url"
     sed -e 's/\r$//' -e 's/^$/./' -e 's/^/ /' "$repo_key"
   } >"$stage/$APT_SOURCES"
-  # dnf fills in $basearch.
+  # dnf fills in $basearch. zypper asks for new versions only with autorefresh, which dnf ignores.
   cat >"$stage/$YUM_REPO" <<REPO
 [agent-kit]
 name=agent-kit
@@ -73,6 +73,7 @@ enabled=1
 gpgcheck=1
 repo_gpgcheck=1
 skip_if_unavailable=1
+autorefresh=1
 gpgkey=file:///etc/pki/rpm-gpg/$RPM_KEY
 REPO
   cp "$repo_key" "$stage/$RPM_KEY"

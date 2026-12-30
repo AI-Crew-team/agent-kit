@@ -682,7 +682,7 @@ check_repo() {
     [ -f "$rpm_dir/$RPM_REPO" ] || { fail "$arch rpm: no $RPM_REPO"; continue; }
     head -n 1 "$rpm_dir/$RPM_REPO" | grep -q '^\[.*\]$' || fail "$arch rpm repo: no section line"
     for line in "baseurl=$url/rpm/\$basearch" gpgcheck=1 repo_gpgcheck=1 enabled=1 \
-      skip_if_unavailable=1 "gpgkey=file:///$RPM_KEY"; do
+      skip_if_unavailable=1 autorefresh=1 "gpgkey=file:///$RPM_KEY"; do
       grep -qxF -- "$line" "$rpm_dir/$RPM_REPO" || fail "$arch rpm repo lacks '$line': $(cat "$rpm_dir/$RPM_REPO")"
     done
     cmp -s "$public_key" "$rpm_dir/$RPM_KEY" || fail "$arch rpm: the key file is not the key given"
