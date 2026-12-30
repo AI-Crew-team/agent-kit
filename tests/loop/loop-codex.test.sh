@@ -275,15 +275,15 @@ codex_session() {
     grep -qxF -- "$feature" < <(flagargs "$f" --disable) || bad "$l: $feature is enabled"
   done
   confs="$({ flagargs "$f" --config; flagargs "$f" -c; } | tr '\n' ' ')"
-  printf '%s\n' "$confs" | grep -qF -- "$NETWORK_OFF" || bad "$l: the network is not switched off ($NETWORK_OFF); config was: $confs"
-  printf '%s\n' "$confs" | grep -qF -- "$NETWORK_ON" && bad "$l: the network is switched on ($NETWORK_ON)"
+  grep -qF -- "$NETWORK_OFF" <<<"$confs" || bad "$l: the network is not switched off ($NETWORK_OFF); config was: $confs"
+  grep -qF -- "$NETWORK_ON" <<<"$confs" && bad "$l: the network is switched on ($NETWORK_ON)"
   has_arg "$f" --search && bad "$l: web search is on (--search)"
   ad="$(flagargs "$f" --add-dir)"
   if [ "$kind" = critic ]; then
     # the critic reads only: a read-only sandbox, and no folder made writable for it, the handoff folder included
     [ -z "$ad" ] || bad "$l: the read-only critic is given a writable folder with --add-dir: $(echo "$ad" | tr '\n' ' ')"
   else
-    printf '%s\n' "$ad" | grep -qxF -- "$H" || bad "$l: --add-dir lacks the handoff folder $H (got: $(echo "$ad" | tr '\n' ' '))"
+    grep -qxF -- "$H" <<<"$ad" || bad "$l: --add-dir lacks the handoff folder $H (got: $(echo "$ad" | tr '\n' ' '))"
   fi
   for c in -p --print --permission-mode --output-format --tools --disallowedTools --strict-mcp-config --mcp-config --verbose --append-system-prompt; do
     has_arg "$f" "$c" && bad "$l: has the Claude flag $c"

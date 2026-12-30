@@ -78,8 +78,8 @@ done
 if [ -n "$msg" ]; then
   [ -f "$msg" ] || { echo "test-first: no message file $msg" >&2; exit "$EXIT_REFUSED"; }
   body="$(git stripspace --strip-comments <"$msg")"
-  printf '%s\n' "$body" | git interpret-trailers --parse | grep -Eiq "$STAGE_TEST_TRAILER" && exit 0
-  if printf '%s\n' "$body" | grep -Eiq "$STAGE_LINE"; then
+  grep -Eiq "$STAGE_TEST_TRAILER" < <(git interpret-trailers --parse <<<"$body") && exit 0
+  if grep -Eiq "$STAGE_LINE" <<<"$body"; then
     echo "test-first: the Stage: line in $msg is not in the last paragraph, so git does not read it as a trailer. Put 'Stage: test' in the same paragraph as Co-Authored-By, with no blank line between." >&2
   else
     echo "test-first: $msg has no 'Stage: test' trailer. Add it to the last paragraph, next to Co-Authored-By." >&2
@@ -124,7 +124,7 @@ broken="" last_test="" inrun=1 only_features=1 run_files=0 n=0
 for s in "${shas[@]}"; do
   trailers="$(git log -1 --format=%B "$s" | git stripspace --strip-comments | git interpret-trailers --parse 2>/dev/null)"
   stage_test=0
-  printf '%s\n' "$trailers" | grep -Eiq "$STAGE_TEST_TRAILER" && stage_test=1
+  grep -Eiq "$STAGE_TEST_TRAILER" <<<"$trailers" && stage_test=1
   tests="" others="" reasons=""
   while IFS= read -r -d '' f; do
     if [[ "$f" =~ $test_regex ]]; then tests="${tests:+$tests, }$f"; else others="${others:+$others, }$f"; fi

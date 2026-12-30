@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 is_shell() {
   case "$1" in
     *.sh) return 0 ;;
-    *) if head -1 "$1" | grep -qE '^#!.*\b(ba)?sh\b'; then return 0; else return 1; fi ;;
+    *) if grep -qE '^#!.*\b(ba)?sh\b' < <(head -1 "$1"); then return 0; else return 1; fi ;;
   esac
 }
 tracked="$(git ls-files -- "${FOLDERS[@]}")"

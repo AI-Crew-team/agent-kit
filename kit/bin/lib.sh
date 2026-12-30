@@ -1554,7 +1554,7 @@ def drop(e):
 
 # A skill goes to a tool when its frontmatter has "tools: [.., TOOL, ..]" (docs/metadata.md).
 skill_for_tool() {   # skill_for_tool SKILL.md TOOL
-  [ -f "$1" ] && frontmatter "$1" | grep -Eq "^[[:space:]]+tools:[[:space:]]*\\[([^]]*[, ])?$2([, ][^]]*)?\\]"
+  [ -f "$1" ] && grep -Eq "^[[:space:]]+tools:[[:space:]]*\\[([^]]*[, ])?$2([, ][^]]*)?\\]" < <(frontmatter "$1")
 }
 skill_for_codex() { skill_for_tool "$1" "$LIB_TARGET_CODEX"; }   # skill_for_codex SKILL.md
 
