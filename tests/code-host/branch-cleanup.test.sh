@@ -82,7 +82,7 @@ if [ "${1:-}" = api ]; then
         | {id: "PR", state, mergeCommit, isInMergeQueue, autoMergeRequest})}}}' "$STATE/prs.json")" ;;
     repos/o/r) out '{"default_branch":"main","full_name":"o/r","owner":{"login":"o"}}' ;;
     repos/o/r/branches/*/protection) n="${path#repos/o/r/branches/}"; n="${n%/protection}"; protected "$n" || missing; out '{}' ;;
-    repos/o/r/rules/branches/*) [ ! -e "$STATE/ruleanswer" ] || { cat "$STATE/ruleanswer"; exit 0; }
+    repos/o/r/rules/branches/*) [ ! -e "$STATE/norules" ] || missing; [ ! -e "$STATE/ruleanswer" ] || { cat "$STATE/ruleanswer"; exit 0; }
       n="${path#repos/o/r/rules/branches/}"; if protected "$n"; then out '[{"type":"deletion"}]'; else out '[]'; fi ;;
     repos/o/r/branches/*) [ ! -e "$STATE/branchanswer" ] || { cat "$STATE/branchanswer"; exit 0; }
       n="${path#repos/o/r/branches/}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
@@ -148,7 +148,8 @@ case "$path" in
   projects/g%2Fp) echo '{"id":1,"default_branch":"main","merge_method":"merge"}' ;;
   projects/g%2Fp/protected_branches) if [ -s "$STATE/protected" ]; then jq -Rsc 'split("\n") | map(select(length > 0) | {name: .})' "$STATE/protected"; else echo '[]'; fi ;;
   projects/g%2Fp/protected_branches/*) n="${path##*/}"; n="${n//%2F//}"; protected "$n" || missing; jq -nc --arg n "$n" '{name: $n}' ;;
-  projects/g%2Fp/repository/branches/*) n="${path##*/}"; n="${n//%2F//}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
+  projects/g%2Fp/repository/branches/*) [ ! -e "$STATE/branchanswer" ] || { cat "$STATE/branchanswer"; exit 0; }
+    n="${path##*/}"; n="${n//%2F//}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
     if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}' ;;
   projects/g%2Fp/merge_requests)
     [ ! -e "$STATE/noanswer" ] || [ "$state" != "$(cat "$STATE/noanswer")" ] || exit 0
@@ -510,7 +511,30 @@ prepare; : >"$STATE/ruleanswer"; merge_pr; check "merge, no answer about rules" 
 reset; printf '%s\n' "$TWO_STANDS" >"$STATE/stands"; pr "$PR" OPEN feat/x "$H1" develop
 out="$(cd "$R" && "$gh_drv" hold "$PR" 2>"$tmp/err")"; rc=$?
 { [ "$rc" != 0 ] && [ "$out" != "$SAY_NOTHING_HELD" ]; } || { echo "  hold on two objects: exit $rc, said [$out]"; fails=$((fails+1)); }
+# a rule without a readable type is no answer either, on its own or beside one that has it
+readonly UNTYPED_RULES=('[{}]' '[{"type": null}]' '[{"type": 1}]' '["deletion"]' '[null]' '[{"type": "update"}, {}]' '[{"type": "deletion"}, {}]')
+for content in "${UNTYPED_RULES[@]}"; do
+  reset; echo feat/x >"$STATE/branches"; printf '%s' "$content" >"$STATE/ruleanswer"; out="$(branch_info feat/x)"; rc=$?
+  refused "github: rules answer [$content]"
+  prepare; printf '%s' "$content" >"$STATE/ruleanswer"; merge_pr; check "merge, rules answer [$content]" 0 "$rc"
+  kept_remote "$HEAD_SHA" "rules answer [$content]"
+done
+# an older server has no rules endpoint: that 404 is "no rules"
+reset; echo feat/x >"$STATE/branches"; : >"$STATE/norules"
+out="$(branch_info feat/x)"; check "github: no rules endpoint" 0 "$?"; same "github: no rules endpoint: not protected" false "$(q .protected)"
+prepare; : >"$STATE/norules"; merge_pr; same "no rules endpoint: the merge still deletes the head" "" "$(remote_sha "$B")"
 URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"; reset; newrepo glq "git@gitlab.example.com:$GL_PATH.git"
+# GitLab's answer about a branch is read as strictly: one object with a boolean `protected`
+readonly BAD_BRANCH_ANSWERS=('' '{}' 'true' '"true"' 'null' '[]' '{"protected": "true"}' '{"protected": "false"}' '{"protected": null}'
+  '{"name": "feat/x"}' '{"protected": true} {"protected": false}' '{"protected": false} {"protected": false}' 'not json')
+for content in "${BAD_BRANCH_ANSWERS[@]}"; do
+  reset; echo feat/x >"$STATE/branches"; printf '%s' "$content" >"$STATE/branchanswer"
+  out="$(branch_info feat/x)"; rc=$?; refused "gitlab: branch answer [$content]"
+done
+for content in false true; do
+  reset; echo feat/x >"$STATE/branches"; printf '{"protected": %s}' "$content" >"$STATE/branchanswer"
+  out="$(branch_info feat/x)"; check "gitlab: protected $content" 0 "$?"; same "gitlab: protected $content" "$content" "$(q .protected)"
+done
 reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop; echo "$STATE_OPENED" >"$STATE/noanswer"
 out="$(branch_info feat/x)"; rc=$?; refused "gitlab: no answer about open requests"
 

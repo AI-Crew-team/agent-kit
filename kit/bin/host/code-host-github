@@ -45,10 +45,11 @@ readonly NOT_FOUND_RE='Could not resolve to a (PullRequest|Repository)'
 readonly STATUS_BOTS='^(github-actions|vercel|netlify)(\[bot\])?$'
 readonly HOST_NOT_FOUND='HTTP 404'
 readonly RULE_NO_DELETE=deletion
-# The answers about a branch, read as a list (-s): one object with a boolean `protected`, one list of rules; anything else
-# prints nothing.
+# The answers about a branch, read as a list (-s): one object with a boolean `protected`, one list of rules that each name
+# their `type`; anything else prints nothing.
 readonly ONE_BRANCH='if length == 1 and (.[0] | type == "object" and (.protected | type) == "boolean") then .[0].protected else empty end'
-readonly ONE_RULE_LIST='if length == 1 and (.[0] | type) == "array" then any(.[0][]; .type == $t) else empty end'
+readonly ONE_RULE_LIST='if length == 1 and (.[0] | type) == "array" and all(.[0][]; type == "object" and (.type | type) == "string")
+  then any(.[0][]; .type == $t) else empty end'
 readonly DRIVER_NAME=code-host-github
 readonly MERGED_PREFIX='merged '
 readonly STATE_OPEN=OPEN
