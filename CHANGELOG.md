@@ -30,6 +30,7 @@
 - The hard-coded value check reads Go (with your project's own `go`) and Swift (no Swift tools needed), and names each language it finds and cannot read, such as Rust, Kotlin, Zsh or SQL, instead of passing in silence. Generated Go and Swift files are skipped. A Swift file with a slash that may begin an unfinished regex stops the run, and a script with an unknown extension is counted by its first line. `project-checks/code-literals.sh` now reports any project with source code that does not run it, with or without a `package.json`.
 - By hand: run the new code checks in a project with JavaScript, TypeScript, Python, shell, Go, Swift or `.vue` files. First copy `kit/templates/project/lint/` to `lint/`, then run `node lint/code-checks.mjs literals . --update-baseline` (and the same with `vue-template` where there are `.vue` files), commit the baseline files, and only then add the commands without that option to CI, with the full history, and to the commit hook. `project-checks/code-literals.sh` and `project-checks/vue-template.sh` report a project that does not run them.
 - The new code checks and their notes name no code host.
+- The `lint/` folder that a project copies has no finding of its own under the default rules of oxlint.
 
 ## v0.0.6
 

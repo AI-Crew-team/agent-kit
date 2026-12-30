@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CannotRun, fill } from "../settings.mjs";
 import { namedAfter } from "./named.mjs";
-import { isValue, Kind, lex, SwiftError } from "./swift-lexer.mjs";
+import { Kind, lex, SwiftError } from "./swift-lexer.mjs";
 
 const ENCODING = "utf-8";
 // how far ahead of a token its partner stands: `: value`, `= - value`

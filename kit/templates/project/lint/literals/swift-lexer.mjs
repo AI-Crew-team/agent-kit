@@ -18,7 +18,6 @@ const CLOSERS = Object.freeze(new Set(Object.values(PAIRS)));
 const PAREN_OPEN = "(";
 const PAREN_CLOSE = ")";
 const BRACE_OPEN = "{";
-const BRACE_CLOSE = "}";
 const CLASS_OPEN = "[";
 const CLASS_CLOSE = "]";
 const NEWLINE = "\n";
