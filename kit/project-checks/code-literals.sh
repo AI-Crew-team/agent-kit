@@ -8,7 +8,8 @@ readonly APPLIES='^([^/]+/){0,2}(package\.json|\.oxlintrc\.jsonc?|oxlint\.config
 readonly LEGACY_ESLINT='(^|/)\.eslintrc(\.[a-z]+)?$'
 readonly USABLE_CONFIG='(^|/)(\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s)$'
 first_step=""
-if project_files "$1" | grep -qE "$LEGACY_ESLINT" && ! project_files "$1" | grep -qE "$USABLE_CONFIG"; then
+listed="$(project_files "$1")"
+if grep -qE "$LEGACY_ESLINT" <<<"$listed" && ! grep -qE "$USABLE_CONFIG" <<<"$listed"; then
   first_step="The runner cannot use a .eslintrc file: add oxlint or a flat ESLint config first."
 fi
 report "$1" literals "$APPLIES" "hard-coded values" "$first_step"

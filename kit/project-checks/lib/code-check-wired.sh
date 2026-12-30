@@ -110,9 +110,11 @@ wired() {
 
 # report DIR NAME APPLIES_PATTERN WHAT_PASSES [FIRST_STEP]: the whole check
 report() {
-  local dir="$1" name="$2"
+  local dir="$1" name="$2" tracked
   [ ! -f "$dir/$KIT_REPO_MARKER" ] || exit "$EXIT_NOT_APPLICABLE"
-  git -C "$dir" ls-files --cached 2>/dev/null | grep -vE '(^|/)node_modules/' | grep -qE "$3" || exit "$EXIT_NOT_APPLICABLE"
+  # a captured list: under pipefail, `grep -q` at the end of a pipe turns a match into a failure by SIGPIPE
+  tracked="$(git -C "$dir" ls-files --cached 2>/dev/null | grep -vE '(^|/)node_modules/')"
+  grep -qE "$3" <<<"$tracked" || exit "$EXIT_NOT_APPLICABLE"
   wired "$dir" "$name" && exit "$EXIT_DONE"
   echo "Nothing runs the $name code check, so $4 pass unnoticed."
   [ -z "${5:-}" ] || echo "$5"
