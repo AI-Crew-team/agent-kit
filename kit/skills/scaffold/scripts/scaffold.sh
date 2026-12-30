@@ -2456,7 +2456,7 @@ adapt_start_over() {
   local back="" wrote
   wrote="$(adapt_written | sed 's/^/  - /')"
   if [ -n "$(st_get branch)" ]; then
-    back="go back with git checkout $(st_get orig), delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), "
+    back="go back with git checkout $(printf '%q' "$(st_get orig)"), delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), "
   fi
   printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either undo the changes named above or start over by hand: delete the files the run created and take out of the others only what it added, %sdelete %s, and run this again.' "$back" "$state_project"
   if [ -n "$wrote" ]; then printf ' The run wrote:\n%s' "$wrote"; fi
@@ -2752,7 +2752,7 @@ adapt_handover() {
         first="$(printf '%s\n' "$lines" | grep '^-' | head -"$REMOVED_LINES_SHOWN" | sed 's/^/    /' || true)"
         say "  $n is left alone: it exists and differs from the kit's current template by $(printf '%s\n' "$lines" | grep -c '^+' || true) added and $(printf '%s\n' "$lines" | grep -c '^-' || true) removed lines.${first:+ The first of your lines it would remove:}"
         if [ -n "$first" ]; then say "$first"; fi
-        say "    To see the whole change: diff -u $target/$n $src"
+        say "    To see the whole change: diff -u $(printf '%q %q' "$target/$n" "$src")"
       fi
     fi
   done < <(adapt_scripts)
