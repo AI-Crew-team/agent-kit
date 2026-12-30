@@ -3,18 +3,22 @@
 # the full suite runs when a version is released (bin/release-gate, at a tag push).
 # Usage: bin/tests-affected [--list] [BASE]
 #   The change is every file that differs from the merge base of BASE and HEAD, committed or not, plus untracked files.
-#   BASE defaults to main; on main itself, to the last release tag. --list prints the suites and runs none.
+#   BASE defaults to origin/main, or to main in a clone without it (a local main is often far behind, and then every file merged
+#   since would count); on main itself, to the last release tag. --list prints the suites and runs none.
 # Hook tests (kit/hooks/*/test.sh) count as suites.
-# A suite is affected when it changed or its text names a changed file: the path, the path without kit/ or tests/, or
-# kit/<area>/<name> as <area>/<name> (a skill, hook or doc folder). For a file at the repo root the suite must also read the
-# repo's own copy ($src/NAME, or cd "$src"): many suites only make a fixture of the same name. A change no suite names runs nothing.
-# A suite is affected too when it reads a folder the file is in, at any depth: "$src/kit/docs", "$src/kit/docs/$name" or the bare
-# path, outside a comment. A top folder counts as "$src/kit" or in the suite's `# reads: kit` line, never as a bare word.
+# A suite is affected when it changed or its text names a changed file: the path, the path without kit/ or tests/ (for a file
+# right in kit/, kit/NAME or $k/NAME, never the bare name), or the skill or hook folder it is in, as skills/<name>. For a file at
+# the repo root the suite must also read the repo's own copy ($src/NAME, or cd "$src"): many suites only make a fixture of the same name. A change no suite names runs nothing.
+# A suite is affected too when it reads the file's own folder, or one above it of three or more parts: "$src/kit/docs",
+# "$src/kit/docs/$name" or the bare path, outside a comment, or in the suite's `# reads: DIR` line. A suite that reads all of kit/,
+# bin/ or tests/, or a large part such as kit/bin, is not affected by a file deep inside: nearly every change would pick it. The
+# full run at the release runs those suites.
 # The run records its passes in the check ledger when the worktree is clean (tests/run.sh --record), so the release does
 # not run them again on the same inputs.
 set -uo pipefail
 readonly LIST_FLAG=--list
 readonly DEFAULT_BASE=main
+readonly REMOTE_BASE=origin/main
 readonly SUITES_GLOB='tests/*.test.sh'
 readonly HOOK_TESTS_GLOB='kit/hooks/*/test.sh'
 readonly RELEASE_TAGS='v*'
@@ -23,6 +27,7 @@ readonly RECORD_FLAG=--record
 readonly LIVE_DIR=tests/live/   # suites that call real services run only at a tag push
 readonly KIT_PREFIX=kit/
 readonly TESTS_PREFIX=tests/
+readonly WHOLE_FOLDERS='^(kit|bin|tests)$'   # a suite that reads one of these is left to the full run
 readonly EXIT_USAGE=2
 list_only=0; base=""
 for a in "$@"; do
@@ -34,7 +39,8 @@ for a in "$@"; do
 done
 cd "$(git rev-parse --show-toplevel)" || exit 1
 if [ -z "$base" ]; then
-  base="$DEFAULT_BASE"
+  base="$REMOTE_BASE"
+  git rev-parse -q --verify "$base^{commit}" >/dev/null || base="$DEFAULT_BASE"
   [ "$(git symbolic-ref -q --short HEAD)" != "$DEFAULT_BASE" ] || base="$(git describe --tags --abbrev=0 --match "$RELEASE_TAGS" 2>/dev/null || echo "$DEFAULT_BASE")"
 fi
 from="$(git merge-base "$base" HEAD 2>/dev/null)" || { echo "tests-affected: no merge base of $base and HEAD" >&2; exit "$EXIT_USAGE"; }
@@ -44,8 +50,12 @@ root_keys="$(grep -v / <<<"$changed")"
 keys="$(while IFS= read -r p; do
   case "$p" in */*) echo "$p" ;; *) continue ;; esac
   case "$p" in
-    "$KIT_PREFIX"*) q="${p#"$KIT_PREFIX"}"; echo "$q"
-      case "$q" in */*/*) echo "${q%%/*}/$(cut -d/ -f2 <<<"$q")" ;; esac ;;
+    "$KIT_PREFIX"*) q="${p#"$KIT_PREFIX"}"
+      case "$q" in
+        skills/*/* | hooks/*/*) echo "$q"; cut -d/ -f1,2 <<<"$q" ;;
+        */*) echo "$q" ;;
+        *) printf '%s\n' "\$k/$q" "\$k\"/$q" ;;
+      esac ;;
     "$TESTS_PREFIX"*) echo "${p#"$TESTS_PREFIX"}" ;;
   esac
 done <<<"$changed" | sort -u)"
@@ -59,16 +69,17 @@ reads_root() {
   return 1
 }
 folder_keys="$(while IFS= read -r p; do
-  while p="${p%/*}"; case "$p" in */*) true ;; *) false ;; esac; do echo "$p"; done
+  p="${p%/*}"; case "$p" in */*) echo "$p" ;; esac   # its own folder
+  while p="${p%/*}"; case "$p" in */*/*) true ;; *) false ;; esac; do echo "$p"; done
 done < <(grep / <<<"$changed") | sort -u | sed 's/[.]/\\./g' | paste -sd '|' -)"
-top_keys="$(grep / <<<"$changed" | cut -d/ -f1 | sort -u | sed 's/[.]/\\./g' | paste -sd '|' -)"
+top_keys="$(grep / <<<"$changed" | cut -d/ -f1 | sort -u | grep -vE "$WHOLE_FOLDERS" | sed 's/[.]/\\./g' | paste -sd '|' -)"
 readonly NAME_END="(/?\\.?)([[:space:]\"');]|\\\$|\$)"
 # reads_folder SUITE: the suite declares a folder above a changed file (# reads: DIR...), or a line of it that is no comment names one,
 # in the repo's own copy or, for a folder of two or more parts, as a bare path
 reads_folder() {
-  [ -n "$top_keys" ] || return 1
-  grep -qE -- "^# reads: (.* )?($top_keys${folder_keys:+|$folder_keys})/?( |\$)" "$1" && return 0
-  grep -vE '^[[:space:]]*#' "$1" | grep -E -- "\\\$\{?src\}?\"?/($top_keys)(/\\.?)?([[:space:]\"');]|\$)" >/dev/null && return 0
+  [ -n "$top_keys$folder_keys" ] || return 1
+  grep -qE -- "^# reads: (.* )?(${top_keys}${top_keys:+${folder_keys:+|}}${folder_keys})/?( |\$)" "$1" && return 0
+  [ -n "$top_keys" ] && grep -vE '^[[:space:]]*#' "$1" | grep -E -- "\\\$\{?src\}?\"?/($top_keys)(/\\.?)?([[:space:]\"');]|\$)" >/dev/null && return 0
   [ -n "$folder_keys" ] || return 1
   grep -vE '^[[:space:]]*#' "$1" | grep -E -- "(^|[[:space:]\"'=(]|\\\$\{?src\}?\"?/)($folder_keys)$NAME_END" >/dev/null
 }
