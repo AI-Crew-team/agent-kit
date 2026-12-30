@@ -7,7 +7,7 @@ The rest of this folder fails a project on values written in place (`literals`) 
 ## Add the checks to a project
 
 1. Copy this whole folder to the project's `lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
-2. Have Node 22 or newer, git, and `python3` for Python and shell files. The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
+2. Have Node 22 or newer, git, `python3` for Python and shell files, and `go` for Go files (Swift needs no tool). The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
 3. Adopt today's cases, then commit the baseline files:
 
 ```sh
@@ -34,7 +34,11 @@ Every file under `ROOT` that git tracks or would add. Left out: folders named `n
 | JavaScript, TypeScript, JSX, the script of `.vue` files | runs the rule in the linter of the nearest folder that has an oxlint or ESLint config; see below for files with none |
 | Python (`.py` or a Python shebang) | the same rule; dict literal keys, docstrings and the names listed below are allowed |
 | Shell (`.sh` or a `sh` or `bash` shebang) | numbers only |
-| Go and every other language | **not covered** |
+| Go (`.go`; `testdata` folders and generated files left out) | a scanner on Go's standard library, run with the project's own `go`; see [Go](#go) |
+| Swift (`.swift` or a `swift` shebang) | its own scanner, without Swift tools; see [Swift](#swift) |
+| Kotlin, Java, Rust, Ruby, PHP, C, C++, Objective-C, C#, Dart, Svelte, Astro, Elixir, Scala, Lua, Zsh, Fish, `.bash` files, Gradle, Metal, Clojure, Solidity, SQL and other code | **not covered** |
+
+A run names each language it found and cannot read, also when it passes: `note: not covered: Rust (3 files)`. The `code-literals` project check names them too. Data, markup, styles and docs are not listed.
 
 `vue-template` reads every `.vue` file.
 
@@ -94,6 +98,31 @@ Allowed where it stands:
 In Python, as well as the values above that exist there: `__all__` entries, every value in `Literal[...]`, string annotations, and the first argument of `_`, `gettext`, `ngettext` (both messages) and of your `keyFunctions`. An f-string with any literal part is a value. A capitalised name does not cover what is inside a `lambda` body. In shell, a constant statement (`readonly`, `declare -r`, `local -r`, `NAME=value`) allows its own numbers, not those of the next statement on the line.
 
 Options: `{ "text": false }` allows strings with whitespace again. `{ "keyFunctions": ["tr"] }` replaces the list of i18n functions.
+
+## Go
+
+A number, string or rune written outside a `const` is a finding, in `_test.go` files too: format strings, array lengths and the names of table tests included. Allowed where it stands:
+
+- `0`, `1`, `-1` (also `0.0`, `1.0`) and the empty string
+- the value of a `const`, of the package or of a function
+- import paths and struct tags
+- the first argument of `t.Run` and `b.Run`, where `t` or `b` is declared as `*testing.T` or `*testing.B`
+- in a package-level `var`, what Go cannot make constant: the elements of a slice, array, map or struct literal (also behind `&`; function bodies and array lengths in them are checked), and literal arguments of `regexp.MustCompile`, `regexp.MustCompilePOSIX` and `errors.New`
+
+`var timeout = 5 * time.Second` is a finding, since it can be a `const`. So is a constant named after its value (`N10 = 10`, `Port8080 = 8080`, `Ten = 10`). A file with a `// Code generated ... DO NOT EDIT.` line before its package clause is skipped. The check needs `go` when there is a Go file to read, and a file that does not parse is exit 2. `literals/literals.go` has `//go:build ignore`, so the project's `go build ./...` does not see it.
+
+## Swift
+
+A number, a string with any literal part (`"\(a):\(b)"` too, `"\(a)"` not) or a regex literal is a finding. Code inside `\( )` is checked. Allowed where it stands:
+
+- `0`, `1`, `-1` (also `0.0`, `1.0`) and the empty string
+- the initialiser of a `static let`, and of a `let` at file scope; not the body of a closure in it
+- the raw values of `enum` cases
+- the title of `@Test` and `@Suite`, not their other arguments
+- what Swift requires to be a literal: the arguments of `@available`, `#available`, `#unavailable`, `@objc`, `@backDeployed`, `@_cdecl`, `@_silgen_name`, `#externalMacro`, `#warning` and `#error`, and of `swift`, `compiler` and `canImport` on an `#if` or `#elseif` line
+- the first argument of `String(localized:)` and `NSLocalizedString` when it has no whitespace and no `\( )`: an i18n key
+
+`Text("Save")`, a `comment:` text and a `static var` are findings, and so is a constant named after its value (`let n10 = 10`). A string, comment or regex without an end, or brackets that do not match, is exit 2 with the file and line. So is a `/` where an expression begins that is neither a regex, a case path such as `/Action.child`, nor the last thing of its line or argument. A file whose comments before the first code hold a `// @generated` or `// Code generated ... DO NOT EDIT.` line is skipped. The scanner is not a compiler: code it takes the other way than Swift does is reported or stops the run.
 
 ## The Vue template check
 

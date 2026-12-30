@@ -25,6 +25,6 @@ git clone https://github.com/AI-Crew-team/agent-kit.git
 cd agent-kit
 ```
 
-Install [mise](https://mise.jdx.dev), [lefthook](https://github.com/evilmartians/lefthook), [gitleaks](https://github.com/gitleaks/gitleaks), `node`, `python3` and the [programs the kit needs](README.md#linux). Then run `mise install` and `lefthook install`.
+Install [mise](https://mise.jdx.dev), [lefthook](https://github.com/evilmartians/lefthook), [gitleaks](https://github.com/gitleaks/gitleaks), `node`, `python3`, `go` (the code checks read the kit's one Go file with it, and their suites need it) and the [programs the kit needs](README.md#linux). Then run `mise install` and `lefthook install`.
 
 The report service in [services/bug-report/](services/bug-report/README.md) has its own README and `npm test`.

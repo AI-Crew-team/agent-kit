@@ -125,7 +125,7 @@ wired() {
   return 1
 }
 
-# report DIR NAME APPLIES_PATTERN WHAT_PASSES [FIRST_STEP]: the whole check
+# report DIR NAME APPLIES_PATTERN WHAT_PASSES [FIRST_STEP [NOTE]]: the whole check; an empty pattern applies to any project
 report() {
   local dir="$1" name="$2" tracked
   [ ! -f "$dir/$KIT_REPO_MARKER" ] || exit "$EXIT_NOT_APPLICABLE"
@@ -134,6 +134,7 @@ report() {
   grep -qE "$3" <<<"$tracked" || exit "$EXIT_NOT_APPLICABLE"
   wired "$dir" "$name" && exit "$EXIT_DONE"
   echo "Nothing runs the $name code check, so $4 pass unnoticed."
+  [ -z "${6:-}" ] || echo "$6"
   [ -z "${5:-}" ] || echo "$5"
   echo "Copy the kit's templates/project/lint/ to lint/ in the project (see its README.md)."
   echo "Adopt today's cases: node lint/code-checks.mjs $name . --update-baseline"
