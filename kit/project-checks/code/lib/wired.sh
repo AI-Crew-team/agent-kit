@@ -338,7 +338,7 @@ wired() {
     project_files "$dir" | grep -E "$MARKER_PATTERN" | grep -E "(^|/)$PACKAGE_JSON\$"
     project_files "$dir" | grep -E "$INCLUDED_CI"
   )
-  for file in "${files[@]}"; do
+  for file in ${files[@]+"${files[@]}"}; do
     if [ "${file##*/}" = "$PACKAGE_JSON" ]; then runs "$file" "${file%/*}" "$2" && return 0; fi
     runs "$file" "$dir" "$2" && return 0
   done
