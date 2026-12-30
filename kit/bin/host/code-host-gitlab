@@ -8,7 +8,15 @@
 # Draft is the title's `Draft:` prefix. The merge method is the project's: `merge_methods` in `info` says which apply.
 # `list BASE` prints the open merge requests into BASE, oldest first, drafts included.
 # `label CR add|remove NAME` adds or removes a label; GitLab creates a label on first use.
-# Never forces a push, deletes a branch, closes a merge request or skips a rule.
+# `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
+# `merged BASE SINCE` prints the merge requests of this project merged into BASE and updated after SINCE, every page; a
+# page that fails or cannot be read fails the whole list.
+# `open` asks GitLab to remove the source branch when a new request into `environments.dev.branch` merges (into any other
+# base: never), unless the machine setting `remove_merged_branches` is "none"; the adapter is missing, unreadable or names
+# no `environments.dev.branch`, origin does not answer with its default branch, or the deletion log cannot be read or
+# written, or origin pushes to another repository than it fetches from (one line on stderr); or the branch is long-lived, the default, a symbolic ref or deleted before, so brought back
+# (branch-cleanup.sh). A request that exists is left as it is.
+# Never forces a push, deletes a branch itself, closes a merge request or skips a rule.
 set -euo pipefail
 
 readonly FULL_COMMIT_SHA='^([0-9a-f]{40}|[0-9a-f]{64})$'
@@ -18,6 +26,7 @@ readonly SHORT_SHA=7
 readonly LOG_LINES=200
 readonly PER_PAGE=100
 readonly NEWEST_ONLY=1
+readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 readonly OPTION_WORDS=2
 readonly REMOTE=origin
 readonly MR_URL_RE='^https?://([^/]+)/(.+)/-/merge_requests/([0-9]+)([/?#].*)?$'
@@ -29,6 +38,13 @@ readonly URL_PATH_GROUP=2
 readonly URL_NUMBER_GROUP=3
 readonly NOT_FOUND_RE='404'
 readonly DRAFT_PREFIX='Draft: '
+readonly BRANCH_MISSING_RE='HTTP 404|404 (Branch )?Not [Ff]ound'
+readonly DRIVER_NAME=code-host-gitlab
+readonly REMOVE_SOURCE_FIELD=remove_source_branch=true
+# The answer about a branch, read as a list (-s): one object with a boolean `protected`; anything else prints nothing.
+readonly ONE_BRANCH='if length == 1 and (.[0] | type == "object" and (.protected | type) == "boolean") then .[0].protected else empty end'
+# The pages of a list, read as a list (-s): at least one, each a list.
+readonly ALL_PAGES='select(length > 0 and all(.[]; type == "array")) | add'
 
 die() { echo "code-host-gitlab: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
@@ -71,18 +87,22 @@ api() {   # api [glab api args...] PATH: prints the answer; exit 2 when GitLab c
   printf '%s\n' "$out"
 }
 
+# GitLab writes times with offsets and fractions; the contract is UTC.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly UTC_DEF='
+def utc: if . == null then null else sub("\\.[0-9]+"; "") |
+  if test("Z$") then . else
+    ([capture("^(?<t>.{19})(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")] | first) as $c |
+    if $c == null then . else
+      (($c.t + "Z") | fromdateiso8601) - (($c.s + "1" | tonumber) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60))
+      | todateiso8601 end end end;'
+
 # GitLab's answers as the contract's snapshot. $mr, $jobs, $notes (the discussions), $user, $commit, $plparents (the parents
 # of a merged-results pipeline's merge commit, else []).
 # A bot's note counts at its last edit, but resolving its thread also moves updated_at: an edit no later than resolved_at
 # is the resolve, so the note keeps its created_at.
 # shellcheck disable=SC2016  # $vars below are jq's
 readonly SNAPSHOT='
-def utc: if . == null then null else sub("\\.[0-9]+"; "") |
-  if test("Z$") then . else
-    ([capture("^(?<t>.{19})(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")] | first) as $c |
-    if $c == null then . else
-      (($c.t + "Z") | fromdateiso8601) - (($c.s + "1" | tonumber) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60))
-      | todateiso8601 end end end;
 def isbot: test("^(project|group)_[0-9]+_bot|bot$|-bot([^a-z]|$)"; "i");
 $mr.sha as $head | ($head[0:$short]) as $sh | ($mr.head_pipeline // null) as $pl |
 {
@@ -123,6 +143,78 @@ $mr.sha as $head | ($head[0:$short]) as $sh | ($mr.head_pipeline // null) as $pl
     | {thread: .id, url: ($mr.web_url + "#note_" + (.notes[0].id | tostring))}]
 }'
 
+load_cleanup() {   # the shared rules of branch cleanup
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  source "$here/../lib.sh"
+  source "$here/../landing/removal-setting.sh"
+  source "$here/../landing/branch-cleanup.sh"
+}
+
+# branch_protected NAME: true or false; wildcard rules count. A branch the host no longer has is not protected.
+branch_protected() {
+  local out err protected rc=0
+  err="$(mktemp)"
+  out="$(glab api --hostname "$HOST" "$P/repository/branches/$(jq -rn --arg b "$1" '$b | @uri')" 2>"$err")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -qE "$BRANCH_MISSING_RE" "$err"; then rm -f "$err"; echo false; return 0; fi
+    echo "$DRIVER_NAME: glab failed: $(tail -n 1 "$err")" >&2; rm -f "$err"; exit "$EXIT_FAILED"
+  fi
+  rm -f "$err"
+  protected="$(jq -rs "$ONE_BRANCH" <<<"$out")" || protected=""
+  case "$protected" in true|false) echo "$protected" ;; *) die "cannot read the answer about the branch $1" "$EXIT_FAILED" ;; esac
+}
+
+# requests STATE FILTER VALUE [ARGS...]: the merge requests of the origin project, every page.
+requests() {
+  local pages
+  # A failure ends here: bash does not pass set -e into $(...), and it must never read as "no requests".
+  pages="$(api --paginate -X GET "$P/merge_requests" -f state="$1" -f "$2=$3" -f per_page="$PER_PAGE" "${@:4}")" || exit $?
+  # No page at all is no answer, never "no requests".
+  jq -ces "$ALL_PAGES" <<<"$pages" || die "glab gave no list of merge requests" "$EXIT_FAILED"
+}
+
+cmd_branch() {
+  local merged from into protected
+  [ -n "${1:-}" ] || die "usage: branch NAME"
+  origin
+  merged="$(requests merged source_branch "$1")" || exit $?
+  from="$(requests opened source_branch "$1")" || exit $?
+  into="$(requests opened target_branch "$1")" || exit $?
+  protected="$(branch_protected "$1")" || exit $?
+  jq -c --argjson f "$from" --argjson i "$into" --argjson p "$protected" "$UTC_DEF"'
+    def ours: .source_project_id == .target_project_id;
+    {protected: $p, open: (([$f[] | select(ours)] | length) + ($i | length) > 0),
+     merged: [.[] | select(ours) | {head: .sha, base: .target_branch, merged_at: (.merged_at | utc), url: .web_url}]}' <<<"$merged"
+}
+
+cmd_merged() {
+  local base="${1:-}" since="${2:-}" merged
+  [ -n "$base" ] && [[ "$since" =~ $UTC_TIME_RE ]] || die "usage: merged BASE SINCE (UTC, YYYY-MM-DDTHH:MM:SSZ)"
+  origin
+  merged="$(requests merged target_branch "$base" -f updated_after="$since")" || exit $?
+  jq -c "$UTC_DEF"'
+    {merged: [.[] | select(.source_project_id == .target_project_id)
+      | {branch: .source_branch, head: .sha, merged_at: (.merged_at | utc), url: .web_url}]}' <<<"$merged"
+}
+
+# source_may_go BRANCH BASE: whether a new request into BASE asks GitLab to remove BRANCH after the merge. Only for the
+# dev branch. Any doubt is no.
+source_may_go() {
+  local default why tip
+  load_cleanup
+  bc_allowed "$DRIVER_NAME" || return 1
+  if default="$(bc_origin_default)"; then why="$(bc_doubt "$default")"; else why="the default branch of origin cannot be found out"; fi
+  [ -n "$why" ] || bc_log_usable || why="the deletion log $(bc_log_file) cannot be read or written"
+  [ -z "$why" ] || { echo "$DRIVER_NAME: $why; the request is opened without source branch removal" >&2; return 1; }
+  [ "$2" = "$(project_key "$LIB_KEY_DEV_BRANCH")" ] || return 1
+  # `open` pushes the branch where origin pushes, and the request is opened where it fetches from.
+  bc_same_push || { echo "$DRIVER_NAME: $BC_WHY_PUSH; the request is opened without source branch removal" >&2; return 1; }
+  ! git symbolic-ref -q "$LIB_HEADS_PREFIX$1" >/dev/null || return 1
+  tip="$(git rev-parse --verify --quiet "$LIB_HEADS_PREFIX$1")" || return 1
+  ! bc_committed_broken "$tip" && ! bc_blocked "$1" "$tip" "$BC_KIND_ANY" && ! bc_long_lived "$1" "$default"
+}
+
 cmd_snapshot() {
   local mr jobs="[]" notes user commit pid plsha plparents="[]"
   target "${1:-}"
@@ -137,7 +229,7 @@ cmd_snapshot() {
   user="$(api user)"
   commit="$(api "$P/repository/commits/$(jq -r .sha <<<"$mr")")"
   jq -nc --argjson mr "$mr" --argjson jobs "$jobs" --argjson notes "$notes" --argjson user "$user" --argjson commit "$commit" \
-    --argjson plparents "$plparents" --argjson short "$SHORT_SHA" "$SNAPSHOT"
+    --argjson plparents "$plparents" --argjson short "$SHORT_SHA" "$UTC_DEF$SNAPSHOT"
 }
 
 cmd_info() {
@@ -200,8 +292,10 @@ cmd_open() {
     fi
     echo "$existing"; return 0
   fi
+  local remove=()
+  if source_may_go "$branch" "$base"; then remove=(-F "$REMOVE_SOURCE_FIELD"); fi
   api -X POST "$P/merge_requests" -f source_branch="$branch" -f target_branch="$base" -f title="$title" -f description="$body" \
-    | jq -r '"text: written", .web_url'
+    ${remove[@]+"${remove[@]}"} | jq -r '"text: written", .web_url'
 }
 
 cmd_merge() {
@@ -303,9 +397,9 @@ cmd_pipeline() {   # pipeline REF: the newest pipeline on the branch REF as {sta
             url: ($r.web_url // ""), sha: ($r.sha // "")} end' <<<"$pipelines"
 }
 
-[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline ..."
+[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged ..."
 c="$1"; shift
 case "$c" in
-  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline) "cmd_$c" "$@" ;;
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged) "cmd_$c" "$@" ;;
   *) die "unknown command '$c'" ;;
 esac

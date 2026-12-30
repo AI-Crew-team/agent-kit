@@ -113,7 +113,9 @@
 #   5. The request's branch worktree is removed with `retire-worktree` (never forced; its ignored files that exist only there go
 #      to the holding folder, `stages/held`) unless it has uncommitted files or another reason in that tool's `kept` line; then it
 #      stays, said in `left`; one that a process uses is tried again after `started stop`
-#      and then stays without a word (a later `sweep` takes it); the branch stays. Then `started stop --item N`, `sweep`,
+#      and then stays without a word (a later `sweep` takes it). Then `started stop --item N`, `sweep`, `sweep --branches`
+#      (with `--just-landed BRANCH HEAD` when this run's merge call landed the request at HEAD; what it deletes is printed,
+#      not part of the `cleaned` list; a remote branch the driver's `merge` deleted is printed too),
 #      `cr-record forget BRANCH`. The handoff folder
 #      stays: /release archives it.
 # A part of an item
@@ -161,7 +163,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../lib.sh"
 source "$here/timer-linux.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,158p'
+readonly HELP_LINES='2,160p'
 readonly OPTION_WORDS=2
 readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly DEFAULT_AFTER_MINUTES=60
@@ -231,6 +233,10 @@ readonly WORD_CLEANED='cleaned:'
 readonly PREFIX_STOPPED='stopped '
 readonly PREFIX_REMOVED_WT='removed worktree '
 readonly TOOL_RETIRE=retire-worktree
+readonly SWEEP_BRANCHES=--branches
+readonly SWEEP_JUST_LANDED=--just-landed
+readonly PREFIX_COUNT='Cleaned: '
+readonly PREFIX_REMOTE_GONE='deleted remote branch '
 readonly FLAG_UNUSED=--unused
 readonly WHY_IN_USE_START='in use by process '
 readonly WORKTREE_PREFIX_LEN=10   # the length of `worktree ` plus one, where the path starts
@@ -583,9 +589,10 @@ retire_branch_worktree() {
   note_left "the worktree $1 stays: ${out#kept "$1": }"
 }
 
-# after_merge ITEM BRANCH WORKFLOW COMMIT: the steps after a merge; sets LEFT and NOTES, and FAILED when one failed.
+# after_merge ITEM BRANCH WORKFLOW COMMIT [HEAD]: the steps after a merge; sets LEFT and NOTES, and FAILED when one failed.
+# HEAD is the request's commit that this run merged.
 after_merge() {
-  local item="$1" branch="$2" workflow="$3" commit="$4" out sha wt line main busy_wt=""
+  local item="$1" branch="$2" workflow="$3" commit="$4" head="${5:-}" out sha wt line main busy_wt="" claim
   A_ITEM="$item"; LEFT=""; NOTES=""; CLEANED=""; sha=""
   # 1. the local dev branch
   out="$(git fetch -q "$LIB_ORIGIN" 2>&1)" || note_failed "git fetch failed: $(first_line <<<"$out")"
@@ -630,16 +637,21 @@ after_merge() {
   # What used it may be a recorded server that is stopped now.
   [ -z "$busy_wt" ] || retire_branch_worktree "$busy_wt"
   if run_split "$here/sweep"; then collect_cleaned "$PREFIX_REMOVED_WT" "$OUT"; else note_failed "sweep: $(failure_text)"; fi
+  # The merged branch goes at once. A failure of this pass is a line here, never of the landing.
+  claim=(); [ -z "$head" ] || claim=("$SWEEP_JUST_LANDED" "$branch" "$head")
+  run_split "$here/sweep" "$SWEEP_BRANCHES" ${claim[@]+"${claim[@]}"} || echo "auto-land: sweep $SWEEP_BRANCHES failed" >&2
+  [ -z "$OUT" ] || awk -v skip="$PREFIX_COUNT" 'index($0, skip) != 1' <<<"$OUT"
+  [ -z "$ERR" ] || printf '%s\n' "$ERR" >&2
   out="$("$(kit_tool "$CR_RECORD")" forget "$branch" 2>&1)" || note_failed "cr-record forget: $(first_line <<<"$out")"
   # What the owner was shown ends with the landing; the dev branch keeps its own, which a release reads.
   [ "$branch" = "$DEV_BRANCH" ] || out="$("$(kit_tool "$REVIEWED_TOOL")" forget --branch "$branch" 2>&1)" || note_failed "reviewed forget: $(first_line <<<"$out")"
   return 0
 }
 
-# finish_merged CR BRANCH ITEM WORKFLOW COMMIT: after_merge, the row dropped, the line.
+# finish_merged CR BRANCH ITEM WORKFLOW COMMIT [HEAD]: after_merge, the row dropped, the line.
 finish_merged() {
   MERGED_PART_WORD=""; [ "$4" != "$WORD_PART" ] || MERGED_PART_WORD="$TEXT_PART_OF"
-  after_merge "$3" "$2" "$4" "$5"
+  after_merge "$3" "$2" "$4" "$5" "${6:-}"
   pending_drop "$1"
   emit "$1" "$2" "$3" "$R_MERGED" "$NOTES" "$5" "$LEFT" "$CLEANED"
   printf '%s %s: %s %s\n' "$P_NAME" "$1" "$WORD_CLEANED" "$(if [ -n "$CLEANED" ]; then paste -sd, - <<<"$CLEANED" | sed 's/,/, /g'; else echo "$WORD_NOTHING"; fi)"
@@ -676,7 +688,7 @@ landed_anyway() {
   run_split "$(kit_tool "$CODE_HOST")" snapshot "$R_URL" || return 1
   snap="$OUT"
   if [ "$(jq -r '.state // empty' <<<"$snap" 2>/dev/null)" = "$STATE_MERGED" ]; then
-    finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$1" "$(jq -r '.merge_commit // empty' <<<"$snap")"
+    finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$1" "$(jq -r '.merge_commit // empty' <<<"$snap")" "$R_HEAD"
   elif [ "$(jq -r '.queued // false' <<<"$snap" 2>/dev/null)" = true ]; then emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_QUEUED" ""
   else pending_drop "$R_URL"; return 1; fi
 }
@@ -691,13 +703,15 @@ land_request() {
   run_split "$(kit_tool "$CODE_HOST")" merge "$R_URL" --expected-head "$R_HEAD" --method "$METHOD_SQUASH" --message "$(cat "$R_MESSAGE")" "${mode[@]}"; rc=$?
   out="$OUT"; [ "$rc" -eq 0 ] || out="$OUT$NEWLINE$ERR"
   last="$(awk 'NF { l = $0 } END { print l }' <<<"$out")"
+  # A driver says on stderr which remote branch its merge deleted, and how to bring it back.
+  [ "$rc" -ne 0 ] || awk -v keep="$PREFIX_REMOTE_GONE" 'index($0, keep) == 1' <<<"$ERR"
   if [ "$rc" -ne 0 ]; then
     if landed_anyway "$kind"; then return 0; fi
     FAILED=1; WAIT="$(first_line <<<"$last")"; [ -n "$WAIT" ] || WAIT="$REASON_SILENT_FAIL"
     emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$WAIT"; return 0
   fi
   case "$last" in
-    "$R_MERGED "*) commit="${last#"$R_MERGED "}"; finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$kind" "$commit" ;;
+    "$R_MERGED "*) commit="${last#"$R_MERGED "}"; finish_merged "$R_URL" "$R_BRANCH" "$R_ITEM" "$kind" "$commit" "$R_HEAD" ;;
     "$R_QUEUED"*) emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_QUEUED" "" ;;
     *) pending_drop "$R_URL"; FAILED=1; WAIT="the code host answered '${last:0:$CUT_REASON}', not merged or queued"
        emit "$R_URL" "$R_BRANCH" "$R_ITEM" "$R_FAILED" "$WAIT" ;;

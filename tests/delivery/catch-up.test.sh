@@ -1323,8 +1323,38 @@ out="$(DIR="$(wt $ITEM_MAIN)" cu integration)"; rc=$?; check "After: another tar
 same "After: the other target got the work" "$(g rev-parse feature/$ITEM_MAIN-x)" "$(g rev-parse integration)"
 # AGENT_KIT_CATCH_UP is set (the call from a land command): not asked again
 mkrepo after5; after_item "After: $ITEM_AWAITED ($AFTER_REASON)"; work "$ITEM_MAIN"
+after5_head="$(g rev-parse feature/$ITEM_MAIN-x)"   # the branch goes with the landing
 out="$(DIR="$(wt $ITEM_MAIN)" AGENT_KIT_CATCH_UP=1 cu develop)"; rc=$?; check "After: AGENT_KIT_CATCH_UP set, not asked" 0 "$rc"
-isanc "After: AGENT_KIT_CATCH_UP set: landed" feature/$ITEM_MAIN-x develop
+isanc "After: AGENT_KIT_CATCH_UP set: landed" "$after5_head" develop
+noadapter
+
+# --- the landed branch goes at once: the landing names it and its commit to sweep --------------------------------------------------
+# No origin, no host and no earlier cleanup: this landing is the proof.
+readonly LANDED_GONE_SAY="deleted branch feature/$ITEM_MAIN-x"
+# A branch is deleted only where the settings name the dev branch.
+readonly DEV_ADAPTER='{"environments": {"dev": {"branch": "develop"}}}'
+branch_gone() { ! g show-ref -q --verify "refs/heads/$2" || { echo "  $1: branch $2 is still there"; fails=$((fails+1)); }; }
+adapter "$DEV_ADAPTER"
+mkrepo gone-ff; work "$ITEM_MAIN"; advance d1.txt one
+out="$(DIR="$(wt $ITEM_MAIN)" cu develop)"; rc=$?; check "branch after an ff landing" 0 "$rc"
+branch_gone "ff landing" "feature/$ITEM_MAIN-x"; contains "ff landing: says so" "$LANDED_GONE_SAY" "$out"
+mkrepo gone-sq; work "$ITEM_MAIN"; advance d1.txt one
+sq_args "$ITEM_MAIN"; out="$(DIR="$(wt $ITEM_MAIN)" cu develop "${SQ[@]}")"; rc=$?; check "branch after a squash landing" 0 "$rc"
+branch_gone "squash landing" "feature/$ITEM_MAIN-x"; contains "squash landing: says so" "$LANDED_GONE_SAY" "$out"
+mkrepo gone-keep; work "$ITEM_MAIN"
+out="$(DIR="$(wt $ITEM_MAIN)" cu develop --keep-worktree)"; rc=$?; check "--keep-worktree" 0 "$rc"
+branch_kept "--keep-worktree: its worktree still holds it" "feature/$ITEM_MAIN-x"
+mkrepo gone-noland; work "$ITEM_MAIN"
+out="$(DIR="$(wt $ITEM_MAIN)" cu develop --no-land)"; branch_kept "--no-land" "feature/$ITEM_MAIN-x"
+# a landing into another branch than dev is not one the branch pass can confirm
+mkrepo gone-other; work "$ITEM_MAIN"; g branch side develop
+out="$(DIR="$(wt $ITEM_MAIN)" cu side)"; rc=$?; check "a landing into another branch" 0 "$rc"
+branch_kept "a landing into another branch keeps it" "feature/$ITEM_MAIN-x"
+# a branch pass that cannot reach the host never fails the landing
+mkrepo gone-fail; work "$ITEM_MAIN"; adapter '{"environments": {"dev": {"branch": "develop"}}, "code_host": {"driver": "false"}}'
+out="$(DIR="$(wt $ITEM_MAIN)" cu develop)"; rc=$?; check "the branch pass fails, the landing does not" 0 "$rc"
+contains "it still says landed" "catch-up: landed feature/$ITEM_MAIN-x into develop" "$out"
+branch_kept "an unreachable host keeps it" "feature/$ITEM_MAIN-x"
 noadapter
 
 exit "$fails"

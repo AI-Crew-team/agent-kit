@@ -7,7 +7,7 @@
 #              a message from `landing-message --file`. The driver keeps no title or description: the caller writes the file.
 #              It never pushes BASE: the owner runs those commands.
 #   pipeline REF  says state none: this host runs no pipelines.
-#   Every other command exits 3: this host has no change requests and no items.
+#   Every other command, `branch` and `merged` too, exits 3: this host has no change requests and no items.
 set -euo pipefail
 
 readonly EXIT_FAILED=1
@@ -43,7 +43,7 @@ case "$1" in
   pipeline)
     [ -n "${2:-}" ] || die "usage: pipeline REF"
     echo '{"state":"none","url":"","sha":""}' ;;
-  item|find|list|snapshot|merge|hold|draft|reply|resolve|log|rerun|label)
+  item|find|list|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch|merged)
     echo "code-host-git: this host has no change requests or items ($1)" >&2; exit "$EXIT_NONE" ;;
   *) die "unknown command '$1'" ;;
 esac

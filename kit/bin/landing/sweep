@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # sweep: removes the worktrees and recorded processes of items that are already released, or the worktrees merged into dev.
 # Usage: kit/bin/landing/sweep [--dry-run] [--prod REF]...
-#        kit/bin/landing/sweep [--dry-run] --merged-into BRANCH
-#        kit/bin/landing/sweep [--dry-run] --landed
-#   Without --merged-into or --landed: run by catch-up, auto-land and /release. Prod refs: the --prod values, else the local
+#        kit/bin/landing/sweep [--dry-run] --merged-into BRANCH [--just-landed NAME COMMIT]
+#        kit/bin/landing/sweep [--dry-run] --landed [--old-branches] [--just-landed NAME COMMIT]
+#        kit/bin/landing/sweep [--dry-run] --branches [--old-branches] [--just-landed NAME COMMIT]
+#   Without --merged-into, --landed or --branches: run by catch-up, auto-land and /release. Prod refs: the --prod values, else the local
 #   environments.prod.branch (default main) and origin/<that> when it exists (docs/project-adapter.md).
 #   A linked worktree is released when its HEAD commit h is in the branch of a landed item: some merge commit M
 #   reachable from a prod ref has a `Refs:` trailer, h is an ancestor of M^2 and not of M^1. A worktree that is only
@@ -28,9 +29,10 @@
 #   below says what counts). A normal run says nothing about a worktree that stays;
 #   --dry-run prints `kept PATH: REASON` for each, every time it runs.
 #   A recorded process (`started`) of a released item, one a commit reachable from a prod ref lists in a `Refs:`
-#   trailer, is stopped as `started stop` does. A branch, a handoff folder and any file outside a removed worktree
-#   stay. --dry-run prints `would remove ...` and `would stop ...` and changes nothing. The last line, when it did
-#   something: `Cleaned: N worktree(s), M process(es)`. Nothing else is printed when there is nothing to do.
+#   trailer, is stopped as `started stop` does. A handoff folder and any file outside a removed worktree stay, and this
+#   mode deletes no branch. --dry-run prints `would remove ...` and `would stop ...` and changes nothing. The last line,
+#   when it did something: `Cleaned: N worktree(s), M process(es)`, plus `, K branch(es)` when local branches went.
+#   Nothing else is printed when there is nothing to do.
 #   On Windows no mode removes a worktree (whether a process uses one cannot be established); one line says so.
 #   Exit 0. Exit 2 on a usage error, a --prod that is not a commit, a missing jq when an adapter exists, or outside a
 #   git worktree.
@@ -60,11 +62,45 @@
 #   and files equal to the same path in the main folder are not held). No recorded process is stopped. Excludes --prod and --merged-into.
 #   It ends with `task-files sweep`, which cleans the task folders of landed and released items, also when `"none"` keeps
 #   the worktrees (its own setting is `clean_task_files`); not with --dry-run, and it says nothing.
+#   Merged branches. --landed, --branches (that pass alone, no worktree removed) and --merged-into delete a short-lived
+#   local branch only on positive proof, one of two:
+#     --just-landed NAME COMMIT: this very landing merged it. The local branch NAME is at COMMIT, its reflog shows work
+#       (not a new branch), and git confirms the landing: a dev ref holds COMMIT, or a later commit there has exactly its
+#       tree (a squash). With --merged-into: the merge at BRANCH's tip has COMMIT as its second parent. A claim git cannot
+#       confirm deletes nothing. catch-up, auto-land, /auto-ship and /build pass it.
+#     the code host says a request from NAME into the dev branch merged at exactly the branch's commit
+#       (`code-host branch NAME`), after the first run of this pass in the repository (<git common dir>/agent-kit/
+#       branch-cleanup.since records when that was).
+#   The host calls do not grow with the local branches: one list of the requests merged into the dev branch
+#   (`code-host merged`, all pages) says which branches to ask `branch NAME` about. A list the host cannot give whole (a
+#   failed page, a rate limit) deletes nothing, and so does `branch NAME` ending with 3 once the list was given. `--branches --just-landed` (without --old-branches) looks at the landed
+#   branch alone and takes no list.
+#   Everything else that looks merged (only git shows it, by the --landed or --merged-into test above, or the host merged it
+#   before the first run) stays; --dry-run lists it, and --old-branches, for a person, deletes it (with --landed or
+#   --branches). Nothing is dated by the commits.
+#   No branch at all is deleted, in any mode, unless the adapter is there, can be read and names `environments.dev.branch`
+#   (the fallback to main above is not used for deleting), or when a copy of it committed at main or at the remote's default
+#   branch cannot be read, when origin does not answer with its default branch (asked every time; with no origin there is
+#   none to ask), or when the deletion log cannot be read or written: --dry-run names each branch with that reason, and a
+#   run says it in one line on stderr (not where there is no adapter and no cleanup ever ran). Never deleted, whatever the
+#   settings: main, master, develop, dev, release, release/*, production, prod, staging, a branch the adapter names in
+#   `environments` or as a fixed `planning.branch` (also as committed at the tip of any local or origin branch), the
+#   remote's default branch, a symbolic ref (an alias), a protected branch, one with an open request into or from it, one a
+#   worktree has checked out (or is rebasing or bisecting), one the log says the kit deleted here at this commit (brought
+#   back, so it stays), or deleted or found gone on origin when no local branch was at it. A host that cannot answer keeps
+#   every branch, one line on stderr. The branch of the same name on origin goes too, only when the host's proof is at its
+#   exact tip (a push with a lease) and origin pushes to the repository it fetches from (branch-cleanup.sh, bc_same_push);
+#   a failure is one line on stderr and changes no exit code. Every deletion prints the
+#   branch, the full commit and the command that brings it back, is logged in <git common dir>/agent-kit/
+#   deleted-branches.tsv and keeps refs/agent-kit/deleted/<branch>/<sha>. The setting `"remove_merged_branches": "none"`
+#   turns all of it off. --dry-run prints `would delete branch NAME (SHA)`, `would delete remote branch NAME (SHA)` and, for
+#   each merged-looking branch it keeps, `kept branch NAME: REASON`.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,63p'
+readonly HELP_LINES='2,98p'
 readonly OPTION_WORDS=2
+readonly CLAIM_WORDS=3
 readonly STATE_DIR=agent-kit
 readonly STARTED_FILE=started.tsv
 readonly STARTED_TOOL=started
@@ -87,6 +123,36 @@ readonly FETCH_SECONDS=30
 readonly WHY_UNKNOWN_USE="cannot tell whether a process uses it"
 readonly TOOL_RETIRE=retire-worktree
 readonly TOOL_TASK_FILES=task-files
+readonly TOOL_CODE_HOST=code-host
+readonly TOOL_CODE_HOST_INFO=info
+readonly TOOL_CODE_HOST_BRANCH=branch
+readonly TOOL_CODE_HOST_MERGED=merged
+readonly HOST_EXIT_NONE=3
+readonly HOST_UNASKED="" HOST_OK=ok HOST_NONE=none HOST_FAILED=failed
+# The host's answers, read as a list (-s): one object and nothing else. jq 1.6 ends with 0 on empty input and judges only
+# the last of several.
+readonly HOST_ANSWER='length == 1 and (.[0] | type == "object" and (.protected | type == "boolean") and (.open | type == "boolean")
+  and (.merged | type == "array"))'
+readonly HOST_INFO='length == 1 and (.[0] | type == "object" and (.default_branch | . == null or type == "string"))'
+readonly HOST_DEFAULT='.[0].default_branch // empty'
+readonly HOST_LIST='length == 1 and (.[0] | type == "object" and (.merged | type == "array")
+  and all(.merged[]; (.branch | type == "string") and (.head | type == "string")))'
+readonly SINCE_FILE=branch-cleanup.since
+readonly EPOCH_PATTERN='^[0-9]+$'
+readonly WHY_NO_ANSWER="the code host did not answer"
+readonly WHY_PROTECTED="protected on the code host"
+readonly WHY_OPEN="a change request into or from it is open"
+readonly WHY_AFTER_MERGE="it has commits its merged request does not hold"
+readonly WHY_CHECKED_OUT="checked out in"
+readonly WHY_OLD="merged before this repository's first cleanup; sweep --landed --old-branches takes it"
+readonly WHY_DELETED_BEFORE="the kit deleted it at this commit before, so it was brought back and stays"
+readonly WHY_UNPROVEN="only git shows it merged, not the code host; sweep --landed --old-branches takes it"
+readonly WHY_UNNAMED="merged, but no --just-landed names it at this commit"
+readonly WHY_ALIAS="it is an alias (a symbolic ref) of"
+readonly WHY_LOG="the deletion log cannot be read or written:"
+readonly WHY_NO_DEFAULT="the remote's default branch cannot be found out"
+readonly WHY_TIP_SETTINGS="the agent-kit.json committed on it cannot be read"
+readonly PLAN_NO_REMOTE=0 PLAN_REMOTE=1
 readonly WHY_OUTSIDE="it is not in a folder where sessions make worktrees"
 readonly WHY_WINDOWS="no worktree is removed on Windows: whether a process uses one cannot be established"
 # own_work reads a branch's reflog, newest entry first: `sha TAB message`. It prints `made` (the newest move is work done on the
@@ -104,28 +170,42 @@ readonly OWN_WORK_PROGRAM='{ m = $0; sub(/^[^\t]*\t/, "", m) }
 readonly HOST_MERGE_PROGRAM='{ s = $0; sub(/^[^\t]*\t/, "", s); n = split(s, w, " "); q = sprintf("%c", 39)
     for (i = 2; i <= n; i++) { v = w[i]; gsub(q, "", v); if (w[i - 1] == "from") sub(/^[^\/]*\//, "", v)
       if (v == ENVIRON["OWN"] && (w[i - 1] == "from" || w[i - 1] == "branch")) { sub(/\t.*/, ""); print; break } } }'
+# listed_facts reads `branch TAB head TAB new` of the host's merged requests and prints three flags for the branch NAME at
+# SHA: a request merged at SHA, one of those merged after the first run, and one merged at another commit.
+readonly LISTED_PROGRAM='$1 == ENVIRON["NAME"] { if ($2 != ENVIRON["SHA"]) other = 1; else { same = 1; if ($3) new = 1 } }
+  END { print same + 0, new + 0, other + 0 }'
 readonly LANDINGS_OF_PROGRAM='BEGIN { id = ENVIRON["WANT_ID"] ""; tip = ENVIRON["WANT_TIP"] + 0 }
   $2 + 0 >= tip { n = split($3, a, ","); for (i = 1; i <= n; i++) { v = a[i] ""; gsub(/[[:space:]]/, "", v); sub(/^#/, "", v); if (v == id) { print $1; break } } }'
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
 source "$here/worktree-guard.sh"
 source "$here/removal-setting.sh"
+source "$here/branch-cleanup.sh"
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "sweep: $*" >&2; exit "$EXIT_USAGE"; }
 
-dry=0; prods=""; into=""; landed=0
+dry=0; prods=""; into=""; landed=0; branches_only=0; old_branches=0; claim_name=""; claim_commit=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1; shift ;;
     --prod) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--prod needs a ref"; prods="$prods$2"$'\n'; shift "$OPTION_WORDS" ;;
     --merged-into) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--merged-into needs a branch"; into="$2"; shift "$OPTION_WORDS" ;;
     --landed) landed=1; shift ;;
-    *) die "unknown argument: $1 (usage: sweep [--dry-run] [--prod REF]... | sweep [--dry-run] --merged-into BRANCH | sweep [--dry-run] --landed)" ;;
+    --branches) branches_only=1; shift ;;
+    --old-branches) old_branches=1; shift ;;
+    --just-landed) [ $# -ge "$CLAIM_WORDS" ] && [ -n "$2" ] && [ -n "$3" ] || die "--just-landed needs a branch and a commit"
+      claim_name="$2"; claim_commit="$3"; shift "$CLAIM_WORDS" ;;
+    *) die "unknown argument: $1 (usage: sweep [--dry-run] [--prod REF]... | sweep [--dry-run] --merged-into BRANCH | sweep [--dry-run] --landed|--branches [--old-branches]; --just-landed NAME COMMIT goes with the last two)" ;;
   esac
 done
+[ "$old_branches" -eq 0 ] || [ $((landed + branches_only)) -gt 0 ] || die "--old-branches goes with --landed or --branches"
+[ -z "$claim_name" ] || [ $((landed + branches_only)) -gt 0 ] || [ -n "$into" ] || die "--just-landed goes with --landed, --branches or --merged-into"
+# Right after a landing the branch pass looks at the landed branch alone.
+only=""; [ "$branches_only" -eq 0 ] || [ "$old_branches" -eq 1 ] || only="$claim_name"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+claim_sha=""; [ -z "$claim_commit" ] || claim_sha="$(git rev-parse --verify --quiet "$claim_commit^{commit}" 2>/dev/null)" || claim_sha=""
 if [ -n "$(project_config)" ]; then command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"; fi
-! is_windows || echo "sweep: $WHY_WINDOWS"
+[ "$branches_only" -eq 1 ] || ! is_windows || echo "sweep: $WHY_WINDOWS"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 main="$(dirname "$common")"
 
@@ -151,9 +231,14 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# --branches reads the refs the way --landed does, and removes no worktree.
+if [ "$branches_only" -eq 1 ]; then
+  [ "$landed" -eq 0 ] || die "--landed and --branches exclude each other"
+  landed=1
+fi
 if [ "$landed" -eq 1 ]; then
-  [ -z "$prods$into" ] || die "--landed excludes --prod and --merged-into"
-  [ "$dry" -eq 1 ] || scan=1
+  [ -z "$prods$into" ] || die "--landed and --branches exclude --prod and --merged-into"
+  [ "$dry" -eq 1 ] || [ "$branches_only" -eq 1 ] || scan=1
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; dev="${dev:-$LIB_DEFAULT_BRANCH}"
   fetch_dev "$dev"
   for r in "$HEADS_PREFIX$dev" "$ORIGIN_REFS_PREFIX$dev"; do
@@ -175,8 +260,7 @@ fi
 [ -n "$prods" ] || exit 0
 
 tmp="$(mktemp -d)"
-real() { ( cd "$1" 2>/dev/null && pwd -P ); }
-here_top="$(real "$(git rev-parse --show-toplevel)")"
+here_top="$(bc_real "$(git rev-parse --show-toplevel)")"
 
 # Ids that a commit reachable from a prod ref lists in a Refs trailer.
 : >"$tmp/released"
@@ -294,12 +378,15 @@ host_merged() {
   return 1
 }
 
+# own_work BRANCHREF: what the branch's reflog shows (OWN_WORK_PROGRAM).
+own_work() { git reflog show --format='%H%x09%gs' "$1" -- 2>/dev/null | OWN="${1#"$HEADS_PREFIX"}" awk "$OWN_WORK_PROGRAM"; }
+
 # merged_in_dev H BRANCHREF: the --landed test (see the header). The branch has work of its own, and the dev branch has that work.
 merged_in_dev() {
   local h="$1" ref="$2" own
   [ -n "$ref" ] || return 1
   ! grep -qxF -- "${ref#"$HEADS_PREFIX"}" "$tmp/longlived" || return 1
-  own="$(git reflog show --format='%H%x09%gs' "$ref" -- 2>/dev/null | OWN="${ref#"$HEADS_PREFIX"}" awk "$OWN_WORK_PROGRAM")"
+  own="$(own_work "$ref")"
   [ -n "$own" ] || return 1
   if in_dev "$h"; then
     case "$own" in
@@ -343,7 +430,7 @@ must_stay() {
 }
 
 nwt=0; nproc=0; nlisted=0; remove=1
-if [ -z "$into" ] && ! removal_allowed; then remove=0; fi
+if [ -z "$into" ] && [ "$branches_only" -eq 0 ] && ! removal_allowed; then remove=0; fi
 : >"$tmp/devline"
 if [ "$landed" -eq 1 ]; then
   while IFS= read -r r; do
@@ -372,6 +459,8 @@ if [ -n "$into" ]; then
   done >"$tmp/intomerges"
 fi
 # worktrees: porcelain blocks, the first is the main folder
+: >"$tmp/freed"
+scan_worktrees() {
 git worktree list --porcelain >"$tmp/wl"
 path=""; head=""; branch=""; first=1
 flush() {
@@ -379,8 +468,8 @@ flush() {
   local was_first="$first"; first=0
   [ "$was_first" -eq 0 ] || return 0
   [ -d "$path" ] || return 0
-  local rp; rp="$(real "$path")"
-  [ "$rp" != "$here_top" ] && [ "$rp" != "$(real "$main")" ] || return 0
+  local rp; rp="$(bc_real "$path")"
+  [ "$rp" != "$here_top" ] && [ "$rp" != "$(bc_real "$main")" ] || return 0
   if [ -n "$into" ] && [ "$branch" = "$HEADS_PREFIX$into" ]; then return 0; fi
   # A worktree at a commit of the dev branch's own line is another item just cut from it, never a merged slice.
   if [ -n "$into" ] && [ -s "$tmp/devline" ] && grep -qxF "$head" "$tmp/devline"; then return 0; fi
@@ -398,7 +487,7 @@ flush() {
   [ "$(git -C "$path" symbolic-ref -q HEAD 2>/dev/null) $(git -C "$path" rev-parse HEAD 2>/dev/null)" = "$branch $head" ] || return 0
   local label="${branch#"$HEADS_PREFIX"}"; [ -n "$branch" ] || label="$DETACHED_LABEL"
   if [ "$remove" -eq 0 ]; then echo "finished worktree $path ($label)"; nlisted=$((nlisted + 1)); return 0; fi
-  if [ "$dry" -eq 1 ]; then echo "would remove worktree $path ($label)"; return 0; fi
+  if [ "$dry" -eq 1 ]; then echo "would remove worktree $path ($label)"; echo "$rp" >>"$tmp/freed"; return 0; fi
   if out="$("$(kit_tool "$TOOL_RETIRE")" "$path" 2>/dev/null)"; then echo "$out"; nwt=$((nwt + 1)); fi
 }
 while IFS= read -r line || [ -n "$line" ]; do
@@ -409,10 +498,281 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
 done <"$tmp/wl"
 flush
+}
+[ "$branches_only" -eq 1 ] || scan_worktrees
 [ "$nlisted" -eq 0 ] || echo "Nothing was removed: $WT_SETTING_KEY stops it in $(wt_settings_file). To remove one: git worktree remove <path>. To turn removal on: remove that key or set it to $WT_REMOVE_ALL."
 
+# ---- merged branches ----------------------------------------------------------------------------------------------------
+# git_proof SHA REF: git shows the branch merged, by the test of the mode. It lists a branch; it never deletes one by itself.
+git_proof() {
+  if [ -n "$into" ]; then
+    [ "$(own_work "$2")" = made ] && ! grep -qxF "$1" "$tmp/devline" && landed_in_prod "$1"
+  else merged_in_dev "$1" "$2"; fi
+}
+
+# landed_on_dev H: a dev ref holds H, or has a later commit with exactly H's tree (a squash).
+landed_on_dev() {
+  local r tree
+  ! in_dev "$1" || return 0
+  tree="$(git rev-parse "$1^{tree}")"
+  while IFS= read -r r; do
+    [ -n "$r" ] && git log --first-parent --format=%T "$1..$r" 2>/dev/null | grep -xF -- "$tree" >/dev/null && return 0
+  done <<<"$prods"
+  return 1
+}
+
+# this_landing SHA REF: what --just-landed claims of this branch, as git confirms it.
+this_landing() {
+  [ "${2#"$HEADS_PREFIX"}" = "$claim_name" ] && [ "$1" = "$claim_sha" ] && [ -n "$(own_work "$2")" ] || return 1
+  if [ -z "$into" ]; then landed_on_dev "$1"; return; fi
+  grep -q "^$(git rev-parse "$into^{commit}") [0-9a-f]* $1\$" "$tmp/intomerges"
+}
+
+# host_fail WHAT: the host cannot answer, so every branch stays; one line says so.
+host_fail() {
+  host_state="$HOST_FAILED"
+  echo "sweep: the code host did not answer ($1); every branch stays" >&2
+}
+
+# host_ask COMMAND [ARGS...]: HOST_OUT is the answer. A host without change requests (exit 3) is asked no more.
+host_ask() {
+  local rc=0
+  HOST_OUT="$("$(kit_tool "$TOOL_CODE_HOST")" "$@" 2>"$tmp/hosterr" </dev/null)" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$rc" -eq "$HOST_EXIT_NONE" ]; then host_state="$HOST_NONE"; else host_fail "$* exit $rc: $(head -n 1 "$tmp/hosterr")"; fi
+  return 1
+}
+
+host_start() {
+  [ "$host_state" = "$HOST_UNASKED" ] || return 0
+  host_state="$HOST_OK"
+  host_ask "$TOOL_CODE_HOST_INFO" || return 0
+  jq -es "$HOST_INFO" >/dev/null 2>&1 <<<"$HOST_OUT" && host_default="$(jq -rs "$HOST_DEFAULT" <<<"$HOST_OUT" 2>/dev/null)" ||
+    host_fail "unreadable answer to $TOOL_CODE_HOST_INFO"
+}
+
+# load_merged: the host's requests merged into the dev branch, asked once, whatever the number of local branches. A dry run
+# and --old-branches ask for all of them; another run for those since the first cleanup.
+load_merged() {
+  local from="$since"
+  [ -z "$only" ] && [ "$list_loaded" -eq 0 ] && [ "$host_state" = "$HOST_OK" ] || return 0
+  list_loaded=1
+  [ "$dry" -eq 0 ] && [ "$old_branches" -eq 0 ] || from=0
+  if ! host_ask "$TOOL_CODE_HOST_MERGED" "$(project_key "$LIB_KEY_DEV_BRANCH")" "$(jq -rn --argjson t "$from" '$t | todate')"; then
+    # Exit 3 here says nothing of `branch`: a driver without this command must not end the protected and open checks.
+    [ "$host_state" != "$HOST_NONE" ] || host_state="$HOST_OK"
+    return 0
+  fi
+  jq -es "$HOST_LIST" >/dev/null 2>&1 <<<"$HOST_OUT" &&
+    jq -r --argjson since "$since" '.merged[] | [.branch, .head, (if (.merged_at | try fromdateiso8601 catch 0) > $since then 1 else 0 end)] | @tsv' \
+      <<<"$HOST_OUT" >"$tmp/merged" 2>/dev/null ||
+    { host_fail "unreadable answer to $TOOL_CODE_HOST_MERGED"; return 0; }
+  list_got=1
+}
+
+# listed_facts NAME SHA: sets LIST_SAME, LIST_NEW and LIST_OTHER from that list.
+listed_facts() {
+  read -r LIST_SAME LIST_NEW LIST_OTHER <<<"$(env NAME="$1" SHA="$2" awk -F'\t' "$LISTED_PROGRAM" "$tmp/merged")"
+}
+
+# host_facts NAME SHA ASK: sets PROTECTED, OPEN, HOST_PROOF, HOST_AT and HOST_OTHER (a merged request of another commit).
+# With ASK 0 the host is not asked: the list alone only gives the reason a branch stays. Deleting takes `branch NAME`.
+host_facts() {
+  local dev out
+  PROTECTED=false; OPEN=false; HOST_PROOF="$LIST_SAME"; HOST_AT=""; HOST_OTHER="$LIST_OTHER"
+  [ "$3" -eq 1 ] && [ "$host_state" = "$HOST_OK" ] || return 0
+  if ! host_ask "$TOOL_CODE_HOST_BRANCH" "$1"; then
+    # From a host that gave a list, "no requests here" says nothing of this branch's protection or open requests.
+    [ "$host_state" != "$HOST_NONE" ] || [ "$list_got" -eq 0 ] ||
+      host_fail "$TOOL_CODE_HOST_BRANCH $1 exit $HOST_EXIT_NONE after $TOOL_CODE_HOST_MERGED answered"
+    return 0
+  fi
+  jq -es "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
+  dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+  out="$(jq -r --arg sha "$2" --arg dev "$dev" '
+    [.merged[] | select(.base == $dev)] as $in | [$in[] | select(.head == $sha)] as $same
+    | [(.protected | tostring), (.open | tostring), (if ($same | length) > 0 then "1" else "0" end),
+       ([$same[] | .merged_at | try fromdateiso8601 catch empty] | min // "-" | tostring),
+       (if ($in | length) > 0 then "1" else "0" end)] | join(" ")' <<<"$HOST_OUT" 2>/dev/null)" || { host_fail "unreadable answer for $1"; return 0; }
+  read -r PROTECTED OPEN HOST_PROOF HOST_AT HOST_OTHER <<<"$out"
+  [ "$HOST_AT" != - ] || HOST_AT=""
+}
+
+# read_baseline: sets `since`; the first run that may delete records when it started.
+read_baseline() {
+  local f="$common/$STATE_DIR/$SINCE_FILE" now
+  now="$(date +%s)"; since=""
+  if [ -f "$f" ]; then IFS= read -r since <"$f"
+  elif [ "$dry" -eq 0 ]; then mkdir -p "$common/$STATE_DIR" && echo "$now" >"$f"
+  fi
+  [[ "$since" =~ $EPOCH_PATTERN ]] || since="$now"
+}
+
+# find_doubt: sets `doubt`, why no branch at all may be deleted here, and `default_branch`, origin's default as it is now.
+find_doubt() {
+  default_branch=""
+  doubt="$(bc_doubt)"
+  [ -z "$doubt" ] || return 0
+  default_branch="$(bc_origin_default)" || { doubt="$WHY_NO_DEFAULT"; return 0; }
+  doubt="$(bc_doubt "$default_branch")"
+  [ -n "$doubt" ] || bc_log_usable || doubt="$WHY_LOG $(bc_log_file)"
+}
+
+# stays_in_doubt NAME: in doubt every branch stays, proven or not. Exit 1 when there is no doubt, or the machine setting is
+# the reason.
+stays_in_doubt() {
+  [ -n "$doubt" ] && [ "$allowed" -eq 1 ] || return 1
+  doubted=1
+  [ "$dry" -eq 0 ] || echo "kept branch $1: $doubt"
+}
+
+# say_doubt: the one line for a run that kept branches over a doubt. A repository with no adapter where no cleanup ever
+# ran is not the kit's, and stays silent.
+say_doubt() {
+  [ "$dry" -eq 0 ] && [ "$doubted" -eq 1 ] || return 0
+  [ -n "$(project_config)" ] || [ -f "$common/$STATE_DIR/$SINCE_FILE" ] || return 0
+  echo "sweep: $doubt; $BC_KEPT_TEXT" >&2
+}
+
+# plan_branches: $tmp/plan holds `name sha remote` for each branch to delete; a dry run prints why a merged one stays.
+plan_branches() {
+  local ref sha name holder why alias claimed merged ask
+  : >"$tmp/plan"; : >"$tmp/merged"; list_loaded=0; list_got=0
+  git for-each-ref --format='%(refname) %(objectname)' "$HEADS_PREFIX" >"$tmp/heads"
+  while read -r ref sha <&3; do
+    name="${ref#"$HEADS_PREFIX"}"
+    [ "$name" != "$into" ] || continue
+    [ -z "$only" ] || [ "$name" = "$only" ] || continue
+    ! bc_long_lived "$name" "$default_branch" || continue
+    ! stays_in_doubt "$name" || continue
+    if alias="$(git symbolic-ref -q "$ref")"; then
+      [ "$dry" -eq 0 ] || echo "kept branch $name: $WHY_ALIAS ${alias#"$HEADS_PREFIX"}"
+      continue
+    fi
+    if bc_blocked "$name" "$sha" "$BC_KIND_LOCAL"; then
+      [ "$dry" -eq 0 ] || echo "kept branch $name: $WHY_DELETED_BEFORE"
+      continue
+    fi
+    holder="$(bc_held_by "$name" "$tmp/freed")" || holder=""
+    [ "$dry" -eq 1 ] || [ -z "$holder" ] || continue
+    claimed=0; ! this_landing "$sha" "$ref" || claimed=1
+    merged=0; ! git_proof "$sha" "$ref" || merged=1
+    # --merged-into looks at the slices of its branch only.
+    [ -z "$into" ] || [ $((claimed + merged)) -gt 0 ] || continue
+    host_start
+    ! bc_long_lived "$name" "$host_default" || continue
+    load_merged
+    listed_facts "$name" "$sha"
+    # The host is asked only about a branch this run may delete, so the calls do not grow with the branches that stay.
+    ask=0
+    if [ -n "$only" ] || [ $((claimed + LIST_NEW)) -gt 0 ]; then ask=1
+    elif [ "$old_branches" -eq 1 ] && [ $((merged + LIST_SAME)) -gt 0 ]; then ask=1; fi
+    host_facts "$name" "$sha" "$ask"
+    if [ $((claimed + merged + HOST_PROOF)) -eq 0 ]; then
+      [ "$dry" -eq 0 ] || [ -n "$into" ] || [ "$HOST_OTHER" -eq 0 ] || echo "kept branch $name: $WHY_AFTER_MERGE"
+      continue
+    fi
+    why=""
+    if [ "$allowed" -eq 0 ]; then why="$BRANCH_SETTING_KEY is $WT_REMOVE_NONE in $(wt_settings_file)"
+    elif bc_committed_broken "$ref" || bc_committed_broken "$ORIGIN_REFS_PREFIX$name"; then why="$WHY_TIP_SETTINGS"
+    elif [ "$host_state" = "$HOST_FAILED" ]; then why="$WHY_NO_ANSWER"
+    elif [ "$PROTECTED" = true ]; then why="$WHY_PROTECTED"
+    elif [ "$OPEN" = true ]; then why="$WHY_OPEN"
+    elif [ -n "$holder" ]; then why="$WHY_CHECKED_OUT $holder"
+    # From here on, only positive proof: this landing, the host's merge after the first run, or a person's --old-branches.
+    elif [ "$claimed" -eq 1 ] || [ "$old_branches" -eq 1 ]; then :
+    elif [ "$HOST_PROOF" -eq 1 ] && [ -n "$HOST_AT" ] && [ "$HOST_AT" -gt "$since" ]; then :
+    elif [ "$HOST_PROOF" -eq 1 ]; then why="$WHY_OLD"
+    elif [ -n "$into" ]; then why="$WHY_UNNAMED"
+    else why="$WHY_UNPROVEN"
+    fi
+    if [ -n "$why" ]; then
+      [ "$dry" -eq 0 ] || echo "kept branch $name: $why"
+      continue
+    fi
+    printf '%s %s %s\n' "$name" "$sha" "$([ "$HOST_PROOF" -eq 1 ] && echo "$PLAN_REMOTE" || echo "$PLAN_NO_REMOTE")" >>"$tmp/plan"
+  done 3<"$tmp/heads"
+}
+
+# remote_cleanup NAME SHA: the branch on origin, while it is still at SHA. Only for a branch the host proves.
+remote_cleanup() {
+  local tip err
+  git remote get-url "$LIB_ORIGIN" >/dev/null 2>&1 || return 0
+  if ! tip="$(bc_remote_sha "$1")"; then
+    echo "sweep: could not reach $LIB_ORIGIN; the remote branch $1 stays" >&2; return 0
+  fi
+  if [ -z "$tip" ]; then
+    [ "$dry" -eq 1 ] || bc_note_gone "$1" "$2" "$BC_COPY"
+    return 0
+  fi
+  [ "$tip" = "$2" ] || return 0
+  if ! bc_same_push; then
+    if [ "$dry" -eq 1 ]; then echo "kept remote branch $1: $BC_WHY_PUSH"
+    else echo "sweep: $BC_WHY_PUSH; the remote branch $1 stays" >&2; fi
+    return 0
+  fi
+  if bc_blocked "$1" "$2" "$BC_KIND_REMOTE"; then
+    [ "$dry" -eq 0 ] || echo "kept remote branch $1: $WHY_DELETED_BEFORE"
+    return 0
+  fi
+  if [ "$dry" -eq 1 ]; then echo "would delete remote branch $1 (${2:0:$LIB_SHORT_SHA})"; return 0; fi
+  if err="$(bc_delete_remote "$1" "$2" "$BC_COPY")"; then bc_say_deleted "$BC_KIND_REMOTE" "$1" "$2"
+  else echo "sweep: could not delete the remote branch $1 ($err)" >&2; fi
+}
+
+# delete_local NAME SHA: the branch goes only while it is still at SHA, and never through an alias.
+delete_local() {
+  bc_keep "$1" "$2" || { echo "sweep: cannot keep the commit of $1; the branch stays" >&2; return 1; }
+  git update-ref --no-deref -d "$HEADS_PREFIX$1" "$2" 2>/dev/null
+}
+
+delete_branches() {
+  local name sha remote
+  while read -r name sha remote <&3; do
+    if [ "$dry" -eq 1 ]; then
+      echo "would delete branch $name (${sha:0:$LIB_SHORT_SHA})"
+    else
+      # Looked at again: another session may have checked it out, or made it an alias, since.
+      ! bc_held_by "$name" "$tmp/freed" >/dev/null || continue
+      ! git symbolic-ref -q "$HEADS_PREFIX$name" >/dev/null || continue
+      # The log line comes first: a deletion that cannot be logged does not happen.
+      bc_log "$BC_KIND_LOCAL" "$name" "$sha" || { echo "sweep: $WHY_LOG $(bc_log_file); the branch $name stays" >&2; continue; }
+      if ! delete_local "$name" "$sha"; then bc_log "$BC_KIND_FAILED$BC_KIND_LOCAL" "$name" "$sha"; continue; fi
+      git config --remove-section "branch.$name" >/dev/null 2>&1
+      bc_say_deleted "$BC_KIND_LOCAL" "$name" "$sha"
+      nbr=$((nbr + 1))
+    fi
+    [ "$remote" != "$PLAN_REMOTE" ] || remote_cleanup "$name" "$sha"
+  done 3<"$tmp/plan"
+}
+
+nbr=0
+if [ "$landed" -eq 1 ] || [ -n "$into" ]; then
+  allowed=1; bc_allowed sweep || allowed=0
+  # With "none" only a dry run looks: it names what stays.
+  if [ "$allowed" -eq 1 ] || [ "$dry" -eq 1 ]; then
+    doubted=0; host_default=""
+    find_doubt
+    # In doubt nothing can be deleted, so no host is asked.
+    host_state="$HOST_UNASKED"; [ -z "$doubt" ] || host_state="$HOST_NONE"
+    if [ "$allowed" -eq 1 ] && [ -z "$doubt" ]; then read_baseline; else since="$(date +%s)"; fi
+    plan_branches
+    say_doubt
+    if [ "$host_state" != "$HOST_FAILED" ]; then delete_branches
+    elif [ "$dry" -eq 1 ]; then
+      while read -r name _ <&3; do echo "kept branch $name: $WHY_NO_ANSWER"; done 3<"$tmp/plan"
+    fi
+  fi
+fi
+
+counted() {
+  local branches=""
+  [ "$nbr" -eq 0 ] || branches=", $nbr branch(es)"
+  [ "$dry" -ne 0 ] || [ $((nwt + nproc + nbr)) -eq 0 ] || echo "Cleaned: $nwt worktree(s), $nproc process(es)$branches"
+}
+
 # recorded processes of released items (not with --merged-into or --landed: what they remove is not released)
-[ -z "$into" ] && [ "$landed" -eq 0 ] || { if [ "$dry" -eq 0 ] && [ "$nwt" -gt 0 ]; then echo "Cleaned: $nwt worktree(s), 0 process(es)"; fi; exit 0; }
+[ -z "$into" ] && [ "$landed" -eq 0 ] || { counted; exit 0; }
 tsv="$common/$STATE_DIR/$STARTED_FILE"
 if [ -f "$tsv" ] && [ -s "$tmp/released" ]; then
   awk -F'\t' '{ print $1 }' "$tsv" | sort -u | while IFS= read -r it; do
@@ -432,5 +792,5 @@ if [ -f "$tsv" ] && [ -s "$tmp/released" ]; then
   done <"$tmp/items"
 fi
 
-if [ "$dry" -eq 0 ] && [ $((nwt + nproc)) -gt 0 ]; then echo "Cleaned: $nwt worktree(s), $nproc process(es)"; fi
+counted
 exit 0

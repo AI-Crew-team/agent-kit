@@ -58,8 +58,10 @@
 #   (it prints `catch-up: BRANCH is up to date with TARGET and checked; not landed`, exit 0); /playtest uses it before the
 #   owner's "merge". --no-land excludes --land.
 #   Then it releases the lock and prints `catch-up: landed BRANCH into TARGET at SHA`. It removes the work worktree
-#   (through `retire-worktree`: a linked worktree without uncommitted files, its ignored files that exist only there moved to the holding folder `stages/held`; the branch stays; not with --keep-worktree; one that stays is not named), stops what `started`
-#   recorded for the item, runs `sweep`, and prints one `Cleaned:` line.
+#   (through `retire-worktree`: a linked worktree without uncommitted files, its ignored files that exist only there moved to the holding folder `stages/held`; not with --keep-worktree; one that stays is not named), stops what `started`
+#   recorded for the item, runs `sweep --branches --just-landed BRANCH COMMIT`, COMMIT being the head this run moved TARGET
+#   with (no claim when nothing moved; sweep's header says which branches go),
+#   runs `sweep`, and prints one `Cleaned:` line.
 #   Exit 0 landed. 1 red check, a commit-msg hook that refused, a land command that failed, or a merge that waits for another
 #   item. 2 refusal or usage error (dirty work worktree, no branch, on
 #   TARGET, an After line may-merge cannot use, TARGET not a local branch, no item or message file for squash, a refused message, --land noff). 3 conflict. 4 lock timeout or three attempts used.
@@ -73,7 +75,7 @@ readonly EXIT_INTERRUPTED=130
 readonly MOVE_TARGET_MOVED=5
 readonly MOVE_INDEX_LOCKED=6
 readonly MAX_ATTEMPTS=3
-readonly HELP_LINES='2,66p'
+readonly HELP_LINES='2,68p'
 readonly OPTION_WORDS=2
 readonly DEFAULT_LOCK_WAIT=1800
 readonly DEFAULT_INDEX_LOCK_WAIT=10
@@ -109,6 +111,8 @@ readonly TOOL_CHECK_LEDGER=check-ledger
 readonly TOOL_CHECK_COMMIT=check-commit
 readonly TOOL_STARTED=started
 readonly TOOL_SWEEP=sweep
+readonly SWEEP_BRANCHES=--branches
+readonly SWEEP_JUST_LANDED=--just-landed
 readonly TOOL_RETIRE=retire-worktree
 readonly TOOL_REVIEWED=reviewed
 readonly TOOL_MAY_MERGE=may-merge
@@ -516,6 +520,8 @@ do_land() {
   local old head rc before refused beyond
   old="$(git rev-parse "$HEADS_PREFIX$target")"; head="$(git rev-parse HEAD)"
   git merge-base --is-ancestor "$old" "$head" 2>/dev/null || return "$MOVE_TARGET_MOVED"
+  # What this run lands, for sweep's --just-landed; empty when the target has it already.
+  landed_head=""; [ "$head" = "$old" ] || landed_head="$head"
   # Only where nothing moves is nothing asked: head is the target's commit, or a squash of the same tree. An empty commit
   # or a reverted change moves a fast-forward or the project's land command, so it is checked.
   if [ "$head" != "$old" ] && { [ "$landmode" != "$LAND_SQUASH" ] || [ "$(git rev-parse "$old^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; }; then
@@ -525,7 +531,7 @@ do_land() {
     "$LAND_FF") move_target "$old" "$head"; rc=$?; [ "$rc" -eq 0 ] || return "$rc" ;;
     "$LAND_SQUASH")
       if [ "$(git rev-parse "$old^{tree}")" = "$(git rev-parse "$head^{tree}")" ]; then
-        echo "catch-up: $branch holds nothing $target lacks (same tree); nothing to land"; head="$old"
+        echo "catch-up: $branch holds nothing $target lacks (same tree); nothing to land"; head="$old"; landed_head=""
       else
         run_message_hook || return 1
         newhead="$(git commit-tree "$head^{tree}" -p "$old" -F "$landfile")" || { echo "catch-up: cannot build the landing commit" >&2; return 1; }
@@ -545,13 +551,14 @@ do_land() {
         echo "catch-up: the land command put more on $target than the checked head $(short "$head") that the owner was shown: $beyond. Show the owner what landed" >&2
         return 1
       fi
-      head="$(git rev-parse "$HEADS_PREFIX$target")" ;;
+      head="$(git rev-parse "$HEADS_PREFIX$target")"
+      [ "$head" != "$before" ] || landed_head="" ;;
   esac
   newhead="$head"
   return 0
 }
 
-newhead=""
+newhead=""; landed_head=""
 # ---- a merge left in progress, or a dirty worktree ------------------------------------------------------------------
 if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
   if [ -n "$(git diff --name-only --diff-filter=U)" ]; then conflict_exit; fi
@@ -651,6 +658,10 @@ if [ -n "$item" ]; then
   [ -z "$out" ] || echo "$out"
   nproc=$((nproc + $(grep -c '^stopped ' <<<"$out")))
 fi
+# The landed branch goes at once; what this pass says never changes the landing's exit code.
+claim=(); [ -z "$landed_head" ] || claim=("$SWEEP_JUST_LANDED" "$branch" "$landed_head")
+branches="$("$(kit_tool "$TOOL_SWEEP" "$tools")" "$SWEEP_BRANCHES" ${claim[@]+"${claim[@]}"} 2>&1)" || true
+[ -z "$branches" ] || grep -v '^Cleaned: ' <<<"$branches"
 out="$("$(kit_tool "$TOOL_SWEEP" "$tools")" 2>&1)"
 if [ -n "$out" ]; then
   grep -v '^Cleaned: ' <<<"$out"

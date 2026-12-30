@@ -7,9 +7,11 @@
 #                             line on stderr that starts with NAME.
 #   machine_setting_allows KEY NAME KEPT
 #                             the same for any KEY, with KEPT as what the line on stderr says stays. task-files asks it
-#                             for `clean_task_files`.
+#                             for `clean_task_files`, branch-cleanup.sh and the hook for `remove_merged_branches`.
 readonly WT_SETTINGS_SUBDIR=.config/agent-kit/settings.json
 readonly WT_SETTING_KEY=remove_finished_worktrees
+# shellcheck disable=SC2034  # read by branch-cleanup.sh and the session-sweep hook
+readonly BRANCH_SETTING_KEY=remove_merged_branches
 # shellcheck disable=SC2034  # read by task-files
 readonly TASK_SETTING_KEY=clean_task_files
 readonly WT_REMOVE_ALL='"all"' WT_REMOVE_NONE='"none"'   # as JSON

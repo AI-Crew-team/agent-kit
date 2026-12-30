@@ -4,8 +4,8 @@
 # Run directly or through kit/bin/doctor. Exit code = number of failures.
 #
 # The contract:
-#  - Follows the default of `sweep` (A9): runs with no settings file, no key or "all"; does nothing when ~/.config/agent-kit/settings.json says
-#    "remove_finished_worktrees": "none", or when the file cannot be read or holds another value (sweep lists then, so the hook is off); and only
+#  - Follows the defaults of `sweep`: runs when either "remove_finished_worktrees" or "remove_merged_branches" in ~/.config/agent-kit/settings.json
+#    allows (no file, no key or "all"); does nothing when both say "none" or another value, or when the file cannot be read; and only
 #    when the session's folder is in a git repository with a main work tree.
 #  - Runs the sweep from the main folder (also when the session starts in a linked worktree), detached, its output in
 #    ~/.local/state/agent-kit/session-sweep.log (one run's output, overwritten); then `held purge`.
@@ -58,7 +58,9 @@ other="$tmp/other"; mkrepo "$other"
 git init -q --bare "$tmp/bare.git"
 plain="$tmp/plain"; mkdir -p "$plain"
 
-setting() { printf '{"remove_finished_worktrees": "%s"}\n' "$1" >"$SETTINGS"; }
+setting() { printf '{"remove_finished_worktrees": "%s", "remove_merged_branches": "%s"}\n' "$1" "$1" >"$SETTINGS"; }
+readonly WORKTREES_OFF='{"remove_finished_worktrees": "none"}' BRANCHES_OFF='{"remove_merged_branches": "none"}'
+readonly BOTH_OFF='{"remove_finished_worktrees": "none", "remove_merged_branches": "none"}'
 set_time() { perl -e 'utime $ARGV[0], $ARGV[0], $ARGV[1]' "$1" "$2"; }   # set_time SECONDS FILE; touch and date differ per system
 age_stamp() {   # age_stamp REPO: make the stamp of REPO older than an hour, whatever it holds
   local d f old; d="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)/$STAMP_DIR_NAME"
@@ -96,7 +98,7 @@ quiet() {   # quiet LABEL: nothing ran in the time it takes a background start t
 reset() { : >"$calls"; rm -rf "$HOME/.local" "$repo/.git/$STAMP_DIR_NAME" "$other/.git/$STAMP_DIR_NAME"; }
 silent() { [ -z "$2" ] || { echo "  $1: want no output, got: $2"; fails=$((fails + 1)); }; }
 
-# Setting "none", an unknown value, a file that cannot be read: nothing runs (sweep would only list).
+# Both settings "none", an unknown value, a file that cannot be read: nothing runs (sweep would only list).
 reset; setting none; out="$(run "$repo")"; silent "none" "$out"; quiet "setting none"
 reset; setting maybe; out="$(run "$repo")"; silent "unknown value" "$out"; quiet "setting maybe"
 reset; printf 'not json' >"$SETTINGS"; out="$(run "$repo")"; silent "broken settings" "$out"; quiet "broken settings"
@@ -114,7 +116,11 @@ reset; rm -f "$SETTINGS"; out="$(run "$repo")"; silent "no settings file" "$out"
 reset; printf '{}\n' >"$SETTINGS"; out="$(run "$repo")"; silent "empty object" "$out"; runs "an empty settings object"
 reset; printf '{"other": "none"}\n' >"$SETTINGS"; out="$(run "$repo")"; silent "other key" "$out"; runs "another key only"
 reset; rm -f "$SETTINGS"; out="$(AGENT_KIT_SETTINGS="$tmp/nowhere.json" run "$repo")"; silent "AGENT_KIT_SETTINGS names no file" "$out"; runs "AGENT_KIT_SETTINGS names a file that does not exist"
-reset; printf '{"remove_finished_worktrees": "none"}\n' >"$tmp/none.json"; setting all; out="$(AGENT_KIT_SETTINGS="$tmp/none.json" run "$repo")"; silent "AGENT_KIT_SETTINGS none" "$out"; quiet "AGENT_KIT_SETTINGS says none, the default file says all"
+reset; printf '%s\n' "$BOTH_OFF" >"$tmp/none.json"; setting all; out="$(AGENT_KIT_SETTINGS="$tmp/none.json" run "$repo")"; silent "AGENT_KIT_SETTINGS none" "$out"; quiet "AGENT_KIT_SETTINGS says none, the default file says all"
+
+# Only one of the two is off: there is still something for sweep to do.
+reset; printf '%s\n' "$WORKTREES_OFF" >"$SETTINGS"; out="$(run "$repo")"; silent "worktrees off" "$out"; runs "only worktree removal is off"
+reset; printf '%s\n' "$BRANCHES_OFF" >"$SETTINGS"; out="$(run "$repo")"; silent "branches off" "$out"; runs "only branch removal is off"
 
 # "all": the sweep runs with --landed from the main folder, then held purge; nothing printed; the output goes to the log.
 reset; setting all
