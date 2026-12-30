@@ -28,8 +28,13 @@
 # the end run the real script and the real doctor.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
-# shellcheck source=unwired-checks.sh
-source "$(dirname "$0")/unwired-checks.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
+# project_checks_pass LABEL DIR: every kit project check passes or does not apply
+project_checks_pass() {
+  local report
+  report="$("$src/kit/bin/checks/project-checks" "$2" 2>&1)" || { echo "  $1: $report"; fails=$((fails+1)); }
+}
 readonly EXIT_USAGE=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly SHIFT_LABEL_ARGS=2
@@ -286,7 +291,7 @@ added="$(git -C "$P" diff --name-only --diff-filter=A main kit-setup | LC_ALL=C 
 for f in agent-kit.json scripts/land.sh scripts/tracker.sh scripts/code-host.sh; do
   case " $added " in *" $f "*) ;; *) echo "  1: kit-setup does not add $f (adds: $added)"; fails=$((fails+1)) ;; esac
 done
-for f in $added; do case "$f" in agent-kit.json|scripts/*) ;; *) echo "  1: kit-setup adds $f, which is no kit file"; fails=$((fails+1)) ;; esac; done
+for f in $added; do case "$f" in agent-kit.json|scripts/*|structure-baseline.json|literals-baseline.json|vue-template-baseline.json) ;; *) echo "  1: kit-setup adds $f, which is no kit file"; fails=$((fails+1)) ;; esac; done
 for f in scripts/land.sh scripts/tracker.sh scripts/code-host.sh; do is "1: $f mode in git" "$GIT_MODE_EXECUTABLE" "$(git -C "$P" ls-tree kit-setup -- "$f" | awk '{print $1}')"; done
 scripts_check "1" "$K/scripts"
 akcheck "1" "$K/agent-kit.json" "$A" "" "$K"
@@ -409,6 +414,14 @@ migrate_case() {
   want="$(jq -S --argjson m "$(jq -c .moments "$A")" --arg yn "$yn" --arg cs "$cs" '
     (if $yn == "yes" then .tracker |= del(.set_status, .release_items) else . end)
     | .tracker.writes = "ask" | .tracker.moments = $m | .mutation = false | .tag_format = "default" | .commits_since = $cs' "$tmp/o/$c.existing.json")"
+  # the check gets the new calls in front, and the project a profile (tests/scaffold-checks/ holds which)
+  local prefix="" new_check old_check
+  [ "$lay" != private ] || prefix="private/"
+  old_check="$(jq -r .check <<<"$want")"
+  new_check="$(jq -r .check "$f" 2>/dev/null | tr '\n' ' ')"; new_check="${new_check% }"
+  [[ "$new_check" == "bash ${prefix}scripts/structure/check-structure.sh"*"$old_check"* ]] ||
+    { echo "  5: $lay layout, migrate_old_keys $yn: check is not the structure check, then '$old_check': $new_check"; fails=$((fails+1)); }
+  want="$(jq -S --arg c "$(jq -r .check "$f" 2>/dev/null)" '.check = $c | .layout.profile = "scripts"' <<<"$want")"
   have="$(jq -S . "$f" 2>&1)"
   if [ "$want" != "$have" ]; then
     echo "  5: $lay layout, migrate_old_keys $yn: agent-kit.json is not the old one plus the answers' keys:"

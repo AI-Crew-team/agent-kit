@@ -18,6 +18,8 @@
 #   prod_deploy, smoke or smoke_prod answer (or the template's placeholder) becomes the scripts' command; a non-empty one stays.
 # `--help` documents hosting, dev_address and prod_address and the three hosting words.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly PREVIEW_BYTES=300
 readonly NOT_TEXT_VALUE=3

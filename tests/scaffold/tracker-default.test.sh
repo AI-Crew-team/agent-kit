@@ -12,6 +12,8 @@
 #   references/options.md: a `### Lanify (tracker)` row. SKILL.md step 5 names `scripts/pick.sh tracker`.
 # reads: kit
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly WANT_LINES=2
 readonly SECURITY_FAIL_EXIT=44

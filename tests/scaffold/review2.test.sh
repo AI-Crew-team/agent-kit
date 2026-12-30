@@ -21,6 +21,8 @@
 #   8. kit/docs/digests/README.md has a `## Waiting` section that lists a Design pattern names digest; the owner's reminder bullet in
 #      brain/index.md names every waiting area. (The brain/ part is red until the owner's own commit adds the words.)
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_FOUND=1
 readonly PREVIEW_BYTES=300
@@ -104,7 +106,8 @@ job() {
   esac
 }
 
-printf '#!/bin/sh\nsh %s/gen.sh\nprintf "module demo-app\\n\\ngo %s\\n" >go.mod\n' "$FIX" "$GO_VERSION" >"$tmp/gogen.sh"
+# a Go project: no package.json beside go.mod, so the answers' profile is the only one
+printf '#!/bin/sh\nsh %s/gen.sh\nrm -f package.json\nprintf "module demo-app\\n\\ngo %s\\n" >go.mod\n' "$FIX" "$GO_VERSION" >"$tmp/gogen.sh"
 
 # --- 1. the pipeline installs dependencies and fetches the history -------------------------------------------------------------------
 for host in github gitlab; do
@@ -117,7 +120,7 @@ for host in github gitlab; do
   before "pipeline pnpm/$host: install before the check" "$body" "pnpm install --frozen-lockfile" "scripts/pipeline.sh check"
   if [ "$host" = github ]; then contains "pipeline pnpm/github: the check job checks out the full history" "fetch-depth: 0" "$body"; fi
 
-  mk "pl-go-$host" ".platform = \"server\" | .needs = [\"sh\", \"go\"] | .generator = \"sh $tmp/gogen.sh\" | .code_host = \"$host\" | $OWN"; go "pl-go-$host"
+  mk "pl-go-$host" ".platform = \"server\" | .needs = [\"sh\", \"go\"] | .generator = \"sh $tmp/gogen.sh\" | .profile = \"go-server\" | .code_host = \"$host\" | $OWN"; go "pl-go-$host"
   is "pipeline go/$host: both calls succeed" "0 0" "$r1 $r2"
   body="$(job "$P/$pf" "$host")"
   contains "pipeline go/$host: the check job downloads the Go modules" "go mod download" "$body"

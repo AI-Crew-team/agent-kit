@@ -4,6 +4,8 @@
 #   references/data-rules.md holds the rule's text; the signals in the script and the doc are the same list.
 # A stub generator and a trivial check keep the scaffold.sh part fast and offline; nothing is written outside a mktemp folder.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly SHIFT_HEAD=2 REASON_LINE=2 CLIENTS_TWO=2 CLIENTS_THREE=3
 readonly EXIT_OK=0 EXIT_REFUSED=2 PREVIEW_PORT=4173 SKILL_MAX_LINES=100
 readonly DOC_SIGNALS="variable-fields high-volume-events nested-document"

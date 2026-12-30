@@ -5,6 +5,8 @@ source "$(dirname "$0")/../lib/lib.sh"
 readonly BROKEN_CHECK_EXIT=7
 readonly PASS_TWO_CHECKS=2
 readonly PASS_THREE_CHECKS=3
+# the kit's checks lie in project-checks/ and one folder below it
+readonly CHECK_DEPTH=2
 fixture
 mkdir -p "$repo/kit/bin" "$repo/kit/skills/alpha" "$repo/kit/rules" "$repo/kit/settings/claude" "$repo/kit/agents" "$repo/kit/docs"
 cp -R "$src"/kit/bin/. "$repo/kit/bin/"; cp "$src/kit/budgets.json" "$src/kit/tiers.json" "$repo/kit/"
@@ -20,7 +22,7 @@ printf -- '---\nname: finder\ndescription: Finds.\ntier: light\nmetadata:\n  ori
 proj="$tmp/project"; mkdir -p "$proj"; echo '# p' >"$proj/AGENTS.md"
 doc() { "$kit/bin/doctor" "$@" 2>&1; }
 # Every kit project check that does not pass or fail here does not apply, so the total follows the files in kit/project-checks.
-checks_total="$(ls "$repo"/kit/project-checks/*.sh | wc -l | tr -d " ")"
+checks_total="$(find "$repo/kit/project-checks" -mindepth 1 -maxdepth "$CHECK_DEPTH" -name '*.sh' -not -path '*/lib/*' | wc -l | tr -d " ")"
 counts() { echo "project checks: $1 pass, $((checks_total - $1)) do not apply"; }
 
 # --- project checks -------------------------------------------------------------

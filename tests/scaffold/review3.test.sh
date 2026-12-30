@@ -16,6 +16,8 @@
 #   6. e2e/analytics.spec.ts waits, after Accept, for a request to the event host (eu.i.posthog.com), not the assets host.
 #   7. The Waiting entry of the digests README says the reviewer reads the Design pattern names digest, not scaffold or planning.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_OK=0
 readonly ARGS_SKIPPED=2
 readonly OUT_SHOWN=300
@@ -123,7 +125,7 @@ mkm() {
     name: "demo-app", target: $t, goal: "A small app that says hello to the people at the front desk.",
     platform: "web", package_manager: "pnpm", tracker: "file", writes: "auto", moments: $m, code_host: $host, account: "me",
     visibility: "private", design: "no", tag_format: "default", tag_format_text: "", mutation: "off", lookups: [],
-    repo_layout: "one-repo", parts: ["server", "web", "site"], part_stacks: {server: $s, web: $w, site: $si} }' | jq "$OWN" >"$tmp/in/$1.json"
+    repo_layout: "one-repo", parts: ["server", "web", "site"], part_stacks: {server: ($s + {profile: "go-server"}), web: $w, site: $si} }' | jq "$OWN" >"$tmp/in/$1.json"
   A="$tmp/in/$1.json"; P="$tmp/ws/$1/demo-app"
 }
 mkflat() {
@@ -155,6 +157,10 @@ arepo() {
   for f in "$@"; do mkdir -p "$(dirname "$p/$f")"; printf 'x\n' >"$p/$f"; done
   git -C "$p" add -A; git -C "$p" commit -q -m first; git -C "$p" branch develop
 }
+# go_profile CASE: the answers filter that names the profile of a repository with a Go module
+go_profile() {
+  if [ -f "$tmp/ws/$1/proj/go.mod" ] || [ -f "$tmp/ws/$1/proj/$SERVER_PART/go.mod" ]; then echo '.profile = "go-server"'; else echo .; fi
+}
 # aans CASE HOST [FILTER]: adapt answers, own-machine, semver unless the filter changes it
 aans() {
   jq -n --arg t "$tmp/ws/$1/proj" --arg host "$2" --arg port "$PREVIEW_PORT" --arg da "$DEV_URL" --arg pa "$PROD_URL" '{
@@ -166,7 +172,7 @@ aans() {
     moments: {"planning-started": null, "spec-approved": null, "build-started": null, "build-finished": null,
       "landed": null, "release-checked": null, "released": null, "sent-back": null},
     sizes: {}, mutation: "off", lookups: [], hosting: "own-machine", dev_address: $da, prod_address: $pa, tag_format: "semver"
-  }' | jq "${3:-.}" >"$tmp/in/$1.json"
+  }' | jq "$(go_profile "$1")" | jq "${3:-.}" >"$tmp/in/$1.json"
   AA="$tmp/in/$1.json"
 }
 # adapted CASE HOST FILTER FILE...: adapt the repository; KT is the tree of the kit-setup branch

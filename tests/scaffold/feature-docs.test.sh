@@ -3,6 +3,8 @@
 # private layout's refusal of shared, and the --feature-docs switch of an existing adapter. Every project is made in a mktemp
 # folder. The kit is copied with a stub doctor, as in adapt.test.sh.
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly APPROVERS_JSON='[101,202]'
 readonly APPROVERS_ARG='303,404'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# kit/project-checks/code-literals.sh and vue-template.sh: a project the check applies to must run
-# `code-checks.mjs <name>` from a file that really runs things, with the script at that path. Exit codes as
+# kit/project-checks/code/code-literals.sh and vue-template.sh: a project the check applies to must run
+# `code-checks.mjs <name>` from a file that really runs things or from the adapter's check, with the script at that path. Exit codes as
 # kit/project-checks/README.md: 0 done, 1 missing (the message gives the steps, baseline before CI), 2 does not apply.
 # Folders are made up. Also: the runner kit/bin/checks/project-checks and the CHANGELOG `By hand:` line.
 source "$(dirname "$0")/../lib/lib.sh"
@@ -10,9 +10,9 @@ readonly RUN_LITERALS='node lint/code-checks.mjs literals .' RUN_TEMPLATE='node 
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "${tmp:?}"' EXIT
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n' >"$tmp/gitconfig"
-checks="$src/kit/project-checks"
+checks="$src/kit/project-checks/code"
 for name in "$LITERALS" "$TEMPLATE"; do
-  [ -f "$checks/$name.sh" ] || { echo "  kit/project-checks/$name.sh is missing"; fails=$((fails+1)); }
+  [ -f "$checks/$name.sh" ] || { echo "  kit/project-checks/code/$name.sh is missing"; fails=$((fails+1)); }
 done
 
 p="$tmp/p"
@@ -153,6 +153,23 @@ fresh; put package.json '{}'; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "th
 fresh; put package.json '{}'; runner_script; put .gitlab-ci.yml '    - node tools/code-checks.mjs literals .'
 want "another path than the copied one" "$LITERALS" "$EXIT_MISSING"
 
+# --- a call in the adapter's check, where /scaffold puts it -------------------------------------------------------------------
+readonly PRIVATE_RUN='node private/scripts/lint/code-checks.mjs literals .'
+adapter_json() { jq -cn --arg c "$1" '{check: $c}'; }
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS && make check")"
+want "the committed adapter's check" "$LITERALS" "$EXIT_DONE"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS || true")"
+want "the adapter's check throws the failure away" "$LITERALS" "$EXIT_MISSING"
+base; put agent-kit.json "$(adapter_json "$RUN_LITERALS --update-baseline")"
+want "the adapter's check only writes the baseline" "$LITERALS" "$EXIT_MISSING"
+# private_adapter CHECK: the private layout: the adapter and the runner below private/, which git ignores
+private_adapter() {
+  fresh; put package.json '{}'; put .gitignore 'private/'; runner_script private/scripts/lint
+  put private/agent-kit.json "$(adapter_json "$1")"
+}
+private_adapter "$PRIVATE_RUN && make check"; want "the private adapter's check" "$LITERALS" "$EXIT_DONE"
+private_adapter 'make check'; want "a private adapter that does not call it" "$LITERALS" "$EXIT_MISSING"
+
 # --- the message: what is wrong, then the steps, the baseline before CI ------------------------------------------------------
 # step LABEL TEXT: the first line after the previous step that holds TEXT; sets at
 step() {
@@ -183,7 +200,7 @@ for name in "$LITERALS" "$TEMPLATE"; do run "$name"; done
 [ "$before" = "$(listing)" ] || { echo "  a check changed the project"; fails=$((fails+1)); }
 
 changelog="$src/CHANGELOG.md"
-line="$(grep -E '^- (\*\*)?By hand:.*project-checks/' "$changelog" | grep -F "project-checks/$LITERALS.sh" | grep -F "project-checks/$TEMPLATE.sh" | head -n 1)"
+line="$(grep -E '^- (\*\*)?By hand:.*project-checks/' "$changelog" | grep -E "project-checks/(code/)?$LITERALS\.sh" | grep -E "project-checks/(code/)?$TEMPLATE\.sh" | head -n 1)"
 [ -n "$line" ] || { echo "  CHANGELOG.md has no line that begins 'By hand:' and names both checks"; fails=$((fails+1)); }
 for name in "$LITERALS" "$TEMPLATE"; do
   [ "$(sed -n 1p "$checks/$name.sh" 2>/dev/null)" = '#!/usr/bin/env bash' ] || { echo "  line 1 of $name.sh is not the bash shebang"; fails=$((fails+1)); }

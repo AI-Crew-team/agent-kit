@@ -226,4 +226,13 @@ files "$NEW_PART/$NOTES" "$GROWN" .md
 checked
 rule_says "new files beside a renamed part do not hide a raised ceiling" baseline-growth "$NEW_PKG" "$RAISES"
 refused "renamed part with a raised ceiling"
+# the same rename with more new files than the package held: the new path is still the old package
+excepted renamed-outgrown
+base_commit
+mkdir -p "$R/$(dirname "$RENAMED")"
+git -C "$R" mv "$PKG" "$RENAMED"
+files "$RENAMED" "$MORE" .go new
+write_baseline "" "$(granted "$(( PRODUCTION + MORE ))" "$LIMIT" "$RENAMED")"
+checked
+rule_says "a raised ceiling after a rename with more new files is growth" baseline-growth "$RENAMED"
 exit "$fails"

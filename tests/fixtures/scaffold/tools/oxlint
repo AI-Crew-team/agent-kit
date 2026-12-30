@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake oxlint for the scaffold suites, which download nothing: it finds nothing and reports every file it was given as linted,
+# in the report shape kit/templates/project/lint/literals/linters.mjs reads.
+count=0
+value=0
+for a in "$@"; do
+  if [ "$value" = 1 ]; then value=0; continue; fi
+  case "$a" in
+    --config | --format | --ignore-pattern) value=1 ;;
+    -*) ;;
+    *) count=$((count + 1)) ;;
+  esac
+done
+printf '{"diagnostics":[],"number_of_files":%s}\n' "$count"
