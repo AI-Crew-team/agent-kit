@@ -6,7 +6,9 @@ import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./baseline.mjs";
+import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
+import { scanSwift } from "./literals/swift.mjs";
 import { CannotRun, fill, isString, loadSettings, matcher, PROJECT_FILE, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
@@ -46,9 +48,55 @@ const DEFAULT_EXCLUDED_FILES = /\.min\.js$|\.d\.[cm]?ts$/;
 const SCRIPT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const PYTHON_FILES = /\.py$/;
 const SHELL_FILES = /\.sh$/;
+const GO_FILES = /\.go$/;
+const SWIFT_FILES = /\.swift$/;
 const VUE_FILES = /\.vue$/;
-const SHEBANGS = Object.freeze({ shell: /^#!.*\b(?:ba)?sh\b/, python: /^#!.*\bpython/, script: /^#!.*\bnode\b/ });
-const Language = Object.freeze({ SCRIPT: "script", PYTHON: "python", SHELL: "shell" });
+// Go itself reads nothing in these
+const GO_SKIPPED_DIR = "testdata";
+const SHEBANGS = Object.freeze({ shell: /^#!.*\b(?:ba)?sh\b/, python: /^#!.*\bpython/, swift: /^#!.*\bswift\b/, script: /^#!.*\bnode\b/ });
+const Language = Object.freeze({ SCRIPT: "script", PYTHON: "python", SHELL: "shell", GO: "go", SWIFT: "swift" });
+const BY_NAME = Object.freeze([
+  [Language.SCRIPT, SCRIPT_FILES],
+  [Language.PYTHON, PYTHON_FILES],
+  [Language.SHELL, SHELL_FILES],
+  [Language.GO, GO_FILES],
+  [Language.SWIFT, SWIFT_FILES],
+]);
+// code this check cannot read: each such language of a project is named in the output
+const NOT_COVERED = Object.freeze([
+  ["Kotlin", /\.kts?$/],
+  ["Java", /\.java$/],
+  ["Rust", /\.rs$/],
+  ["Ruby", /\.rb$/],
+  ["PHP", /\.php$/],
+  ["C", /\.[ch]$/],
+  ["C++", /\.(?:cc|cpp|cxx|hh|hpp|hxx)$/],
+  ["Objective-C", /\.mm?$/],
+  ["C#", /\.cs$/],
+  ["Dart", /\.dart$/],
+  ["Svelte", /\.svelte$/],
+  ["Astro", /\.astro$/],
+  ["Elixir", /\.exs?$/],
+  ["Scala", /\.(?:scala|sc)$/],
+  ["Lua", /\.lua$/],
+  ["Groovy", /\.groovy$/],
+  ["Clojure", /\.cljc?$/],
+  ["Erlang", /\.erl$/],
+  ["Haskell", /\.hs$/],
+  ["OCaml", /\.mli?$/],
+  ["F#", /\.fsx?$/],
+  ["Perl", /\.p[lm]$/],
+  ["R", /\.[rR]$/],
+  ["Julia", /\.jl$/],
+  ["Zig", /\.zig$/],
+  ["PowerShell", /\.psm?1$/],
+]);
+const UNCOVERED_SHEBANGS = Object.freeze([
+  ["Ruby", /^#!.*\bruby/],
+  ["PHP", /^#!.*\bphp/],
+  ["Perl", /^#!.*\bperl/],
+  ["Lua", /^#!.*\blua/],
+]);
 const Scan = Object.freeze({ python: "py", shell: "sh" });
 const Option = Object.freeze({ UPDATE: "--update-baseline", LIST: "--list", BASE: "--base", CONFIG: "--config" });
 const SCHEMA = Object.freeze({
@@ -74,6 +122,8 @@ const MESSAGES = Object.freeze({
   CANNOT: "code-checks cannot run: {reason}",
   CLEAN: "{name}: clean",
   IGNORED: "{count} file(s) ignored by the ESLint config were not checked: {files}",
+  NOT_COVERED_ONE: "not covered: {language} ({count} file)",
+  NOT_COVERED: "not covered: {language} ({count} files)",
 });
 
 const posix = (path) => path.split(sep).join(SLASH);
@@ -124,12 +174,15 @@ function firstLine(file) {
   return bytes.toString(ENCODING, 0, length).split(NEWLINE, 1)[0];
 }
 
+// { covered: a Language } or { uncovered: a name }; neither for what is not code
 function languageOf(root, file) {
-  if (SCRIPT_FILES.test(file)) return Language.SCRIPT;
-  if (PYTHON_FILES.test(file)) return Language.PYTHON;
-  if (SHELL_FILES.test(file)) return Language.SHELL;
+  const covered = BY_NAME.find(([, names]) => names.test(file))?.[0];
+  if (covered) return { covered };
+  const uncovered = NOT_COVERED.find(([, names]) => names.test(file))?.[0];
+  if (uncovered) return { uncovered };
   const line = firstLine(join(root, file));
-  return Object.values(Language).find((language) => SHEBANGS[language].test(line));
+  const run = Object.values(Language).find((language) => SHEBANGS[language]?.test(line));
+  return run ? { covered: run } : { uncovered: UNCOVERED_SHEBANGS.find(([, shebang]) => shebang.test(line))?.[0] };
 }
 
 function scan(root, language, files, { text, keyFunctions = [] }) {
@@ -161,13 +214,28 @@ function scan(root, language, files, { text, keyFunctions = [] }) {
 function literalFindings(root, files, settings) {
   const { text = true, keyFunctions, linter } = settings;
   const byLanguage = Object.fromEntries(Object.values(Language).map((language) => [language, []]));
-  for (const file of files) byLanguage[languageOf(root, file)]?.push(file);
+  const uncovered = new Map();
+  for (const file of files) {
+    const language = languageOf(root, file);
+    if (language.covered) byLanguage[language.covered].push(file);
+    if (language.uncovered) uncovered.set(language.uncovered, (uncovered.get(language.uncovered) ?? 0) + 1);
+  }
   const options = keyFunctions ? { text, keyFunctions } : { text };
   const scripts = byLanguage[Language.SCRIPT];
   const linted = scripts.length ? lintScripts(root, scripts, { override: linter, options }) : { found: [], ignored: [] };
   const scanned = [Language.PYTHON, Language.SHELL].flatMap((language) =>
     scan(root, language, byLanguage[language], { text, keyFunctions }));
-  return { found: linted.found.concat(scanned), notes: ignoredNotes(linted.ignored) };
+  const goFiles = byLanguage[Language.GO].filter((file) => !file.split(SLASH).slice(0, -1).includes(GO_SKIPPED_DIR));
+  const compiled = [
+    ...(goFiles.length ? scanGo(root, goFiles, { text }) : []),
+    ...scanSwift(root, byLanguage[Language.SWIFT], { text }),
+  ].map(({ file, line, key, message }) => ({ rule: LITERAL_RULE, key, path: file, line, message }));
+  return { found: [...linted.found, ...scanned, ...compiled], notes: [...ignoredNotes(linted.ignored), ...uncoveredNotes(uncovered)] };
+}
+
+function uncoveredNotes(counts) {
+  return [...counts].sort().map(([language, count]) =>
+    fill(count === 1 ? MESSAGES.NOT_COVERED_ONE : MESSAGES.NOT_COVERED, { language, count }));
 }
 
 function ignoredNotes(files) {
