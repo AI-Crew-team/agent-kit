@@ -66,6 +66,31 @@ matches "unwired: said to be not covered" 'not covered' "$out"
 fresh; put package.json '{}'; put src/a.ts ''; run "$LITERALS"
 lacks "no note without an uncovered language" 'not covered' "$out"
 
+# each language the check cannot read is named here too
+for case_ in Zsh:a.zsh Bash:a.bash Fish:a.fish Gradle:build.gradle Metal:a.metal Clojure:a.cljs Solidity:a.sol SQL:a.sql; do
+  fresh; put "${case_#*:}" ''; run "$LITERALS"
+  check "only ${case_#*:}" "$EXIT_MISSING" "$rc"
+  contains "only ${case_#*:}: the language is named" "${case_%%:*} (1)" "$out"
+done
+for shell in Zsh:zsh Fish:fish; do
+  fresh; put bin/tool "#!/usr/bin/env ${shell#*:}"; run "$LITERALS"
+  check "a ${shell#*:} script" "$EXIT_MISSING" "$rc"
+  contains "a ${shell#*:} script: the language is named" "${shell%%:*} (1)" "$out"
+done
+
+# many files: the list of them outgrows a pipe buffer, and a reader that stops early must not turn that into "not applicable"
+readonly MANY_FILES=2000 REPEATS=5
+for manifest in "" package.json; do
+  fresh; mkdir -p "$p/internal/some_longer_package_name"
+  (cd "$p/internal/some_longer_package_name" && seq -f 'generated_handler_%g.go' "$MANY_FILES" | xargs touch)
+  [ -z "$manifest" ] || put "$manifest" '{}'
+  git -C "$p" add -A
+  codes=""
+  for _ in $(seq "$REPEATS"); do bash "$checks/$LITERALS.sh" "$p" >/dev/null 2>&1; codes="$codes$? "; done
+  want_codes="$(printf "$EXIT_MISSING %.0s" $(seq "$REPEATS"))"
+  [ "$codes" = "$want_codes" ] || { echo "  $MANY_FILES Go files ${manifest:-without a manifest}: expected exits $want_codes, got $codes"; fails=$((fails+1)); }
+done
+
 # --- done: each kind of file that runs things --------------------------------------------------------------------------------
 # wired NAME CALL: the project runs CALL in each of these files, one at a time
 wired() {

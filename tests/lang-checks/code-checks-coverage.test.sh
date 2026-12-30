@@ -35,6 +35,14 @@ Astro|a.astro|b/b.astro
 Elixir|a.ex|test/b.exs
 Scala|A.scala|b/B.scala
 Lua|a.lua|b/b.lua
+Zsh|a.zsh|b/b.zsh
+Bash|a.bash|b/b.bash
+Fish|a.fish|b/b.fish
+Gradle|build.gradle|app/build.gradle
+Metal|a.metal|b/b.metal
+Clojure|a.clj|b/b.cljs
+Solidity|a.sol|b/B.sol
+SQL|a.sql|db/b.sql
 CASES
 
 new_repo mixed
@@ -67,6 +75,13 @@ source_file bin/other <<'RUBY'
 RUBY
 stage
 run; note "a Ruby script without an extension" Ruby "$TWO"
+
+for shell in Zsh:zsh Fish:fish; do
+  new_repo shell-shebang
+  for file in bin/tool bin/other; do source_file "$file" <<<"#!/usr/bin/env ${shell#*:}"; done
+  stage
+  run; note "a ${shell%:*} script without an extension" "${shell%:*}" "$TWO"
+done
 
 new_repo covered
 source_file a.go <<'GO'
