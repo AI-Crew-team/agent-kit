@@ -10,6 +10,10 @@ readonly HOW_TO_FETCH='GIT_DEPTH|fetch-depth|--unshallow'
 readonly OLD_PLACE=clients/apple NEW_PLACE=clients/macos
 readonly MOVED_PILE=Sources/Planner/Tasks/domain MOVED_NAME=Sources/Planner/misc
 readonly FLAT_SOURCE=src FLAT_PILE=src/api PART_PATH=web
+readonly RENAMED_SOURCE=lib RENAMED_PILE=web/lib/api
+readonly OLD_PILE=app/lib/api NEW_PART_PILE=web/lib/api NEW_PART_NEW_PILE=web/lib/store
+readonly ONE_PART='{"parts":{"app":{"path":"app","profile":"vue"}}}'
+readonly TWO_PARTS='{"parts":{"app":{"path":"app","profile":"vue"},"web":{"path":"web","profile":"vue"}}}'
 # move FROM_DIR TO_DIR COUNT: the files f1.sh..f<COUNT>.sh, renamed FROM_DIR-<n>.sh
 move() {
   local i; mkdir -p "$R/$2"
@@ -214,6 +218,46 @@ files "$PART_PATH/$FLAT_PILE" 1 .ts new
 checked
 rule_says "into a part: a new file in the pile is growth" baseline-growth new1.ts
 refuses "into a part with a new file"
+
+# the same move with a folder renamed on the way: every file is an exact rename, so the pile stays old
+# into_renamed NAME: a pile adopted in a flat repository, then moved into a new part under another folder name
+into_renamed() {
+  new_repo "$1"; flat vue
+  files "$FLAT_PILE" "$FIFTEEN" .ts
+  commit piles
+  run --update-baseline
+  base_commit
+  mkdir -p "$R/$PART_PATH"
+  git -C "$R" mv "$FLAT_SOURCE" "$PART_PATH/$RENAMED_SOURCE"
+  settings "{\"parts\":{\"web\":{\"path\":\"$PART_PATH\",\"profile\":\"vue\"}}}"
+}
+into_renamed into-part-renamed
+checked
+no_rule "into a part with a renamed folder is no growth" baseline-growth
+run --update-baseline
+exits "into a part with a renamed folder: update" "$EXIT_CLEAN"
+is "into a part with a renamed folder: the pile's entry" "$FIFTEEN" "$(entry folder-size "$RENAMED_PILE")"
+is "into a part with a renamed folder: the old entry is gone" none "$(entry folder-size "$FLAT_PILE")"
+run; clean "into a part with a renamed folder after the update"
+into_renamed into-part-renamed-grown
+files "$RENAMED_PILE" 1 .ts added
+checked
+rule_says "into a part with a renamed folder: a new file is growth" baseline-growth "$RENAMED_PILE" added1.ts
+refuses "into a part with a renamed folder and a new file"
+
+# a new part that took one file from a folder which stays: a new pile in it is new
+new_repo part-with-one; settings "$ONE_PART"
+files "$OLD_PILE" "$FIFTEEN" .ts
+commit piles
+run --update-baseline
+base_commit
+mkdir -p "$R/$NEW_PART_PILE"
+git -C "$R" mv "$OLD_PILE/f1.ts" "$NEW_PART_PILE/f1.ts"
+files "$NEW_PART_NEW_PILE" "$OVER" .ts added
+settings "$TWO_PARTS"
+checked
+rule_says "a new pile in a new part with one moved file" baseline-growth "$NEW_PART_NEW_PILE" added1.ts
+refuses "a new pile in a new part"
 
 # about 2,500 files, history comparison included
 new_repo large; flat scripts

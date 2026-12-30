@@ -8,6 +8,10 @@ readonly HALF=15 GROWN=14 PILE=15 BIG_PILE=20 SHIFTED=10 ADDED=10 RAISED=40
 readonly RENAMED=server/internal/work/domain THIRD=server/internal/reports/domain FOURTH=server/internal/users/domain
 readonly PARTS='{"parts":{"server":{"path":"server","profile":"go-server"}}}'
 readonly REASON='one aggregate, split by the compiler'
+readonly GATHERED=27 PART=server NEW_PART=backend NOTES=notes
+readonly NEW_PKG=backend/internal/tasks/domain
+readonly NEW_PARTS='{"parts":{"server":{"path":"backend","profile":"go-server"}}}'
+readonly TOTAL_ROSE='total above the limit rose' RAISES='raises production'
 # granted PRODUCTION TESTS [PATH]
 granted() { printf '{"path":"%s","reason":"%s","production":%s,"tests":%s}' "${3:-$PKG}" "$REASON" "$1" "$2"; }
 # package PRODUCTION TESTS: the package holds exactly these
@@ -183,4 +187,43 @@ write_baseline "" "$(granted "$RAISED" "$LIMIT" "$RENAMED")"
 checked
 rule_says "a raised ceiling after a rename is growth" baseline-growth "$RENAMED"
 refused "renamed excepted package with new files"
+
+# history, ceilings in place: an old baselined pile may get an exception with the count it has
+new_repo in-place; settings "$PARTS"
+files "$PKG" "$PRODUCTION" .go
+write_baseline "$(violation folder-size "$PKG" "$PRODUCTION")"
+base_commit
+write_baseline "" "$(granted "$PRODUCTION" "$LIMIT")"
+checked
+clean "an old pile gets an exception with its count"
+
+# history, totals: an excepted package counts the files it took from piles, so gathering two piles in it raises the total
+new_repo gathered; settings "$PARTS"
+files "$THIRD" "$OVER" .go
+files "$FOURTH" "$OVER" .go
+files "$PKG" 1 .go
+write_baseline "$(violation folder-size "$THIRD" "$OVER"),$(violation folder-size "$FOURTH" "$OVER")"
+base_commit
+move_go "$THIRD" "$PKG" 1 "$OVER"
+move_go "$FOURTH" "$PKG" 1 "$OVER"
+write_baseline "" "$(granted "$GATHERED" "$LIMIT")"
+checked
+rule_says "piles gathered in an excepted package raise the total" baseline-growth "$TOTAL_ROSE" "$PKG"
+refused "piles gathered in an excepted package"
+
+# history, ceilings: a renamed part keeps the ceiling of its excepted package, however many other files arrive with it
+new_repo renamed-part; settings "$PARTS"
+files "$PKG" "$OVER" .go
+write_baseline "" "$(granted "$OVER" "$LIMIT")"
+base_commit
+git -C "$R" mv "$PART" "$NEW_PART"
+settings "$NEW_PARTS"
+files "$NEW_PKG" 1 .go new
+write_baseline "" "$(granted "$GROWN" "$LIMIT" "$NEW_PKG")"
+checked
+rule_says "a raised ceiling in a renamed part is growth" baseline-growth "$NEW_PKG" "$RAISES"
+files "$NEW_PART/$NOTES" "$GROWN" .md
+checked
+rule_says "new files beside a renamed part do not hide a raised ceiling" baseline-growth "$NEW_PKG" "$RAISES"
+refused "renamed part with a raised ceiling"
 exit "$fails"
