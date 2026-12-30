@@ -3,6 +3,8 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_CMD=7
+# What a started command prints. The output also names paths and messages, so no plain word can mean "it ran".
+export RAN_MARK='<<the-command-was-started>>'
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 ws="$src/kit/bin/with-secret"
 mkdir -p "$tmp/bin"
@@ -48,11 +50,11 @@ out="$(run A=comment -- true)"; check "comment text is not a name" "$EXIT_USAGE"
 out="$(run "A=#gamma" -- true)"; check "commented-out item" "$EXIT_USAGE" $?; contains "commented-out item (message)" "#gamma is not in" "$out"
 out="$(AGENT_KIT_SECRETS="$tmp/none.txt" "$ws" A=alpha -- true 2>&1)"; check "no list" "$EXIT_USAGE" $?; contains "no list (message)" "no secrets list" "$out"
 # The command runs only when every item resolved.
-out="$(run A=alpha B=gamma -- sh -c 'echo ran')"; check "one bad item stops all" "$EXIT_USAGE" $?; lacks "nothing ran" "ran" "$out"
+out="$(run A=alpha B=gamma -- sh -c 'echo "$RAN_MARK"')"; check "one bad item stops all" "$EXIT_USAGE" $?; lacks "nothing ran" "$RAN_MARK" "$out"
 
 # No `security` on this machine (not macOS) and no Linux store: say what is needed, not that the item is missing.
 mkdir -p "$tmp/nosec"
-out="$(PATH="$tmp/nosec" /bin/bash "$ws" A=alpha -- sh -c 'echo ran' 2>&1)"; check "no security command" "$EXIT_USAGE" $?
+out="$(PATH="$tmp/nosec" /bin/bash "$ws" A=alpha -- sh -c 'echo "$RAN_MARK"' 2>&1)"; check "no security command" "$EXIT_USAGE" $?
 contains "no security command: says the Keychain is needed" "macOS Keychain" "$out"
 contains "no store: names secret-tool" "secret-tool" "$out"
 contains "no store: names pass" "pass" "$out"
@@ -60,7 +62,7 @@ contains "no store: names the package" "libsecret-tools" "$out"
 contains "no store: the command to save an item" "secret-tool store --label=" "$out"
 contains "no store: the pass way to save an item" "pass insert" "$out"
 lacks "no security command: does not blame the item" "Keychain has no item" "$out"
-lacks "no security command: the command did not run" "ran" "$out"
+lacks "no security command: the command did not run" "$RAN_MARK" "$out"
 
 printf "pwonly\nlocked\nnope\nmissing@acct\ngitlab\n" >>"$AGENT_KIT_SECRETS"
 # The pass store: with-secret reads an entry only when its .gpg file is there; gitlab is a folder, not an entry.
@@ -125,22 +127,22 @@ out="$(lrun D=delta@me@example.com -- $SH -c 'test "$D" = ST-DELTA && echo mail'
 mklin pass
 out="$(lrun B=beta@acct -- $SH -c 'test "$B" = PASS-BETA && echo pass-acct')"; check "linux: pass with an account" 0 $?; contains "linux: pass asked ITEM/ACCOUNT" "pass-acct" "$out"
 mklin secret-tool pass
-out="$(lrun A=locked -- $SH -c 'echo ran')"; check "linux: both stores cannot answer" "$EXIT_USAGE" $?
+out="$(lrun A=locked -- $SH -c 'echo "$RAN_MARK"')"; check "linux: both stores cannot answer" "$EXIT_USAGE" $?
 contains "linux: names the item" "locked" "$out"; contains "linux: names the stores asked" "secret-tool pass" "$out"
 contains "linux: gives the save command" "secret-tool store --label=locked service locked" "$out"
-lacks "linux: store errors are not echoed" "gpg:" "$out"; lacks "linux: stop before the command" "ran" "$out"
-out="$(lrun B=missing@acct -- $SH -c 'echo ran')"; contains "linux: save command with an account" "secret-tool store --label=missing service missing account acct" "$out"
+lacks "linux: store errors are not echoed" "gpg:" "$out"; lacks "linux: stop before the command" "$RAN_MARK" "$out"
+out="$(lrun B=missing@acct -- $SH -c 'echo "$RAN_MARK"')"; contains "linux: save command with an account" "secret-tool store --label=missing service missing account acct" "$out"
 contains "linux: pass save command with an account" "pass insert missing/acct" "$out"
 mklin secret-tool
-out="$(lrun A=locked -- $SH -c 'echo ran')"; check "linux: one store, no item" "$EXIT_USAGE" $?; lacks "linux: only the store that is there is named" "secret-tool pass" "$out"
+out="$(lrun A=locked -- $SH -c 'echo "$RAN_MARK"')"; check "linux: one store, no item" "$EXIT_USAGE" $?; lacks "linux: only the store that is there is named" "secret-tool pass" "$out"
 mklin secret-tool pass
-out="$(lrun A=pwonly B=nope -- $SH -c 'echo ran')"; check "linux: one bad item stops all" "$EXIT_USAGE" $?; lacks "linux: nothing ran" "ran" "$out"
-out="$(lrun A=comment -- $SH -c 'echo ran')"; contains "linux: the names list still applies" "is not in" "$out"
+out="$(lrun A=pwonly B=nope -- $SH -c 'echo "$RAN_MARK"')"; check "linux: one bad item stops all" "$EXIT_USAGE" $?; lacks "linux: nothing ran" "$RAN_MARK" "$out"
+out="$(lrun A=comment -- $SH -c 'echo "$RAN_MARK"')"; contains "linux: the names list still applies" "is not in" "$out"
 lacks "linux: no value in any argument" "ALPHA" "$(cat "$log")"
 # `pass show` of a folder prints its tree and exits 0: the folder name must never become the value.
 mklin pass
-out="$(lrun A=gitlab -- $SH -c 'echo "ran with $A"')"; check "linux: a pass folder is not an item" "$EXIT_USAGE" $?
-lacks "linux: a pass folder: the command did not run" "ran with" "$out"; contains "linux: a pass folder counts as missing" "no item gitlab" "$out"
+out="$(lrun A=gitlab -- $SH -c 'echo "$RAN_MARK with $A"')"; check "linux: a pass folder is not an item" "$EXIT_USAGE" $?
+lacks "linux: a pass folder: the command did not run" "$RAN_MARK" "$out"; contains "linux: a pass folder counts as missing" "no item gitlab" "$out"
 lacks "linux: a pass folder: pass is not asked" "show gitlab" "$(cat "$log")"
 # Without PASSWORD_STORE_DIR the store is ~/.password-store.
 printf 'home-only\n' >>"$AGENT_KIT_SECRETS"; mkdir -p "$tmp/home/.password-store"; touch "$tmp/home/.password-store/home-only.gpg"
@@ -149,7 +151,7 @@ out="$(unset PASSWORD_STORE_DIR; HOME="$tmp/home" lrun A=home-only -- $SH -c 'te
 mklin secret-tool pass timeout
 out="$(lrun A=alpha -- $SH -c "$SAY_ST")"; check "linux: with timeout" 0 $?
 [ -n "$(sed -n '/^timeout [0-9][0-9]*$/p' "$log" | head -1)" ] || { echo "  linux: lookups do not run under a time limit in seconds"; fails=$((fails+1)); }
-out="$(FAKE_TIMEOUT_EXPIRE=1 lrun A=alpha -- $SH -c 'echo ran')"; check "linux: every lookup times out" "$EXIT_USAGE" $?; lacks "linux: timed out, no command" "ran" "$out"
+out="$(FAKE_TIMEOUT_EXPIRE=1 lrun A=alpha -- $SH -c 'echo "$RAN_MARK"')"; check "linux: every lookup times out" "$EXIT_USAGE" $?; lacks "linux: timed out, no command" "$RAN_MARK" "$out"
 # macOS (security present) never asks the Linux stores.
 mklin secret-tool pass; cp "$tmp/bin/security" "$lin/security"
 out="$(PATH="$lin:$PATH" /bin/bash "$ws" A=alpha -- $SH -c 'test "$A" = ALPHA-VALUE-123 && echo mac' 2>&1)"; check "keychain wins when security exists" 0 $?; contains "keychain wins (child saw it)" "mac" "$out"

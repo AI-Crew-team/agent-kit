@@ -293,7 +293,8 @@ END {
     print "X\trow " needs[i] " has no explanation under the table. Write `- " needs[i] ": <what happened, what is covered, what closes it>`"
   if (!seen) print "NOPROOF" }'
 record_rows() {
-  awk -v header="$TABLE_HEADER" -v ncells="$TABLE_CELLS" -v passed="$ICON_PASSED" -v attention="$ICON_ATTENTION" \
+  # C: awk on macOS compares text by the locale, and there ✅ equals ❌
+  LC_ALL=C awk -v header="$TABLE_HEADER" -v ncells="$TABLE_CELLS" -v passed="$ICON_PASSED" -v attention="$ICON_ATTENTION" \
     -v failed="$ICON_FAILED" -v commit_min="$COMMIT_MIN_LENGTH" -v commit_max="$COMMIT_MAX_LENGTH" "$RECORD_AWK" "$1"
 }
 # plan_fail TEXT: a malformed plan or record, exit 2.
