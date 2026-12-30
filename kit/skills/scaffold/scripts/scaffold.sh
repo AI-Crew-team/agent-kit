@@ -2645,7 +2645,7 @@ adapt_preflight() {
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then
     git -C "$target" rev-parse -q --verify HEAD >/dev/null 2>&1 ||
       die "this repository has no commit yet, and the committed layout makes its change on a branch cut from one. To go on, make a first commit, or choose the private layout, which commits nothing."
-    dirty="$(git -C "$target" status --porcelain 2>&1 | head -"$DIRTY_PATHS_SHOWN")"
+    dirty="$(git -C "$target" status --porcelain --untracked-files=all 2>&1 | head -"$DIRTY_PATHS_SHOWN")"
     [ -z "$dirty" ] || die "the working tree has uncommitted changes, and the kit's commit must hold only its own files. Commit or stash these, or choose the private layout, which commits nothing:
 $dirty"
   fi
@@ -2776,13 +2776,34 @@ adapt_doctor() {
   if [ "$rc" != 0 ]; then say "doctor reported a problem (exit $rc). The lines above say which."; fi
 }
 
+# adapt_status [PATH...]: git's status as NUL-ended entries "XY path", every untracked file among them whatever the project's
+# settings say, and names as they are. A rename or a copy gives an entry for each of its two names.
+adapt_status() {
+  local entry old
+  git --literal-pathspecs status --porcelain -z --untracked-files=all -- "$@" | while IFS= read -r -d '' entry; do
+    printf '%s\0' "$entry"
+    case "${entry:0:PORCELAIN_STATUS_LEN}" in *[RC]*) IFS= read -r -d '' old && printf '%s\0' "${entry:0:PORCELAIN_PATH_START}$old" ;; esac
+  done
+}
 # adapt_tree [PATH...]: one line per uncommitted path of the working tree, with its status and a hash of its content.
 adapt_tree() {
   local line p
-  git status --porcelain --untracked-files=all -- "$@" | while IFS= read -r line; do
+  adapt_status "$@" | while IFS= read -r -d '' line; do
     p="${line:$PORCELAIN_PATH_START}"
     if [ -f "$p" ]; then printf '%s %s %s\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p" "$(shasum <"$p" | cut -d' ' -f1)"; else printf '%s %s -\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p"; fi
   done
+}
+# adapt_record_installed ENTRY...: the paths whose status is none of the ENTRYs taken before the mutation tool's install
+adapt_record_installed() {
+  local entry was found paths=()
+  while IFS= read -r -d '' entry; do
+    found=""
+    for was in "$@"; do
+      if [ "$was" = "$entry" ]; then found=1; break; fi
+    done
+    [ -n "$found" ] || paths+=("./${entry:$PORCELAIN_PATH_START}")
+  done < <(adapt_status)
+  st_update '.installed = $p' --argjson p "$(jq -cn '$ARGS.positional' --args ${paths[@]+"${paths[@]}"})"
 }
 
 # adapt_own_commit: true when kit-setup is exactly one commit above its recorded base and that commit has the subject the script
@@ -2872,10 +2893,17 @@ adapt_resume_tree() {
 }
 
 adapt_mutation_tool() {
+  local entry before=()
   if [ "$A_mutation" = "$MUTATION_OFF" ] || st_has mutation-tool; then return 0; fi
   say "Installing the mutation testing tool. Its output follows."
+  if [ -n "$(st_get branch)" ]; then
+    while IFS= read -r -d '' entry; do before+=("$entry"); done < <(adapt_status)
+  fi
   sh -c "$mutation_install" || adapt_stop "installing the mutation testing tool failed." 1
-  if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
+  if [ -n "$(st_get branch)" ]; then
+    adapt_record_installed ${before[@]+"${before[@]}"}
+    st_update '.tree = $t' --arg t "$(adapt_tree)"
+  fi
   finish mutation-tool
 }
 
@@ -2901,10 +2929,22 @@ adapt_exclude_copies() {
   say "$scripts_rel/ would be over its limit with the kit's scripts, so the structure check leaves those copies out: ${copies[*]}."
 }
 
-# adapt_stage: everything on the run's branch, once the work tree is known to hold only what the run left
+# adapt_add: stage by name what the run wrote and what the tool's install changed, names taken as they are
+adapt_add() {
+  local path paths=() take=()
+  eval "paths=($(jq -r '(.written // {} | keys) + (.installed // []) | @sh' "$STATE"))"
+  for path in ${paths[@]+"${paths[@]}"}; do
+    # a deleted file that is still in the index is staged as deleted; one that is in neither place has nothing to stage
+    if [ -e "$path" ] || [ -L "$path" ] || git --literal-pathspecs ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+      take+=("$path")
+    fi
+  done
+  [ "${#take[@]}" -eq 0 ] || git --literal-pathspecs add -- "${take[@]}"
+}
+# adapt_stage: everything of the run on the run's branch, once the work tree is known to hold only what the run left
 adapt_stage() {
   adapt_expect
-  git add -A
+  adapt_add
   st_update '.tree = $t' --arg t "$(adapt_tree)"
 }
 
