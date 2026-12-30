@@ -92,7 +92,8 @@ fi
 if [ -z "${!LOCKED_VAR:-}" ]; then
   # shellcheck source=../kit/bin/lib.sh
   source "$LIB" || { echo "run.sh: cannot read $LIB, which holds the check lock" >&2; exit "$EXIT_NO_LIB"; }
-  locked_cmd="$(printf '%q ' env "$LOCKED_VAR=1" bash "$self" "$@")"
+  # exec: a sh that stayed between them (dash) would end on the signal, and the lock would be free before the suites are gone
+  locked_cmd="exec $(printf '%q ' env "$LOCKED_VAR=1" bash "$self" "$@")"
   perl="$(lock_perl)"
   if [ -z "$perl" ] || [ ! -x "$perl" ]; then
     check_lock_run "$locked_cmd"   # says why the lock cannot be taken, or runs unlocked when AGENT_KIT_CHECK_LOCK=off

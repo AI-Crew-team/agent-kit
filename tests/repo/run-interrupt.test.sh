@@ -12,6 +12,7 @@ readonly TICK=0.1
 readonly STATE_TIMEOUT=60
 readonly GATE_TICKS=1200
 readonly CHILD_SECONDS=300
+readonly SLOW_END_SECONDS=1   # a suite takes this long to end, so a lock that is freed too early is always seen
 readonly SUITE_NAMES=(a b)
 readonly WAITING_NAMES=(b c)
 readonly PROCS_PER_SUITE=2   # a suite and the child it starts
@@ -53,8 +54,8 @@ one_case() {
   cp "$src/tests/run.sh" "$repo/tests/"
   cp "$src/kit/bin/lib.sh" "$src/kit/bin/checks/check-lock.pl" "$src/kit/bin/checks/check-ledger" "$repo/kit/bin/"
   for n in "${SUITE_NAMES[@]}"; do
-    printf '#!/usr/bin/env bash\nsleep %s &\necho $! >%s/%s-child-%s\necho $$ >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
-      "$CHILD_SECONDS" "$tmp" "$label" "$n" "$tmp" "$label" "$n" "$tmp" "$GATE_TICKS" "$TICK" >"$repo/tests/$n.test.sh"
+    printf '#!/usr/bin/env bash\ntrap "trap \\\"\\\" TERM; sleep %s; exit" TERM\nsleep %s &\necho $! >%s/%s-child-%s\necho $$ >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
+      "$SLOW_END_SECONDS" "$CHILD_SECONDS" "$tmp" "$label" "$n" "$tmp" "$label" "$n" "$tmp" "$GATE_TICKS" "$TICK" >"$repo/tests/$n.test.sh"
   done
   git -C "$repo" add -A; git -C "$repo" commit -qm c
   mkdir -p "$tmp/runtmp-$label"
