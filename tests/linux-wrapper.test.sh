@@ -356,6 +356,23 @@ other_download "$V1" "$V3" "$V1" "$V3"
 make_bundle "$bundle" "$V2" "$V1" "$V2"
 newer_stays "a download with a newer tag" "$V3" "$V2"
 
+# --- started from a git hook --------------------------------------------------------------------------------------------
+# A hook gets GIT_DIR and friends. With them set, every git call of the command would act on the project of the hook.
+foreign="$tmp/foreign"
+git init -q "$foreign"; echo mine >"$foreign/file"; git -C "$foreign" add -A; gitc -C "$foreign" commit -qm mine
+gitc -C "$foreign" tag v1.0.0
+for variable in "GIT_DIR=$foreign/.git" "GIT_WORK_TREE=$foreign"; do
+  before="$(snapshot "$foreign")"
+  other_download "$V1" "$V1" "$V1"
+  make_bundle "$bundle" "$V2" "$V1" "$V2"
+  out="$(export "${variable?}"; pkg accounts)"; ok_exit "start with ${variable%%=*} set" 0 $?
+  taken_over "start with ${variable%%=*} set"
+  fresh_home
+  out="$(export "${variable?}"; pkg accounts)"; ok_exit "first start with ${variable%%=*} set" 0 $?
+  same "first start with ${variable%%=*} set: origin" "$bundle" "$(origin_url)"
+  same "${variable%%=*} set: the other repository is as it was" "$before" "$(snapshot "$foreign")"
+done
+
 # What is not the download's own link stays.
 for kind in file link; do
   other_download "$V1" "$V1" "$V1"

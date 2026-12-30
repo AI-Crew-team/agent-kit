@@ -2,6 +2,9 @@
 # The command the Linux packages install as /usr/bin/agent-kit. It takes the kit from the bundle the package carries,
 # never from the network, then hands over to the kit's own command.
 set -euo pipefail
+# A git hook sets GIT_DIR and friends: left in place, every git call here would act on the hook's repository.
+# shellcheck disable=SC2046  # one word per variable
+unset $(git rev-parse --local-env-vars)
 
 readonly BUNDLE="${AGENT_KIT_BUNDLE:-/usr/share/agent-kit/agent-kit.bundle}"
 readonly SOURCE="$HOME/.local/share/agent-kit/source" COMMAND="$HOME/.local/bin/agent-kit"
