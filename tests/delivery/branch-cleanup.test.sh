@@ -721,4 +721,32 @@ at "$T_NEW" git -C "$iw" commit -q --allow-empty -m local
 at "$T_NEW" git -C "$iw" merge -q --no-ff -m "Merge the host's integ" host-integ; g branch -q -D host-integ
 run --merged-into integ "$OPT_JUST" feat/slice "$(sha_of feat/slice)" >/dev/null; branch_kept feat/slice "a slice that is not the merge at the tip"
 
+# --- an answer that is empty, or holds two objects, is no answer: the branch stays ------------------------------------------
+readonly SAY_BAD_BRANCH="unreadable answer for" SAY_BAD_INFO="unreadable answer to info"
+readonly SECOND_PROTECTED='{"protected": true, "open": false, "merged": []}'
+readonly TWO_DEFAULTS='{"default_branch": "feat/x"}
+{"default_branch": "main"}'
+answer_file() { echo "$HOST_DIR/${1//\//%}.json"; }
+old_jq
+check "the stand-in ends as jq 1.6 does" 0 "$(printf '' | "$tmp/jq16/jq" -e . >/dev/null 2>&1; echo $?)"
+hosted empty-branch; baseline "$BASELINE_ANCIENT"; ready feat/x; sha="$(sha_of feat/x)"
+cp "$(answer_file feat/x)" "$tmp/whole"; : >"$(answer_file feat/x)"
+for how in "$OPT_BRANCHES $OPT_JUST feat/x $sha" "$OPT_BRANCHES $OPT_OLD"; do
+  out="$(PATH="$tmp/jq16:$PATH" run $how)"; both_kept feat/x "an empty answer on jq 1.6, $how"
+  contains "an empty answer on jq 1.6, $how: says why" "$SAY_BAD_BRANCH feat/x" "$out"
+done
+cp "$tmp/whole" "$(answer_file feat/x)"; run "$OPT_BRANCHES" >/dev/null; both_gone feat/x "control: a whole answer"
+hosted two-branch; baseline "$BASELINE_ANCIENT"; ready feat/x; sha="$(sha_of feat/x)"
+cp "$(answer_file feat/x)" "$tmp/whole"; echo "$SECOND_PROTECTED" >>"$(answer_file feat/x)"
+for how in "$OPT_BRANCHES" "$OPT_BRANCHES $OPT_JUST feat/x $sha" "$OPT_BRANCHES $OPT_OLD"; do
+  out="$(run $how)"; both_kept feat/x "two objects, $how"; contains "two objects, $how: says why" "$SAY_BAD_BRANCH feat/x" "$out"
+done
+cp "$tmp/whole" "$(answer_file feat/x)"; run "$OPT_BRANCHES" >/dev/null; both_gone feat/x "control: one object"
+for content in "" "$TWO_DEFAULTS"; do
+  hosted "info-${#content}"; baseline "$BASELINE_ANCIENT"; ready feat/x; printf '%s' "$content" >"$HOST_DIR/info"
+  out="$(run "$OPT_BRANCHES" "$OPT_JUST" feat/x "$(sha_of feat/x)")"; both_kept feat/x "info [$content]"
+  contains "info [$content]: says why" "$SAY_BAD_INFO" "$out"
+  rm "$HOST_DIR/info"; run "$OPT_BRANCHES" >/dev/null; both_gone feat/x "control: info answers"
+done
+
 exit "$fails"

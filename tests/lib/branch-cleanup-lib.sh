@@ -91,7 +91,7 @@ with_origin() {   # sets bare, whose default branch is main; pushes main, develo
 }
 
 # The stub code host. $HOST_DIR/<branch, / as %>.json is the answer to `branch NAME`; without a file the branch is not
-# protected, has no open request and no merged one. $HOST_DIR/mode: exit code `branch` ends with, or "garbage".
+# protected, has no open request and no merged one. $HOST_DIR/info, when there, is the whole answer to `info`. $HOST_DIR/mode: exit code `branch` ends with, or "garbage".
 # $HOST_DIR/hook, when executable, runs with the branch name before the answer. $HOST_DIR/default is the default branch.
 # `merged BASE SINCE` lists every merged request into BASE from those files, whatever SINCE. $HOST_DIR/merged-mode (else
 # mode) is its exit code, "garbage", or "cut": half of the answer, then exit 0.
@@ -102,7 +102,8 @@ cat >"$HOST_STUB" <<'STUB'
 cmd="${1:-}"; name="${2:-}"
 echo "$*" >>"$HOST_DIR/calls"
 case "$cmd" in
-  info) jq -nc --arg d "$(cat "$HOST_DIR/default" 2>/dev/null || echo main)" '{driver: "stub", change_requests: true, viewer: "me", default_branch: $d, merge_methods: ["merge"], closes: null}' ;;
+  info) if [ -f "$HOST_DIR/info" ]; then cat "$HOST_DIR/info"
+    else jq -nc --arg d "$(cat "$HOST_DIR/default" 2>/dev/null || echo main)" '{driver: "stub", change_requests: true, viewer: "me", default_branch: $d, merge_methods: ["merge"], closes: null}'; fi ;;
   branch)
     [ ! -x "$HOST_DIR/hook" ] || "$HOST_DIR/hook" "$name" >/dev/null 2>&1
     mode="$(cat "$HOST_DIR/mode" 2>/dev/null)"
@@ -128,6 +129,28 @@ case "$cmd" in
   *) exit 3 ;;
 esac
 STUB
+# jq 1.6 ends with 0 under -e when the input holds nothing; newer ones end with 4. old_jq writes a stand-in for it into
+# $tmp/jq16, to put first on PATH.
+old_jq() {
+  export REAL_JQ; REAL_JQ="$(command -v jq)"; mkdir -p "$tmp/jq16"
+  cat >"$tmp/jq16/jq" <<'SHIM'
+#!/usr/bin/env bash
+status=0 other=0
+for a in "$@"; do
+  case "$a" in
+    --exit-status) status=1 ;;
+    --slurp|--null-input) other=1 ;;
+    --*) ;;
+    -*) [[ $a != -*e* ]] || status=1; [[ $a != -*[ns]* ]] || other=1 ;;
+  esac
+done
+[ "$status" -eq 1 ] && [ "$other" -eq 0 ] || exec "$REAL_JQ" "$@"
+input="$(cat)"
+[ -n "${input//[[:space:]]/}" ] || exit 0
+exec "$REAL_JQ" "$@" <<<"$input"
+SHIM
+  chmod +x "$tmp/jq16/jq"
+}
 hosted() {   # hosted NAME [ADAPTER-JSON]: mkrepo with the stub host; sets HOST_DIR
   export HOST_DIR="$tmp/$1.host"; mkdir -p "$HOST_DIR"; : >"$HOST_DIR/calls"
   mkrepo "$1" "${2:-$ADAPTER_HOST}"

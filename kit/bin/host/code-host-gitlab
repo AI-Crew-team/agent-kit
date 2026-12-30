@@ -41,6 +41,8 @@ readonly DRAFT_PREFIX='Draft: '
 readonly BRANCH_MISSING_RE='HTTP 404|404 (Branch )?Not [Ff]ound'
 readonly DRIVER_NAME=code-host-gitlab
 readonly REMOVE_SOURCE_FIELD=remove_source_branch=true
+# The pages of a list, read as a list (-s): at least one, each a list.
+readonly ALL_PAGES='select(length > 0 and all(.[]; type == "array")) | add'
 
 die() { echo "code-host-gitlab: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landing/owner-word" code-host "$@" 2>&1)"; then
@@ -165,7 +167,8 @@ requests() {
   local pages
   # A failure ends here: bash does not pass set -e into $(...), and it must never read as "no requests".
   pages="$(api --paginate -X GET "$P/merge_requests" -f state="$1" -f "$2=$3" -f per_page="$PER_PAGE" "${@:4}")" || exit $?
-  jq -cs 'add // []' <<<"$pages"
+  # No page at all is no answer, never "no requests".
+  jq -ces "$ALL_PAGES" <<<"$pages" || die "glab gave no list of merge requests" "$EXIT_FAILED"
 }
 
 cmd_branch() {

@@ -128,7 +128,12 @@ readonly TOOL_CODE_HOST_BRANCH=branch
 readonly TOOL_CODE_HOST_MERGED=merged
 readonly HOST_EXIT_NONE=3
 readonly HOST_UNASKED="" HOST_OK=ok HOST_NONE=none HOST_FAILED=failed
-readonly HOST_ANSWER='type == "object" and (.protected | type == "boolean") and (.open | type == "boolean") and (.merged | type == "array")'
+# The host's answers, read as a list (-s): one object and nothing else. jq 1.6 ends with 0 on empty input and judges only
+# the last of several.
+readonly HOST_ANSWER='length == 1 and (.[0] | type == "object" and (.protected | type == "boolean") and (.open | type == "boolean")
+  and (.merged | type == "array"))'
+readonly HOST_INFO='length == 1 and (.[0] | type == "object" and (.default_branch | . == null or type == "string"))'
+readonly HOST_DEFAULT='.[0].default_branch // empty'
 readonly HOST_LIST='length == 1 and (.[0] | type == "object" and (.merged | type == "array")
   and all(.merged[]; (.branch | type == "string") and (.head | type == "string")))'
 readonly SINCE_FILE=branch-cleanup.since
@@ -541,7 +546,8 @@ host_start() {
   [ "$host_state" = "$HOST_UNASKED" ] || return 0
   host_state="$HOST_OK"
   host_ask "$TOOL_CODE_HOST_INFO" || return 0
-  host_default="$(jq -r '.default_branch // empty' <<<"$HOST_OUT" 2>/dev/null)" || host_fail "unreadable answer to $TOOL_CODE_HOST_INFO"
+  jq -es "$HOST_INFO" >/dev/null 2>&1 <<<"$HOST_OUT" && host_default="$(jq -rs "$HOST_DEFAULT" <<<"$HOST_OUT" 2>/dev/null)" ||
+    host_fail "unreadable answer to $TOOL_CODE_HOST_INFO"
 }
 
 # load_merged: the host's requests merged into the dev branch, asked once, whatever the number of local branches. A dry run
@@ -574,7 +580,7 @@ host_facts() {
   PROTECTED=false; OPEN=false; HOST_PROOF="$LIST_SAME"; HOST_AT=""; HOST_OTHER="$LIST_OTHER"
   [ "$3" -eq 1 ] && [ "$host_state" = "$HOST_OK" ] || return 0
   host_ask "$TOOL_CODE_HOST_BRANCH" "$1" || return 0
-  jq -e "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
+  jq -es "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
   out="$(jq -r --arg sha "$2" --arg dev "$dev" '
     [.merged[] | select(.base == $dev)] as $in | [$in[] | select(.head == $sha)] as $same

@@ -45,6 +45,10 @@ readonly NOT_FOUND_RE='Could not resolve to a (PullRequest|Repository)'
 readonly STATUS_BOTS='^(github-actions|vercel|netlify)(\[bot\])?$'
 readonly HOST_NOT_FOUND='HTTP 404'
 readonly RULE_NO_DELETE=deletion
+# The answers about a branch, read as a list (-s): one object with a boolean `protected`, one list of rules; anything else
+# prints nothing.
+readonly ONE_BRANCH='if length == 1 and (.[0] | type == "object" and (.protected | type) == "boolean") then .[0].protected else empty end'
+readonly ONE_RULE_LIST='if length == 1 and (.[0] | type) == "array" then any(.[0][]; .type == $t) else empty end'
 readonly DRIVER_NAME=code-host-github
 readonly MERGED_PREFIX='merged '
 readonly STATE_OPEN=OPEN
@@ -165,20 +169,28 @@ api_or_missing() {
     echo "$DRIVER_NAME: gh failed: $(tail -n 1 "$err")" >&2; rm -f "$err"; exit "$EXIT_FAILED"
   fi
   rm -f "$err"
+  # An empty answer is not "no such thing".
+  [ -n "$out" ] || die "gh gave an empty answer for $1" "$EXIT_FAILED"
   printf '%s\n' "$out"
 }
 
 # host_protected NAME: true or false. A branch the host no longer has is not protected. Every host call here ends the
 # function on its own when it fails: bash does not pass set -e into $(...), and a failure must never read as "no".
 host_protected() {
-  local enc branch rules
+  local enc branch rules protected
   enc="$(jq -rn --arg b "$1" '$b | @uri')"
   branch="$(api_or_missing "repos/$REPO/branches/$enc")" || exit "$EXIT_FAILED"
   [ -n "$branch" ] || { echo false; return 0; }
-  if [ "$(jq -r '.protected == true' <<<"$branch")" = true ]; then echo true; return 0; fi
+  protected="$(jq -rs "$ONE_BRANCH" <<<"$branch")" || protected=""
+  case "$protected" in
+    true) echo true; return 0 ;;
+    false) ;;
+    *) die "cannot read the answer about the branch $1" "$EXIT_FAILED" ;;
+  esac
   rules="$(api_or_missing "repos/$REPO/rules/branches/$enc")" || exit "$EXIT_FAILED"
   [ -n "$rules" ] || { echo false; return 0; }
-  jq -r --arg t "$RULE_NO_DELETE" 'any(.[]; .type == $t)' <<<"$rules"
+  protected="$(jq -rs --arg t "$RULE_NO_DELETE" "$ONE_RULE_LIST" <<<"$rules")" || protected=""
+  case "$protected" in true|false) echo "$protected" ;; *) die "cannot read the rules of the branch $1" "$EXIT_FAILED" ;; esac
 }
 
 # host_open NAME: true when an open request (a draft too) of this repository has NAME as its head, or any has it as its base.
@@ -351,7 +363,7 @@ where_it_stands() {
   # shellcheck disable=SC2016  # $vars are GraphQL's
   graphql 'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     id state mergeCommit { oid } isInMergeQueue autoMergeRequest { enabledAt } } } }' \
-    -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$NUMBER" | jq -ce '.data.repository.pullRequest'
+    -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$NUMBER" | jq -ces 'select(length == 1) | .[0].data.repository.pullRequest'
 }
 
 cmd_merge() {

@@ -38,7 +38,8 @@ chmod +x "$tmp/ssh"; export GIT_SSH_COMMAND="$tmp/ssh" GIT_SSH_VARIANT=simple
 
 # The fake host state, $STATE: prs.json (GitHub's shape, as `gh pr list --json` names the fields), protected (names, one per
 # line), branches (names the host has), fail (every call fails), queue (a merge is queued), failpage / cutpage (the number of
-# the page of the merged list that fails, or comes half).
+# the page of the merged list that fails, or comes half). branchanswer, ruleanswer, stands: the whole answer about a branch,
+# about its rules, and about where a request stands. noanswer (glab): the state whose list of requests gets no answer.
 export STATE="$tmp/state"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
@@ -75,13 +76,16 @@ if [ "${1:-}" = api ]; then
     graphql)   # where a request stands, merge queue included; or the repository (`info`)
       case "${q[*]}" in *defaultBranchRef*) out '{"data":{"viewer":{"login":"me"},"repository":{"defaultBranchRef":{"name":"main"},"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false}}}'; exit 0 ;; esac
       [ ! -e "$STATE/unread" ] || { rm "$STATE/unread"; echo "gh: could not connect" >&2; exit 1; }   # once
+      [ ! -e "$STATE/stands" ] || { cat "$STATE/stands"; exit 0; }
       n=""; for kv in ${q[@]+"${q[@]}"}; do case "$kv" in number=*) n="${kv#number=}" ;; esac; done
       out "$(jq -c --arg n "$n" '{data: {repository: {pullRequest: (.[] | select((.number | tostring) == $n)
         | {id: "PR", state, mergeCommit, isInMergeQueue, autoMergeRequest})}}}' "$STATE/prs.json")" ;;
     repos/o/r) out '{"default_branch":"main","full_name":"o/r","owner":{"login":"o"}}' ;;
     repos/o/r/branches/*/protection) n="${path#repos/o/r/branches/}"; n="${n%/protection}"; protected "$n" || missing; out '{}' ;;
-    repos/o/r/rules/branches/*) n="${path#repos/o/r/rules/branches/}"; if protected "$n"; then out '[{"type":"deletion"}]'; else out '[]'; fi ;;
-    repos/o/r/branches/*) n="${path#repos/o/r/branches/}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
+    repos/o/r/rules/branches/*) [ ! -e "$STATE/ruleanswer" ] || { cat "$STATE/ruleanswer"; exit 0; }
+      n="${path#repos/o/r/rules/branches/}"; if protected "$n"; then out '[{"type":"deletion"}]'; else out '[]'; fi ;;
+    repos/o/r/branches/*) [ ! -e "$STATE/branchanswer" ] || { cat "$STATE/branchanswer"; exit 0; }
+      n="${path#repos/o/r/branches/}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
       if protected "$n"; then p=true; else p=false; fi; out "$(jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}')" ;;
     repos/o/r/pulls)
       [ "$page" != "$(cat "$STATE/failpage" 2>/dev/null)" ] || { echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
@@ -147,6 +151,7 @@ case "$path" in
   projects/g%2Fp/repository/branches/*) n="${path##*/}"; n="${n//%2F//}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
     if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}' ;;
   projects/g%2Fp/merge_requests)
+    [ ! -e "$STATE/noanswer" ] || [ "$state" != "$(cat "$STATE/noanswer")" ] || exit 0
     if [ "$method" = POST ]; then echo '{"iid":9,"web_url":"https://gitlab.example.com/g/p/-/merge_requests/9"}'
     else answer="$(mrs | jq -c --arg s "$source_b" --arg t "$target_b" --arg st "$state" '[.[] | select(($s == "" or .source_branch == $s) and ($t == "" or .target_branch == $t) and ($st == "" or $st == "all" or .state == $st))]')"
       if [ -e "$STATE/cutpage" ]; then printf '%s' "${answer:0:${#answer}/2}"; else printf '%s\n' "$answer"; fi; fi ;;
@@ -486,5 +491,27 @@ for hu in "github git@github.com:$REPO_PATH.git https://github.com/$REPO_PATH/pu
     contains "$h: a list cut off halfway $how: says why" "the code host did not answer" "$out"
   done
 done
+
+# --- an answer that is empty, or holds two objects, is no answer: nothing is deleted or held on its word ------------------------
+readonly GH_PROTECTED='{"name": "feat/x", "protected": true}' GH_FREE='{"name": "feat/x", "protected": false}'
+readonly TWO_STANDS='{"data": {"repository": {"pullRequest": {"id": "PR", "state": "OPEN", "isInMergeQueue": false, "autoMergeRequest": {"enabledAt": "x"}}}}}
+{"data": {"repository": {"pullRequest": {"id": "PR", "state": "OPEN", "isInMergeQueue": false, "autoMergeRequest": null}}}}'
+readonly SAY_NOTHING_HELD="nothing to hold" STATE_OPENED=opened
+URL_BASE="https://github.com/$REPO_PATH/pull/"; reset; newrepo ghq "git@github.com:$REPO_PATH.git"
+for content in "" "$GH_PROTECTED
+$GH_FREE"; do
+  reset; echo feat/x >"$STATE/branches"; printf '%s' "$content" >"$STATE/branchanswer"
+  out="$(branch_info feat/x)"; rc=$?; refused "github: branch answer [$content]"
+  prepare; printf '%s' "$content" >"$STATE/branchanswer"; merge_pr
+  check "merge, branch answer [$content]" 0 "$rc"; kept_remote "$HEAD_SHA" "branch answer [$content]"
+done
+reset; echo feat/x >"$STATE/branches"; : >"$STATE/ruleanswer"; out="$(branch_info feat/x)"; rc=$?; refused "github: an empty list of rules"
+prepare; : >"$STATE/ruleanswer"; merge_pr; check "merge, no answer about rules" 0 "$rc"; kept_remote "$HEAD_SHA" "no answer about rules"
+reset; printf '%s\n' "$TWO_STANDS" >"$STATE/stands"; pr "$PR" OPEN feat/x "$H1" develop
+out="$(cd "$R" && "$gh_drv" hold "$PR" 2>"$tmp/err")"; rc=$?
+{ [ "$rc" != 0 ] && [ "$out" != "$SAY_NOTHING_HELD" ]; } || { echo "  hold on two objects: exit $rc, said [$out]"; fails=$((fails+1)); }
+URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"; reset; newrepo glq "git@gitlab.example.com:$GL_PATH.git"
+reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop; echo "$STATE_OPENED" >"$STATE/noanswer"
+out="$(branch_info feat/x)"; rc=$?; refused "gitlab: no answer about open requests"
 
 exit "$fails"
