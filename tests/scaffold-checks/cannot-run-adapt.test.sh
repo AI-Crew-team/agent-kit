@@ -146,6 +146,28 @@ go_project() { repo "$1"; put go.mod 'module demo' '' "$GO_LINE"; put main.go 'p
 py_project() { repo "$1"; put src/app.py "print($MAGIC)"; commit; }
 readonly GO_LINE='go 1.25'
 
+# named CASE LINTER: a JavaScript project whose settings name LINTER, which does not exist
+named() {
+  repo "$1"; put package.json '{"name":"proj","private":true}'; put src/app.js 'export {};'
+  put agent-kit.json "{\"code_checks\":{\"literals\":{\"linter\":[\"$2\"]}}}"; commit
+  adapt_answers committed '.profile = "js-service"'
+  adapt
+}
+named_path() {
+  named named-path ./tools/absent
+  exits "a named linter at a path: the run stops" "$EXIT_STOPPED"
+  matches "a named linter at a path: it is named" 'tools/absent' "$out"
+  no_ "a named linter at a path: nothing is left out" grep -qF "$LEFT_OUT_WORDS" <<<"$out"
+  no_ "a named linter at a path: no kit-setup branch" git -C "$P" rev-parse -q --verify refs/heads/kit-setup
+}
+named_bare() {
+  named named-bare no-such-linter
+  exits "a named linter looked up on PATH: the run finishes" "$EXIT_DONE"
+  matches "a named linter looked up on PATH: the check is left out" "literals check $LEFT_OUT_WORDS" "$out"
+}
+
+later named-path named_path
+later named-bare named_bare
 later python tool python literals "$(python_killed)"
 later parse unparsable
 later config unreadable_config

@@ -68,6 +68,13 @@ script "$R/oxlint-killed" "$KILL"
 settings '{"code_checks":{"literals":{"linter":["./oxlint-killed"]}}}'
 run; failing "a linter that is killed"
 
+# only a bare name is looked up on PATH, so only that can be missing: a command with a path in it is the project's own
+for command in ./tools/absent tools/absent "$R/tools/absent"; do
+  settings "{\"code_checks\":{\"literals\":{\"linter\":[\"$command\"]}}}"
+  run; failing "a configured linter at a path that does not exist, $command"
+  grep -qF -- "${command#./}" <<<"$all" || fail "a configured linter at a path, $command: it is not named: $err"
+done
+
 # --- the Vue compiler ----------------------------------------------------------------------------------------------------------
 new_repo vue
 put src/App.vue '<template>' '  <h1></h1>' '</template>'
