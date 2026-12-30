@@ -2,6 +2,7 @@
 # One full check at a time: check-commit and test-first --red run the adapter's `check` under a machine-wide kernel
 # file lock (flock, taken by check-lock.pl). The lock file is $AGENT_KIT_CHECK_LOCK_DIR/lock; the kernel frees it when
 # no process holds the file open, so these tests kill holders with kill -KILL and expect no stale state.
+# Turns: every runner holds a ticket in $AGENT_KIT_CHECK_LOCK_DIR/lock.queue while it waits, oldest first.
 # STRESS_LOCK_OFF=1 runs the stress case without the lock, to show that it can fail (it must then report overlaps).
 source "$(dirname "$0")/../lib/lib.sh"
 # shellcheck source=../lib/load-stub.sh
@@ -40,6 +41,15 @@ readonly WAITERS_OF_THREE=2
 readonly EXIT_RUNNER_ERROR=70
 readonly LEFTOVER_SECONDS=60
 readonly LEFTOVER_LIMIT_SECONDS=20
+# turns: a waiter with a slow poll loses against faster ones unless the order of arrival decides
+readonly SLOW_WAITER_POLL=2 MIDDLE_WAITER_POLL=1 FAST_WAITER_POLL=0.05
+readonly NEWCOMERS=3
+# sorts before the ticket of any real runner, however wide the time in its name is padded
+readonly OLDEST_TICKET=000000000000000000000000-1
+readonly STALE_TICKET_AGE=120
+readonly FRESH_TICKET_AGE=30
+readonly FIRST_INHERITED_FD=3
+readonly LAST_INHERITED_FD=254
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 started_pids=""
 cleanup() {
@@ -450,5 +460,168 @@ for lock in on off; do
   row_is "slow sampler, lock $lock: ran_s is the check's own time" "$AGENT_KIT_CHECK_LOG" ".ran_s == $RAN_SECONDS"
 done
 rm -f "$stub/slow" "$stub/epoch"
+
+# --- turns: first come, first served ------------------------------------------------------------------------------------------
+queue="$lockfile.queue"
+order="$tmp/order"
+jq -nc --arg c "$slow_check" '{check: $c, test_paths: ["tests/**"]}' >"$adapter"
+queue_list() { /bin/ls -A "$queue" 2>/dev/null; }
+# tickets_of PID: how many tickets name that runner
+tickets_of() { queue_list | /usr/bin/grep -Ec "^[0-9]+-$1\$"; }
+order_now() { tr '\n' ' ' <"$order" | sed 's/ $//'; }
+queue_empty() {   # queue_empty LABEL: the queue folder is there and holds nothing
+  [ -d "$queue" ] || { echo "  $1: there is no queue folder"; fails=$((fails+1)); return; }
+  [ -z "$(queue_list)" ] || { echo "  $1: tickets left in the queue: $(queue_list | tr '\n' ' ')"; fails=$((fails+1)); }
+}
+# wait_until LABEL COMMAND...: until COMMAND succeeds; a failure after STATE_TIMEOUT seconds
+wait_until() {
+  local label="$1" began=$SECONDS
+  shift
+  until "$@"; do
+    [ $((SECONDS - began)) -lt "$STATE_TIMEOUT" ] || { echo "  $label: timed out waiting"; fails=$((fails+1)); return 1; }
+    sleep "$TICK"
+  done
+}
+# run_queued NAME TIMEOUT POLL: a runner in the foreground whose command appends NAME to $order
+run_queued() {
+  "$perl_bin" "$runner" "$lockfile" "$2" "$3" "$tmp/q.$1.status" -- sh -c "echo $1 >>$order" >"$tmp/q.$1.out" 2>&1
+}
+# start_waiter NAME POLL [TIMEOUT]: the same in the background, returning once it says it waits; sets waiter_pid
+start_waiter() {
+  : >"$tmp/q.$1.out"
+  "$perl_bin" "$runner" "$lockfile" "${3:-$RUN_TIMEOUT}" "$2" "$tmp/q.$1.status" -- sh -c "echo $1 >>$order" >"$tmp/q.$1.out" 2>&1 &
+  waiter_pid=$!
+  started_pids="$started_pids $waiter_pid"
+  wait_count 1 "$WAITING_LINE" "$tmp/q.$1.out"
+}
+# hold_ticket FILE AGE RENEW: a process that holds the flock on the ticket FILE, last renewed AGE seconds ago; with
+# RENEW 1 it keeps that age, so a fresh one stays fresh on a busy computer. Sets ticket_pid.
+hold_ticket() {
+  : >"$tmp/ticket.ready"
+  "$perl_bin" -e 'use Fcntl qw(:flock); my ($file, $age, $renew, $ready, $tick) = @ARGV;
+    open(my $h, ">", $file) or die; flock($h, LOCK_EX) or die;
+    sub stamp { my $at = time() - $age; utime($at, $at, $file) }
+    stamp(); open(my $r, ">", $ready) or die; print $r "ready\n"; close $r;
+    while (1) { stamp() if $renew; select(undef, undef, undef, $tick) }' "$1" "$2" "$3" "$tmp/ticket.ready" "$TICK" &
+  ticket_pid=$!
+  started_pids="$started_pids $ticket_pid"
+  wait_count 1 ready "$tmp/ticket.ready"
+}
+drop_ticket() { kill -KILL "$ticket_pid" 2>/dev/null; wait "$ticket_pid" 2>/dev/null; rm -f "${queue:?}/${OLDEST_TICKET:?}"; }
+ticket_is_held() { "$perl_bin" -e 'use Fcntl qw(:flock); open(my $h, "<", $ARGV[0]) or exit 1; exit(flock($h, LOCK_EX | LOCK_NB) ? 1 : 0)' "$1"; }
+ticket_age_below() { "$perl_bin" -e 'use File::stat; my $s = stat($ARGV[0]) or exit 1; exit(time() - $s->mtime < $ARGV[1] ? 0 : 1)' "$1" "$2"; }
+
+# --- after a run and after a timeout no ticket is left; a runner that holds the lock has none ---------------------------------
+: >"$order"
+run_queued plain "$SHORT_RUN_TIMEOUT" "$TICK"; check "a run on a free lock" 0 "$?"
+queue_empty "after a run"
+hold_lock "$LONG_HOLD_SECONDS"
+queue_empty "while a runner holds the lock"
+run_queued late "$LOCK_TIMEOUT_SECONDS" "$TICK"; check "a run that times out" "$EXIT_RUNNER_TIMEOUT" "$?"
+queue_empty "after a timeout"
+free_holder
+
+# --- a waiter's ticket: named by arrival and PID, held, renewed at every poll ---------------------------------------------------
+: >"$order"
+hold_lock "$LONG_HOLD_SECONDS"
+start_waiter seen "$TICK"
+check "a waiter has one ticket" 1 "$(tickets_of "$waiter_pid")"
+ticket="$queue/$(queue_list | /usr/bin/grep -E "^[0-9]+-$waiter_pid\$" | head -n 1)"
+if [ -f "$ticket" ]; then
+  ticket_is_held "$ticket" || { echo "  the waiter does not hold the flock on its ticket"; fails=$((fails+1)); }
+  "$perl_bin" -e 'my $at = time() - $ARGV[1]; utime($at, $at, $ARGV[0])' "$ticket" "$STALE_TICKET_AGE"
+  wait_until "the waiter renews its ticket" ticket_age_below "$ticket" "$FRESH_TICKET_AGE"
+fi
+free_holder
+wait "$waiter_pid"; check "the watched waiter runs" 0 "$?"
+
+# --- a waiter runs before a run that starts after it, however often the lock is free in between ---------------------------------------
+: >"$order"
+hold_lock "$LONG_HOLD_SECONDS"
+start_waiter first "$SLOW_WAITER_POLL"
+starved_pid="$waiter_pid"
+free_holder
+n=1; while [ "$n" -le "$NEWCOMERS" ]; do
+  run_queued "new$n" "$RUN_TIMEOUT" "$STRESS_POLL_SECONDS"; check "newcomer $n passes" 0 "$?"
+  n=$((n+1))
+done
+wait "$starved_pid"; check "the starved waiter passes" 0 "$?"
+check "the waiter runs before every newer run" "first new1 new2 new3" "$(order_now)"
+contains "a newer run says it waits, also on a free lock" "$WAITING_LINE" "$(cat "$tmp/q.new1.out")"
+contains "a newer run says it waited" "check lock: waited" "$(cat "$tmp/q.new1.out")"
+lacks "a newer run's status says at least one second" "ran 0" "$(cat "$tmp/q.new1.status")"
+
+# --- three waiters run in the order they came -----------------------------------------------------------------------------------------
+: >"$order"
+hold_lock "$LONG_HOLD_SECONDS"
+start_waiter early "$SLOW_WAITER_POLL"; w1="$waiter_pid"
+start_waiter middle "$MIDDLE_WAITER_POLL"; w2="$waiter_pid"
+start_waiter late "$FAST_WAITER_POLL"; w3="$waiter_pid"
+free_holder
+wait "$w1" "$w2" "$w3"
+check "three waiters run in arrival order" "early middle late" "$(order_now)"
+
+# --- a waiter killed at the front does not hold up the ones behind it, and its ticket goes ----------------------------------------------
+# The timeout of the one behind is shorter than the age at which a held ticket is skipped.
+: >"$order"
+hold_lock "$LONG_HOLD_SECONDS"
+start_waiter front "$TICK"; front="$waiter_pid"
+start_waiter behind "$TICK" "$SHORT_RUN_TIMEOUT"; behind="$waiter_pid"
+check "the front waiter has a ticket" 1 "$(tickets_of "$front")"
+kill -KILL "$front"; wait "$front" 2>/dev/null
+free_holder
+wait "$behind"; check "the waiter behind a killed one passes" 0 "$?"
+check "only the waiter behind ran" "behind" "$(order_now)"
+run_queued after "$SHORT_RUN_TIMEOUT" "$TICK"; check "the run after a killed waiter" 0 "$?"
+check "the killed waiter's ticket is gone" 0 "$(tickets_of "$front")"
+
+# --- tickets of others: an unheld one is deleted, a held stale one is skipped and kept, a held fresh one blocks -----------------------------
+mkdir -p "$queue"
+: >"$order"
+: >"$queue/$OLDEST_TICKET"
+run_queued unheld "$SHORT_RUN_TIMEOUT" "$TICK"; check "an unheld ticket does not block" 0 "$?"
+[ ! -e "$queue/$OLDEST_TICKET" ] || { echo "  an unheld ticket was not deleted"; fails=$((fails+1)); rm -f "${queue:?}/${OLDEST_TICKET:?}"; }
+hold_ticket "$queue/$OLDEST_TICKET" "$STALE_TICKET_AGE" 0
+run_queued stale "$SHORT_RUN_TIMEOUT" "$TICK"; check "a held stale ticket does not block" 0 "$?"
+[ -e "$queue/$OLDEST_TICKET" ] || { echo "  a held stale ticket was deleted"; fails=$((fails+1)); }
+drop_ticket
+: >"$order"
+hold_ticket "$queue/$OLDEST_TICKET" 0 1
+run_queued blocked "$LOCK_TIMEOUT_SECONDS" "$TICK"; check "a held fresh ticket blocks until the timeout" "$EXIT_RUNNER_TIMEOUT" "$?"
+[ ! -s "$order" ] || { echo "  the command ran past a held fresh ticket"; fails=$((fails+1)); }
+contains "waiting for an older ticket is waiting" "$WAITING_LINE" "$(cat "$tmp/q.blocked.out")"
+contains "waiting for an older ticket ends in the timeout status" "timeout" "$(cat "$tmp/q.blocked.status")"
+drop_ticket
+
+# --- COMMAND gets no ticket, and what it leaves behind keeps none ----------------------------------------------------------------------------
+# A ticket is deleted before COMMAND starts, so an inherited one shows as an open file with no name left.
+nameless="$tmp/nameless"
+"$perl_bin" "$runner" "$lockfile" "$SHORT_RUN_TIMEOUT" "$TICK" "$tmp/q.fd.status" -- "$perl_bin" -e 'use File::stat; my ($out, $first, $last) = @ARGV; my $n = 0;
+  for my $fd ($first .. $last) { open(my $h, "<&", $fd) or next; my $s = stat($h); $n++ if $s && -f $h && $s->nlink == 0 }
+  open(my $o, ">", $out) or die; print $o "$n\n"' "$nameless" "$FIRST_INHERITED_FD" "$LAST_INHERITED_FD" >/dev/null 2>&1
+check "the descriptor probe runs" 0 "$?"
+check "COMMAND inherits no ticket" 0 "$(cat "$nameless")"
+"$perl_bin" "$runner" "$lockfile" "$SHORT_RUN_TIMEOUT" "$TICK" "$tmp/q.bg.status" -- sh -c "sleep $LEFTOVER_SECONDS >/dev/null 2>&1 & echo \$! >$tmp/queue-leftover.pid" >/dev/null 2>&1
+check "a command that leaves a background process passes" 0 "$?"
+leftover="$(cat "$tmp/queue-leftover.pid")"; started_pids="$started_pids $leftover"
+queue_empty "with a leftover background process"
+run_queued next "$LEFTOVER_LIMIT_SECONDS" "$TICK"; check "the next run does not wait for the leftover" 0 "$?"
+lacks "the next run did not wait" "$WAITING_LINE" "$(cat "$tmp/q.next.out")"
+kill "$leftover" 2>/dev/null
+
+# --- a queue folder that cannot be used: one line, no turns, the lock as before -------------------------------------------------------------------
+rm -rf "${queue:?}"
+echo plain >"$queue"
+: >"$order"
+run_queued noqueue "$SHORT_RUN_TIMEOUT" "$TICK"; check "no queue: the check runs" 0 "$?"
+check "no queue: the command ran" "noqueue" "$(order_now)"
+contains "no queue: status" "ran " "$(cat "$tmp/q.noqueue.status")"
+check "no queue: one line says so" 1 "$(/usr/bin/grep -c '^check lock: no queue' "$tmp/q.noqueue.out")"
+hold_lock "$LONG_HOLD_SECONDS"
+: >"$order"
+run_queued noqueue-held "$LOCK_TIMEOUT_SECONDS" "$TICK"; check "no queue: the lock still excludes" "$EXIT_RUNNER_TIMEOUT" "$?"
+[ ! -s "$order" ] || { echo "  no queue: the command ran while the lock was held"; fails=$((fails+1)); }
+free_holder
+rm -f "${queue:?}"
 
 exit "$fails"
