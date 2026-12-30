@@ -2187,6 +2187,8 @@ step_tracker_setup() {
 KIT_BRANCH="kit-setup"
 cand=""
 pipe_dir=""
+# for the exit trap: the run reached its end, a refusal has said how to start over, the failed step is the tool's install
+adapt_ok="" adapt_told="" adapt_installing=""
 csrc=""   # where the candidates read the project's own files from: empty means the working tree
 KIT_SUBJECT="chore: add the kit's files (agent-kit.json, scripts and the Task tracking section)"
 # The subject before the kit took up Conventional Commits: a run killed right after its commit may have left it.
@@ -2463,6 +2465,7 @@ adapt_start_over() {
 adapt_refuse() {
   local kind=""
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then kind="uncommitted "; fi
+  adapt_told=1
   die "a run of this script stopped partway, and these ${kind}paths are not as it left them:
 $(sed 's/^/  - /' <<<"$1")
 $(adapt_start_over)" "$EXIT_REFUSAL"
@@ -2481,23 +2484,41 @@ adapt_wrote_anything() {
 # adapt_stop MESSAGE [INSTALLING]: a step failed. Nothing more is changed: no delete, no restore, no reset, no checkout.
 # INSTALLING is 1 when the failed step is the mutation tool's install.
 adapt_stop() {
-  local branch
   printf 'scaffold: %s\n' "$1" >&2
-  if ! adapt_wrote_anything; then exit "$EXIT_FAILED"; fi
-  {
-    say ""
-    say "Nothing was undone. This run wrote these files:"
-    adapt_written | sed 's/^/  - /'
-    if [ "${2:-0}" = 1 ] || { [ "$A_mutation" != "$MUTATION_OFF" ] && st_has mutation-tool; }; then
-      say "The mutation tool's install command may have changed more: git status shows it."
-    fi
-    branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true)"
-    if [ -n "$(st_get branch)" ]; then say "The project is on the branch $branch now; it was on $(st_get orig)."
-    else say "No branch was made: the project is on $branch, as before."; fi
-    say "To go on, run the same command again. It picks up where it stopped while these files are as the run left them, and refuses otherwise, saying how to start over."
-  } >&2
+  adapt_installing="${2:-}"
   exit "$EXIT_FAILED"
 }
+adapt_stop_says() {
+  local branch
+  say ""
+  say "Nothing was undone. This run wrote these files:"
+  adapt_written | sed 's/^/  - /'
+  if [ -n "$adapt_installing" ] || { [ "$A_mutation" != "$MUTATION_OFF" ] && st_has mutation-tool; }; then
+    say "The mutation tool's install command may have changed more: git status shows it."
+  fi
+  branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true)"
+  if [ -z "$(st_get branch)" ]; then say "No branch was made: the project is on $branch, as before."
+  else
+    say "The project is on the branch $branch now; it was on $(st_get orig)."
+    if adapt_own_commit; then say "The kit's files are committed on $KIT_BRANCH; the run stopped after that commit."; fi
+  fi
+  say "To go on, run the same command again. It picks up where it stopped while these files are as the run left them, and refuses otherwise, saying how to start over."
+}
+# adapt_exit: the one exit trap of adapt mode. A run that does not reach its end after its first write says what it wrote,
+# once, unless a refusal has said how to start over. The exit code stays. bash 3.2 can report 0 for an unbound variable.
+adapt_exit() {
+  local rc=$?
+  [ "$BASH_SUBSHELL" = 0 ] || return "$rc"
+  set +e
+  if [ -z "$adapt_ok" ]; then
+    [ "$rc" != 0 ] || rc="$EXIT_FAILED"
+    if [ -z "$adapt_told" ] && adapt_wrote_anything; then adapt_stop_says >&2; fi
+  fi
+  rm -rf "${cand:-}" "$pipe_dir" ${branch_tree:+"$branch_tree" "$branch_tree.index"}
+  exit "$rc"
+}
+# adapt_done: the run reached its end
+adapt_done() { adapt_ok=1; exit 0; }
 # adapt_link REL: the first symbolic link on the way to REL, or REL itself. In the private layout private/ may be one.
 adapt_link() {
   local rest="$1" at="" part
@@ -2545,6 +2566,16 @@ adapt_destinations() {
     if [ "$rel" != "$ak_rel" ] && adapt_would_write "$rel"; then printf '%s\n' "$rel"; fi
   done < <(adapt_files)
 }
+# adapt_check_kind REL: refused when a file stands where a folder is needed, or anything but a file where a file is
+adapt_check_kind() {
+  local rest="$1" at="" part
+  while [ "$rest" != "${rest#*/}" ]; do
+    part="${rest%%/*}" rest="${rest#*/}"
+    at="${at:+$at/}$part"
+    [ ! -e "$target/$at" ] || [ -d "$target/$at" ] || die "$at is a file, and the run needs a folder there. Nothing was written. Move it away, then run this again."
+  done
+  [ ! -e "$target/$1" ] || [ -f "$target/$1" ] || die "$1 is not a file, and the run keeps a file there. Nothing was written. Move it away, then run this again."
+}
 # adapt_check_paths: refused before the first write: a link that would take a write elsewhere, and in the committed layout an
 # ignore rule that would keep a file of the kit out of its commit
 adapt_check_paths() {
@@ -2555,6 +2586,8 @@ adapt_check_paths() {
       die "$link is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the project, then run this again."
     fi
   done < <(adapt_destinations; adapt_own_files)
+  # the kit's scripts too: one is copied only when nothing is there
+  while IFS= read -r rel; do adapt_check_kind "$rel"; done < <(adapt_destinations; adapt_scripts | cut -d' ' -f1; adapt_own_files)
   [ "$A_layout" = "$LAYOUT_COMMITTED" ] || return 0
   adapt_check_exclude
   while IFS= read -r rel; do
@@ -2568,6 +2601,7 @@ adapt_check_paths() {
 adapt_check_exclude() {
   local ex at
   ex="$(exclude_file)"
+  [ ! -e "$ex" ] || [ -f "$ex" ] || die "$ex is not a file, and the run keeps a file there. Nothing was written. Move it away, then run this again."
   if grep -qxF -- "$PRIVATE_IGNORE_LINE" "$ex" 2>/dev/null; then return 0; fi
   for at in "$(dirname "$ex")" "$ex"; do
     [ ! -L "$at" ] || die "$at is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the repository, then run this again."
@@ -2615,6 +2649,8 @@ adapt_preflight() {
     [ -z "$dirty" ] || die "the working tree has uncommitted changes, and the kit's commit must hold only its own files. Commit or stash these, or choose the private layout, which commits nothing:
 $dirty"
   fi
+  # the checks' trial reads the adapter, so its kind is looked at first
+  adapt_check_kind "$ak_rel"
   adapt_candidates
   adapt_check_paths
   if [ -z "$STATE" ]; then adapt_check_own; fi
@@ -2797,6 +2833,7 @@ adapt_prove_paths() {
   prove_one "$FORMAT_IGNORE" "$cand/format"
   while read -r n src; do prove_one "$n" "$src"; done < <(adapt_scripts)
   rm -rf "$cand" "$bd"; cand="$keep_cand"
+  [ -z "$bad" ] || adapt_told=1
   [ -z "$bad" ] || die "an earlier run of this script stopped while it wrote the kit's files, and these paths differ from the commit it started from in a way I cannot prove I wrote: $bad. They may hold your edits, so I will not build on them. Your files were left alone and nothing was changed. $(adapt_start_over)" "$EXIT_REFUSAL"
 }
 
@@ -2806,6 +2843,7 @@ adapt_resume_check() {
   local problem
   if [ -n "$(st_get branch)" ]; then
     problem="$(adapt_branch_problem)"
+    [ -z "$problem" ] || adapt_told=1
     [ -z "$problem" ] || die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and $problem. $(adapt_start_over)" "$EXIT_REFUSAL"
     adapt_resume_tree
   fi
@@ -2976,8 +3014,8 @@ adapt_commit() {
 adapt_main() {
   pipe_dir="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
   branch_tree=""
-  trap 'rm -rf "${cand:-}" "$pipe_dir" ${branch_tree:+"$branch_tree" "$branch_tree.index"}' EXIT
-  if [ "$yes" = 0 ]; then print_plan_adapt; exit 0; fi
+  trap adapt_exit EXIT
+  if [ "$yes" = 0 ]; then print_plan_adapt; adapt_done; fi
   adapt_check_target
   adapt_layout
   if [ -f "$state_project" ]; then STATE="$state_project"; fi
@@ -2995,13 +3033,13 @@ adapt_main() {
     if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
       say "The kit's files are on the branch $KIT_BRANCH. To use them, a person merges it: git merge $KIT_BRANCH."
     fi
-    exit 0
+    adapt_done
   fi
   adapt_resume_check
   adapt_kit_files
   adapt_mutation_tool
   adapt_commit
-  exit 0
+  adapt_done
 }
 
 # hosting_handover: what the answers set up for deploy and smoke, and what is still to do
