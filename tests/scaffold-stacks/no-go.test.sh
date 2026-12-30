@@ -57,12 +57,13 @@ follow() {
     if [[ "$line" =~ $FORM_PATTERN ]] && [[ "$line" == *"$LITERALS_WORD"* ]]; then form="${BASH_REMATCH[0]}"; fi
   done <<<"$handover"
   [ -n "$record" ] && [ -n "$form" ] || { fail "$1: no command or no form to follow in: $(head -c "$SHOWN_BYTES" <<<"$handover")"; return; }
+  [[ "$form" == *"$PLACEHOLDER"* ]] || { fail "$1: the printed form lacks the placeholder: $form"; return; }
   (
     export PATH="$go_root/bin:$PATH"
     cd "$P" && bash -c "$record"
   ) >"$tmp/step.log" 2>&1 || fail "$1: '$record' failed: $(head -c "$SHOWN_BYTES" "$tmp/step.log")"
   escaped="$(jq -cn --arg c "$(key .check)" '$c')"; escaped="${escaped#\"}"; escaped="${escaped%\"}"
-  decoded="$(printf '"%s"' "${form/"$PLACEHOLDER"/"$escaped"}" | jq -r .)" || fail "$1: the form is no JSON string: $form"
+  decoded="$(printf '"%s"' "${form%%"$PLACEHOLDER"*}$escaped${form#*"$PLACEHOLDER"}" | jq -r .)" || fail "$1: the form is no JSON string: $form"
   jq --arg c "$decoded" '.check = $c' "$P/agent-kit.json" >"$tmp/adapter" && cp "$tmp/adapter" "$P/agent-kit.json"
   git -C "$P" add -A; git -C "$P" commit -q -m 'add the literals check' || fail "$1: nothing to commit"
   PATH="$go_root/bin:$PATH"

@@ -77,7 +77,7 @@ follow() {
   if [[ "$said" == *"$PLACEHOLDER"* ]]; then
     # only the placeholder is replaced, by the command that is there as a JSON string holds it
     escaped="$(jq -cn --arg c "$(key .check)" '$c')"; escaped="${escaped#\"}"; escaped="${escaped%\"}"
-    decoded="$(printf '"%s"' "${form/"$PLACEHOLDER"/"$escaped"}" | jq -r . 2>&1)" ||
+    decoded="$(printf '"%s"' "${form%%"$PLACEHOLDER"*}$escaped${form#*"$PLACEHOLDER"}" | jq -r . 2>&1)" ||
       fail "$1: the printed form is not the text of a JSON string: '$form'"
     set_check "$decoded"
   else
