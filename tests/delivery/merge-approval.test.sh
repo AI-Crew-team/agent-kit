@@ -260,7 +260,8 @@ for w in "fix the login bug in #$A first" "#$A is broken" "someone else has to a
   kept_yes "$w"; held "held back ($w)" "$A"; pass "the other stays ($w)" "$B"
 done
 for w in 'close it' 'please rebase it first' "that's wrong" "I'm not happy with this" "don't do that" 'freeze' 'стоп' 'не треба' 'зачекай' \
-  'nein' 'bad idea' 'this is wrong' 'it is broken' 'rework it' 'delay it' 'redo' 'postpone' 'reject' 'later' 'first run the migration by hand'; do
+  'the second one has a bug' 'I found a problem' 'something is off' 'tests are red' 'someone else has to approve' \
+  'the build fails' 'CI is failing' 'there is an error' 'the last one needs to change' 'nein' 'bad idea' 'this is wrong' 'it is broken' 'rework it' 'delay it' 'redo' 'postpone' 'reject' 'later' 'first run the migration by hand'; do
   kept_yes "$w"; held "held back, none named ($w)" "$A" "$B"
   add "$(says ok)" "$(owner thanks)"; held "held back, none named, later ($w)" "$A" "$B"
 done
@@ -274,6 +275,39 @@ for w in 'and the docs?' "did $B pass?" "why isn't $B merged?" "and how did $B g
 done
 # "1. yes" to one question that names two requests could mean the first only.
 setup "$ask_ab"; add "$(owner '1. yes')"; held 'one number, two requests' "$A" "$B"
+
+# What one message holds back wins over what the same message approves.
+for first in yes merge; do
+  for w in "Also close $B" "Then close $B" "Thanks, $B is broken" "also postpone $B" "Then rework $B and tell me" "Also $B has a bug" "Also close #$B"; do
+    setup "$ask_ab"; add "$(owner "$first. $w")"; held "same message ($first. $w)" "$B"
+    add "$(says ok)" "$(owner thanks)"; held "same message, later ($first. $w)" "$B"
+  done
+  setup "$ask_ab"; add "$(owner "$first. Also close $B")"; pass "same message, the other ($first)" "$A"
+  setup "$ask_ab"; add "$(owner "$first. Then tests are red")"; held "same message, none named ($first)" "$A" "$B"
+done
+# "merge <number>" followed by anything but the end or a further order is no order.
+for w in "merge request $B has a bug" "merge $B broke login" "ship $B fails for me"; do
+  for first in yes merge; do
+    kept_word() { setup "$ask_ab"; add "$(owner "$first")" "$(says 'Done.')" "$(owner "$1")" "$(says ok)" "$(owner thanks)"; }
+    kept_word "$w"; held "not an order ($first, $w)" "$B"; pass "not an order, the other ($first, $w)" "$A"
+  done
+done
+# A numbered "wait" to a question that names no request still holds the merge back.
+ask_notes="1. Should I tidy the notes?${nl}2. Should I continue with the merges?"
+for first in yes merge; do
+  for w in "1. $first 2. wait" '1. no 2. no' '1. wait 2. hold' "1. $first 2. no"; do
+    setup "$ask_ab"; add "$(owner "$first")" "$(says "$ask_notes")" "$(owner "$w")" "$(says ok)" "$(owner thanks)"
+    held "numbered hold ($first, $w)" "$A" "$B"
+  done
+  setup "$ask_ab"; add "$(owner "$first")" "$(says "$ask_notes")" "$(owner '1. no 2. yes')" "$(says ok)" "$(owner thanks)"
+  pass "numbered no to something else ($first)" "$A" "$B"
+done
+# A question the owner sees only inside a code block is no question.
+fence='```'
+for first in yes merge; do
+  setup "\`$fence${nl}$fence${nl}1. Can I merge $LA?${nl}\`$fence${nl}$fence"; add "$(owner "$first")" "$(says ok)" "$(owner thanks)"
+  held "hidden in a fence ($first)" "$A"
+done
 
 # --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
 for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
