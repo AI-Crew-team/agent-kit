@@ -47,7 +47,7 @@ function rootFindings(tree, profiles, unprofiled, snapshot) {
         fill(Message.PROFILES, { names: [...profiles.keys()].join(LIST_JOIN) }), fill(Message.PROFILES_REMEDY, { doc: RULES_DOC })));
     } else if (!root.profile && unprofiled.has(root.path)) {
       findings.push(finding(Rule.NO_PROFILE, root.path, fill(Message.NO_PROFILE, { count: sourceCount(unprofiled.get(root.path)) }),
-        Message.NO_PROFILE_ALLOWED, suggestion(root, unprofiled.get(root.path), snapshot, tree)));
+        Message.NO_PROFILE_ALLOWED, suggestion(root, unprofiled.get(root.path), snapshot, tree, profiles)));
     }
   }
   return findings;

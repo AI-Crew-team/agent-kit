@@ -2,7 +2,7 @@
 
 Offer these only to a person who cannot name a technology. They are suggestions, not a limit: a person who names another technology goes through the lookup in SKILL.md.
 
-Each line below is `- key: ` and one value in backticks. A list is a JSON array. The skill copies a row into the answers file with `jq`. These keys are answers file keys: `generator`, `needs`, `check`, `test_paths`, `test_file`, `runtime_paths`, `preview`, `preview_stop`, `package_manager`, `mutation_tool`, `mutation_reader`, `mutation_test`, `mutation_install`. These three are not: `package` is the generator's package, the key of its vetting row; `recommended` marks the choice to recommend; `sources` are the pages the facts come from, shown at the playback.
+Each line below is `- key: ` and one value in backticks. A list is a JSON array. The skill copies a row into the answers file with `jq`. These keys are answers file keys: `generator`, `needs`, `check`, `test_paths`, `test_file`, `runtime_paths`, `profile`, `preview`, `preview_stop`, `package_manager`, `mutation_tool`, `mutation_reader`, `mutation_test`, `mutation_install`. These three are not: `package` is the generator's package, the key of its vetting row; `recommended` marks the choice to recommend; `sources` are the pages the facts come from, shown at the playback.
 
 These are the kit's house rows. Three are proven by a real run: Vue 3, the Go server and the SwiftUI Mac app. Four are written from the official docs and marked `Not run here`: iOS, Android, WinUI 3 and GTK 4. The checks name the lines `Run on <date>:` for a proven row.
 
@@ -26,6 +26,7 @@ Rules that hold for every row:
 - test_paths: `["src/**/*.spec.ts","e2e/**/*.ts"]`
 - test_file: `src/__tests__/App.spec.ts`
 - runtime_paths: `["src/**","public/**","index.html","package.json","pnpm-lock.yaml"]`
+- profile: `vue`
 - preview: `mkdir -p private; curl -s -o /dev/null --max-time 2 http://localhost:5173 && { echo "port 5173 is already in use" >&2; exit 1; }; set -m; (exec pnpm dev --port 5173 --strictPort >/dev/null 2>&1 </dev/null) & echo $! >private/preview-5173.pid; set +m; for i in $(seq 1 60); do kill -0 $(cat private/preview-5173.pid) 2>/dev/null || break; curl -s -o /dev/null --max-time 2 http://localhost:5173 && { echo http://localhost:5173; exit 0; }; sleep 1; done; echo "the server did not come up on port 5173" >&2; kill -- -$(cat private/preview-5173.pid) 2>/dev/null; rm -f private/preview-5173.pid; exit 1`
 - preview_stop: `[ -f private/preview-5173.pid ] || exit 0; kill -- -$(cat private/preview-5173.pid) 2>/dev/null; rm -f private/preview-5173.pid`
 - mutation_tool: `r=$(grep -E '^src/.*\.(ts|js|vue):' "$MUTATION_RANGES" | grep -vE '\.(spec|test)\.(ts|js):|\.d\.ts:' | sed 's/\[/[[]/g' | paste -sd, -); if [ -z "$r" ]; then echo '{"files":{}}' >"$MUTATION_REPORT"; else pnpm exec stryker run --mutate "$r"; fi`
@@ -48,6 +49,7 @@ Run on 19 Dec 2026: the generator as written (it installs the packages), the che
 - test_paths: `["**/*_test.go"]`
 - test_file: `main_test.go`
 - runtime_paths: `["**/*.go","go.mod","go.sum"]`
+- profile: `go-server`
 - preview: `mkdir -p private; curl -s -o /dev/null --max-time 2 http://localhost:8080 && { echo "port 8080 is already in use" >&2; exit 1; }; set -m; (exec go run . >/dev/null 2>&1 </dev/null) & echo $! >private/preview-8080.pid; set +m; for i in $(seq 1 60); do kill -0 $(cat private/preview-8080.pid) 2>/dev/null || break; curl -s -o /dev/null --max-time 2 http://localhost:8080/health && { echo http://localhost:8080; exit 0; }; sleep 1; done; echo "the server did not come up on port 8080" >&2; kill -- -$(cat private/preview-8080.pid) 2>/dev/null; rm -f private/preview-8080.pid; exit 1`
 - preview_stop: `[ -f private/preview-8080.pid ] || exit 0; kill -- -$(cat private/preview-8080.pid) 2>/dev/null; rm -f private/preview-8080.pid`
 - package_manager: `none`
@@ -64,6 +66,7 @@ Run on 19 Dec 2026: the generator as written, `go test ./...`, `golangci-lint ru
 - test_paths: `["Tests/**/*.swift"]`
 - test_file: `Tests/AppCoreTests/AppCoreTests.swift`
 - runtime_paths: `["Sources/**","Package.swift","Package.resolved"]`
+- profile: `swift-macos`
 - preview: `echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2`
 - preview_stop: `echo 'set preview_stop in agent-kit.json' >&2; exit 2`
 - package_manager: `none`
@@ -80,6 +83,7 @@ Run on 19 Dec 2026: the generator as written and `swift test` (one Swift Testing
 - test_paths: `["Tests/**/*.swift"]`
 - test_file: `Tests/AppCoreTests/AppCoreTests.swift`
 - runtime_paths: `["Sources/**","Package.swift","Package.resolved"]`
+- profile: `swift-ios`
 - preview: `echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2`
 - preview_stop: `echo 'set preview_stop in agent-kit.json' >&2; exit 2`
 - package_manager: `none`
@@ -96,6 +100,7 @@ Not run here: no iOS simulator was started. The lookup of 19 Dec 2026 found no o
 - test_paths: `["app/src/test/**/*.kt","app/src/androidTest/**/*.kt"]`
 - test_file: `app/src/test/java/com/example/app/ExampleUnitTest.kt`
 - runtime_paths: `["app/src/main/**","app/build.gradle.kts","build.gradle.kts","gradle/libs.versions.toml"]`
+- profile: `android`
 - preview: `echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2`
 - preview_stop: `echo 'set preview_stop in agent-kit.json' >&2; exit 2`
 - package_manager: `none`
@@ -112,6 +117,7 @@ Not run here: the Android command line tool is not installed on the machine that
 - test_paths: `["Tests/**/*.cs"]`
 - test_file: `Tests/UnitTest1.cs`
 - runtime_paths: `["**/*.cs","**/*.xaml","**/*.csproj","Package.appxmanifest"]`
+- profile: `winui`
 - preview: `echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2`
 - preview_stop: `echo 'set preview_stop in agent-kit.json' >&2; exit 2`
 - package_manager: `none`
@@ -128,6 +134,7 @@ Not run here: it builds only on Windows. The `winapp` command line tool is in pu
 - test_paths: `["src/**/*.rs","tests/**/*.rs"]`
 - test_file: `src/main.rs`
 - runtime_paths: `["src/**","Cargo.toml","Cargo.lock"]`
+- profile: `gtk4`
 - preview: `echo 'set preview in agent-kit.json: start the app in the background and print its address' >&2; exit 2`
 - preview_stop: `echo 'set preview_stop in agent-kit.json' >&2; exit 2`
 - package_manager: `none`

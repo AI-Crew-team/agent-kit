@@ -1,14 +1,16 @@
 // Which profile to suggest to a root that has none, from where it is, its build files and its languages. Never chosen
 // silently: the person adds the line.
-import { isBuildFile } from "./file-rules.mjs";
+import { ALWAYS_ACCEPTED, isBuildFile } from "./file-rules.mjs";
+import { belowData } from "./folder-rules.mjs";
 import { Language } from "./source.mjs";
 import { nameOf, parentOf, RootKind, shown } from "./tree.mjs";
-import { CHOICE_JOIN, ENCODING, PACKAGE_FILE, ProfileName, RULES_DOC, SETTINGS_FILE } from "./shared/names.mjs";
+import { CHOICE_JOIN, ENCODING, LIST_JOIN, PACKAGE_FILE, ProfileName, RULES_DOC, SETTINGS_FILE } from "./shared/names.mjs";
 import { fill } from "./shared/text.mjs";
 
 const Message = Object.freeze({
   FIT: "{profiles} fit",
   FITS: "{profile} fits",
+  NONE: "no profile covers {languages}; add one as {doc} says, or register the folders apart in layout.roots.",
   TO_PART: '"profile": "{profile}" to parts.{name}',
   TO_LAYOUT: '"layout": {"profile": "{profile}"}',
   TO_ROOT: '"profile": "{profile}" to the root {path} in layout.roots',
@@ -56,9 +58,22 @@ function fitting(root, files, snapshot, tree) {
   return BY_LANGUAGE.get(language) ?? [ProfileName.SCRIPTS];
 }
 
-export function suggestion(root, files, snapshot, tree) {
-  const profiles = fitting(root, files, snapshot, tree);
+// the languages a profile has to cover for these files
+export function neededLanguages(files) {
+  const counted = files.filter((file) => !ALWAYS_ACCEPTED.has(file.language) && !belowData(parentOf(file.path)) && !isBuildFile(file.path));
+  return [...new Set(counted.map((file) => file.language))].sort();
+}
+
+// the profiles that fit the place and the build files of a root, and cover every language found in it
+export function candidates(root, files, snapshot, tree, profiles) {
+  const needed = neededLanguages(files);
+  return fitting(root, files, snapshot, tree).filter((name) => needed.every((language) => profiles.get(name).languages.includes(language)));
+}
+
+export function suggestion(root, files, snapshot, tree, known) {
+  const profiles = candidates(root, files, snapshot, tree, known);
   const [first] = profiles;
+  if (!first) return fill(Message.NONE, { languages: neededLanguages(files).join(LIST_JOIN), doc: RULES_DOC });
   const which = profiles.length > 1
     ? fill(Message.FIT, { profiles: profiles.join(CHOICE_JOIN) })
     : fill(Message.FITS, { profile: first });

@@ -1,6 +1,6 @@
 # Folder structure check
 
-One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. No skill copies it for you yet.
+One program holds the same folder structure in every project and in every part of a monorepo. It is in `templates/project/structure/`. Copy the whole folder into the project, for example to `scripts/structure/`, and call `check-structure.sh` from a commit hook and from CI. It needs Node and git, and nothing from the kit. `/scaffold` copies it to `scripts/structure/`, puts the call in front of the project's `check` command, sets the profile and writes the baseline. In the private layout the folder is `private/scripts/structure/`, the call ends with `--config private/agent-kit.json` and the baseline is `private/structure-baseline.json`.
 
 ```sh
 bash scripts/structure/check-structure.sh [DIR] [--config FILE] [--baseline FILE] [--base REF] [--update-baseline] [--list]
@@ -64,7 +64,7 @@ Unproven means the import check has not run on a real app. The folder rules hold
 
 Test places: `vue` and `astro-worker` want `__tests__/`, or `e2e/`, `tests/` or `test/` directly under the root. `scripts` and `js-service` want a folder below `tests/`, `test/` or `__tests__/`. Swift wants `Tests/` or a folder ending in `Tests` or `UITests`. Android tests stay out of `src/main`. C# tests go below a folder ending in `Tests`. Python tests go below `tests/` or `test/`. Go and Rust leave it to the toolchain.
 
-Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. The check suggests a profile for a root without one. It never picks one for you.
+Client folders usually fit like this: `clients/macos` takes `swift-macos`, `clients/iphone` and `clients/ipad` take `swift-ios`, `clients/android` takes `android`, `clients/windows` takes `winui`, `clients/linux` takes `gtk4`, and `packages/apple` takes `swift-shared`. For a root without one, the check suggests a profile that covers the languages it finds, and says so when none does. It never picks one for you. `/scaffold` sets a profile when exactly one fits and asks otherwise.
 
 Tauri, Electron and Kotlin Multiplatform have no profile. Give the part one profile and register each foreign child folder in `layout.roots`.
 

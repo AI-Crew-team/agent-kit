@@ -21,7 +21,7 @@ CLIENT_PARTS="macos iphone ipad android windows linux"
 PARTS_ALLOWED="server web site $CLIENT_PARTS"
 OLD_PART="apple"   # an older answers file may still hold it; the refusal names the parts that replace it
 PART_STR_REQUIRED="generator check test_file"
-PART_STR_OPTIONAL="package_manager preview preview_stop lint format up test"
+PART_STR_OPTIONAL="package_manager preview preview_stop lint format up test profile"
 PART_ARR_REQUIRED="needs test_paths runtime_paths"
 # Adapt mode: its own required fields, and the new-mode fields it refuses.
 ADAPT_STR_FIELDS="name target layout code_host dev_branch prod_branch dev_deploy prod_deploy check preview preview_stop smoke smoke_prod e2e tracker writes mutation"
@@ -108,8 +108,17 @@ readonly LAYOUT_ONE_REPO="one-repo" LAYOUT_PER_PART="per-part"
 readonly CLIENTS_DIR="clients" CONTRACTS_DIR="contracts" ADR_FILE="docs/adr/0001-project-shape.md" TASKFILE="Taskfile.yml"
 readonly ADR_DB_FILE="docs/adr/0002-database.md" ADR_API_FILE="docs/adr/0003-api-style.md"
 readonly ADR_DB_NUMBER=2 ADR_API_NUMBER=3
-readonly TASKFILE_VERSION="3" CHECK_PARTS_CMD="bash scripts/check-layout.sh && bash scripts/check-parts.sh && bash scripts/check-tests.sh"
+readonly TASKFILE_VERSION="3"
 readonly PART_SCRIPTS="check-parts.sh check-layout.sh"
+# the folder structure check a project carries: its folder below the scripts folder, its call and its baseline
+readonly STRUCTURE_DIR="structure"
+readonly STRUCTURE_SCRIPT="check-structure.sh"
+readonly STRUCTURE_BASELINE="structure-baseline.json"
+readonly LAYOUT_CHECK_CMD="bash scripts/check-layout.sh"
+readonly PARTS_CHECK_CMD="bash scripts/check-parts.sh && bash scripts/check-tests.sh"
+# joins the commands of a check, one per line, so that the kit's project checks read each call by itself
+readonly AND_LINE=$' &&\n'
+readonly UPDATE_BASELINE="--update-baseline"
 readonly MONO_MIN_PARTS=2
 readonly TASK_NAMES="check test lint format up"
 readonly PM_NPM="npm"
@@ -225,6 +234,10 @@ Steps of adapt mode, in order, recorded the same way in <target>/private/scaffol
   commit          committed layout: one commit on the new branch kit-setup. Then the checked out branch comes back.
                   private layout: no commit. Both end with `doctor --project TARGET`, and show each line of it that is not ok.
 
+The folder structure check, both modes: scripts/structure/ (private/scripts/structure/ in the private layout) is copied
+whole, `check` calls it first, and after the dependencies are installed its baseline records today's cases
+(structure-baseline.json, committed; private/structure-baseline.json in the private layout). An existing baseline stays.
+
 Adapt mode never runs a generator or git init, and never deletes or empties anything. It refuses, exit 2, a target that is not a
 git repository (naming the repositories one level down), a committed layout on a repository with no commit ("make a first
 commit") and a committed layout on a working tree with uncommitted changes (naming the files).
@@ -267,6 +280,11 @@ Answers file, new mode: one JSON object. Every field must be present, except the
                      install, or a package.json edit with no package manager) and ignores .env. With pnpm, pnpm-workspace.yaml
                      keeps the install script of core-js, which comes with it, off. Other platforms: the hand-over says
                      "no PostHog code for <platform> yet". Stored.
+  profile            optional, flat project only: the structure profile of the folder structure check (kit/docs/structure.md),
+                     such as vue, go-server or scripts. With parts, each part_stacks entry takes its own. Without the field the
+                     profile is derived from the project's files when exactly one fits; none or several stops before a kit file
+                     is written (exit 2) and names them, and a run with the field added goes on. A project with no source gets
+                     none. Stored as layout.profile, or parts.<name>.profile.
   lint               optional, flat project only: the stack's lint command. The check runs it before the stack's check, so
                      a lint failure stops the check before the tests. A project with parts takes its lint in part_stacks.
   analytics_features optional, only with analytics on: a list from replay, flags, surveys and experiments. A feature not in the
@@ -288,7 +306,7 @@ Answers file, new mode: one JSON object. Every field must be present, except the
                      analytics on puts the PostHog code in web/ and the events in contracts/.
   part_stacks        needed with parts: an object from part name to that part's stack fields: generator, needs, check, test_file,
                      test_paths, runtime_paths (all needed) and package_manager, preview, preview_stop, lint, format, up, test
-                     (optional). Paths in test_paths and runtime_paths are relative to the part's folder.
+                     and profile (optional). Paths in test_paths and runtime_paths are relative to the part's folder.
   preview            command that starts the app and prints its address. Becomes preview.
   preview_stop       command that stops it. Becomes preview_stop.
   tracker            file, github, linear, jira, lanify, or agent:NAME (NAME is the tracker's name; show, size, create_slice, new and
@@ -350,6 +368,8 @@ test_file are refused.
   dev_deploy, prod_deploy  the deploy commands. An empty one, or the template's placeholder, stays a placeholder and is listed
                      in the hand-over as not set.
   check, test_paths, runtime_paths, preview, preview_stop  as above.
+  profile            optional, for a project without parts: as above. A profile agent-kit.json already names stays. With a
+                     parts map in agent-kit.json, name it there as parts.<name>.profile when it cannot be derived.
   smoke, smoke_prod, e2e  the commands, with the same rule for a placeholder.
   hosting, dev_address, prod_address  optional, as in new mode. With own-machine, an empty dev_deploy, prod_deploy, smoke or
                      smoke_prod (or the placeholder) becomes the scripts' command, a non-empty one stays, and the files
@@ -713,6 +733,7 @@ else
   case "$A_visibility" in private|public) ;; *) die "visibility must be private or public" ;; esac
   case "$A_design" in yes|no) ;; *) die "design must be yes or no" ;; esac
   validate_parts
+  if jq -e 'has("profile") and has("parts")' "$answers" >/dev/null; then die "the field \`profile\` belongs to a project in one flat folder. A project with parts gives each part its own profile in part_stacks."; fi
   # lint is optional and belongs to a flat project (parts carry their own lint line): it runs before the tests in the check.
   if jq -e 'has("lint") and (.lint | type) != "string"' "$answers" >/dev/null; then die "the field \`lint\` must be text"; fi
   if jq -e 'has("lint") and has("parts")' "$answers" >/dev/null; then die "the field \`lint\` belongs to a project in one flat folder. A project with parts gives each part its own lint line in part_stacks."; fi
@@ -725,6 +746,16 @@ else
     [[ "$A_account" =~ $GITLAB_GROUP_PATTERN ]] || die "account '$A_account' must be a group name (subgroups as group/subgroup), or me"
   fi
 fi
+# profile is optional: a shipped structure profile, for a flat project or for one part
+shipped_profiles=""
+for f in "$tpl/$STRUCTURE_DIR/profiles"/*.json; do f="${f##*/}"; shipped_profiles="$shipped_profiles${shipped_profiles:+ }${f%.json}"; done
+msg="$(jq -r --arg ok "$shipped_profiles" '($ok | split(" ")) as $known
+  | [ (select(has("profile")) | {field: "profile", value: .profile}),
+      (.part_stacks? | objects | to_entries[] | select(.value | type == "object" and has("profile"))
+       | {field: "profile of part_stacks.\(.key)", value: .value.profile}) ]
+  | map(select(.value as $v | ($v | type) != "string" or ($known | index([$v]) | not)))[0] // empty
+  | "the field `\(.field)` is \(.value | tojson), which is no profile. The profiles are: \($known | join(", "))"' "$answers")"
+[ -z "$msg" ] || die "$msg"
 # tracker_adapter is the kit's adapter for the tracker (a file under templates/project/trackers), empty for an agent: tracker.
 tracker_name="" tracker_text="" tracker_adapter="" tracker_template=""
 case "$A_tracker" in
@@ -782,7 +813,7 @@ if [ "$mode" = "$MODE_NEW" ] && jq -e 'has("parts")' "$answers" >/dev/null; then
     [ "$A_mutation" = "$MUTATION_OFF" ] || die "the field \`mutation\` must be $MUTATION_OFF with several parts in one repo: the mutation tool is set up for one part only"
     for f in $part_list; do case "$f" in web|site) preview_part="${preview_part:-$f}" ;; esac; done
     preview_part="${preview_part:-$first_part}"
-    jq --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --arg pp "$preview_part" --arg tp "$tpl_preview" --arg ts "$tpl_preview_stop" --arg chk "$CHECK_PARTS_CMD" '
+    jq --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --arg pp "$preview_part" --arg tp "$tpl_preview" --arg ts "$tpl_preview_stop" --arg chk "$PARTS_CHECK_CMD" '
       ($parts | split(" ")) as $names | ($cp | split(" ")) as $clients
       | def pth: . as $n | if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end;
       . as $x
@@ -797,7 +828,8 @@ if [ "$mode" = "$MODE_NEW" ] && jq -e 'has("parts")' "$answers" >/dev/null; then
       .part_stacks[$f] as $s
       | .generator = $s.generator | .needs = $s.needs | .check = $s.check | .test_file = $s.test_file
       | .test_paths = $s.test_paths | .runtime_paths = $s.runtime_paths
-      | .preview = ($s.preview // $tp) | .preview_stop = ($s.preview_stop // $ts)' "$answers" >"$eff"
+      | .preview = ($s.preview // $tp) | .preview_stop = ($s.preview_stop // $ts)
+      | if $s.profile != null then .profile = $s.profile else . end' "$answers" >"$eff"
   fi
   A_generator="$(jq -r .generator "$eff")"; A_check="$(jq -r .check "$eff")"
   A_preview="$(jq -r .preview "$eff")"; A_preview_stop="$(jq -r .preview_stop "$eff")"
@@ -866,6 +898,7 @@ print_plan() {
   say "  scripts/code-host.sh    how finished work reaches the code host"
   say "  scripts/land.sh         merges a finished item into develop"
   say "  scripts/check-tests.sh  refuses a test change that is not marked as one"
+  say "  scripts/structure/, structure-baseline.json  refuses a folder over 12 source files and other breaks of the folder structure"
   if [ "$own_machine" = 1 ]; then
     say "  scripts/pipeline.sh, deploy.sh, smoke.sh  the steps a pipeline runs: check, deploy with Docker Compose, smoke test"
     say "  environments.dev and environments.prod in agent-kit.json get these deploy and smoke commands and the two addresses"
@@ -922,13 +955,15 @@ print_plan_adapt() {
   fi
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
     say "  private/agent-kit.json   the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
-    say "  private/scripts/         the kit's scripts for the tracker, the code host and landing, only where the path does not exist"
+    say "  private/scripts/         the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
+    say "  private/structure-baseline.json  the folders that are over a limit today"
     say "  CLAUDE.local.md          the Task tracking section, between two marker lines; the rest of the file stays as it is"
     say "  .git/info/exclude        the lines private/, .worktrees/ and CLAUDE.local.md, so git ignores all of it"
     say "Nothing is committed and no branch is made. The folder stays as it is for git."
   else
     say "  agent-kit.json           the commands the delivery flow runs; an existing one keeps every key the answers do not cover"
-    say "  scripts/                 the kit's scripts for the tracker, the code host and landing, only where the path does not exist"
+    say "  scripts/                 the kit's scripts for the tracker, the code host, landing and the structure check, only where the path does not exist"
+    say "  structure-baseline.json  the folders that are over a limit today"
     say "  AGENTS.md                the Task tracking section, between two marker lines; the rest of the file stays as it is (CLAUDE.md when there is no AGENTS.md)"
     say "  .gitignore               the lines private/ and .worktrees/"
     say "  .git/info/exclude        the line private/, so git ignores the script's own answers and state on your branch"
@@ -989,10 +1024,12 @@ finish() { st_done "$1"; hook "$1"; }
 
 # A rerun must use the answers the project was made with.
 check_same_answers() {
-  local k
+  local k same=.
   [ -f "$stored_answers" ] || return 0
   if st_has answers; then
-    if [ "$(jq -S . "$stored_answers")" != "$(jq -S . "$answers")" ]; then
+    # until the kit's files are written, a profile may still be added: the run stops there to ask for one
+    if ! st_has kit-files; then same='del(.profile) | if has("part_stacks") then .part_stacks |= map_values(del(.profile)) else . end'; fi
+    if [ "$(jq -S "$same" "$stored_answers")" != "$(jq -S "$same" "$answers")" ]; then
       k="$(jq -nr --slurpfile a "$answers" --slurpfile b "$stored_answers" \
         '[($a[0] | keys[]), ($b[0] | keys[])] | unique | map(select($a[0][.] != $b[0][.])) | .[0] // empty')"
       if [ "$mode" = "$MODE_ADAPT" ]; then
@@ -1000,6 +1037,7 @@ check_same_answers() {
       fi
       die "these answers differ from the ones this project was made with. The first difference is the field '$k'. Use the same answers, or start a new folder."
     fi
+    if ! st_has kit-files; then cp "$answers" "$stored_answers"; fi
   fi
   return 0
 }
@@ -1117,6 +1155,72 @@ check_generator_files() {
   jq -e 'type == "object"' "$gfiles" >/dev/null 2>&1 || die "the generator-files file must be one JSON object, from path to line"
   missing="$(jq -r --slurpfile m "$gfiles" '.generator_paths[] | select((($m[0][.] // "") | type != "string") or (($m[0][.] // "") | gsub("\\s"; "") == ""))' "$STATE")"
   [ -z "$missing" ] || die "the generator-files file has no line for: $(printf '%s' "$missing" | tr '\n' ' ')"
+}
+
+# ---- the structure profile ----------------------------------------------------------------------------------------------------
+# The profile of each root that needs one: {"<part name, or empty for a flat project>": "<profile>"}
+profiles_json="{}"
+
+# derive_profiles DIR SETTINGS_FILE GIVEN_JSON: profiles_json is GIVEN_JSON plus the one profile that fits each other root with
+# source. None or several fit: stop, naming them. DIR's git index is what is read.
+derive_profiles() {
+  local found unclear
+  command -v node >/dev/null 2>&1 || die "Node.js (node) is not on PATH, and the folder structure check needs it" "$EXIT_FAILED"
+  found="$(node "$here/suggest-profile.mjs" "$1" "$2")" || die "I cannot tell which structure profile fits this project. The line above says why." "$EXIT_FAILED"
+  unclear="$(jq -r --arg all "$shipped_profiles" '[ .[] | select((.profiles | length) != 1)
+    | (if .part == "" then "this project" else "the part `\(.part)`" end) as $what
+    | (if (.profiles | length) == 0 then "no profile covers \(.languages | join(", ")) in \($what)"
+       else "\(.profiles | join(" and ")) both fit \($what)" end) ] | join("; ")
+    | if . == "" then "" else "\(.). The profiles are: \($all | split(" ") | join(", "))" end' <<<"$found")"
+  [ -z "$unclear" ] || die "I cannot pick the structure profile by myself: $unclear. Add the field \`profile\` (top level, or part_stacks.<part>.profile; in adapt mode parts.<part>.profile in agent-kit.json) and run again. No kit file was written."
+  profiles_json="$(jq -c --argjson given "$3" '$given + (map({key: .part, value: .profiles[0]}) | from_entries)' <<<"$found")"
+}
+
+# new_profiles: the profiles of a new project, read before a kit file is written, through a git folder of its own
+new_profiles() {
+  local tmpd given
+  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-profile.XXXXXX")"
+  if [ "$mono" = 1 ]; then
+    given="$(jq -c '.part_stacks | with_entries(select(.value.profile != null) | .value = .value.profile)' "$answers")"
+    jq -c --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson given "$given" '($cp | split(" ")) as $clients
+      | {parts: (reduce .parts[] as $n ({}; .[$n] = ({path: (if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end)}
+          + (if $given[$n] != null then {profile: $given[$n]} else {} end))))}' "$answers" >"$tmpd/settings.json"
+  else
+    given="$(jq -c 'if .profile != null then {"": .profile} else {} end' "$eff")"
+    jq -c 'if .profile != null then {layout: {profile: .profile}} else {} end' "$eff" >"$tmpd/settings.json"
+  fi
+  (
+    export GIT_DIR="$tmpd/git" GIT_WORK_TREE="$target"
+    git init -q
+    printf 'node_modules/\n.venv/\nprivate/\n' >>"$GIT_DIR/info/exclude"
+    git add -A
+  )
+  GIT_DIR="$tmpd/git" GIT_WORK_TREE="$target" derive_profiles "$target" "$tmpd/settings.json" "$given"
+  rm -rf "${tmpd:?}"
+}
+
+# adapt_profiles ADAPTER_FILE: the profiles an existing project is missing. A profile it names stays.
+adapt_profiles() {
+  local given answered settings="$cand/settings.json"
+  given="{}"
+  if [ -f "$1" ]; then cp "$1" "$settings"; else echo '{}' >"$settings"; fi
+  answered="$(jq -r '.profile // ""' "$answers")"
+  if [ -n "$answered" ]; then
+    jq -e '(.parts // {}) == {}' "$settings" >/dev/null || die "the field \`profile\` is for a project without parts. agent-kit.json has parts: name each profile as parts.<name>.profile there."
+    if jq -e '.layout.profile == null' "$settings" >/dev/null; then
+      jq --arg p "$answered" '.layout.profile = $p' "$settings" >"$settings.new" && mv "$settings.new" "$settings"
+      given="$(jq -cn --arg p "$answered" '{"": $p}')"
+    fi
+  fi
+  derive_profiles "$target" "$settings" "$given"
+}
+
+# profiles_says ADAPTER_FILE: the hand-over line that names the profiles
+profiles_says() {
+  local text
+  text="$(jq -r '[ (.layout.profile // empty | "\(.) (layout.profile)"), (.parts // {} | to_entries[] | select(.value.profile != null) | "\(.value.profile) (parts.\(.key))") ] | join(", ")' "$1")"
+  if [ -n "$text" ]; then say "Structure profile: $text. The folder structure check judges the folders by it."
+  else say "Structure profile: none yet, as there is no source to judge. Add one to agent-kit.json with the first source file."; fi
 }
 
 # ---- the kit's files ------------------------------------------------------------------------------------------------------
@@ -1243,6 +1347,8 @@ copy_scripts() {
   esac
   cp "$tpl/land.sh" scripts/land.sh
   cp "$tpl/check-tests.sh" scripts/check-tests.sh
+  mkdir -p "scripts/$STRUCTURE_DIR"
+  cp -R "$tpl/$STRUCTURE_DIR/." "scripts/$STRUCTURE_DIR/"
   chmod "$MODE_EXECUTABLE" scripts/code-host.sh scripts/land.sh scripts/check-tests.sh
   if [ "$own_machine" = 1 ]; then
     for n in $PIPELINE_SCRIPTS; do cp "$tpl/$n" "scripts/$n"; chmod "$MODE_EXECUTABLE" "scripts/$n"; done
@@ -1271,21 +1377,38 @@ mutation_json() {
               + {tool: .mutation_tool, reader: .mutation_reader, test: .mutation_test} end' "$answers"
 }
 
-# The check of a new project: the stack's own check, then the test rule.
-check_cmd() {
-  if [ "$mono" = 1 ]; then printf '%s' "$CHECK_PARTS_CMD"; return; fi
-  if [ -n "$flat_lint" ]; then printf '( %s ) &&\n( %s ) && scripts/check-tests.sh' "$flat_lint" "$A_check"; else printf '( %s ) && scripts/check-tests.sh' "$A_check"; fi
+# structure_call SCRIPTS_DIR [SETTINGS]: the command that runs the folder structure check; SETTINGS names the adapter it reads
+# when that is not agent-kit.json
+structure_call() { printf 'bash %s/%s/%s%s' "$1" "$STRUCTURE_DIR" "$STRUCTURE_SCRIPT" "${2:+ --config $2}"; }
+
+# join_and COMMAND...: the commands as one, each on its own line
+join_and() {
+  local out="" c
+  for c in "$@"; do out="$out${out:+$AND_LINE}$c"; done
+  printf '%s' "$out"
 }
+
+# The check of a new project: the structure check, then the stack's own check and the test rule. With parts, the layout rule
+# comes first and the parts and the tests last.
+check_cmd() {
+  local calls; calls="$(structure_call scripts)"
+  if [ "$mono" = 1 ]; then join_and "$LAYOUT_CHECK_CMD" "$calls" "$PARTS_CHECK_CMD"; return; fi
+  if [ -n "$flat_lint" ]; then join_and "$calls" "( $flat_lint )" "( $A_check ) && scripts/check-tests.sh"
+  else join_and "$calls" "( $A_check ) && scripts/check-tests.sh"; fi
+}
+# check_line: the check of a new project on one line, for the instructions
+check_line() { check_cmd | tr '\n' ' '; }
 
 # parts_json: the `parts` map of agent-kit.json for parts in one repo (path, check, test and runtime globs under the part's folder), else null
 parts_json() {
   if [ "$mono" != 1 ]; then echo null; return; fi
-  jq -c --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" '
+  jq -c --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson prof "$profiles_json" '
     ($parts | split(" ")) as $names | ($cp | split(" ")) as $clients | .part_stacks as $ps
     | def pth: . as $n | if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end;
     [ $names[] | . as $n | ($n | pth) as $d | {key: $n, value: ({path: $d, check: (if ($ps[$n].lint // "") != "" then "\($ps[$n].check) && \($ps[$n].lint)" else $ps[$n].check end)}
         + ([ "lint", "format", "up", "test" ] | map(select($ps[$n][.] != null and $ps[$n][.] != "") | {(.): $ps[$n][.]}) | add // {})
-        + {test_paths: [ $ps[$n].test_paths[] | "\($d)/\(.)" ], runtime_paths: [ $ps[$n].runtime_paths[] | "\($d)/\(.)" ]})} ]
+        + {test_paths: [ $ps[$n].test_paths[] | "\($d)/\(.)" ], runtime_paths: [ $ps[$n].runtime_paths[] | "\($d)/\(.)" ]})
+        + (if $prof[$n] != null then {profile: $prof[$n]} else {} end)} ]
     | from_entries' "$answers"
 }
 
@@ -1307,7 +1430,7 @@ write_agent_kit_json() {
      --arg da "$dev_address" --arg pa "$prod_address" --arg tfo "$TAG_FORMAT_OWN" \
      --arg am "$auto_merge" --arg amoff "$AUTO_MERGE_OFF" --arg amon "$AUTO_MERGE_ON" --argjson amkey "$AUTO_MERGE_JSON" --arg tkey "$tracker_project" --arg tmcp "$tracker_mcp_server" \
      --arg fd "$feature_docs" --argjson fda "$(jq -c '.feature_docs_approvers // null' "$answers")" \
-     --arg sw "$(write_switch)" \
+     --arg sw "$(write_switch)" --argjson prof "$profiles_json" \
      "$WRITE_SWITCH_JQ"'(if $am == $amoff then .auto_merge = false elif $am == $amon then .auto_merge = $amkey else . end) | .check = $check | .commits_since = $since | .tag_format = $tf | (if $tf == $tfo then .tag_format_text = $tft else . end)
       | (if $own == "1" then .name = $name | .environments.dev.deploy = $dd | .environments.prod.deploy = $pd | .smoke = $sd | .smoke_prod = $sp else . end)
       | (if $da != "" then .environments.dev.address = $da else . end) | (if $pa != "" then .environments.prod.address = $pa else . end) | .test_paths = $tp | .runtime_paths = $rp | .risk_paths = [] | .preview = $pv | .preview_stop = $ps
@@ -1319,6 +1442,7 @@ write_agent_kit_json() {
       | (if $tmcp != "" then .tracker.mcp_server = $tmcp else . end)
       | (if $fd != "" then .feature_docs = $fd else . end)
       | (if $fda != null then .feature_docs_approvers = $fda else . end)
+      | (if $prof[""] != null then .layout.profile = $prof[""] else . end)
       | switched($sw)' "$tpl/agent-kit.json" >agent-kit.json
 }
 
@@ -1404,7 +1528,7 @@ expand_markers() {   # expand_markers: the text in $c, with each @@NAME@@ replac
     case "$name" in
       NAME) out="$out$A_name" ;;
       GOAL) out="$out$A_goal" ;;
-      CHECK) out="$out$(check_cmd)" ;;
+      CHECK) out="$out$(check_line)" ;;
       PREVIEW) out="$out$A_preview" ;;
       TRACKER) out="$out$tracker_text" ;;
       FILING) out="$out$filing" ;;
@@ -1475,7 +1599,8 @@ kit_entries() {   # key TAB shown path TAB line, for what the kit adds
   printf '%s\t%s\t%s\n' CLAUDE.md CLAUDE.md "One line that points Claude at AGENTS.md."
   printf '%s\t%s\t%s\n' README.md README.md "This file: what the project is and what each file is for."
   printf '%s\t%s\t%s\n' agent-kit.json agent-kit.json "The commands the delivery flow runs: check the code, start the app, track items."
-  printf '%s\t%s\t%s\n' scripts 'scripts/' "Small programs the flow uses to file items, upload code and check tests."
+  printf '%s\t%s\t%s\n' scripts 'scripts/' "Small programs the flow uses to file items, upload code and check tests and folders."
+  printf '%s\t%s\t%s\n' "$STRUCTURE_BASELINE" "$STRUCTURE_BASELINE" "The folders that were already over a limit when the project started. It may only shrink."
   printf '%s\t%s\t%s\n' private 'private/' "Your private notes and work files. Git ignores this folder, so nothing in it is shared."
   if [ "$own_machine" = 1 ]; then
     case "$A_code_host" in
@@ -1610,6 +1735,7 @@ mono_analytics_files() {
 
 step_kit_files() {
   if st_has kit-files; then return 0; fi
+  new_profiles
   say "Adding the kit's files."
   if [ ! -d .git ]; then git init -q -b main; fi
   merge_gitignore
@@ -1679,11 +1805,26 @@ readme_complete() {
   done
 }
 
+# write_baselines SCRIPTS_DIR SETTINGS: record today's cases, once the dependencies are installed. SETTINGS is the adapter
+# when it is not agent-kit.json. A baseline that exists stays. 1 when a check could not run.
+write_baselines() {
+  local rc=0 dir="${2%/*}"
+  [ -n "$2" ] || dir="."
+  if [ ! -f "$dir/$STRUCTURE_BASELINE" ]; then
+    say "Recording today's cases of the folder structure check."
+    # exit 1 means findings no baseline may hold: they are printed, and the check reports them again
+    bash "$1/$STRUCTURE_DIR/$STRUCTURE_SCRIPT" ${2:+--config "$2"} "$UPDATE_BASELINE" || rc=$?
+    [ "$rc" -le 1 ] || return 1
+  fi
+}
+
 step_commit() {
   local subject
   if st_has commit; then return 0; fi
   if git rev-parse -q --verify HEAD >/dev/null 2>&1; then finish commit; return 0; fi
   say "Making the first commit on main."
+  git add -A
+  write_baselines scripts "" || die "the folder structure check could not record today's cases. The lines above say why. The folder is still there: $target" "$EXIT_FAILED"
   git add -A
   readme_complete
   git add README.md
@@ -1842,7 +1983,9 @@ adapt_ak_candidate() {
       die "$ak_rel is not one JSON object, so I cannot change it. Fix it or move it away, then run this again."
   fi
   if [ -n "$tracker_name" ]; then agent="$(agent_tracker_json)"; fi
+  adapt_profiles "$src"
   jq -n --argjson ex "$ex" --slurpfile t "$tpl/agent-kit.json" --slurpfile a "$answers" --arg lp "$lp" --argjson agent "$agent" \
+    --argjson prof "$profiles_json" --arg chk "$(adapt_check)" \
     --arg tn "$tracker_text" --argjson mutation "$(mutation_json)" --arg migrate "$(jq -r '.migrate_old_keys // ""' "$answers")" --arg since "$(date -u "$UTC_STAMP")" \
     --arg own "$own_machine" --arg da "$dev_address" --arg pa "$prod_address" --arg tk "$adapt_tag_kind" --arg tkt "$(jq -r '.tag_format_text // ""' "$answers")" --arg tkown "$TAG_FORMAT_OWN" \
     --arg dd "$(own_cmd deploy "$ENV_DEV")" --arg pd "$(own_cmd deploy "$ENV_PROD")" \
@@ -1865,7 +2008,8 @@ adapt_ak_candidate() {
         | .name = $tn | .writes = $an.writes | .moments = $mo
         | (if ($an.sizes | length) > 0 then .sizes = $an.sizes else . end)) as $dt
     | $ex
-    | .check = $an.check
+    | .check = $chk
+    | reduce ($prof | to_entries[]) as $e (.; if $e.key == "" then .layout.profile = $e.value else .parts[$e.key].profile = $e.value end)
     | .test_paths = $an.test_paths | .runtime_paths = $an.runtime_paths
     | .environments = (.environments // $t.environments)
     | .environments.dev.branch = $an.dev_branch | .environments.prod.branch = $an.prod_branch
@@ -1896,6 +2040,16 @@ adapt_ak_candidate() {
     | (if $fda != null then .feature_docs_approvers = $fda else . end)
     | (if $fd == $fdp and $ex.feature_docs == $fds then del(.feature_docs_approvers) else . end)
     | switched($sw)' >"$cand/ak"
+}
+
+# adapt_check: the check of an existing project: the answers' command behind the calls it does not make yet
+adapt_check() {
+  local own settings="" calls=()
+  own="$(jq -r .check "$answers")"
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  [[ "$own" == *"$STRUCTURE_SCRIPT"* ]] || calls+=("$(structure_call "$scripts_rel" "$settings")")
+  if [ "${#calls[@]}" -eq 0 ]; then printf '%s' "$own"; return; fi
+  join_and "${calls[@]}" "( $own )"
 }
 
 # adapt_instr_candidate: the instructions file with the Task tracking section, new or replaced between its markers.
@@ -1945,11 +2099,18 @@ adapt_candidates() {
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then add_ignore "$cand/ign" "# Claude's local instructions (agent-kit)" "CLAUDE.local.md"; fi
 }
 
+# adapt_folder NAME: a whole folder of the templates, one line per file
+adapt_folder() {
+  local f
+  (cd "$tpl" && find "$1" -type f | LC_ALL=C sort) | while IFS= read -r f; do printf '%s %s\n' "$scripts_rel/$f" "$tpl/$f"; done
+}
+
 adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is relative to the project
   local n
   printf '%s %s\n' "$scripts_rel/land.sh" "$tpl/land.sh"
   if [ -n "$tracker_adapter" ]; then printf '%s %s\n' "$scripts_rel/tracker.sh" "$tpl/$tracker_template"; fi
   printf '%s %s\n' "$scripts_rel/code-host.sh" "$tpl/code-hosts/$A_code_host.sh"
+  adapt_folder "$STRUCTURE_DIR"
   if [ "$own_machine" = 1 ]; then
     for n in $PIPELINE_SCRIPTS; do printf '%s %s\n' "$scripts_rel/$n" "$tpl/$n"; done
     # the pipeline file sits at the project root, so the private layout (which commits nothing) leaves it out
@@ -1969,6 +2130,7 @@ adapt_changed() {   # true when a run would write anything
   if adapt_differs "$cand/instr" "$target/$instr_rel"; then return 0; fi
   if [ -f "$cand/claude" ]; then return 0; fi
   if adapt_differs "$cand/ign" "$ign_abs"; then return 0; fi
+  if [ ! -e "$target/$lp$STRUCTURE_BASELINE" ]; then return 0; fi
   while read -r n src; do
     if [ ! -e "$target/$n" ]; then return 0; fi
   done < <(adapt_scripts)
@@ -2033,7 +2195,10 @@ adapt_kit_files() {
   if [ -s "$cand/ign" ]; then mkdir -p "$(dirname "$ign_abs")"; adapt_put "$cand/ign" "$ign_abs"; fi
   mkdir -p "$target/$scripts_rel"
   while read -r n src; do
-    if [ ! -e "$target/$n" ]; then mkdir -p "$(dirname "$target/$n")"; cp "$src" "$target/$n"; chmod "$MODE_EXECUTABLE" "$target/$n"; fi
+    if [ ! -e "$target/$n" ]; then
+      mkdir -p "$(dirname "$target/$n")"; cp "$src" "$target/$n"
+      case "$n" in *.sh) chmod "$MODE_EXECUTABLE" "$target/$n" ;; esac
+    fi
   done < <(adapt_scripts)
   if [ -n "$(st_get branch)" ]; then
     adapt_record_written
@@ -2104,6 +2269,7 @@ adapt_handover() {
       fi
     fi
   done < <(adapt_scripts)
+  profiles_says "$ak"
   feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
     "$(jq 'if .approvers_removed then 1 else 0 end' "$STATE")"
   auto_merge_says "$(auto_merge_on "$ak" && echo 1 || echo 0)" "$A_dev_branch" "$A_prod_branch"
@@ -2254,10 +2420,22 @@ adapt_mutation_tool() {
   finish mutation-tool
 }
 
+# adapt_baselines: today's cases of the checks. A check that cannot record them is left wired, so it reports itself.
+adapt_baselines() {
+  local settings=""
+  if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
+  # a run that was killed right after its commit has recorded them already
+  if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then return 0; fi
+  if [ -n "$(st_get branch)" ]; then git add -A; fi
+  write_baselines "$scripts_rel" "$settings" || say "A check could not record today's cases. The lines above say why; the project's check fails until it can."
+  if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
+}
+
 adapt_commit() {
   local orig sha handover
   if st_has commit; then return 0; fi
   orig="$(st_get orig)"
+  adapt_baselines
   if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then
     # the script's own commit, made by a run that was killed right after it (adapt_resume_check proved it)
     st_update '.commit_sha = $s' --arg s "$(git rev-parse --short HEAD)"
@@ -2395,7 +2573,7 @@ write_root_shape_section() {   # appended to the root AGENTS.md
   printf '\n## Project shape\n\nSeveral parts live in this one repo. Each part keeps its own build tool and has its own AGENTS.md with its commands and layer rules.\n\n'
   for p in $part_list; do printf -- '- `%s/`: %s\n' "$(part_path "$p")" "$(part_blurb "$p")"; done
   printf -- '- `%s/`: the API schema (`api/`), the design tokens (`tokens/`) and the event names. Clients regenerate their API code from it and fail on a difference.\n' "$CONTRACTS_DIR"
-  printf '\nThe task runner is `%s` at the root (go-task). It has `up`, `check`, `test`, `lint` and `format`, and each runs the part commands in the part folder. The root check is `%s`: the layout rule, the check of every part a change touches, then the test rule.\n' "$TASKFILE" "$CHECK_PARTS_CMD"
+  printf '\nThe task runner is `%s` at the root (go-task). It has `up`, `check`, `test`, `lint` and `format`, and each runs the part commands in the part folder. The root check is `%s`: the layout rule, the structure check, the check of every part a change touches, then the test rule.\n' "$TASKFILE" "$(check_line)"
   printf '\nImports go inward only in every module: domain imports nothing from the project, then app (or data) imports domain, then adapters (or ui) import the layers inside. `bash scripts/check-layout.sh` refuses a top-level folder outside these names and a module named differently between parts. The reasons are in `%s`.\n' "$ADR_FILE"
 }
 
@@ -2516,7 +2694,7 @@ layout_handover() {
   local p first=1
   [ -n "$part_list" ] || return 0
   if [ "$mono" = 1 ]; then
-    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $CHECK_PARTS_CMD."
+    say "The parts live in one repo: $(for p in $part_list; do printf '%s/ ' "$(part_path "$p")"; done)and contracts/. Each part has its own AGENTS.md; $TASKFILE at the root runs up, check, test, lint and format in every part and needs go-task (https://taskfile.dev). The root check is $(check_line)."
     say "The browser tooling (.mcp.json) is not set up for parts in one repo yet."
   elif [ "$repo_layout" = "$LAYOUT_PER_PART" ]; then
     for p in $part_list; do
@@ -2558,6 +2736,7 @@ if [ "$yes" = 1 ]; then
   if [ "$signin_google" = 1 ] && [ "$google_client" = "$GOOGLE_MISSING" ]; then say "$GOOGLE_OFF_LINE"; fi
   analytics_handover
   layout_handover
+  profiles_says agent-kit.json
 fi
 
 if [ "$do_remote" = 1 ] || [ "$do_tracker" = 1 ]; then
