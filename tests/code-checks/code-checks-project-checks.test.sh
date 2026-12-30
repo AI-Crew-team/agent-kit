@@ -78,6 +78,11 @@ for shell in Zsh:zsh Fish:fish; do
   contains "a ${shell#*:} script: the language is named" "${shell%%:*} (1)" "$out"
 done
 
+# the first line of a script with an extension that names no language counts too, as in the run of the check
+fresh; put launch.command '#!/bin/zsh'; run "$LITERALS"
+check "only a Zsh script with an unknown extension" "$EXIT_MISSING" "$rc"
+contains "a Zsh script with an unknown extension: the language is named" "Zsh (1)" "$out"
+
 # many files: the list of them outgrows a pipe buffer, and a reader that stops early must not turn that into "not applicable"
 readonly MANY_FILES=2000 REPEATS=5
 for manifest in "" package.json; do

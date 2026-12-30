@@ -61,6 +61,20 @@ func f() {
   let r = /*!*/ /abc
 }
 SWIFT
+# a slash that is no operator reference is an unfinished regex, whatever the regex begins with
+unreadable "a regex without an end that begins with a comma" <<'SWIFT'
+let split = /*!*/ /,\s*
+print(42)
+SWIFT
+unreadable "a regex without an end before a closing parenthesis" <<'SWIFT'
+func f() { print(/*!*/ /abc) }
+SWIFT
+unreadable "a regex without an end as a labelled argument" <<'SWIFT'
+print(name.split(separator: /*!*/ /,\s*))
+SWIFT
+unreadable "a regex without an end before a closing bracket and parenthesis" <<'SWIFT'
+print([/*!*/ /abc])
+SWIFT
 unreadable "an extended regex without an end" <<'SWIFT'
 let r = #/abc
 SWIFT
