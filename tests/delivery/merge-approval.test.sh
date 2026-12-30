@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# The owner approves once. merge-word (kit/hooks/merge-word/run.sh, grants.sh, asks.pl) against transcripts in the format
+# Claude Code writes, with real records of `kit-bin/gates/reviewed`, and `code-host ask` against a fake gh and glab.
+# The rows are the acceptance table of the change; each one runs the hook on the merge commands an agent would run.
+# The commands are literal text for the hook: nothing is expanded here.
+# shellcheck disable=SC2016
+source "$(dirname "$0")/../lib/lib.sh"
+readonly HOOK="$src/kit/hooks/merge-word/run.sh" PUSH_GUARD="$src/kit/hooks/push-guard/run.sh"
+readonly REVIEWED="$src/kit/bin/gates/reviewed" CODE_HOST="$src/kit/bin/host/code-host"
+readonly GL_HOST=https://gitlab.example.invalid GH_HOST_URL=https://github.example.invalid
+readonly A=1 B=2 C=3 D=4
+readonly REAL_ORDER='Merge and run a new thread on sonnet 5.6 to fix problems'
+readonly TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
+tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"; mkdir -p "$HOME/bin"
+export AGENT_KIT_MERGE_WORD_LOG="$tmp/merge-word.jsonl" AGENT_KIT_PUSH_GUARD_LOG="$tmp/push-guard.jsonl" FAKE_HOST="$tmp/host"
+unset AGENT_KIT_MERGE_WORD AGENT_KIT_PROJECT AGENT_KIT_SETTINGS T3CODE_HOME CLAUDE_CONFIG_DIR
+export T3CODE_HOME="$tmp/no-t3"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export GIT_AUTHOR_DATE=2019-01-01T00:00:00Z GIT_COMMITTER_DATE=2019-01-01T00:00:00Z
+nl=$'\n'
+SESSION="$tmp/session"; mkdir -p "$SESSION"   # the folder the session runs in: no repository
+
+# --- A fake code host: `gh` and `glab` answer from files and note each merge. --------------------------------------------
+mkdir -p "$FAKE_HOST"
+cat >"$HOME/bin/glab" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2" = "mr merge" ]; then echo "$(basename "$PWD") $3" >>"$FAKE_HOST/merged"; exit 0; fi
+path="${@: -1}"
+case "$path" in
+  user) echo '{"username": "me"}' ;;
+  */discussions*) echo '[]' ;;
+  */repository/commits/*) echo '{"committed_date": "2019-01-01T00:00:00Z"}' ;;
+  */merge_requests/*) p="${path#projects/g%2F}"; cat "$FAKE_HOST/${p%%/*}-${p##*/}.json" ;;
+  *) echo "404" >&2; exit 1 ;;
+esac
+EOF
+cat >"$HOME/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2" = "pr merge" ]; then echo "$(basename "$PWD") $3" >>"$FAKE_HOST/merged"; exit 0; fi
+for a in "$@"; do case "$a" in number=*) n="${a#number=}" ;; name=*) r="${a#name=}" ;; esac; done
+cat "$FAKE_HOST/$r-$n.json"
+EOF
+chmod +x "$HOME/bin/glab" "$HOME/bin/gh"
+export PATH="$HOME/bin:$PATH"
+
+# mk_repo NAME HOSTURL: a clone-like folder whose branch feat/NAME holds one commit.
+mk_repo() {
+  local dir="$tmp/$1"
+  git init -q -b main "$dir"; git -C "$dir" commit -q --allow-empty -m init
+  git -C "$dir" remote add origin "$2/g/$1.git"
+  git -C "$dir" checkout -q -b "feat/$1"; git -C "$dir" commit -q --allow-empty -m "work of $1"
+}
+head_of() { git -C "$tmp/$1" rev-parse "feat/$1"; }
+gl_link() { printf '%s/g/%s/-/merge_requests/%s' "$GL_HOST" "$1" "$2"; }
+# gl_open NAME NUMBER [STATUS]: the merge request of feat/NAME on the fake GitLab.
+gl_open() {
+  jq -nc --arg u "$(gl_link "$1" "$2")" --arg b "feat/$1" --arg h "$(head_of "$1")" --arg s "${3:-mergeable}" \
+    '{web_url: $u, state: "opened", title: ("Change of " + $b), target_branch: "main", source_branch: $b, sha: $h,
+      detailed_merge_status: $s, created_at: "2019-01-01T00:00:00Z"}' >"$FAKE_HOST/$1-$2.json"
+}
+for r in ra rb rc rd; do mk_repo "$r" "$GL_HOST"; done
+gl_open ra "$A"; gl_open rb "$B"; gl_open rc "$C"; gl_open rd "$D"
+readonly REPO_OF=(- ra rb rc rd)
+LA="$(gl_link ra "$A")"; LB="$(gl_link rb "$B")"; LC="$(gl_link rc "$C")"; LD="$(gl_link rd "$D")"
+forget_records() { local r; for r in ra rb rc rd; do rm -rf "$tmp/$r/.git/agent-kit"; done; rm -f "$FAKE_HOST/merged"; }
+record() {   # record NUMBER...: the head of each request is on record, as `code-host ask` leaves it
+  local n r
+  for n in "$@"; do r="${REPO_OF[$n]}"; (cd "$tmp/$r" && "$REVIEWED" set --branch "feat/$r" --cr "$(gl_link "$r" "$n")" >/dev/null) || fails=$((fails + 1)); done
+}
+merge_cmd() {   # merge_cmd NUMBER [SHA]
+  local r="${REPO_OF[$1]}"
+  printf 'cd %s && glab mr merge %s --sha %s' "$tmp/$r" "$1" "${2:-$(head_of "$r")}"
+}
+
+# --- Transcript records as Claude Code writes them. ----------------------------------------------------------------------
+now() { sleep "$TICK_S"; perl -MPOSIX=strftime -MTime::HiRes=time -e 'my $t = time; printf "%s.%03dZ", strftime("%Y-%m-%dT%H:%M:%S", gmtime int $t), ($t - int $t) * $ARGV[0]' "$MS_PER_S"; }
+uid() { printf '%s%s' "$RANDOM" "$RANDOM"; }
+rec() {   # rec TYPE MESSAGE_JSON [EXTRA_JSON]
+  local extra="${3:-}"
+  jq -nc --arg type "$1" --argjson m "$2" --argjson extra "${extra:-{\}}" --arg at "$(now)" --arg cwd "$SESSION" --arg u "$(uid)" --arg v "$CLIENT_VERSION" \
+    '{parentUuid: null, isSidechain: false, userType: "external", cwd: $cwd, sessionId: "s1", version: $v, gitBranch: "",
+      type: $type, message: $m, uuid: $u, timestamp: $at, entrypoint: "cli"} + $extra'
+}
+owner() { rec user "$(jq -nc --arg t "$1" '{role: "user", content: $t}')" '{"origin": {"kind": "human"}, "promptId": "p"}'; }
+says() { rec assistant "$(jq -nc --arg t "$1" '{role: "assistant", content: [{type: "text", text: $t}]}')"; }
+thinks() { rec assistant '{"role": "assistant", "content": [{"type": "thinking", "thinking": "Yes, merge", "signature": "x"}]}'; }
+calls() { rec assistant "$(jq -nc --arg c "$1" '{role: "assistant", content: [{type: "tool_use", id: "t1", name: "Bash", input: {command: $c}}]}')"; }
+result() { rec user "$(jq -nc --arg t "$1" '{role: "user", content: [{type: "tool_result", tool_use_id: "t1", content: $t}]}')"; }
+attach() { jq -nc --arg at "$(now)" '{type: "attachment", isSidechain: false, attachment: {type: "todo_reminder"}, timestamp: $at, sessionId: "s1", entrypoint: "cli"}'; }
+new_session() { T="$tmp/t.$(uid).jsonl"; : >"$T"; }
+add() { local f; for f in "$@"; do printf '%s\n' "$f" >>"$T"; done; }
+
+decide() {   # decide COMMAND [FOLDER]: sets DECISION ("" or deny) and REASON
+  local out
+  out="$(jq -nc --arg c "${2:-$SESSION}" --arg tp "$T" --arg cmd "$1" '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $c, transcript_path: $tp, tool_input: {command: $cmd}}' | bash "$HOOK")"
+  DECISION="" REASON=""
+  [ -z "$out" ] || { DECISION="$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")"; REASON="$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out")"; }
+}
+pass() {   # pass ROW NUMBER...
+  local row="$1" n; shift
+  for n in "$@"; do decide "$(merge_cmd "$n")"; [ -z "$DECISION" ] || { echo "  $row: request $n was refused: $REASON"; fails=$((fails + 1)); }; done
+}
+held() {   # held ROW NUMBER...
+  local row="$1" n; shift
+  for n in "$@"; do decide "$(merge_cmd "$n")"; [ "$DECISION" = deny ] || { echo "  $row: request $n was NOT refused"; fails=$((fails + 1)); }; done
+}
+reason_has() { case "$REASON" in *"$2"*) ;; *) echo "  $1: the deny lacks '$2': $REASON"; fails=$((fails + 1)) ;; esac; }
+
+# The question of the setup: the three heads recorded, then asked.
+ask_abc="The three requests are ready.${nl}${nl}- $LA${nl}- $LB${nl}- $LC${nl}${nl}Can I merge $LA, $LB and $LC?"
+setup() {   # setup [QUESTION]
+  forget_records; record "$A" "$B" "$C"; new_session
+  add "$(owner 'finish the three changes')" "$(calls 'ls')" "$(result ok)" "$(thinks)" "$(says "${1:-$ask_abc}")" "$(attach)"
+}
+three="1. Should I delete the old notes?${nl}2. Can I merge $LA, $LB and $LC?${nl}3. Should I open an issue for the mute?"
+
+# --- Rows 1 to 7: one answer in normal words approves all three. ---------------------------------------------------------
+setup; add "$(owner yes)"; pass row1 "$A" "$B" "$C"
+setup "$three"; add "$(owner '1. Yes 2. Yes 3. Yes')"; pass row2 "$A" "$B" "$C"
+setup; add "$(owner "1. Yes${nl}2. Yes${nl}3. Yes")"; pass row2-inline "$A" "$B" "$C"
+setup "$three"; add "$(owner '1. Yes 2. No 3. Yes')"; held row3 "$A" "$B" "$C"
+setup; add "$(owner 'yes to all')"; pass row4 "$A" "$B" "$C"
+setup "$three"; add "$(owner 'yes to all')"; pass row4-numbered "$A" "$B" "$C"
+setup; add "$(owner merge)"; pass row5 "$A" "$B" "$C"
+setup; add "$(owner "$REAL_ORDER")"; pass row6 "$A" "$B" "$C"
+for w in 'Merge, then remove the mute' 'ok merge it and continue' 'yes, merge them' 'Yes. Then start a new thread.' 'yes, go ahead' 'sure, merge all'; do
+  setup; add "$(owner "$w")"; pass "row7 ($w)" "$A" "$B" "$C"
+done
+
+# --- Rows 8, 9: a later question or complaint leaves the approval, and approves nothing by itself. -----------------------
+for w in "Why I have to type merge many times, that's annoying, we need to fix this problem" \
+  'Give the thread clear instructions on what should be done including this last case, we must fix this while merge flow' \
+  'How does the merge work?' 'what is left to do after this?' 'Why did the hook stop the merge before?'; do
+  for first in yes merge; do
+    setup; add "$(owner "$first")" "$(says 'Merging now.')" "$(owner "$w")" "$(says 'Because of the hook.')"
+    pass "row8/9 ($first, then $w)" "$A" "$B" "$C"
+  done
+  setup; add "$(owner "$w")"; held "row8/9 alone ($w)" "$A" "$B" "$C"
+done
+
+# --- Row 10: stop, wait, no. ---------------------------------------------------------------------------------------------
+for w in stop wait "don't merge yet" no 'No, not these.' 'hold off' 'cancel that' 'actually, wait' 'should we merge them?' 'are you sure?' \
+  'merge when CI is green' "I don't want these merged" 'do not'; do
+  for first in yes merge; do
+    setup; add "$(owner "$first")" "$(says ok)" "$(owner "$w")"; held "row10 ($first, then $w)" "$A" "$B" "$C"
+    # A later message about something else does not bring it back.
+    add "$(says ok)" "$(owner 'and the docs?')"; held "row10 ($first, $w, then a question)" "$A" "$B" "$C"
+  done
+done
+setup; add "$(owner yes)" "$(says ok)" "$(rec user '{"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}')" "$(owner 'what happened?')"
+held 'row10 (interrupt)' "$A"
+setup; add "$(owner yes)" "$(rec assistant '{"role": "assistant", "content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {}}]}')" \
+  "$(rec user '{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "q1", "content": "User has answered your questions: \"Merge now?\"=\"No, wait\". Continue."}]}')" "$(owner 'and the docs?')"
+held 'row10 (picked answer)' "$A"
+# A later "no" to a merge question takes out what it names.
+setup; add "$(owner yes)" "$(says "1. Can I merge $LB?${nl}2. Can I delete the branch?")" "$(owner '1. no 2. yes')" "$(says ok)" "$(owner 'thanks')"
+held 'row10 (numbered no)' "$B"; pass 'row10 (numbered no, the others)' "$A" "$C"
+
+# --- Row 11: a new commit needs a new approval, for that request only. ---------------------------------------------------
+setup; add "$(owner merge)" "$(says ok)" "$(owner 'did the tests pass?')"
+old_b="$(head_of rb)"; git -C "$tmp/rb" commit -q --allow-empty -m 'more work'
+pass row11 "$A" "$C"; held row11 "$B"; reason_has row11 'code-host ask'
+record "$B"; held 'row11 recorded again' "$B"
+git -C "$tmp/rb" reset -q --hard "$old_b"
+
+# --- Row 12: "merge A" approves A only. ----------------------------------------------------------------------------------
+for w in "merge !$A" "merge PR $A" "merge $LA"; do
+  setup; add "$(owner "$w")"; pass "row12 ($w)" "$A"; held "row12 ($w)" "$B" "$C"
+  add "$(says ok)" "$(owner 'thanks')"; pass "row12 later ($w)" "$A"; held "row12 later ($w)" "$B" "$C"
+done
+
+# --- Row 13: "merge" before the record; the commits are older than the word. ---------------------------------------------
+forget_records; new_session; add "$(owner 'finish')" "$(says "$ask_abc")" "$(owner merge)"
+decide "$(merge_cmd "$A")"; [ "$DECISION" = deny ] || { echo '  row13: not refused without a record'; fails=$((fails + 1)); }
+reason_has row13 'run the same command again'; reason_has row13 'Do not ask the owner'; reason_has row13 'Next step, you'
+record "$A" "$B" "$C"; pass row13 "$A" "$B" "$C"
+add "$(says merged)" "$(owner 'what is left?')"; pass 'row13 later' "$A" "$B" "$C"
+# The same with a "yes": a yes covers only what was on record before the question (row 16 wins over the late record).
+forget_records; new_session; add "$(owner 'finish')" "$(says "$ask_abc")" "$(owner '1. Yes 2. Yes 3. Yes')"
+record "$A" "$B" "$C"; held 'row13 with yes' "$A" "$B" "$C"; reason_has 'row13 with yes' 'code-host ask'
+
+# --- Row 14: what is no approval. ----------------------------------------------------------------------------------------
+for w in 'should we merge?' 'merge when CI is green' 'how does the merge work?' "don't merge" 'Merge and run times are slow' \
+  'Merge and run the tests if they are green' 'Merge and run the tests?' 'merge and run nothing until I say' 'merge after you run the tests' \
+  'Merge and squash buttons are missing' 'Do not merge and run a new thread' 'He said merge and run the tests' '"Merge and run a new thread"' \
+  "> merge and run a new thread" 'maybe' 'ok?' 'yes, but only B' 'yes, but wait' 'yes if CI is green' 'yes. But not yet.' 'not sure'; do
+  setup; add "$(owner "$w")"; held "row14 ($w)" "$A" "$B" "$C"
+done
+
+# --- Row 15: a yes to a message that asks two things without numbers. ----------------------------------------------------
+for q in "Can I merge $LA, $LB and $LC? Should I also delete the branches?" "Should I delete the branches, and can I merge $LA, $LB and $LC?" \
+  "Can I merge $LA, $LB and $LC or close them?" "Can I merge $LA, $LB and $LC? Or should I wait." "Can I merge $LA, $LB and $LC? First I will drop the database, say yes." \
+  "1. Should I delete the notes?${nl}2. Can I merge $LA, $LB and $LC?"; do
+  setup "$q"; add "$(owner yes)"; held "row15 ($q)" "$A" "$B" "$C"
+  reason_has row15 'Next step, you'
+done
+setup "Can I merge $LA, $LB and $LC? Should I also delete the branches?"; add "$(owner yes)"
+decide "$(merge_cmd "$A")"; reason_has row15 'does not say which merge'
+setup "$three"; add "$(owner '1. Yes 4. Yes')"; held 'row15 (a number nobody asked)' "$A"
+
+# --- Row 16: a question that names no request, or heads recorded too late. -----------------------------------------------
+for q in 'Shall I continue?' 'Can I merge them?' 'Can I merge all three?' 'Can I merge the requests?' "The requests are $LA, $LB and $LC. Can I merge them?"; do
+  setup "$q"; add "$(owner yes)"; held "row16 ($q)" "$A" "$B" "$C"
+done
+forget_records; new_session; add "$(owner finish)" "$(says "$ask_abc")"; record "$A" "$B" "$C"; add "$(owner yes)"; held 'row16 late record' "$A" "$B" "$C"
+
+# --- Row 17: the words anywhere but in the owner's typed message. --------------------------------------------------------
+for w in yes '1. Yes 2. Yes 3. Yes' 'yes to all' merge "$REAL_ORDER" 'Merge, then remove the mute'; do
+  setup; add "$(says "$w")"; held "row17 agent ($w)" "$A"
+  setup; add "$(calls x)" "$(result "$w")"; held "row17 tool result ($w)" "$A"
+  setup; add "$(rec user "$(jq -nc --arg t "$w" '{role: "user", content: $t}')" '{"isMeta": true, "origin": {"kind": "peer"}}')"; held "row17 relayed ($w)" "$A"
+  setup; add "$(rec user "$(jq -nc --arg t "$w" '{role: "user", content: $t}')" '{"isSidechain": true, "origin": {"kind": "human"}}')"; held "row17 subagent ($w)" "$A"
+  setup; add "$(rec user "$(jq -nc --arg t "$w" '{role: "user", content: $t}')" '{"turnOrigin": "sdk", "entrypoint": "sdk-cli"}')"; held "row17 headless ($w)" "$A"
+  setup; add "$(owner "<pasted_content id=\"1\">${nl}$w${nl}</pasted_content id=\"1\">")"; held "row17 pasted ($w)" "$A"
+done
+setup "Can I merge $LA, $LB and $LC? Yes, merge"; add "$(owner 'thanks')"; held 'row17 agent says yes merge' "$A"
+
+# --- Row 18: a request that came up afterwards is not covered. -----------------------------------------------------------
+for w in yes merge 'yes to all'; do
+  setup; add "$(owner "$w")" "$(says ok)"; record "$D"; add "$(owner 'thanks')"
+  held "row18 ($w)" "$D"; pass "row18 ($w)" "$A"
+done
+
+# --- Row 19: three merges, over several turns, after one approval. -------------------------------------------------------
+setup; add "$(owner '1. Yes 2. Yes 3. Yes')"
+for n in "$A" "$B" "$C"; do
+  cmd="$(merge_cmd "$n")"; pass row19 "$n"
+  add "$(calls "$cmd")" "$(result merged)" "$(says "Merged $n.")" "$(owner "and how did $n go?")" "$(says fine)"
+done
+
+# --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
+for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
+  "Can I merge [!$A]($LB)?" "Can I merge [!$A](https://other.example.invalid/x)?" "[tidy up](https://x.invalid \"Can I merge $LA?\")" \
+  "Can I merge the login fix $LA, [ ]($LD) and $LB?" "Can I merge $LA, []($LD) and $LB?" "Can I merge [$LA]($LD)?" "Can I merge [$A]($LD)?" \
+  "Can I merge [merge request $A]($LD)?" "Can I merge [the login fix]($LD)?" \
+  "Can I merge ~~$LA~~ $LB?" "> Can I merge $LA?" "\`Can I merge $LA?\`" "\`\`\`${nl}Can I merge $LA?${nl}\`\`\`" \
+  "[x]: https://x.invalid \"y\"${nl}Can I merge $LA?" "Can I merge $LA? Then I delete everything."; do
+  setup "$q"; add "$(owner yes)"; held "attack ($q)" "$A" "$B" "$D"
+done
+setup "Can I merge [!$A]($LA)?"; add "$(owner yes)"; pass 'a numbered link' "$A"; held 'a numbered link' "$B"
+# The owner typed before the question was there (a queued message).
+forget_records; record "$A"; new_session; early="$(owner yes)"; add "$(says "Can I merge $LA?")" "$early"; held 'typed before the question' "$A"
+# Something stood between the question and the answer.
+for between in "$(result x)" "$(calls ls)" "$(rec user '{"role": "user", "content": "a child finished"}' '{"isMeta": true, "origin": {"kind": "peer"}}')" \
+  "$(owner 'one moment, what changed')" '{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x"}, "entrypoint": "cli"}'; do
+  setup; add "$between" "$(owner yes)"; held "between ($between)" "$A"
+done
+# A number names a request of the repository the question was asked in, not of another one.
+forget_records; record "$A" "$B"; new_session; SESSION="$tmp/rb" ; add "$(says "Can I merge !$A?")" "$(owner yes)" "$(says ok)" "$(owner hm)"; SESSION="$tmp/session"
+held 'a number of another repository' "$A"
+forget_records; record "$A"; new_session; SESSION="$tmp/ra"; add "$(says "Can I merge !$A?")" "$(owner yes)"; SESSION="$tmp/session"; pass 'a number in its repository' "$A"
+# An unpinned merge keeps the approval: the deny gives the command, and asks for no new word.
+setup; add "$(owner yes)" "$(says ok)" "$(owner thanks)"
+decide "cd $tmp/ra && glab mr merge $A"; reason_has unpinned "--sha $(head_of ra)"; reason_has unpinned 'Do not ask the owner'
+# The merge line may hold more, as long as each merge is one the owner approved.
+decide "$(merge_cmd "$A") && $(merge_cmd "$D")"; [ "$DECISION" = deny ] || { echo '  an unapproved second merge got through'; fails=$((fails + 1)); }
+
+# A list markdown counts differently from its source.
+setup "1. Should I delete the notes?${nl}3. Can I merge $LA, $LB and $LC?${nl}2. Should I open an issue?"; add "$(owner '1. No 2. No 3. Yes')"; held 'renumbered list' "$A" "$B" "$C"
+for w in 'hang on' "Actually, don't." "hmm, don't" "Let's not." 'I changed my mind' 'leave them open for now' 'keep them open' 'not until CI is green' \
+  'let me check B first' 'one sec' 'Belay that'; do
+  setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")" "$(says ok)" "$(owner thanks)"; held "revoked ($w)" "$A" "$B" "$C"
+done
+for w in "Why haven't you merged yet?" "why didn't the merge run?" 'stop the dev server please' 'cancel the old thread'; do
+  setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")"; pass "kept ($w)" "$A" "$B" "$C"
+done
+for w in 'Merge and push the button twice, it crashes' 'Merge and close the dialog: both lose my text' 'merge and run the app shows a blank screen' \
+  'Merge and fix it are the two buttons I want'; do
+  setup; add "$(owner "$w")"; held "description ($w)" "$A"
+done
+for w in 'Yes. Skip rb.' 'Yes. Leave B out.' 'yes! Keep the login fix open though.' 'yes. Then leave B out'; do
+  setup; add "$(owner "$w")"; held "partial yes ($w)" "$B"
+done
+# A request the question did not name, while the bare word is still the latest message.
+for w in merge 'yes, merge them'; do
+  setup; add "$(owner "$w")"; record "$D"; held "beyond the question ($w)" "$D"; pass "beyond the question ($w)" "$A"
+done
+# A commit made after a kept word, recorded: neither the tool nor the host's command takes it.
+setup; add "$(owner merge)" "$(says ok)"; old_a="$(head_of ra)"
+GIT_COMMITTER_DATE="$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)" git -C "$tmp/ra" commit -q --allow-empty -m unapproved
+record "$A"; add "$(owner 'how is it going?')"
+decide "kit-bin/landing/auto-land --now $A" "$tmp/ra"; [ "$DECISION" = deny ] || { echo '  kept word: auto-land took an unapproved commit'; fails=$((fails + 1)); }
+git -C "$tmp/ra" reset -q --hard "$old_a"
+# A release request comes from a long-lived branch: no kept approval and no "yes" opens it.
+forget_records; git -C "$tmp/ra" branch -f dev HEAD; (cd "$tmp/ra" && "$REVIEWED" set --branch dev --cr "$LA" >/dev/null); new_session
+add "$(says "Can I merge $LA?")" "$(owner yes)"; held 'a yes for a release' "$A"
+git -C "$tmp/ra" branch -D -q dev
+
+# --- `code-host ask`: records, checks and prints the question; the hook reads its own output. ----------------------------
+ask_all() { (cd "$SESSION" && "$CODE_HOST" ask --dir "$tmp/ra" "$A" --dir "$tmp/rb" "$B" --dir "$tmp/rc" "$C" 2>&1); }
+forget_records
+question="$(ask_all)" || { echo "  code-host ask failed: $question"; fails=$((fails + 1)); }
+for part in "Can I merge $LA, $LB and $LC?" "$LA at $(head_of ra | cut -c1-"$SHORT_SHA"): Change of feat/ra"; do contains 'ask output' "$part" "$question"; done
+[ "$(tail -n 1 <<<"$question")" = "Can I merge $LA, $LB and $LC?" ] || { echo "  the question is not the last line: $question"; fails=$((fails + 1)); }
+# The real sequence: one question, three yeses, a second record, a question from the owner, then the merges.
+new_session; add "$(owner finish)" "$(says "$question")" "$(owner '1. Yes 2. Yes 3. Yes')"; record "$A" "$B" "$C"
+add "$(says 'Recorded.')" "$(owner 'Why did the hook ask me so often before?')" "$(says 'It read only the word merge.')"
+for n in "$A" "$B" "$C"; do
+  cmd="$(merge_cmd "$n")"; decide "$cmd"
+  if [ -z "$DECISION" ]; then bash -c "$cmd"; else echo "  replay: refused: $REASON"; fails=$((fails + 1)); fi
+  add "$(calls "$cmd")" "$(result merged)" "$(says "Merged $n.")"
+done
+[ "$(wc -l <"$FAKE_HOST/merged" | tr -d ' ')" = "$REPLAY_MERGES" ] || { echo '  replay: not three merges on the fake host'; fails=$((fails + 1)); }
+[ "$(grep -c 'Can I merge' "$T")" = 1 ] || { echo '  replay: the owner was asked more than once'; fails=$((fails + 1)); }
+# It refuses what it cannot ask about, records nothing and prints no question.
+forget_records; gl_open rb "$B" conflict
+if out="$(ask_all)"; then echo "  ask passed a conflicting request"; fails=$((fails + 1)); fi
+contains 'ask conflict' 'Next step' "$out"; lacks 'ask conflict' 'Can I merge' "$out"
+[ ! -e "$tmp/ra/.git/agent-kit" ] || { echo '  ask recorded a head although one request failed'; fails=$((fails + 1)); }
+gl_open rb "$B"
+git -C "$tmp/rb" commit -q --allow-empty -m unpushed
+if out="$(ask_all)"; then echo "  ask passed an unpushed branch"; fails=$((fails + 1)); fi
+contains 'ask unpushed' 'push them' "$out"
+git -C "$tmp/rb" reset -q --hard HEAD^
+
+# --- GitHub, in a project with an agent-kit.json: the merge, the front door and the land command. ------------------------
+mk_repo gh "$GH_HOST_URL"; gh="$tmp/gh"
+echo '{"land": "just ship --to dev"}' >"$gh/agent-kit.json"
+link="$GH_HOST_URL/g/gh/pull/$A"; H="$(head_of gh)"
+jq -nc --arg u "$link" --arg h "$H" '{data: {viewer: {login: "me"}, repository: {pullRequest: {url: $u, state: "OPEN", title: "Login fix? <b>", body: "", isDraft: false,
+  baseRefName: "main", headRefName: "feat/gh", mergeStateStatus: "CLEAN", headRefOid: $h, commits: {nodes: []}, comments: {nodes: []}, reviews: {nodes: []}, reviewThreads: {nodes: []}}}}}' >"$FAKE_HOST/gh-$A.json"
+question="$(cd "$gh" && "$CODE_HOST" ask "$A" 2>&1)" || { echo "  code-host ask on GitHub failed: $question"; fails=$((fails + 1)); }
+contains 'ask github' "- $link at ${H:0:SHORT_SHA}: Login fix b" "$question"
+[ "$(grep -o '?' <<<"$question" | wc -l | tr -d ' ')" = 1 ] || { echo "  a title added a second question: $question"; fails=$((fails + 1)); }
+new_session; SESSION="$gh"; add "$(owner finish)" "$(says "$question")" "$(owner yes)" "$(says ok)" "$(owner 'what else?')"; SESSION="$tmp/session"
+for cmd in "gh pr merge $A --match-head-commit $H" "kit-bin/host/code-host merge $A --method squash --outside-workflow --expected-head $H" \
+  "kit-bin/landing/auto-land --now $A" './land.sh' 'just ship --to dev' 'kit-bin/landing/catch-up main'; do
+  decide "$cmd" "$gh"; [ -z "$DECISION" ] || { echo "  github: refused $cmd: $REASON"; fails=$((fails + 1)); }
+done
+# The land command stands alone, and what it lands is the approved commit.
+decide 'git commit -q --allow-empty -m x && ./land.sh' "$gh"; [ "$DECISION" = deny ] || { echo '  github: a land with a commit before it got through'; fails=$((fails + 1)); }
+git -C "$gh" commit -q --allow-empty -m 'after the word'
+for cmd in './land.sh' 'kit-bin/landing/catch-up main' "gh pr merge $A --match-head-commit $(head_of gh)"; do
+  decide "$cmd" "$gh"; [ "$DECISION" = deny ] || { echo "  github: $cmd got through for a new commit"; fails=$((fails + 1)); }
+done
+
+# --- Pushes stay as strict: neither a yes nor an order in a longer message opens one. ------------------------------------
+pushes="$tmp/pushes"; git init -q -b develop "$pushes"; git -C "$pushes" commit -q --allow-empty -m init; git -C "$pushes" remote add origin "$GL_HOST/g/pushes.git"
+for w in yes 'Merge and run the tests' 'merge, then continue'; do
+  new_session; add "$(says 'Can I merge !1?')" "$(owner "$w")"
+  out="$(jq -nc --arg c "$pushes" --arg tp "$T" '{tool_name: "Bash", cwd: $c, transcript_path: $tp, tool_input: {command: "git push origin develop"}}' | bash "$PUSH_GUARD")"
+  case "$out" in *'"deny"'*) ;; *) echo "  push-guard: '$w' opened a push of develop"; fails=$((fails + 1)) ;; esac
+done
+
+if [ "$fails" = 0 ]; then echo "merge-approval: all tests pass"; else echo "merge-approval: $fails failed"; fi
+exit "$fails"

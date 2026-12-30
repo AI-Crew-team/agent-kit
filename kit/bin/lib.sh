@@ -682,7 +682,7 @@ readonly LIB_OWNER_JQ='
        else empty end) | text_of
     | select((injected or startswith("[T3 Code: the agent in T3 thread ")) | not);
   def plain_text:
-    select(.type == "user" and .isCompactSummary != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
+    select(.type == "user" and .isCompactSummary != true and .isSidechain != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
     | select(if .origin then .origin.kind == "human"
              else (.isMeta != true) and ((.message.content | type) == "string") and (.message.content | injected | not)
              end)
@@ -853,10 +853,18 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
   owner_merge_items "$@" >/dev/null
 }
 
-owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
+# owner_merge_items reads the strict shapes above: push-guard, the tag rules and /auto-ship ask it. owner_order_items is the
+# same and also takes an order at the start of a longer message ("Merge and run the tests", "merge, then close the item"),
+# when the first sentence holds no condition, negation or question and what follows the order is another one. Only the
+# merge of a request and a land command ask it (merge-word, owner-word).
+owner_merge_items() { owner_items "" "$@"; }   # owner_merge_items FILE [BRANCH...]
+owner_order_items() { owner_items 1 "$@"; }    # owner_order_items FILE [BRANCH...]
+
+owner_items() {   # owner_items ORDER FILE [BRANCH...]
+  local order="$1"; shift
   [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
   local f="$1"; shift
-  owner_last_message "$f" | OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
+  owner_last_message "$f" | OSM_ORDER="$order" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
     my @n = (qw(develop dev main master production prod), grep { length } split(" ", $ENV{OSM_BRANCHES} // ""));
     my $names = join "|", map { quotemeta } sort { length($b) <=> length($a) } @n;
     my $apos = "(?:\x27|\xe2\x80\x99)";
@@ -910,6 +918,11 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my $MIDDLE_WORDS = $ENV{OSM_MIDDLE_WORDS};   # most words between a delivery verb and "to <branch>"
     my $DENIED_WORDS = $ENV{OSM_DENIED_WORDS};   # most words between "no" and the merge it denies
     my $merge = qr/^\W*$lead\bmerge\b$tail$/i;
+    my $verb = qr/(?:run|open|start|create|make|launch|spawn|do|fix|send|write|update|close|delete|remove|clean\s+up|check|tell|report|continue|release|deploy|push|ship|finish|move|add)/i;
+    my $order = qr/^(\W*$lead\bmerge\b$item(?:\W+(?:it|this|that|them|these|all|now|please|pls)\b)*)\s*,?\s*\b(?:and\s+then|and|then)\s+$verb(?:\s+(?:a|an|the|it|them|this|that|another|new|all|up|me|on|with)\b|\W*$)/i;
+    my $order_stop = qr/\b(?:if|unless|when|once|after|before|until|whether|while|maybe|perhaps|might|later|not|never|no|without|only|or|but|instead|except|first|skip|leave|keep|though|however)\b|n${apos}t\b|\bdont\b|:/i;
+    # Words of a description or a bug report: "merge and run the app shows a blank screen" orders nothing.
+    my $order_tells = qr/\b(?:is|are|was|were|has|have|does|did|both|shows?|crash\w*|fail\w*|loses?|breaks?|broken|throws?|hangs?|freez\w*|happens?|appears?|overlaps?|looks?\s+\w+|wrong|slow|missing|buttons?|errors?|bugs?)\b/i;
     my $deliver = qr/^\W*$lead(?:deliver|ship|land|push|release|bring|take)\w*\b(?:\s+[^\s.]+){0,$MIDDLE_WORDS}?\s+(?:up\s+to|into|onto|to|on)\s+(?:the\s+)?[`"\x27]?(?:$names)(?![\w\/-])/i;
     my $said = qr/\b(?:said|says|say|saying|told|wrote|typed?|quot\w+|called|means?|meant|word|asked?|asking)\b/i;
     my $neg = qr/(?:\b\w+n${apos}t\b|\b(?:not|never|without|cannot|dont|nor)\b)/i;
@@ -948,6 +961,9 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     for (my $i = 0; $i < @p; $i += $PAIR) {
       my ($s, $term) = ($p[$i], $p[$i + 1] // "");
       if ($s =~ $reverse) { $blocked = 1; next }
+      # An order that opens the message: "merge", then another order. What follows names nothing.
+      my $led = $i == 0 && $ENV{OSM_ORDER} && $s !~ $merge && $s !~ $order_stop && $s !~ $order_tells && $s =~ $order ? $+[1] : 0;
+      $s = substr($s, 0, $led) if $led;
       my $hit = ($s =~ $merge || $s =~ $deliver) ? 1 : 0;
       if (!$hit) {
         $blocked = 1 if $s =~ $held || ($s =~ $condition && $s !~ $follow_up && ($s !~ $main_clause || $s =~ $about_approval));

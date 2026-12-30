@@ -2,6 +2,7 @@
 
 ## v0.0.7
 
+- **You approve a merge once.** In Claude Code, "yes", numbered answers or "yes to all" to the agent's question now approve the requests it links, and the approval stays through later questions until they are merged, you say no, stop or wait, or a commit is added. An order at the start of a longer message ("Merge and run the tests") counts in every tool. `code-host ask` records the commits and writes the question. Tags, releases and pushes to long-lived branches are unchanged. A note in a subagent's part of a transcript no longer counts as your message.
 - **Your team can share specs and plans.** Setup asks where they live. Private keeps them on your machine, as before. Shared publishes a reviewed spec and plan under `docs/features/`, and the card links to them at a fixed commit. Teammates build from them in their own clones. The files leave the project with the finished work, and the link keeps working. See `kit/docs/feature-docs.md`.
 - An existing project switches with `scaffold.sh --feature-docs shared --approvers ID`. Only those two settings change. A project without the setting works as before.
 - In a shared project a docs request counts only after a configured person approved that exact commit on GitHub or GitLab. `/build`, `/playtest`, the hourly merge and a merge by hand all check it. No other request can change a shared spec or plan, and finished work lands only after `feature-docs cleanup` checked the card and the slices.

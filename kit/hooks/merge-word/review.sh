@@ -28,7 +28,12 @@ readonly OWN_HOW="Run it on its own from the branch's folder, as a separate call
 readonly REPO_VALUE_RE='(^|[[:space:];&|(])(GH_REPO|GITLAB_REPO)=["'\'']?([^"'\''[:space:];&|)]+)'
 readonly REPO_VALUE_GROUP=3
 
-reviewed_in() { local dir="$1"; shift; (cd "$dir" && "$HERE/$KIT_BIN_REL/$REVIEWED_REL" "$@"); }   # reviewed_in DIR ARGS...
+# Set by grants.sh for an approval of an earlier message that holds only the commit recorded by then (reviewed --strict).
+REVIEW_STRICT=""
+# Set by grants.sh for every approval of an earlier message: what would merge is held to the commit covered then.
+REVIEW_GRANT=""
+# shellcheck disable=SC2086  # an empty REVIEW_STRICT is no argument
+reviewed_in() { local dir="$1"; shift; (cd "$dir" && "$HERE/$KIT_BIN_REL/$REVIEWED_REL" "$@" $REVIEW_STRICT); }   # reviewed_in DIR ARGS...
 in_repository() { [ -d "$1" ] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
 branch_of() { git -C "$1" symbolic-ref --short -q HEAD; }
 
@@ -73,10 +78,10 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
   local -a select
   [ -n "$dir" ] || dir="$MW_CWD"
   [ "$pin" != "$PIN_TOOL" ] || [ "$dir" != "$UNKNOWN" ] || return 0
-  [ "$dir" != "$NO_PROJECT_FOLDER" ] || { printf -- 'auto-land --project names no project folder here: %s' "$REPO_HOW"; return 0; }
-  in_repository "$dir" || { printf 'the hook cannot tell which repository the request is in: %s' "$REPO_HOW"; return 0; }
+  [ "$dir" != "$NO_PROJECT_FOLDER" ] || { printf -- 'auto-land --project names no project folder here. Next step, you (the agent): %s' "$REPO_HOW"; return 0; }
+  in_repository "$dir" || { printf 'the hook cannot tell which repository the request is in. Next step, you (the agent): %s' "$REPO_HOW"; return 0; }
   [ -z "$ref" ] || number="$(request_number "$ref")"
-  ! foreign_request "$dir" "$ref" "$number" "$repo" || { printf 'the request is in another repository than this folder: %s' "$REPO_HOW"; return 0; }
+  ! foreign_request "$dir" "$ref" "$number" "$repo" || { printf 'the request is in another repository than this folder. Next step, you (the agent): %s' "$REPO_HOW"; return 0; }
   # The project's own merge command with a pin and no request (/release in plain git): whichever branch was recorded.
   if [ -z "$ref" ] && [ "$kind" = "$KIND_OWN" ] && [ "${pin#"$PIN_SHA"}" != "$pin" ]; then select=(--any)
   elif [ -z "$ref" ]; then
@@ -90,15 +95,23 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
   fi
   case "$pin" in
     "$PIN_TOOL")
-      [ "$ref" != "$UNKNOWN" ] || return 0
-      reviewed_in "$dir" show "${select[@]}" --word "$word" >/dev/null 2>&1 ||
-        printf 'no reviewed commit is recorded for request %s: show the owner the commit and record it with: kit-bin/gates/reviewed set --branch <branch> --cr %s' "$ref" "$ref" ;;
+      [ "$ref" != "$UNKNOWN" ] || { [ -z "$REVIEW_GRANT" ] || printf 'the hook cannot tell which request this merges. Next step, you (the agent): write its number out and run it again'; return 0; }
+      sha="$(reviewed_in "$dir" show "${select[@]}" --word "$word" --head 2>/dev/null)" || {
+        printf 'no reviewed commit is recorded for request %s. Next step, you (the agent): record the commit with kit-bin/gates/reviewed set --branch <branch> --cr %s and run the same command again. Do not ask the owner: their word still holds when the commit is older than it' "$ref" "$ref"; return 0; }
+      # The tool merges the newest recorded commit: an earlier approval covers it only when that is the one it was given for.
+      # The tool itself compares with the latest message's time, which is later than this approval.
+      if [ -n "$REVIEW_GRANT" ] && ! { sha="$(REVIEW_STRICT=""; reviewed_in "$dir" show "${select[@]}" --head 2>/dev/null)" &&
+          reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" >/dev/null 2>&1; }; then
+        printf 'request %s holds another commit than the one the owner approved. Next step, you (the agent): ask once more for this request, with the question kit-bin/host/code-host ask prints' "$ref"
+      fi ;;
     "$PIN_RECORD"*)
       file="${pin#"$PIN_RECORD"}"
       head=""
       if [ -r "$file" ]; then while IFS= read -r out; do [[ "$out" =~ $RECORD_HEAD_RE ]] && head="${BASH_REMATCH[1]}"; done <"$file"; fi
-      [ -n "$head" ] || { printf 'the --record file cannot be read, or has no Head: line: write it first, in its own call'; return 0; }
-      out="$(reviewed_in "$dir" made-before --rev "$head" --word "$word" 2>&1)" || printf '%s' "$out" ;;
+      [ -n "$head" ] || { printf 'the --record file cannot be read, or has no Head: line. Next step, you (the agent): write it first, in its own call'; return 0; }
+      if [ -n "$REVIEW_GRANT" ]; then
+        out="$(reviewed_in "$dir" check --rev "$head" "${select[@]}" --word "$word" 2>&1)" || printf '%s' "$out"
+      else out="$(REVIEW_STRICT=""; reviewed_in "$dir" made-before --rev "$head" --word "$word" 2>&1)" || printf '%s' "$out"; fi ;;
     "$PIN_SHA"*)
       for sha in $(tr ',' ' ' <<<"${pin#"$PIN_SHA"}"); do
         out="$(reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" 2>&1)" && continue
@@ -107,9 +120,10 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
     *)
       sha=""
       [ "$ref" = "$UNKNOWN" ] || sha="$(reviewed_in "$dir" show "${select[@]}" --word "$word" --head 2>/dev/null)"
+      printf 'the merge names no commit. Next step, you (the agent): '
       pinned_form "${pin#"$PIN_NONE"}" "$ref" "${sha:-$SHA_PLACE}"
       [ -n "$sha" ] || printf ' (the commit you showed the owner, recorded with kit-bin/gates/reviewed set)'
-      printf '. The owner need not type again' ;;
+      printf '. Do not ask the owner: their word still holds' ;;
   esac
 }
 
@@ -121,7 +135,7 @@ land_review() {   # land_review KIND FOLDER TARGET REWRITTEN WORD
   head=""
   [ -z "$branch" ] || head="$(git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}')" || head=""
   if [ -z "$head" ]; then
-    [ "$kind" = "$LAND_TOOL" ] || printf 'the hook cannot tell which branch this lands (the folder, or what an earlier command of this line leaves checked out), so it cannot compare the commit the owner was shown. %s' "$OWN_HOW"
+    { [ "$kind" = "$LAND_TOOL" ] && [ -z "$REVIEW_STRICT" ]; } || printf 'the hook cannot tell which branch this lands (the folder, or what an earlier command of this line leaves checked out), so it cannot compare the commit the owner was shown. Next step, you (the agent): %s' "$OWN_HOW"
     return 0
   fi
   if [ -n "$target" ] && git -C "$dir" show-ref --verify --quiet "$LIB_HEADS_PREFIX$target"; then
