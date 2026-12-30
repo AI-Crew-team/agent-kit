@@ -8,9 +8,9 @@
 # Environment: PACKAGES_SIGNING_KEY (the armoured secret subkey), PACKAGES_SIGNING_PASSPHRASE, PACKAGES_ALPINE_KEY
 # (the RSA private key of the apks, in PEM), R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT and R2_BUCKET.
 # --undo needs only the four R2 ones.
-# Each upload is tried UPLOAD_TRIES times. A run that stops half way is finished by the same command. Until then the
-# repositories work, with one exception: when it stopped between a repomd.xml and its repomd.xml.asc, dnf and zypper
-# refuse that rpm repository.
+# Each upload is tried UPLOAD_TRIES times, with a pause that grows from try to try, about a minute in all. A run that
+# stops half way is finished by the same command. Until then the repositories work, with one exception: when it stopped
+# between a repomd.xml and its repomd.xml.asc, dnf and zypper refuse that rpm repository.
 #
 # Linux only. Needs: bash, git, gpg, gpgv, openssl, python3, tar, aws, and what the package and repository builders need.
 set -euo pipefail
@@ -27,7 +27,8 @@ readonly -a STORE_VARS=(R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT R2_BUC
 readonly -a SIGNING_VARS=(PACKAGES_SIGNING_KEY PACKAGES_SIGNING_PASSPHRASE PACKAGES_ALPINE_KEY)
 readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/linux/agent-kit.rsa.pub
 readonly MIN_SUBKEY_DAYS=90 SECONDS_PER_DAY=86400
-readonly REGION=auto CHECKSUMS=when_required UPLOAD_TRIES=3 RETRY_SECONDS=1
+readonly REGION=auto CHECKSUMS=when_required
+readonly UPLOAD_TRIES=6 FIRST_PAUSE_SECONDS=2 PAUSE_GROWTH=2
 readonly IMMUTABLE="public, max-age=31536000, immutable" REVALIDATE=no-cache
 # The store is not trusted: whatever is taken from it again has to verify with the keys of the repository.
 # MANIFEST has one line "SHA256  PATH" for each package file, and MANIFEST.asc signs it. MANIFEST_NEXT holds the new
@@ -64,10 +65,10 @@ store_get() {   # store_get KEY FILE
   store get-object --key "$1" "$2" >/dev/null || stop "cannot fetch $1 from the store"
 }
 store_put() {   # store_put FILE KEY
-  local cache="$REVALIDATE" try
+  local cache="$REVALIDATE" try pause="$FIRST_PAUSE_SECONDS"
   case "$2" in *.deb|*.rpm|*.apk) cache="$IMMUTABLE" ;; esac
   for ((try = 0; try < UPLOAD_TRIES; try++)); do
-    [ "$try" -eq 0 ] || sleep "$RETRY_SECONDS"
+    if [ "$try" -gt 0 ]; then sleep "$pause"; pause=$((pause * PAUSE_GROWTH)); fi
     ! store put-object --key "$2" --body "$1" --cache-control "$cache" >/dev/null || return 0
   done
   stop "cannot upload $2"

@@ -42,6 +42,8 @@ readonly FIRST_LATER_PUBLISH=3 SIXTH_PUBLISH=6 SEVENTH_PUBLISH=7
 readonly SERVING_UMASK=022 SHOWN_LINES=3 MIN_DAYS=90
 # Which of the writes that match a pattern the publisher is made to fail at.
 readonly FIRST=1 SECOND=2 THIRD=3
+# The pauses in seconds between the tries of one upload; there is one try more than there are pauses.
+readonly UPLOAD_PAUSES="2 4 8 16 32"
 
 # --- the workflow job --------------------------------------------------------------------------------------------------
 job="$(awk '/^  [A-Za-z_-]+:[[:space:]]*$/ { on = ($1 == "publish:") } on' "$WORKFLOW")"
@@ -457,7 +459,8 @@ def change(kind, key, source=None, data=None, given=None):
     if broken() or count == int(os.environ.get("FAIL_AT_WRITE") or 0):
         open(os.path.join(LOGS, "broken"), "w").close()
         die("upload failed: An error occurred (InternalError): stand-in failure", 1)
-    if count == int(os.environ.get("FAIL_ONCE_AT") or 0):
+    first = int(os.environ.get("FAIL_ONCE_AT") or 0)
+    if first and first <= count < first + int(os.environ.get("FAIL_TIMES") or 1):
         log("failed-once", key)
         die("upload failed: An error occurred (InternalError): stand-in failure", 1)
     target = path_of(key)
@@ -660,6 +663,10 @@ else:
     die("the stand-in aws does not know %s %s" % (service, operation))
 PYTHON
 chmod +x "$tmp/stubs/aws" "$tmp/stubs/createrepo_c" "$tmp/stubs/gpg"
+# The publisher's sleep: it only writes down how long it would have been.
+mkdir -p "$tmp/no-sleep"
+printf '#!/bin/sh\necho "$1" >>"$STUB_LOGS/pauses"\n' >"$tmp/no-sleep/sleep"
+chmod +x "$tmp/no-sleep/sleep"
 export STORE="$store" STUB_LOGS="$logs" REAL_GPG="$real_gpg" NFPM="$nfpm" APK_LIB
 export FAKE_BUCKET="$BUCKET" FAKE_ENDPOINT="$ENDPOINT" FAKE_KEY_ID="$KEY_ID" FAKE_SECRET="$SECRET"
 
@@ -669,9 +676,11 @@ export FAKE_BUCKET="$BUCKET" FAKE_ENDPOINT="$ENDPOINT" FAKE_KEY_ID="$KEY_ID" FAK
 # Words in $without name variables to leave out; SIGNING_KEY, SIGNING_PASS and ALPINE_KEY replace the good ones.
 publish() {
   local var settings=()
-  rm -f "${logs:?}/writes" "${logs:?}/failed-once" "${logs:?}/count" "${logs:?}/broken" "${logs:?}/violations" "${logs:?}/builder"
+  rm -f "${logs:?}/writes" "${logs:?}/failed-once" "${logs:?}/count" "${logs:?}/broken" "${logs:?}/violations" "${logs:?}/builder" \
+    "${logs:?}/pauses"
   : >"$logs/writes"
   settings=(
+    "PATH=$tmp/no-sleep:$PATH"
     "PACKAGES_SIGNING_KEY=$(cat "${SIGNING_KEY:-$keys/main.secret.asc}")"
     "PACKAGES_SIGNING_PASSPHRASE=${SIGNING_PASS:-$PASSPHRASE}"
     "PACKAGES_ALPINE_KEY=$(cat "${ALPINE_KEY:-$keys/apk.pem}")"
@@ -1098,6 +1107,22 @@ for name in "$MANIFEST" repomd.xml.asc InRelease; do
   [ "$status" -eq 0 ] || fail "an upload of $name that failed once stopped the publish: $out"
   [ -f "$logs/failed-once" ] || fail "fixture: the upload of $name did not fail"
   signed_site "a failed upload of $name"
+done
+# A store that is away for longer: up to the last try, with pauses that grow.
+read -ra pauses <<<"$UPLOAD_PAUSES"
+for tries_left in 1 0; do
+  back_to first
+  FAIL_ONCE_AT="$(at 'repomd\.xml\.asc$' "$FIRST")" FAIL_TIMES="$((${#pauses[@]} + 1 - tries_left))" \
+    publish v0.0.2 "$tmp/work/longer"
+  [ "$(tr '\n' ' ' <"$logs/pauses" 2>/dev/null)" = "$UPLOAD_PAUSES " ] ||
+    fail "the pauses between uploads are '$(tr '\n' ' ' <"$logs/pauses" 2>/dev/null)', expected '$UPLOAD_PAUSES'"
+  if [ "$tries_left" -eq 1 ]; then
+    [ "$status" -eq 0 ] || fail "an upload whose last try works stopped the publish: $out"
+    signed_site "an upload whose last try works"
+  else
+    [ "$status" -ne 0 ] || fail "an upload that failed at every try: the publisher said it succeeded"
+    contains "an upload that failed at every try" "cannot upload rpm/" "$out"
+  fi
 done
 pairs="$(awk -F'\t' 'want { print ($2 == want ? "pair" : "apart"); want = "" }
   $1 == "put" && $2 ~ /repomd\.xml$/ { want = $2 ".asc" }' "$tmp/second.writes")"
