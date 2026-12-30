@@ -146,6 +146,14 @@ readonly CODE_PROJECT_CHECKS="../project-checks/code"
 readonly LITERALS_PROJECT_CHECK="code-literals.sh" VUE_PROJECT_CHECK="vue-template.sh"
 readonly CHECK_NOT_APPLICABLE=2
 readonly ADAPTER_FILE="agent-kit.json"
+# the state file is written beside itself first and then moved into place
+readonly STATE_TMP_SUFFIX=.tmp
+# read by the candidates, never written by the kit-files step
+readonly PACKAGE_FILE="package.json"
+# the line that keeps the script's own files out of git on every branch
+readonly PRIVATE_IGNORE_LINE="private/"
+# what bin/checks/commit-hooks writes into the hooks folder
+readonly HOOK_FILES="commit-msg pre-push hook-scope.sh check-commits.sh check-branch.sh"
 readonly EXCLUDE_VENDORED="vendored"
 readonly COPIES_EXCLUDE_REASON="copied from agent-kit"
 # the formatters that read .prettierignore, and that file
@@ -1054,8 +1062,8 @@ adopt_state() {
 st_has() { [ -n "$STATE" ] && jq -e -s --arg s "$1" 'length == 1 and (.[0] | (.steps // []) | index($s) != null)' "$STATE" >/dev/null 2>&1; }
 st_update() {   # st_update FILTER [jq args]: rewrite the state file in one move
   local filter="$1"; shift
-  jq "$@" "$filter" "$STATE" >"$STATE.tmp"
-  mv "$STATE.tmp" "$STATE"
+  jq "$@" "$filter" "$STATE" >"$STATE$STATE_TMP_SUFFIX"
+  mv "$STATE$STATE_TMP_SUFFIX" "$STATE"
 }
 st_get() { jq -r --arg k "$1" '.[$k] | if . == null then empty else . end' "$STATE"; }
 st_done() { st_update '.steps |= (if index($s) then . else . + [$s] end)' --arg s "$1"; }
@@ -1078,14 +1086,16 @@ check_same_answers() {
       k="$(jq -nr --slurpfile a "$answers" --slurpfile b "$stored_answers" \
         '[($a[0] | keys[]), ($b[0] | keys[])] | unique | map(select($a[0][.] != $b[0][.])) | .[0] // empty')"
       if [ "$mode" = "$MODE_ADAPT" ]; then
-        die "these answers differ from the ones this project was adapted with. The first difference is the field '$k'. Use the same answers, or delete $state_project and run again."
+        die "these answers differ from the ones this project was adapted with. The first difference is the field '$k'. Use the same answers, or delete $state_project and $stored_answers and run again."
       fi
       die "these answers differ from the ones this project was made with. The first difference is the field '$k'. Use the same answers, or start a new folder."
     fi
-    if ! st_has kit-files; then cp "$answers" "$stored_answers"; fi
+    if ! st_has kit-files; then store_answers; fi
   fi
   return 0
 }
+# store_answers: keep the answers in the project. The file passed may be that very copy.
+store_answers() { [ "$answers" -ef "$stored_answers" ] || cp "$answers" "$stored_answers"; }
 
 # ---- the target folder ----------------------------------------------------------------------------------------------------
 phys() { (cd -P "$1" && pwd); }
@@ -1180,7 +1190,7 @@ step_generator() {
 step_answers() {
   if st_has answers; then return 0; fi
   mkdir -p "$target/private"
-  cp "$answers" "$stored_answers"
+  store_answers
   if [ "$STATE" = "$state_parent" ]; then mv "$state_parent" "$state_project"; STATE="$state_project"; fi
   finish answers
 }
@@ -2078,9 +2088,28 @@ step_check_commit() {
 # install_commit_hook: the kit's commit-msg and pre-push hooks in this repo (kit-bin/checks/commit-hooks). Never fatal: a repo whose hooks a
 # hook manager runs, or that has its own commit-msg hook, gets the line to add instead.
 install_commit_hook() {
-  local out
+  local out link
+  if [ "$mode" = "$MODE_ADAPT" ]; then
+    link="$(hook_link)"
+    if [ -n "$link" ]; then
+      say "The commit message hook is not installed: $link is a symbolic link, and installing would write through it."
+      return 0
+    fi
+  fi
   out="$("$kit_bin/checks/commit-hooks" repo . 2>&1)" || say "The commit message hook is not installed. $out"
   case "$out" in *"now has"*) say "Installed the commit message hook: git now refuses a message that is not Conventional Commits, and a push of a new branch not named <type>/<id>-<slug>." ;; esac
+}
+
+# hook_link: the first link among the hooks folder and the files the hooks installer writes there. With core.hooksPath set
+# the installer writes nothing, so there is none.
+hook_link() {
+  local hooks name at
+  [ -z "$(git config --get core.hooksPath || true)" ] || return 0
+  hooks="$(git rev-parse --git-path hooks)"
+  for name in "" $HOOK_FILES; do
+    at="$hooks${name:+/$name}"
+    if [ -L "$at" ]; then printf '%s' "$at"; return 0; fi
+  done
 }
 
 # ---- outward actions ------------------------------------------------------------------------------------------------------
@@ -2164,14 +2193,19 @@ KIT_SUBJECT="chore: add the kit's files (agent-kit.json, scripts and the Task tr
 KIT_SUBJECT_OLD="Add the kit's files: agent-kit.json, scripts and the Task tracking section"
 ak_rel="" scripts_rel="" instr_rel="" ign_abs=""
 
-adapt_layout() {
+# exclude_file: git's own ignore file of the project, which no commit holds
+exclude_file() {
   local ex
+  ex="$(cd "$target" && git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) printf '%s' "$ex" ;; *) printf '%s' "$target/$ex" ;; esac
+}
+
+adapt_layout() {
   lp=""; ak_rel="agent-kit.json"; scripts_rel="scripts"; ign_abs="$target/.gitignore"
   sizes_text="$(jq -r '.sizes | to_entries | map("`\(.key)` is \(.value)") | join(", ") | if . == "" then "none" else . end' "$answers")"
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then
     lp="private/"; ak_rel=private/agent-kit.json; scripts_rel=private/scripts; instr_rel=CLAUDE.local.md
-    ex="$(cd "$target" && git rev-parse --git-path info/exclude)"
-    case "$ex" in /*) ign_abs="$ex" ;; *) ign_abs="$target/$ex" ;; esac
+    ign_abs="$(exclude_file)"
   elif [ -f "$target/AGENTS.md" ]; then instr_rel=AGENTS.md
   elif [ -f "$target/CLAUDE.md" ]; then instr_rel=CLAUDE.md
   else instr_rel=AGENTS.md
@@ -2475,18 +2509,41 @@ adapt_link() {
     if [ -L "$target/$at" ]; then printf '%s' "$at"; return 0; fi
   done
 }
+# Every path adapt mode writes is named here, relative to the project, for the preflight and for a resumed run: the files of
+# the kit-files step, the baselines the checks record, and the script's own files. A name made by mktemp needs no entry.
+# adapt_files: the files of the kit-files step
+adapt_files() {
+  printf '%s\n' "$ak_rel" "$instr_rel" "$CLAUDE_MD" "${ign_abs#"$target"/}" "$FORMAT_IGNORE"
+  adapt_scripts | cut -d' ' -f1
+}
+adapt_baseline_files() {
+  local n
+  printf '%s\n' "$lp$STRUCTURE_BASELINE"
+  for n in $(code_checks); do printf '%s\n' "$lp$(baseline_of "$n")"; done
+}
+adapt_own_files() {
+  local state="${state_project#"$target"/}"
+  printf '%s\n' "$state" "$state$STATE_TMP_SUFFIX" "${stored_answers#"$target"/}"
+}
+# adapt_would_write REL: a run would write REL, one of adapt_files or of adapt_baseline_files
+adapt_would_write() {
+  case "$1" in
+    "$ak_rel") adapt_differs "$cand/ak" "$target/$1" ;;
+    "$instr_rel") adapt_differs "$cand/instr" "$target/$1" ;;
+    "$CLAUDE_MD") [ -f "$cand/claude" ] ;;
+    "${ign_abs#"$target"/}") adapt_differs "$cand/ign" "$ign_abs" ;;
+    "$FORMAT_IGNORE") [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$1" ;;
+    *) [ ! -e "$target/$1" ] ;;
+  esac
+}
 # adapt_destinations: the paths in the project that the run would write, and the ones it would commit even unchanged
 adapt_destinations() {
-  local n src
-  printf '%s\n' "$ak_rel" "$lp$STRUCTURE_BASELINE"
-  for n in $(code_checks); do printf '%s\n' "$lp$(baseline_of "$n")"; done
-  if adapt_differs "$cand/instr" "$target/$instr_rel"; then printf '%s\n' "$instr_rel"; fi
-  if [ -f "$cand/claude" ]; then printf '%s\n' "$CLAUDE_MD"; fi
-  if adapt_differs "$cand/ign" "$ign_abs"; then printf '%s\n' "${ign_abs#"$target"/}"; fi
-  if [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$FORMAT_IGNORE"; then printf '%s\n' "$FORMAT_IGNORE"; fi
-  while read -r n src; do
-    if [ ! -e "$target/$n" ]; then printf '%s\n' "$n"; fi
-  done < <(adapt_scripts)
+  local rel
+  printf '%s\n' "$ak_rel"
+  adapt_baseline_files
+  while IFS= read -r rel; do
+    if [ "$rel" != "$ak_rel" ] && adapt_would_write "$rel"; then printf '%s\n' "$rel"; fi
+  done < <(adapt_files)
 }
 # adapt_check_paths: refused before the first write: a link that would take a write elsewhere, and in the committed layout an
 # ignore rule that would keep a file of the kit out of its commit
@@ -2497,17 +2554,24 @@ adapt_check_paths() {
     if [ -n "$link" ]; then
       die "$link is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the project, then run this again."
     fi
-  done < <(
-    adapt_destinations
-    printf '%s\n' "${state_project#"$target"/}" "${stored_answers#"$target"/}"
-  )
+  done < <(adapt_destinations; adapt_own_files)
   [ "$A_layout" = "$LAYOUT_COMMITTED" ] || return 0
+  adapt_check_exclude
   while IFS= read -r rel; do
     if git -C "$target" check-ignore -q -- "$rel" 2>/dev/null; then
       rule="$(git -C "$target" check-ignore -v -- "$rel")"
       die "git ignores $rel, which the kit would commit. The rule: ${rule%%$'\t'*}. Nothing was written. Change the rule, or choose the private layout, which commits nothing."
     fi
   done < <(adapt_destinations)
+}
+# adapt_check_exclude: the committed layout adds its line to git's exclude file, never through a link
+adapt_check_exclude() {
+  local ex at
+  ex="$(exclude_file)"
+  if grep -qxF -- "$PRIVATE_IGNORE_LINE" "$ex" 2>/dev/null; then return 0; fi
+  for at in "$(dirname "$ex")" "$ex"; do
+    [ ! -L "$at" ] || die "$at is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the repository, then run this again."
+  done
 }
 # adapt_checks_record, adapt_checks_restore: which code checks apply, which were left out and why, for a later run
 adapt_checks_record() {
@@ -2525,20 +2589,20 @@ adapt_checks_restore() {
 }
 
 adapt_changed() {   # true when a run would write anything
-  local n src
-  if adapt_differs "$cand/ak" "$target/$ak_rel"; then return 0; fi
-  if adapt_differs "$cand/instr" "$target/$instr_rel"; then return 0; fi
-  if [ -f "$cand/claude" ]; then return 0; fi
-  if adapt_differs "$cand/ign" "$ign_abs"; then return 0; fi
-  if [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$FORMAT_IGNORE"; then return 0; fi
-  if [ ! -e "$target/$lp$STRUCTURE_BASELINE" ]; then return 0; fi
-  for n in $(code_checks); do
-    if [ ! -e "$target/$lp$(baseline_of "$n")" ]; then return 0; fi
-  done
-  while read -r n src; do
-    if [ ! -e "$target/$n" ]; then return 0; fi
-  done < <(adapt_scripts)
+  local rel
+  while IFS= read -r rel; do
+    if adapt_would_write "$rel"; then return 0; fi
+  done < <(adapt_files; adapt_baseline_files)
   return 1
+}
+
+# adapt_check_own: with no state file, what lies where the script keeps its own files is the owner's. A copy of the answers
+# that are passed is no loss.
+adapt_check_own() {
+  local tmp="$state_project$STATE_TMP_SUFFIX" found=""
+  if [ -e "$stored_answers" ] && ! [ "$answers" -ef "$stored_answers" ] && ! cmp -s "$answers" "$stored_answers"; then found="$stored_answers"; fi
+  if [ -e "$tmp" ]; then found="$tmp"; fi
+  [ -z "$found" ] || die "$found is there, and no run of this script left a state file, so it may be yours, and the run would overwrite it. Nothing was written. Move it away, then run this again."
 }
 
 adapt_preflight() {
@@ -2553,6 +2617,7 @@ $dirty"
   fi
   adapt_candidates
   adapt_check_paths
+  if [ -z "$STATE" ]; then adapt_check_own; fi
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && { adapt_changed || [ "$A_mutation" != "$MUTATION_OFF" ]; } &&
      git -C "$target" rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
     die "the branch $KIT_BRANCH already exists. Merge or delete it, then run this again."
@@ -2567,7 +2632,7 @@ adapt_answers() {
     jq -n --arg n "$A_name" --arg t "$target" --arg l "$A_layout" '{name: $n, target: $t, mode: "adapt", layout: $l, steps: []}' >"$STATE"
   fi
   if st_has answers; then return 0; fi
-  cp "$answers" "$stored_answers"
+  store_answers
   finish answers
 }
 
@@ -2575,9 +2640,10 @@ adapt_answers() {
 # script's own answers and state files ignored on the branch the person comes back to.
 adapt_exclude_private() {
   local ex
-  ex="$(git rev-parse --git-path info/exclude)"
-  mkdir -p "$(dirname "$ex")"; touch "$ex"
-  add_ignore "$ex" "# The kit's private folder (agent-kit)" "private/"
+  ex="$(exclude_file)"
+  mkdir -p "$(dirname "$ex")"
+  [ -e "$ex" ] || touch "$ex"
+  add_ignore "$ex" "# The kit's private folder (agent-kit)" "$PRIVATE_IGNORE_LINE"
 }
 
 adapt_kit_files() {
@@ -2712,9 +2778,10 @@ adapt_prove_paths() {
   local base bd rel n src bad="" keep_cand="$cand"
   base="$(st_get base)"
   bd="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"
-  for rel in "$ak_rel" "$instr_rel" CLAUDE.md .gitignore package.json "$FORMAT_IGNORE"; do
+  # what the candidates are built from: the files of the kit-files step, and package.json
+  while IFS= read -r rel; do
     if git cat-file -e "$base:$rel" 2>/dev/null; then mkdir -p "$bd/$(dirname "$rel")"; git show "$base:$rel" >"$bd/$rel"; fi
-  done
+  done < <(adapt_files; printf '%s\n' "$PACKAGE_FILE")
   cand="$(mktemp -d "${TMPDIR:-/tmp}/scaffold.XXXXXX")"; csrc="$bd"
   adapt_candidates
   csrc=""
@@ -2746,7 +2813,7 @@ adapt_resume_check() {
   [ -z "$problem" ] || adapt_refuse "$problem"
 }
 adapt_resume_tree() {
-  local now bad="" line p n src allowed
+  local now bad="" line p allowed
   now="$(adapt_tree)"
   if adapt_own_commit; then
     [ -n "$now" ] || return 0
@@ -2755,8 +2822,7 @@ adapt_resume_tree() {
     [ -z "$now" ] || adapt_refuse "$now"
     return 0
   else
-    allowed=" $ak_rel $instr_rel CLAUDE.md ${ign_abs#"$target"/} $FORMAT_IGNORE "
-    while read -r n src; do allowed="$allowed$n "; done < <(adapt_scripts)
+    allowed=" $(adapt_files | tr '\n' ' ')"
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       p="${line:$PORCELAIN_PATH_START}"; p="${p% *}"
