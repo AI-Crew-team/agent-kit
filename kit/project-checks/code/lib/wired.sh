@@ -24,6 +24,8 @@ readonly PRINTS='^[[:space:]]*(-[[:space:]]+)?((run|script|entry|cmd):[[:space:]
 readonly THROWN_AWAY='^[^;]*(\|\||;[[:space:]]*(exit[[:space:]]+0|true|:|echo|printf)([^[:alnum:]_]|$))'
 # or a pipe on the call itself: one after `&&` belongs to the next command
 readonly PIPED='^[^;]*\|'
+# the length of a two-character shell operator, such as && or ||
+readonly OPERATOR_LENGTH=2
 readonly LINE_BREAK=$'\n'
 # a call with more chained behind it
 readonly CHAINED='^[^;|]*&&'
@@ -110,12 +112,12 @@ main_of() { printf '%s/..' "$(git -C "$1" rev-parse --path-format=absolute --git
 # command. STRICT empty: a file whose shell may stop at a failure, so only a call chained with `&&` is followed this far.
 lost() {
   [ -n "$2" ] || [[ "$1" =~ $CHAINED ]] || return 1
-  printf '%s' "$1" | AGAIN="$FAILS_AGAIN" awk '
+  printf '%s' "$1" | AGAIN="$FAILS_AGAIN" awk -v pair="$OPERATOR_LENGTH" '
     { s = s (NR > 1 ? "\n" : "") $0 }
     END {
       n = length(s); depth = 0; quote = ""; chained = 0; ended = 0
       for (i = 1; i <= n; i++) {
-        c = substr(s, i, 1); two = substr(s, i, 2)
+        c = substr(s, i, 1); two = substr(s, i, pair)
         if (quote != "") { if (c == "\\" && quote == "\"") i++; else if (c == quote) quote = ""; continue }
         if (ended && c !~ /[ \t\n;)}]/) exit (substr(s, i) ~ /^(then|do|fi|done|esac)([ \t\n;]|$)/)
         if (c == "\\") { i++; continue }

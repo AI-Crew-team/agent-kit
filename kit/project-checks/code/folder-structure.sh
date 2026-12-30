@@ -23,12 +23,20 @@ fi
 tracked="$(git -C "$dir" ls-files --cached 2>/dev/null | grep -vE '(^|/)node_modules/')"
 grep -qE "$SOURCE" <<<"$tracked" || exit "$EXIT_NOT_APPLICABLE"
 
+# has_source LIST: LIST holds source outside the folders that have a profile by their name. The filtered list is captured:
+# under pipefail, `grep -q` at the end of a pipe turns a match into a failure by SIGPIPE
+has_source() {
+  local own
+  own="$(grep -vE "^$OWN_PROFILE_FOLDERS" <<<"$1")"
+  grep -qE "$SOURCE" <<<"$own"
+}
+
 # needs_profile PATH: the folder PATH of a part holds source of its own, or no file at all yet
 needs_profile() {
   local inside
   inside="$(awk -v p="$1/" 'index($0, p) == 1 { print substr($0, length(p) + 1) }' <<<"$tracked")"
   [ -z "$inside" ] && return 0
-  grep -vE "^$OWN_PROFILE_FOLDERS" <<<"$inside" | grep -qE "$SOURCE"
+  has_source "$inside"
 }
 
 bare=()
@@ -37,7 +45,7 @@ if jq -e '.parts | type == "object" and length > 0' "$adapter" >/dev/null 2>&1; 
     if needs_profile "$path"; then bare+=("$name"); fi
   done < <(jq -r '.parts | to_entries[] | select(.value.profile == null) | [.key, .value.path] | @tsv' "$adapter")
 elif ! jq -e '.layout.profile | type == "string"' "$adapter" >/dev/null 2>&1; then
-  if grep -vE "^$OWN_PROFILE_FOLDERS" <<<"$tracked" | grep -qE "$SOURCE"; then bare=(-); fi
+  if has_source "$tracked"; then bare=(-); fi
 fi
 called=0
 wired "$dir" "$STRUCTURE_CALL" && called=1
