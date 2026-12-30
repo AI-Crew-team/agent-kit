@@ -17,6 +17,8 @@ done
 
 readonly PUBLISHER=packaging/publish-linux WORKFLOW="$src/.github/workflows/linux.yml"
 readonly REPO_KEY=packaging/linux/agent-kit-packages.asc APK_REPO_KEY=packaging/linux/agent-kit.rsa.pub
+# The fingerprints of the primary key and of the subkey that signs.
+readonly RELEASE_FINGERPRINT="4D7A35C77BBB615DEAAF02BB646E1C76A5689193 E19E4A10E577715FC6469D61CD34EAAEA33C3870"
 readonly APK_DIR=apk/stable APK_PUBLIC=apk/agent-kit.rsa.pub APK_KEY_BITS=2048
 readonly APK_LIB="$src/tests/lib/apk.py"
 readonly TOOLS_DIR="${AGENT_KIT_TEST_LINUX_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/agent-kit/linux-tools}"
@@ -114,6 +116,17 @@ mkdir -p "$store" "$logs" "$keys" "$scratch"
 copy_checkout "$dist"
 [ -f "$dist/$PUBLISHER" ] || { fail "there is no $PUBLISHER"; finish; }
 [ -x "$dist/$PUBLISHER" ] || fail "$PUBLISHER is not executable"
+
+# --- the committed public keys, which every package and the publisher take from the commit --------------------------------
+key_packets="$(gpg --batch --list-packets "$src/$REPO_KEY" 2>/dev/null)"
+key_records="$(gpg --batch --with-colons --show-keys "$src/$REPO_KEY" 2>/dev/null)"
+lacks "$REPO_KEY holds no secret" "secret" "$key_packets"
+[ "$(awk -F: '$1 == "fpr" { print $10 }' <<<"$key_records" | xargs)" = "$RELEASE_FINGERPRINT" ] ||
+  fail "$REPO_KEY does not hold the release key and its signing subkey: $key_records"
+[ "$(awk -F: '$1 == "pub" || $1 == "sub" { print $12 }' <<<"$key_records" | tr -d '[:upper:]\n')" = cs ] ||
+  fail "$REPO_KEY: the primary key only certifies and the subkey only signs: $key_records"
+openssl pkey -pubin -in "$src/$APK_REPO_KEY" -noout 2>/dev/null || fail "$APK_REPO_KEY is not a public key"
+lacks "$APK_REPO_KEY holds no secret" "PRIVATE" "$(cat "$src/$APK_REPO_KEY")"
 
 real_gpg="$(command -v gpg)"
 # gpg_in HOME ARGS...: the real gpg on one keyring.

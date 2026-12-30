@@ -99,6 +99,10 @@ for case in packages:"$SITE_TAMPERED" metadata:"$SITE_BADMETA"; do
   as_root "tamper-${case%%:*}" upgrade-refused "${case%%:*}"
 done
 
+serve "$SITE_OLD"
+# apk reads the plain RSA key as it reads the test key, which openssl made the same way.
+[ "$family" = apk ] || as_root tamper-metadata release-key
+
 serve "$SITE_NEW"
 as_user main remove-account
 as_root main remove-package

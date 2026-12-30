@@ -19,6 +19,9 @@ readonly PROGRAMS="agent-kit bash git jq perl shasum curl lsof sqlite3 node ps t
 readonly SCRIPT_INSTALL_NEEDS="git jq perl curl ca-certificates"
 readonly FOLDERS_OF_PACKAGE="/usr/share/agent-kit /usr/lib/agent-kit /usr/share/doc/agent-kit"
 
+# The key in packaging/linux/agent-kit-packages.asc, and how rpm names it.
+readonly RELEASE_FINGERPRINT=4D7A35C77BBB615DEAAF02BB646E1C76A5689193 RELEASE_RPM_NAME=a5689193
+
 trap 'echo "FAILED in phase $PHASE, line $LINENO: $BASH_COMMAND" >&2' ERR
 fail() { echo "FAILED in phase $PHASE: $*" >&2; exit 1; }
 note() { echo "$*" >>"$NOTES"; echo "note: $*"; }
@@ -235,6 +238,35 @@ upgrade-refused)
   expect_installed "$OLD_PACKAGE"
   grep -Eiq "$reason" <<<"$out" || fail "the upgrade left the old version, but no message says why ($reason)"
   note "tampered $kind refused"
+  ;;
+
+release-key)
+  # The public key real releases are signed with. Only its owner can sign with it, so this shows that the image's own
+  # programs read it: the repository here carries the test key, and with the release key in its place they refuse it
+  # because the signer is another one, not because they cannot use the key.
+  key="$REPO/packaging/linux/agent-kit-packages.asc"
+  case "$FAMILY" in
+    deb)
+      sources=/etc/apt/sources.list.d/agent-kit.sources
+      sed -i '/^Signed-By:/q' "$sources"
+      sed -e 's/^$/./' -e 's/^/ /' "$key" >>"$sources"
+      rm -rf /var/lib/apt/lists/*
+      run apt-get update
+      grep -Eq 'NO_PUBKEY|Missing key' <<<"$out" || fail "apt does not say that the signer's key is missing"
+      ! grep -Eiq 'unsupported|malformed|ignored|expired' <<<"$out" || fail "apt cannot use the release key" ;;
+    *)
+      ok_run rpm --import "$key"
+      ok_run rpm -qa 'gpg-pubkey*'
+      grep -Fiq "$RELEASE_RPM_NAME" <<<"$out" || fail "rpm did not take the release key" ;;
+  esac
+  if [ "$FAMILY" = rpm ]; then
+    cp "$key" "$(sed -n 's|^gpgkey=file://||p' /etc/yum.repos.d/agent-kit.repo)"
+    dnf clean all
+    run dnf makecache -y --repo agent-kit --setopt=agent-kit.skip_if_unavailable=0
+    [ "$rc" -ne 0 ] || fail "dnf took a repository that the release key did not sign"
+    expect "dnf shows the release key" "$RELEASE_FINGERPRINT" "$(tr -d ' ' <<<"$out" | tr '[:lower:]' '[:upper:]')"
+  fi
+  note "the key of the releases is accepted"
   ;;
 
 remove-account)
