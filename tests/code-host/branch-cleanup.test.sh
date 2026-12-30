@@ -16,6 +16,7 @@ readonly LONG_SOURCES="develop main qa release/1.2 release staging prod producti
 readonly H1=1111111111111111111111111111111111111111 H2=2222222222222222222222222222222222222222 H3=3333333333333333333333333333333333333333
 readonly MERGED_LINE="merged $H1"
 readonly FEW_BRANCHES=3 MANY_BRANCHES=40 MANY=150 TWO_PAGES=2 FIRST_PAGE=1
+readonly OTHER_BASES="main qa feat/7-int other"
 readonly PR_A=1 PR_B=2 PR_FORK=3 PR_CLOSED=4 PR_ELSE=5 PR_STACKED=8 PR_OPEN=9
 readonly TAB=$'\t' BASELINE_ANCIENT=1 NO_WRITE=400 NO_READ=200 BACK_TO_RW=600 DEFAULT_OTHER=trunk
 readonly SAY_DEL_REMOTE="deleted remote branch" SAY_DEL="deleted branch" SAY_BACK="to bring it back:"
@@ -251,14 +252,21 @@ reset; echo "$SETTING_NONE" >"$settings"; opened feat/gl2 develop; check "gitlab
 ! asks_removal || { echo "  gitlab open with none: asks for removal"; fails=$((fails+1)); }
 reset; echo "$SETTING_WORKTREES_NONE" >"$settings"; opened feat/gl3 develop
 asks_removal || { echo "  gitlab open: the worktree setting must not turn removal off"; fails=$((fails+1)); }
+# only a request into the dev branch asks for removal: another target, an item's integration branch included, keeps its source
+i=0
+for b in $OTHER_BASES; do
+  i=$((i + 1)); reset; opened "feat/into$i" "$b"; check "gitlab open into $b" 0 "$rc"
+  contains "gitlab open into $b: a request was made" "target_branch=$b" "$(tr '\037' '\n' <"$STATE/calls")"
+  ! asks_removal || { echo "  gitlab open into $b: asks for removal"; fails=$((fails+1)); }
+done
 git -C "$R" push -q origin develop:refs/heads/qa
 i=0
-for n in $LONG_SOURCES; do   # a fresh repository each: `release` and `release/1.2` cannot both be refs
-  i=$((i + 1)); reset; newrepo "gl-long$i" "git@gitlab.example.com:$GL_PATH.git"; git -C "$R" push -q origin develop:refs/heads/other
+for n in $LONG_SOURCES; do   # a fresh repository each: `release` and `release/1.2` cannot both be refs. Into dev, or the
+  i=$((i + 1)); reset; newrepo "gl-long$i" "git@gitlab.example.com:$GL_PATH.git"   # base rule would hide the guard
   if [ "$n" = develop ]; then
     git -C "$R" checkout -q develop; git -C "$R" commit -q --allow-empty -m "release $n"
     out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open main 2>"$tmp/err")"; rc=$?
-  else opened "$n" other; fi
+  else opened "$n" develop; fi
   check "gitlab open from $n" 0 "$rc"
   contains "gitlab open from $n: a request was made" "source_branch=$n" "$(tr '\037' '\n' <"$STATE/calls")"
   ! asks_removal || { echo "  gitlab open from $n: a long-lived source must not be removed"; fails=$((fails+1)); }
@@ -279,9 +287,9 @@ opened plans develop; check "gitlab open from a planning branch" 0 "$rc"
 
 # the remote's default branch, asked live: an unlisted one and master are never removed
 for n in "$DEFAULT_OTHER" master; do
-  reset; newrepo "gl-def-$n" "git@gitlab.example.com:$GL_PATH.git"; git -C "$R" push -q origin develop:refs/heads/other "develop:refs/heads/$n"
+  reset; newrepo "gl-def-$n" "git@gitlab.example.com:$GL_PATH.git"; git -C "$R" push -q origin "develop:refs/heads/$n"
   [ "$n" != "$DEFAULT_OTHER" ] || git -C "$BARE" symbolic-ref HEAD "refs/heads/$n"
-  opened "$n" other; check "gitlab open from $n" 0 "$rc"
+  opened "$n" develop; check "gitlab open from $n" 0 "$rc"
   contains "gitlab open from $n: a request was made" "source_branch=$n" "$(tr '\037' '\n' <"$STATE/calls")"
   ! asks_removal || { echo "  gitlab open from $n: asks for removal"; fails=$((fails+1)); }
 done
@@ -355,8 +363,16 @@ prepare plans; settings_file "$PLANNING"; merge_pr; kept_remote "$HEAD_SHA" "a f
 prepare; mkdir -p "$R/.git/agent-kit"; printf '%s\tremote\t%s\t%s\n' "$ISO" "$B" "$HEAD_SHA" >"$R/.git/agent-kit/deleted-branches.tsv"
 merge_pr; kept_remote "$HEAD_SHA" "a branch brought back"
 
-for n in develop qa; do
-  BASE=main; prepare "$n"; unset BASE
+# a request into any other branch keeps its head: an item's integration branch included
+for b in $OTHER_BASES; do
+  BASE="$b"; prepare; unset BASE; merge_pr; check "merge into $b" 0 "$rc"; same "merge into $b: stdout" "$MERGED_LINE" "$out"
+  kept_remote "$HEAD_SHA" "merged into $b"
+done
+prepare; merge_pr; same "control: a merge into dev deletes" "" "$(remote_sha "$B")"
+
+for n in develop qa; do   # qa goes into dev, or the base rule would hide the long-lived guard; develop cannot
+  [ "$n" != develop ] || BASE=main
+  prepare "$n"; unset BASE
   [ "$n" = develop ] || git -C "$R" push -q origin "$HEAD_SHA:refs/heads/$n" 2>/dev/null
   git -C "$R" push -q origin "$n" 2>/dev/null
   merge_pr; check "long-lived $n" 0 "$rc"; [ -n "$(remote_sha "$n")" ] || { echo "  merge deleted the long-lived $n"; fails=$((fails+1)); }

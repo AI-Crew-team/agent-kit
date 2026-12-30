@@ -11,11 +11,11 @@
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # `merged BASE SINCE` prints the merge requests of this project merged into BASE and updated after SINCE, every page; a
 # page that fails or cannot be read fails the whole list.
-# `open` asks GitLab to remove the source branch when the new request merges, unless the machine setting
-# `remove_merged_branches` is "none"; the adapter is missing, unreadable or names no `environments.dev.branch`, origin does
-# not answer with its default branch, or the deletion log cannot be read or written (one line on stderr); or the branch is
-# long-lived, the default, a symbolic ref or deleted before, so brought back (branch-cleanup.sh). A request that exists is
-# left as it is.
+# `open` asks GitLab to remove the source branch when a new request into `environments.dev.branch` merges (into any other
+# base: never), unless the machine setting `remove_merged_branches` is "none"; the adapter is missing, unreadable or names
+# no `environments.dev.branch`, origin does not answer with its default branch, or the deletion log cannot be read or
+# written (one line on stderr); or the branch is long-lived, the default, a symbolic ref or deleted before, so brought back
+# (branch-cleanup.sh). A request that exists is left as it is.
 # Never forces a push, deletes a branch itself, closes a merge request or skips a rule.
 set -euo pipefail
 
@@ -198,7 +198,8 @@ cmd_merged() {
       | {branch: .source_branch, head: .sha, merged_at: (.merged_at | utc), url: .web_url}]}' <<<"$merged"
 }
 
-# source_may_go BRANCH: whether a new request asks GitLab to remove BRANCH after the merge. Any doubt is no.
+# source_may_go BRANCH BASE: whether a new request into BASE asks GitLab to remove BRANCH after the merge. Only for the
+# dev branch. Any doubt is no.
 source_may_go() {
   local default why tip
   load_cleanup
@@ -206,6 +207,7 @@ source_may_go() {
   if default="$(bc_origin_default)"; then why="$(bc_doubt "$default")"; else why="the default branch of origin cannot be found out"; fi
   [ -n "$why" ] || bc_log_usable || why="the deletion log $(bc_log_file) cannot be read or written"
   [ -z "$why" ] || { echo "$DRIVER_NAME: $why; the request is opened without source branch removal" >&2; return 1; }
+  [ "$2" = "$(project_key "$LIB_KEY_DEV_BRANCH")" ] || return 1
   ! git symbolic-ref -q "$LIB_HEADS_PREFIX$1" >/dev/null || return 1
   tip="$(git rev-parse --verify --quiet "$LIB_HEADS_PREFIX$1")" || return 1
   ! bc_committed_broken "$tip" && ! bc_blocked "$1" "$tip" "$BC_KIND_ANY" && ! bc_long_lived "$1" "$default"
@@ -289,7 +291,7 @@ cmd_open() {
     echo "$existing"; return 0
   fi
   local remove=()
-  if source_may_go "$branch"; then remove=(-F "$REMOVE_SOURCE_FIELD"); fi
+  if source_may_go "$branch" "$base"; then remove=(-F "$REMOVE_SOURCE_FIELD"); fi
   api -X POST "$P/merge_requests" -f source_branch="$branch" -f target_branch="$base" -f title="$title" -f description="$body" \
     ${remove[@]+"${remove[@]}"} | jq -r '"text: written", .web_url'
 }

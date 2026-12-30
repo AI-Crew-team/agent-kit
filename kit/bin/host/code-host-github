@@ -10,8 +10,8 @@
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # `merged BASE SINCE` prints the pull requests of this repository merged into BASE, from the closed ones newest update
 # first, page by page until one was last updated before SINCE. A page it cannot read, or too many, fails the whole list.
-# After `merge` found the request open and reports merged, its head branch is deleted on origin, unless the machine setting
-# `remove_merged_branches` is "none" or the branch must stay: the adapter is missing, unreadable or names no
+# After `merge` found the request open and reports merged into `environments.dev.branch`, its head branch is deleted on
+# origin, unless the machine setting `remove_merged_branches` is "none" or the branch must stay: the adapter is missing, unreadable or names no
 # `environments.dev.branch`; origin does not answer with its default branch; the deletion log cannot be read or written;
 # another repository's, long-lived, the default, a symbolic ref, protected, with an open request into or from it, checked
 # out in a worktree here, deleted before (so brought back), or not at the merged commit (branch-cleanup.sh). The push has a
@@ -241,7 +241,7 @@ delete_head() {
   load_cleanup
   bc_allowed "$DRIVER_NAME" || return 0
   of_repo="$HOST/$REPO"
-  facts="$(gh pr view "$NUMBER" -R "$R" --json headRefName,isCrossRepository)" || die "cannot read the merged request; its branch stays" "$EXIT_FAILED"
+  facts="$(gh pr view "$NUMBER" -R "$R" --json headRefName,baseRefName,isCrossRepository)" || die "cannot read the merged request; its branch stays" "$EXIT_FAILED"
   [ "$(jq -r '.isCrossRepository == true' <<<"$facts")" = false ] || return 0
   name="$(jq -r '.headRefName // empty' <<<"$facts")"
   [ -n "$name" ] || return 0
@@ -254,6 +254,8 @@ delete_head() {
   default="$(bc_origin_default)" || die "the default branch of origin cannot be found out; the remote branch $name stays" "$EXIT_FAILED"
   why="$(bc_doubt "$default")"
   [ -z "$why" ] || die "$why; the remote branch $name stays" "$EXIT_FAILED"
+  # Only a merge into the dev branch: a head merged anywhere else may have work the dev branch does not.
+  [ "$(jq -r '.baseRefName // empty' <<<"$facts")" = "$(project_key "$LIB_KEY_DEV_BRANCH")" ] || return 0
   bc_log_usable || die "the deletion log $(bc_log_file) cannot be read or written; the remote branch $name stays" "$EXIT_FAILED"
   # The settings committed on the merged commit count too, so that commit has to be here.
   git cat-file -e "$expected^{commit}" 2>/dev/null && ! bc_committed_broken "$expected" ||
