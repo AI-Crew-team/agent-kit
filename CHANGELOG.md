@@ -21,6 +21,7 @@
 - An update no longer stops on git 2.51 and 2.52, which RHEL 10 ships, when an older version's tag has moved. Those releases then fetched no tag at all.
 - On Windows with a `shasum` of its own installed, the kit took every file for the same one, so it could not see that you had changed a file. By hand there: when the next update says that a kit file was edited and you did not edit it, move that file away and run the update again.
 - A check no longer now and then misses a line that is there. `playtest-verdict` could refuse a finished test record for that reason, most often on Alpine.
+- On a Mac set to `en_US.UTF-8`, `playtest-verdict` accepted a row whose icon contradicts its state. It still judged the state itself.
 - **The kit works on Alpine and with the newest `cut`.** It called `grep` at a place Alpine does not have, and took an Alpine user without a crontab for an error when it set up the hourly merge. And coreutils 9.11 could make an install or the merge check read a line that is there as missing.
 
 ## v0.0.6
