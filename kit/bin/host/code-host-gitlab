@@ -14,7 +14,7 @@
 # `open` asks GitLab to remove the source branch when a new request into `environments.dev.branch` merges (into any other
 # base: never), unless the machine setting `remove_merged_branches` is "none"; the adapter is missing, unreadable or names
 # no `environments.dev.branch`, origin does not answer with its default branch, or the deletion log cannot be read or
-# written (one line on stderr); or the branch is long-lived, the default, a symbolic ref or deleted before, so brought back
+# written, or origin pushes to another repository than it fetches from (one line on stderr); or the branch is long-lived, the default, a symbolic ref or deleted before, so brought back
 # (branch-cleanup.sh). A request that exists is left as it is.
 # Never forces a push, deletes a branch itself, closes a merge request or skips a rule.
 set -euo pipefail
@@ -208,6 +208,8 @@ source_may_go() {
   [ -n "$why" ] || bc_log_usable || why="the deletion log $(bc_log_file) cannot be read or written"
   [ -z "$why" ] || { echo "$DRIVER_NAME: $why; the request is opened without source branch removal" >&2; return 1; }
   [ "$2" = "$(project_key "$LIB_KEY_DEV_BRANCH")" ] || return 1
+  # `open` pushes the branch where origin pushes, and the request is opened where it fetches from.
+  bc_same_push || { echo "$DRIVER_NAME: $BC_WHY_PUSH; the request is opened without source branch removal" >&2; return 1; }
   ! git symbolic-ref -q "$LIB_HEADS_PREFIX$1" >/dev/null || return 1
   tip="$(git rev-parse --verify --quiet "$LIB_HEADS_PREFIX$1")" || return 1
   ! bc_committed_broken "$tip" && ! bc_blocked "$1" "$tip" "$BC_KIND_ANY" && ! bc_long_lived "$1" "$default"

@@ -12,8 +12,8 @@
 # first, page by page until one was last updated before SINCE. A page it cannot read, or too many, fails the whole list.
 # After `merge` found the request open and reports merged into `environments.dev.branch`, its head branch is deleted on
 # origin, unless the machine setting `remove_merged_branches` is "none" or the branch must stay: the adapter is missing, unreadable or names no
-# `environments.dev.branch`; origin does not answer with its default branch; the deletion log cannot be read or written;
-# another repository's, long-lived, the default, a symbolic ref, protected, with an open request into or from it, checked
+# `environments.dev.branch`; origin does not answer with its default branch or pushes to another repository than it fetches
+# from; the deletion log cannot be read or written; another repository's, long-lived, the default, a symbolic ref, protected, with an open request into or from it, checked
 # out in a worktree here, deleted before (so brought back), or not at the merged commit (branch-cleanup.sh). The push has a
 # lease on that commit; a failure is one line on stderr. The deletion is logged and printed on stderr with the full commit
 # and the command that brings the branch back. A head the host already removed is logged too, so a restored one stays.
@@ -257,6 +257,7 @@ delete_head() {
   # Only a merge into the dev branch: a head merged anywhere else may have work the dev branch does not.
   [ "$(jq -r '.baseRefName // empty' <<<"$facts")" = "$(project_key "$LIB_KEY_DEV_BRANCH")" ] || return 0
   bc_log_usable || die "the deletion log $(bc_log_file) cannot be read or written; the remote branch $name stays" "$EXIT_FAILED"
+  bc_same_push || die "$BC_WHY_PUSH; the remote branch $name stays" "$EXIT_FAILED"
   # The settings committed on the merged commit count too, so that commit has to be here.
   git cat-file -e "$expected^{commit}" 2>/dev/null && ! bc_committed_broken "$expected" ||
     die "the merged commit or its agent-kit.json cannot be read; the remote branch $name stays" "$EXIT_FAILED"

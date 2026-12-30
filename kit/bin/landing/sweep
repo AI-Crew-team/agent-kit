@@ -89,7 +89,8 @@
 #   worktree has checked out (or is rebasing or bisecting), one the log says the kit deleted here at this commit (brought
 #   back, so it stays), or deleted or found gone on origin when no local branch was at it. A host that cannot answer keeps
 #   every branch, one line on stderr. The branch of the same name on origin goes too, only when the host's proof is at its
-#   exact tip (a push with a lease); a failure is one line on stderr and changes no exit code. Every deletion prints the
+#   exact tip (a push with a lease) and origin pushes to the repository it fetches from (branch-cleanup.sh, bc_same_push);
+#   a failure is one line on stderr and changes no exit code. Every deletion prints the
 #   branch, the full commit and the command that brings it back, is logged in <git common dir>/agent-kit/
 #   deleted-branches.tsv and keeps refs/agent-kit/deleted/<branch>/<sha>. The setting `"remove_merged_branches": "none"`
 #   turns all of it off. --dry-run prints `would delete branch NAME (SHA)`, `would delete remote branch NAME (SHA)` and, for
@@ -97,7 +98,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,93p'
+readonly HELP_LINES='2,98p'
 readonly OPTION_WORDS=2
 readonly CLAIM_WORDS=3
 readonly STATE_DIR=agent-kit
@@ -705,6 +706,11 @@ remote_cleanup() {
     return 0
   fi
   [ "$tip" = "$2" ] || return 0
+  if ! bc_same_push; then
+    if [ "$dry" -eq 1 ]; then echo "kept remote branch $1: $BC_WHY_PUSH"
+    else echo "sweep: $BC_WHY_PUSH; the remote branch $1 stays" >&2; fi
+    return 0
+  fi
   if bc_blocked "$1" "$2" "$BC_KIND_REMOTE"; then
     [ "$dry" -eq 0 ] || echo "kept remote branch $1: $WHY_DELETED_BEFORE"
     return 0

@@ -15,6 +15,10 @@
 #                             name (bc_load_names), or DEFAULT, the remote's default branch.
 #   bc_origin_default         prints the default branch of origin, asked now (never origin/HEAD); nothing when there is no
 #                             origin; exit 1 when origin does not answer or names none.
+#   bc_same_push              exit 0 when origin pushes to the repository it fetches from, as git rewrites both
+#                             (insteadOf, pushInsteadOf): the same URL, or two network URLs with one host and path (https
+#                             and ssh forms alike). Several push URLs, or a URL it cannot read, are another repository.
+#                             What is read is the fetch side, so otherwise nothing is deleted on origin.
 #   bc_held_by NAME [FREED]   prints the folder of a worktree that has NAME checked out, or is rebasing or bisecting it;
 #                             exit 1 when none. FREED is a file of worktree folders to leave out.
 # The log, <git common dir>/agent-kit/deleted-branches.tsv, one line each: ISO date, `local` or `remote`, branch, full sha,
@@ -70,6 +74,16 @@ readonly BC_STATE_PROGRAM='def text: . == null or type == "string";
       elif ($e.dev.branch // "") == "" then $nodev else $ok end
   end'
 readonly BC_NAMES_PROGRAM='(.environments? | .[]? | .branch?), (.planning? | .branch?) | strings'
+
+# shellcheck disable=SC2034  # read by sweep and both drivers
+readonly BC_WHY_PUSH="origin does not push to the repository it fetches from"
+# A network URL as `scheme://[user@]host[:port]/path`, or as ssh's `[user@]host:path`. A one-letter host is a Windows drive,
+# and `helper::address` names no host at all.
+readonly BC_URL_RE='^(https?|ssh|git)://([^@/]+@)?([^]@/:[]+)(:([0-9]+))?/(.+)$'
+readonly BC_URL_SCHEME=1 BC_URL_HOST=3 BC_URL_PORT=5 BC_URL_PATH=6
+readonly BC_SCP_RE='^([^@/:]+@)?([^]@/:[]{2,}):(.+)$'
+readonly BC_SCP_HOST=2 BC_SCP_PATH=3
+readonly BC_SCP_SCHEME=ssh BC_HELPER_MARK='::' BC_SCHEME_MARK='://' BC_GIT_SUFFIX=.git
 
 BC_NAMES=""
 BC_NAMES_READ=""
@@ -146,6 +160,33 @@ bc_origin_default() {
   head="$(env WANT="$BC_HEAD" awk -F'\t' '$2 == ENVIRON["WANT"] && sub(/^ref: /, "", $1) { print $1 }' <<<"$out")"
   [ -n "$head" ] || return 1
   echo "${head#"$LIB_HEADS_PREFIX"}"
+}
+
+# bc_url_parts URL: `host/path TAB scheme TAB port` of a network URL; exit 1 for anything else.
+bc_url_parts() {
+  local scheme host path port=""
+  case "$1" in *"$BC_HELPER_MARK"*) return 1 ;; esac
+  if [[ "$1" =~ $BC_URL_RE ]]; then
+    scheme="${BASH_REMATCH[$BC_URL_SCHEME]}" host="${BASH_REMATCH[$BC_URL_HOST]}"
+    port="${BASH_REMATCH[$BC_URL_PORT]}" path="${BASH_REMATCH[$BC_URL_PATH]}"
+  elif [[ "$1" != *"$BC_SCHEME_MARK"* && "$1" =~ $BC_SCP_RE ]]; then
+    scheme="$BC_SCP_SCHEME" host="${BASH_REMATCH[$BC_SCP_HOST]}" path="${BASH_REMATCH[$BC_SCP_PATH]}"
+  else return 1; fi
+  path="${path#/}"; path="${path%/}"; path="${path%"$BC_GIT_SUFFIX"}"
+  [ -n "$path" ] || return 1
+  printf '%s/%s\t%s\t%s\n' "$(tr '[:upper:]' '[:lower:]' <<<"$host")" "$path" "$scheme" "$port"
+}
+
+bc_same_push() {
+  local from to a b
+  from="$(git remote get-url "$LIB_ORIGIN" 2>/dev/null)" && to="$(git remote get-url --push --all "$LIB_ORIGIN" 2>/dev/null)" || return 1
+  [ "$from" != "$to" ] || return 0   # several push URLs are several lines, so never equal
+  case "$to" in *$'\n'*) return 1 ;; esac
+  a="$(bc_url_parts "$from")" && b="$(bc_url_parts "$to")" || return 1
+  [ "${a%%"$BC_TAB"*}" = "${b%%"$BC_TAB"*}" ] || return 1
+  a="${a#*"$BC_TAB"}" b="${b#*"$BC_TAB"}"
+  # Ports of one scheme name two servers; an ssh port beside an https one says nothing.
+  [ "${a%"$BC_TAB"*}" != "${b%"$BC_TAB"*}" ] || [ "$a" = "$b" ]
 }
 
 bc_real() { ( cd "$1" 2>/dev/null && pwd -P ); }

@@ -28,11 +28,12 @@ settings="$HOME/.config/agent-kit/settings.json"
 ch="$src/kit/bin/host/code-host"; gh_drv="$src/kit/bin/host/code-host-github"; gl_drv="$src/kit/bin/host/code-host-gitlab"
 same() { [ "$2" = "$3" ] || { echo "  $1: want [$2], got [$3]"; fails=$((fails+1)); }; }
 
-# ssh: `ssh [options] git@host 'git-upload-pack 'path''` runs against $BARE.
+# ssh: `ssh [options] git@host 'git-upload-pack 'path''` runs against $BARE, and against $FORK for a path under fork/.
 cat >"$tmp/ssh" <<'SSH'
 #!/usr/bin/env bash
 last="${!#}"
-case "$last" in git-upload-pack*|git-receive-pack*) exec "${last%% *}" "$BARE" ;; esac
+case "$last" in *fork/*) dir="$FORK" ;; *) dir="$BARE" ;; esac
+case "$last" in git-upload-pack*|git-receive-pack*) exec "${last%% *}" "$dir" ;; esac
 exit 1
 SSH
 chmod +x "$tmp/ssh"; export GIT_SSH_COMMAND="$tmp/ssh" GIT_SSH_VARIANT=simple
@@ -407,6 +408,68 @@ if [ "$(id -u)" -ne 0 ]; then
     same "log mode $mode: one line" "$ONE_LINE" "$(grep -c "$B" <<<"$err")"; chmod "$BACK_TO_RW" "$f"
   done
 fi
+
+# --- origin pushes elsewhere: the checks read one repository, the deletion would go to another, so nothing is deleted on either -------
+readonly PUSH_FORK="git@github.com:fork/r.git" PUSH_SAME="ssh://git@github.com/$REPO_PATH"
+export FORK="$tmp/fork.git"
+forked() {   # forked: prepare, and a fork that holds the request's branch at the same commit
+  prepare; rm -rf "$FORK"; git init -q --bare -b main "$FORK"; git -C "$R" push -q "$FORK" main develop "$B"
+}
+fork_sha() { git -C "$FORK" rev-parse --verify --quiet "refs/heads/$B" 2>/dev/null; }
+both_stay() { kept_remote "$HEAD_SHA" "$1"; same "$1: the branch on the other repository stays" "$HEAD_SHA" "$(fork_sha)"; }
+forked; git -C "$R" config remote.origin.pushurl "$PUSH_FORK"; merge_pr; check "push elsewhere" 0 "$rc"
+same "push elsewhere: stdout as before" "$MERGED_LINE" "$out"; both_stay "another push URL"
+same "push elsewhere: one line naming the branch" "$ONE_LINE" "$(grep -c "$B" <<<"$err")"
+forked; git -C "$R" config --add remote.origin.pushurl "$PUSH_SAME"; git -C "$R" config --add remote.origin.pushurl "$PUSH_FORK"
+merge_pr; both_stay "several push URLs"
+forked; git -C "$R" config --add remote.origin.url "$PUSH_FORK"; merge_pr; both_stay "a second URL, which git pushes to as well"
+forked; git -C "$R" config "url.git@github.com:fork/.pushInsteadOf" "git@github.com:o/"; merge_pr; both_stay "pushInsteadOf"
+forked; git -C "$R" config remote.origin.pushurl "$PUSH_SAME"; merge_pr
+same "control: another form of the same repository is the same" "" "$(remote_sha "$B")"
+
+# GitLab opens its request where it reads, and `push` sends the branch elsewhere: no removal is asked
+reset; newrepo gl-push "git@gitlab.example.com:$GL_PATH.git"; rm -rf "$FORK"; git init -q --bare -b main "$FORK"
+git -C "$R" push -q "$FORK" main develop; git -C "$R" config remote.origin.pushurl "git@gitlab.example.com:fork/p.git"
+opened feat/pushed develop; check "gitlab open, push elsewhere" 0 "$rc"
+contains "gitlab open, push elsewhere: a request was made" "source_branch=feat/pushed" "$(tr '\037' '\n' <"$STATE/calls")"
+! asks_removal || { echo "  gitlab open, push elsewhere: asks for removal"; fails=$((fails+1)); }
+git -C "$R" config remote.origin.pushurl "ssh://git@gitlab.example.com/$GL_PATH.git"; : >"$STATE/calls"
+opened feat/pushed2 develop; asks_removal || { echo "  gitlab open, another form of the same repository: no removal"; fails=$((fails+1)); }
+
+# which pairs of fetch and push URL name the same repository
+same_push() {   # same_push REPO: exit 0 when its origin pushes to the repository it fetches from
+  ( cd "$1" && bash -c 'source "$1/kit/bin/lib.sh"; source "$1/kit/bin/landing/removal-setting.sh"; source "$1/kit/bin/landing/branch-cleanup.sh"
+      bc_same_push' _ "$src" 2>/dev/null )
+}
+n=0
+pair() {   # pair WANT FETCH PUSH
+  n=$((n + 1)); git init -q "$tmp/url$n"; git -C "$tmp/url$n" remote add origin "$2"; git -C "$tmp/url$n" config remote.origin.pushurl "$3"
+  local got=different; ! same_push "$tmp/url$n" || got=same
+  same "push URL [$3] beside fetch URL [$2]" "$1" "$got"
+}
+readonly SCP=git@host.example:g/p.git HTTPS=https://host.example/g/p
+pair same "$SCP" "$SCP"
+pair same "$SCP" "$HTTPS"
+pair same "$HTTPS" "$SCP"
+pair same "$HTTPS.git" ssh://git@host.example/g/p.git
+pair same ssh://git@host.example:22/g/p "$HTTPS/"
+pair same https://me@HOST.example/g/p "$SCP"
+pair same git@host.example:g/p "$SCP"
+pair same /srv/git/p.git /srv/git/p.git
+pair different "$SCP" git@host.example:fork/p.git
+pair different "$SCP" git@other.example:g/p.git
+pair different "$HTTPS" https://host.example/g/p2
+pair different "$HTTPS" https://host.example/g/P
+pair different https://host.example:8443/g/p https://host.example:9443/g/p
+pair different /srv/git/p.git /srv/git/q.git
+pair different "$SCP" /srv/git/p.git
+pair different "$HTTPS" file:///g/p
+pair different "$HTTPS" "ext::sh -c true"
+pair different "$HTTPS" "hg::$HTTPS"
+pair different "$SCP" host.example:
+git init -q "$tmp/urlalias"; git -C "$tmp/urlalias" config url.https://host.example/.insteadOf short:
+git -C "$tmp/urlalias" remote add origin short:g/p
+check "a URL written short by insteadOf is the same on both sides" 0 "$(same_push "$tmp/urlalias"; echo $?)"
 
 # --- a branch brought back after a remote-only deletion by the merge stays -------------------------------------------------------------
 sweep_branches() {   # the branch pass in R, with the github driver over the fake gh

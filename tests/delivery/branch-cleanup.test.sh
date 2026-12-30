@@ -61,6 +61,7 @@ check "--just-landed in the released mode with --prod" "$EXIT_USAGE" "$(run --pr
 contains "--help names --just-landed" "--just-landed" "$(run --help)"
 contains "--help names --branches" "--branches" "$(run --help)"
 contains "--help names --old-branches" "--old-branches" "$(run --help)"
+contains "--help prints the whole header, to its last line" "Adapter: agent-kit.json" "$(run --help)"
 
 # --- --landed: the branch of a removed worktree, and merged branches with no worktree ---------------------------------------
 hosted a; baseline "$BASELINE_ANCIENT"
@@ -781,5 +782,18 @@ for n in feat/x feat/y; do both_gone "$n" "control: the host answers again"; don
 hosted half-claim; baseline "$BASELINE_ANCIENT"; ready feat/x; listless_branch
 run "$OPT_BRANCHES" "$OPT_JUST" feat/x "$(sha_of feat/x)" >/dev/null
 branch_gone feat/x "no list, exit 3: the claim deletes"; remote_kept feat/x "no list, exit 3: no host proof"
+
+# --- origin pushes elsewhere: the host and the tip are read from one repository, a deletion would go to another -------------------
+readonly SAY_PUSH="origin does not push to the repository it fetches from"
+hosted pushurl; baseline "$BASELINE_ANCIENT"; ready feat/x; sha="$(sha_of feat/x)"
+fork="$repo.fork.git"; git init -q --bare -b main "$fork"; g push -q "$fork" main develop feat/x; g config remote.origin.pushurl "$fork"
+fork_has() { git -C "$fork" rev-parse --verify --quiet "refs/heads/$1" 2>/dev/null; }
+out="$(run "$OPT_BRANCHES" --dry-run)"; listed_remote="kept remote branch feat/x: $SAY_PUSH"
+contains "push elsewhere, dry run: says why" "$listed_remote" "$out"
+lacks "push elsewhere, dry run: no remote deletion promised" "$SAY_WOULD_REMOTE" "$out"
+out="$(run "$OPT_BRANCHES")"; check "push elsewhere" 0 "$?"
+deleted feat/x "$sha" "push elsewhere: the local branch still goes, on the host's proof"
+contains "push elsewhere: says why the remote one stays" "$SAY_PUSH; the remote branch feat/x stays" "$out"
+remote_kept feat/x "push elsewhere"; same "push elsewhere: the other repository keeps its branch" "$sha" "$(fork_has feat/x)"
 
 exit "$fails"
