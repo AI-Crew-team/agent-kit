@@ -246,9 +246,25 @@ live_manifest() {
 # fetch_archive KEY FILE: one of the two signed tars of metadata.
 fetch_archive() {
   store_has "$1.asc" || stop "$1: the store has no $1.asc"
+  fetch_signed "$1" "$2" || stop "$1: the signature does not verify with $REPO_KEY"
+}
+# fetch_signed KEY FILE: fails when the store has no signature that fits KEY.
+fetch_signed() {
+  store_has "$1.asc" || return 1
   store_get "$1" "$2"
   store_get "$1.asc" "$2.asc"
-  verify "$2.asc" "$2" || stop "$1: the signature does not verify with $REPO_KEY"
+  verify "$2.asc" "$2"
+}
+
+# fetch_current: the copy of the live metadata, which becomes the undo copy. After a run that stopped it counts only
+# when it is whole and describes the live repositories: that run then stopped before it changed them, or after it had
+# finished them. Otherwise the undo copy the store has stays.
+fetch_current() {
+  store_has "$CURRENT" || return 0
+  if ! store_has "$MARKER"; then fetch_archive "$CURRENT" "$temp/current.tar"; return; fi
+  if fetch_signed "$CURRENT" "$temp/current.tar" &&
+    tar -xOf "$temp/current.tar" "$MANIFEST" | cmp -s - "$temp/before/$MANIFEST"; then return; fi
+  rm -f "$temp/current.tar"
 }
 
 # put_archive FILE KEY
@@ -258,7 +274,7 @@ put_archive() {
 }
 
 # Downloads the packages the signed manifest names to $temp/site, and checks each one. Nothing else in the store is
-# read, except the copy of the live metadata, which becomes the undo copy.
+# read, except the copy of the live metadata.
 fetch_site() {
   local line hash path
   mkdir -p "$temp/before" "$temp/site"
@@ -280,7 +296,7 @@ fetch_site() {
     store_get "$path" "$temp/site/$path" </dev/null
     [ "$(sha256 "$temp/site/$path")" = "$hash" ] || stop "$path: its contents are not the ones $MANIFEST names"
   done <"$temp/before/$MANIFEST"
-  if ! store_has "$MARKER" && store_has "$CURRENT"; then fetch_archive "$CURRENT" "$temp/current.tar"; fi
+  fetch_current
 }
 
 # Sets packages: the built files to publish. A package the store has already is taken from there.
@@ -326,11 +342,11 @@ verify_site() {
   done
 }
 
-# The copy of the live metadata becomes the undo copy. Not when the metadata may be half replaced, and not when this
-# run adds nothing: the undo copy then still holds what an undo should go back to. Either way $temp/metadata.tar ends
+# The copy of the live metadata becomes the undo copy. Not when fetch_current found none to trust, and not when this run
+# adds nothing: the undo copy then still holds what an undo should go back to. Either way $temp/metadata.tar ends
 # up as the verified undo copy, when there is one.
 keep_for_undo() {
-  if ! store_has "$MARKER" && [ -f "$temp/current.tar" ] && ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST"; then
+  if [ -f "$temp/current.tar" ] && ! cmp -s "$temp/before/$MANIFEST" "$temp/site/$MANIFEST"; then
     cp "$temp/current.tar" "$temp/metadata.tar"
     cp "$temp/current.tar.asc" "$temp/metadata.tar.asc"
     put_archive "$temp/metadata.tar" "$ARCHIVE"

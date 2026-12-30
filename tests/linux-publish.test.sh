@@ -1006,8 +1006,8 @@ if command -v apt-get >/dev/null 2>&1 && command -v apt-cache >/dev/null 2>&1; t
 fi
 
 # --- a failure half way, then the same command again -------------------------------------------------------------------
-# at PATTERN NTH: the number of the NTH write of the second publish whose "kind<TAB>key" line matches.
-at() { grep -nE -- "$1" "$tmp/second.writes" | sed -n "$2p" | cut -d: -f1; }
+# at PATTERN NTH [WRITES]: the number of the NTH write of the second publish whose "kind<TAB>key" line matches.
+at() { grep -nE -- "$1" "${3:-$tmp/second.writes}" | sed -n "$2p" | cut -d: -f1; }
 entry_pattern='(InRelease|Release\.gpg|repomd\.xml(\.asc)?)$'
 # In the undo copy, between the packages, between the lists, and at the last signature.
 points="$(printf '%s\n' "$(at $'\tundo/' "$SECOND")" "$(at '\.(deb|rpm)$' "$SECOND")" "$(at '/(Release|Packages(\.gz)?)$|primary' "$THIRD")" \
@@ -1042,6 +1042,39 @@ FAIL_AT_WRITE="$(at "$entry_pattern" "$FIRST")" publish --undo "$tmp/work/undo-h
 must_publish --undo "$tmp/work/undo-half"
 restored "undo run again" "$tmp/first"
 signed_site "undo run again"
+
+# --- a run that stopped, then the next version --------------------------------------------------------------------------
+# The undo goes back to the last repositories that were whole. Here the second version ran again and changed nothing.
+back_to second
+FAIL_AT_WRITE="$SECOND" publish v0.0.2 "$tmp/work/repeat"
+[ "$status" -ne 0 ] && [ "$(cat "$logs/writes")" = $'put\tundo/publishing' ] ||
+  fail "fixture: the second version, run again, did not stop right after its mark: $(cat "$logs/writes")"
+release v0.0.3
+cp "$logs/writes" "$tmp/third.writes"
+must_publish --undo "$tmp/work/undo-repeat"
+restored "undo of a publish after a repeat that stopped" "$tmp/second"
+signed_site "undo of a publish after a repeat that stopped"
+
+# next_after LABEL WRITE [SNAPSHOT]: the third version stops at WRITE, the fourth is published, and its undo goes back to
+# SNAPSHOT, or to what the third had left.
+next_after() {
+  local label="undo after the third version stopped $1" want="${3:-stopped}"
+  [ -n "$2" ] || { fail "$label: the third publish has no such write"; return; }
+  back_to second
+  FAIL_AT_WRITE="$2" publish v0.0.3 "$tmp/work/third-stopped"
+  [ "$status" -ne 0 ] || fail "$label: the publisher said it succeeded"
+  keep stopped
+  release v0.0.4
+  signed_site "$label: the fourth"
+  must_publish --undo "$tmp/work/undo-third"
+  restored "$label" "$tmp/$want"
+  signed_site "$label"
+}
+third_at() { at "$1" "$2" "$tmp/third.writes"; }
+next_after "between its lists" "$(third_at '/(Release|Packages(\.gz)?)$|primary' "$THIRD")" second
+next_after "between the copy of its metadata and the signature" "$(third_at $'\t'"$CURRENT\.asc\$" "$FIRST")" second
+next_after "while it deleted old files" "$(third_at $'^delete\t(apt|rpm|apk)/' "$FIRST")"
+next_after "before it took its mark away" "$(third_at $'^delete\tundo/publishing$' "$FIRST")"
 
 # --- the manifest of a publish that stopped between it and its signature ------------------------------------------------
 back_to first
