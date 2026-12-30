@@ -11,6 +11,9 @@ readonly -a CHECKS=(folder-structure code-literals vue-template)
 readonly VUE_PACKAGE='{"name":"proj","private":true,"dependencies":{"vue":"^3.5.0"}}'
 readonly UPDATE_FLAG=' --update-baseline' HOOK=scripts/ci.sh
 readonly PILE_FOLDER=src/shared/util LIMIT=12
+readonly OWN_SCRIPTS=4
+# the group of the copy step's pattern that holds the folder to copy to
+readonly TO_GROUP=2
 
 real="${AGENT_KIT_TEST_NODE_MODULES:-}"
 if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
@@ -23,7 +26,7 @@ project() {
   local i
   repo "$1"; put package.json "$VUE_PACKAGE"; put src/App.vue '<template>' '  <h1></h1>' '</template>'
   put agent-kit.json "$(jq -cn --arg c "$2" '{check: $c, layout: {profile: "vue"}}')"
-  for i in 1 2 3 4; do put "scripts/own$i.sh" 'echo own'; done
+  for ((i = 1; i <= OWN_SCRIPTS; i++)); do put "scripts/own$i.sh" 'echo own'; done
   put scripts/lint/ours.sh 'echo ours'; put "$HOOK" 'set -e'
   commit; git -C "$P" checkout -q -b wire
 }
@@ -57,7 +60,7 @@ follow() {
   local said line update="" from="" to="" call
   said="$("$RUNNER" "$P" --only "$1" 2>&1)"
   while IFS= read -r line; do
-    if [[ "$line" =~ templates/project/([a-z]+)/\ to\ ([^ ]+/) ]]; then from="${BASH_REMATCH[1]}" to="${BASH_REMATCH[2]}"; fi
+    if [[ "$line" =~ templates/project/([a-z]+)/\ to\ ([^ ]+/) ]]; then from="${BASH_REMATCH[1]}" to="${BASH_REMATCH[TO_GROUP]}"; fi
     case "$line" in *"$UPDATE_FLAG"*) update="${line##*: }" ;; esac
   done <<<"$said"
   [ -n "$from" ] && [ -n "$update" ] || { fail "$1: no folder to copy or no baseline command in: $said"; return; }
