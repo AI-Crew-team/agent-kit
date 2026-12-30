@@ -131,12 +131,12 @@ readonly FINDING_LINE='^(check-structure|code-checks): '
 readonly CHECK_RAN=0 CHECK_LACKS=1 CHECK_BROKE=2
 # the structure check's name in a message
 readonly STRUCTURE_NAME="folder structure"
-# git status --porcelain: the status of a file git does not track
-readonly PORCELAIN_UNTRACKED="??"
 # record_cases: the arguments before the command
 readonly ARGS_BEFORE_COMMAND=2
-# 1 while the run writes into a project that exists: a check that stops it then puts the project back
-undo_on_stop=0
+# comm: leave out the lines that are in both files
+readonly COMM_NOT_IN_BOTH=-3
+# what a later run has to know of the code checks
+readonly CHECK_STATE="lint_literals lint_vue literals_runs vue_runs literals_reason literals_need vue_reason vue_need"
 # what wired.sh calls the folder structure check
 readonly STRUCTURE_KIND="structure"
 readonly LITERALS_CHECK="literals" VUE_CHECK="vue-template"
@@ -172,10 +172,6 @@ readonly LAYOUT_COMMITTED="committed"
 readonly ANSWER_YES="yes"
 readonly UTC_STAMP=+%Y-%m-%dT%H:%M:%SZ
 readonly FIELD_MUTATION_INSTALL_OK="mutation_install_ok"
-readonly WRITTEN_NEW="new"
-readonly WRITTEN_CHANGED="modified"
-# a mktemp pattern under private/: the content a file had before the kit changed it, until nothing will be undone
-readonly BACKUP_NAME="before.XXXXXX"
 # a mktemp pattern under private/: the kit branch's files, while a rerun reads them
 readonly BRANCH_COPY_NAME="branch.XXXXXX"
 # adapt_unsolved: the arguments before the names of the code checks
@@ -1023,7 +1019,7 @@ print_plan_adapt() {
   fi
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then
     say "It makes one commit on a new branch kit-setup, cut from the branch that is checked out now, and then returns to that branch. You merge kit-setup yourself."
-    say "Before it changes anything it refuses a working tree with uncommitted changes, and a repository with no commit. A rerun checks again, and stops when the branch or the files are not as it left them. When the mutation tool install fails, it undoes only what it can prove it made, goes back to your branch, and lists every other uncommitted path as left alone. It runs no git reset and no git clean."
+    say "Before it changes anything it refuses a symbolic link or an ignore rule in the way of a file it writes. It also refuses a working tree with uncommitted changes, and a repository with no commit. A rerun checks again, and stops when the branch or the files are not as it left them. A step that fails after its first write stops and undoes nothing: it lists the files it wrote and the branch it was on, and the same command goes on when those files are as it left them."
   fi
   local hourly=0
   if [ "$auto_merge" = "$AUTO_MERGE_ON" ]; then hourly=1
@@ -1491,15 +1487,14 @@ check_run() {
   if [ "$check_rc" = "$CHECK_CANNOT" ] && [ -n "$check_need" ]; then return "$CHECK_LACKS"; fi
   return "$CHECK_BROKE"
 }
-# check_stops NAME: ends the run for the check NAME that check_run just ran; what this run wrote into a project is undone
+# check_stops NAME: ends the run for the check NAME that check_run just ran
 check_stops() {
   local next="Fix what it says, then run the same command again."
-  if [ "$undo_on_stop" = 1 ]; then adapt_rollback; fi
   if [ -n "$check_need" ]; then next="Install $check_need, then run the same command again."; fi
   if [ "$mode" != "$MODE_ADAPT" ]; then next="$next The folder is still there: $target"; fi
-  die "the $1 check could not run (exit $check_rc):
+  adapt_stop "the $1 check could not run (exit $check_rc):
 ${check_out:-it printed nothing}
-$next" "$EXIT_FAILED"
+$next"
 }
 # probe_code_check NAME DIR: run the kit's copy of the check on the project, with a throwaway baseline. 1 when a tool it
 # needs is missing: it is left out of `check`, and code_check_reason and code_check_need say why and what to install.
@@ -1514,8 +1509,28 @@ probe_code_check() {
   code_check_reason="$check_out" code_check_need="$check_need"
   [ "$ran" = "$CHECK_RAN" ]
 }
+# probe_kit_view: the literals trial over the scripts the run would add, which a project that exists does not hold yet.
+# They are copied from the kit into a temporary folder; nothing of the project is.
+probe_kit_view() {
+  local view="$pipe_dir/view" n src
+  rm -rf "${view:?}"
+  mkdir -p "$view"
+  git -C "$view" init -q
+  while read -r n src; do
+    [ ! -e "$target/$n" ] || continue
+    mkdir -p "$view/$(dirname "$n")"
+    cp "$src" "$view/$n"
+  done < <(adapt_scripts)
+  probe_code_check "$LITERALS_CHECK" "$view"
+}
+# literals_trial DIR: the trial of the literals check, over the project and over what the run would add to it
+literals_trial() {
+  probe_code_check "$LITERALS_CHECK" "$1" || return 1
+  if [ "$mode" != "$MODE_ADAPT" ] || [ "$A_layout" != "$LAYOUT_COMMITTED" ]; then return 0; fi
+  probe_kit_view
+}
 probe_code_checks() {
-  if [ "$lint_literals" = 1 ] && ! probe_code_check "$LITERALS_CHECK" "$1"; then literals_runs=0 literals_reason="$code_check_reason" literals_need="$code_check_need"; fi
+  if [ "$lint_literals" = 1 ] && ! literals_trial "$1"; then literals_runs=0 literals_reason="$code_check_reason" literals_need="$code_check_need"; fi
   if [ "$lint_vue" = 1 ] && ! probe_code_check "$VUE_CHECK" "$1"; then vue_runs=0 vue_reason="$code_check_reason" vue_need="$code_check_need"; fi
 }
 # wired_sh FUNCTION ARGS...: a function of the project checks' wired.sh, in a shell of its own: it sets readonly names
@@ -1529,10 +1544,17 @@ unrun_says() {
   say "  To add it: install $3, run \`$record\` in the project, and make the \`check\` command this, written as a JSON string holds it:"
   say "    $(wired_sh wrap_form "$(code_check_call "$scripts_rel" "$1" "$baseline")")"
 }
+# code_checks_unrun_say [DIR]: each check left out; with DIR, only one that the check of the adapter there does not call
 code_checks_unrun_say() {
-  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ]; then unrun_says "$LITERALS_CHECK" "$literals_reason" "$literals_need"; fi
-  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ]; then unrun_says "$VUE_CHECK" "$vue_reason" "$vue_need"; fi
+  if [ "$lint_literals" = 1 ] && [ "$literals_runs" = 0 ] && ! adapter_calls "${1:-}" "$LITERALS_CHECK"; then
+    unrun_says "$LITERALS_CHECK" "$literals_reason" "$literals_need"
+  fi
+  if [ "$lint_vue" = 1 ] && [ "$vue_runs" = 0 ] && ! adapter_calls "${1:-}" "$VUE_CHECK"; then
+    unrun_says "$VUE_CHECK" "$vue_reason" "$vue_need"
+  fi
 }
+# adapter_calls DIR NAME: the check of the adapter in DIR runs the code check NAME, by the project checks' own rules
+adapter_calls() { [ -n "$1" ] && wired_sh makes "$1/$ak_rel" "$1" "$2" ""; }
 baseline_of() { if [ "$1" = "$LITERALS_CHECK" ]; then echo "$LITERALS_BASELINE"; else echo "$VUE_BASELINE"; fi; }
 # code_check_call SCRIPTS_DIR NAME [BASELINE]: the command that runs one code check
 # A BASELINE is named only in the private layout, whose files the call finds in the main worktree.
@@ -1987,8 +2009,6 @@ readme_complete() {
   done
 }
 
-# calls_check SETTINGS NAME: the check command in SETTINGS runs that code check
-calls_check() { jq -e --arg c "$LINT_SCRIPT $2" '.check // "" | gsub("\""; "") | contains($c)' "$1" >/dev/null 2>&1; }
 # write_baselines SCRIPTS_DIR SETTINGS: record today's cases, once the dependencies are installed. SETTINGS is the adapter
 # when it is not agent-kit.json. A baseline that exists stays. A check that cannot run stops the run.
 write_baselines() {
@@ -2001,7 +2021,7 @@ write_baselines() {
   fi
   for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
     file="$dir/$(baseline_of "$name")"
-    if [ -f "$file" ] || ! calls_check "${2:-$ADAPTER_FILE}" "$name"; then continue; fi
+    if [ -f "$file" ] || ! wired_sh makes "${2:-$ADAPTER_FILE}" . "$name" ""; then continue; fi
     say "Recording today's cases of the $name check."
     record_cases "$name" "$file" node "$1/$LINT_DIR/$LINT_SCRIPT" "$name" . --baseline "$file" "$UPDATE_BASELINE"
   done
@@ -2010,9 +2030,10 @@ write_baselines() {
 record_cases() {
   local name="$1" file="$2" ran=0
   shift "$ARGS_BEFORE_COMMAND"
+  # a link that appeared during the run would take the write out of the project
+  if [ "$mode" = "$MODE_ADAPT" ] && [ -L "$file" ]; then adapt_stop "${file#./} is a symbolic link now, so the $name check does not write it."; fi
   check_run . "$@" || ran=$?
-  # noted before a stop, so the rollback takes it
-  if [ "$mode" = "$MODE_ADAPT" ] && [ -f "$file" ]; then adapt_made "$target/${file#./}"; fi
+  if [ "$mode" = "$MODE_ADAPT" ] && [ -f "$file" ]; then adapt_note "$target/${file#./}"; fi
   [ "$ran" = "$CHECK_RAN" ] || check_stops "$name"
   [ -z "$check_out" ] || say "$check_out"
 }
@@ -2351,52 +2372,156 @@ adapt_scripts() {   # PATH SOURCE, one line per file the kit would copy; PATH is
 }
 
 adapt_differs() { if [ -f "$2" ]; then ! cmp -s "$1" "$2"; else [ -s "$1" ]; fi; }   # adapt_differs CANDIDATE DEST
-# What the kit-files step writes on the branch kit-setup is recorded as it is written, each file and each folder it makes.
-# The rollback undoes that record and nothing else: no list of names says what the run made.
-# adapt_records: this run keeps the record. The committed layout does on its branch; the private layout has none.
-adapt_records() { [ "$A_layout" = "$LAYOUT_PRIVATE" ] || [ -n "$(st_get branch)" ]; }
-# adapt_made DEST: a new file that a program other than this script wrote for this run
-adapt_made() {
-  if adapt_records; then
-    st_update '.written += [{path: $p, kind: $k, hash: $h, backup: ""}]' \
-      --arg p "${1#"$target"/}" --arg k "$WRITTEN_NEW" --arg h "$(adapt_hash "$1")"
-  fi
+# Nothing the run wrote is ever removed or restored. What it wrote is kept in one record, path and hash: to print it when a
+# step fails, and to see on the next run that the files are as this one left them. In the committed layout `tree` also holds
+# every uncommitted path as the run left it.
+# adapt_note DEST: the run wrote DEST
+adapt_note() {
+  local rel="${1#"$target"/}"
+  st_update '.written[$p] = $h' --arg p "$rel" --arg h "$(adapt_hash "$1")"
+  adapt_bless "$rel"
 }
-# adapt_make_dir DIR: DIR and its missing parents
-adapt_make_dir() {
-  local dir="$1" made=() one
-  while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do made+=("$dir"); dir="$(dirname "$dir")"; done
-  if adapt_records; then
-    for one in ${made[@]+"${made[@]}"}; do st_update '.folders = ((.folders // []) + [$d] | unique)' --arg d "${one#"$target"/}"; done
-  fi
-  mkdir -p "$1"
-}
-# adapt_record SOURCE DEST: before SOURCE is written to DEST, note its hash and, for a file that is there, keep its content
-adapt_record() {
-  local rel="${2#"$target"/}" kind="$WRITTEN_NEW" backup=""
-  if jq -e --arg p "$rel" 'any(.written[]?; .path == $p)' "$STATE" >/dev/null; then
-    st_update '.written |= map(if .path == $p then .hash = $h else . end)' --arg p "$rel" --arg h "$(adapt_hash "$1")"
-    return 0
-  fi
-  if [ -e "$2" ] || [ -L "$2" ]; then
-    kind="$WRITTEN_CHANGED"
-    backup="$(mktemp "$target/private/$BACKUP_NAME")"
-    cp "$2" "$backup" || die "I could not keep a copy of $rel, so I will not change it" "$EXIT_FAILED"
-  fi
-  st_update '.written += [{path: $p, kind: $k, hash: $h, backup: $b}]' \
-    --arg p "$rel" --arg k "$kind" --arg h "$(adapt_hash "$1")" --arg b "${backup#"$target"/}"
+# adapt_line_path LINE: the path of a line of adapt_tree
+adapt_line_path() { local p="${1:$PORCELAIN_PATH_START}"; printf '%s' "${p% *}"; }
+# adapt_bless PATH: the uncommitted state of PATH, and of no other path, is what the run left
+adapt_bless() {
+  local line others=""
+  [ -n "$(st_get tree)" ] || return 0
+  while IFS= read -r line; do
+    [ "$(adapt_line_path "$line")" = "$1" ] || others="$others$line"$'\n'
+  done <<<"$(st_get tree)"
+  st_update '.tree = $t' --arg t "$others$(adapt_tree "$1")"
 }
 # adapt_write SOURCE DEST
 adapt_write() {
-  adapt_make_dir "$(dirname "$2")"
-  if adapt_records; then adapt_record "$1" "$2"; fi
-  cp "$1" "$2"
+  mkdir -p "$(dirname "$2")"
+  cp "$1" "$2" || adapt_stop "I could not write ${2#"$target"/}."
+  adapt_note "$2"
 }
 adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }
-# adapt_drop_backups: the kept contents, once nothing will be undone any more
-adapt_drop_backups() {
-  local backup
-  while IFS= read -r backup; do [ -z "$backup" ] || rm -f "$target/$backup"; done < <(jq -r '.written[]?.backup // ""' "$STATE")
+adapt_written() { jq -r '.written // {} | keys[]' "$STATE"; }
+# adapt_written_changed: the recorded paths that no longer hold what the run wrote
+adapt_written_changed() {
+  local p h
+  while IFS=$'\t' read -r p h; do
+    if [ -L "$target/$p" ] || [ ! -f "$target/$p" ] || [ "$(adapt_hash "$target/$p")" != "$h" ]; then printf '%s\n' "$p"; fi
+  done < <(jq -r '.written // {} | to_entries[] | [.key, .value] | @tsv' "$STATE")
+}
+# adapt_tree_changed: the paths whose uncommitted state is not the one the run recorded
+adapt_tree_changed() {
+  local line
+  comm "$COMM_NOT_IN_BOTH" <(st_get tree | grep . | LC_ALL=C sort) <(adapt_tree | LC_ALL=C sort) | while IFS= read -r line; do
+    adapt_line_path "${line#$'\t'}"
+    printf '\n'
+  done | LC_ALL=C sort -u
+}
+# adapt_start_over: the way out of a run that will not go on. A file that was there before the run keeps the owner's lines.
+adapt_start_over() {
+  local back="" wrote
+  wrote="$(adapt_written | sed 's/^/  - /')"
+  if [ -n "$(st_get branch)" ]; then
+    back="go back with git checkout $(st_get orig), delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), "
+  fi
+  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either undo the changes named above or start over by hand: delete the files the run created and take out of the others only what it added, %sdelete %s, and run this again.' "$back" "$state_project"
+  if [ -n "$wrote" ]; then printf ' The run wrote:\n%s' "$wrote"; fi
+}
+# adapt_refuse PATHS: the rerun or the commit will not build on paths it cannot place
+adapt_refuse() {
+  local kind=""
+  if [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then kind="uncommitted "; fi
+  die "a run of this script stopped partway, and these ${kind}paths are not as it left them:
+$(sed 's/^/  - /' <<<"$1")
+$(adapt_start_over)" "$EXIT_REFUSAL"
+}
+# adapt_expect: before the run stages anything on its branch, the work tree is as it left it
+adapt_expect() {
+  local changed
+  [ -n "$(st_get branch)" ] || return 0
+  changed="$(adapt_tree_changed)"
+  [ -z "$changed" ] || adapt_refuse "$changed"
+}
+# adapt_wrote_anything: this run, or the one it resumes, has written into the project and has not finished
+adapt_wrote_anything() {
+  [ "$mode" = "$MODE_ADAPT" ] && [ -n "$STATE" ] && ! st_has commit && { [ -n "$(st_get branch)" ] || [ -n "$(adapt_written)" ]; }
+}
+# adapt_stop MESSAGE [INSTALLING]: a step failed. Nothing more is changed: no delete, no restore, no reset, no checkout.
+# INSTALLING is 1 when the failed step is the mutation tool's install.
+adapt_stop() {
+  local branch
+  printf 'scaffold: %s\n' "$1" >&2
+  if ! adapt_wrote_anything; then exit "$EXIT_FAILED"; fi
+  {
+    say ""
+    say "Nothing was undone. This run wrote these files:"
+    adapt_written | sed 's/^/  - /'
+    if [ "${2:-0}" = 1 ] || { [ "$A_mutation" != "$MUTATION_OFF" ] && st_has mutation-tool; }; then
+      say "The mutation tool's install command may have changed more: git status shows it."
+    fi
+    branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true)"
+    if [ -n "$(st_get branch)" ]; then say "The project is on the branch $branch now; it was on $(st_get orig)."
+    else say "No branch was made: the project is on $branch, as before."; fi
+    say "To go on, run the same command again. It picks up where it stopped while these files are as the run left them, and refuses otherwise, saying how to start over."
+  } >&2
+  exit "$EXIT_FAILED"
+}
+# adapt_link REL: the first symbolic link on the way to REL, or REL itself. In the private layout private/ may be one.
+adapt_link() {
+  local rest="$1" at="" part
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    if [ "$rest" = "$part" ]; then rest=""; else rest="${rest#*/}"; fi
+    at="${at:+$at/}$part"
+    if [ "$A_layout" = "$LAYOUT_PRIVATE" ] && [ "$at/" = "$lp" ]; then continue; fi
+    if [ -L "$target/$at" ]; then printf '%s' "$at"; return 0; fi
+  done
+}
+# adapt_destinations: the paths in the project that the run would write, and the ones it would commit even unchanged
+adapt_destinations() {
+  local n src
+  printf '%s\n' "$ak_rel" "$lp$STRUCTURE_BASELINE"
+  for n in $(code_checks); do printf '%s\n' "$lp$(baseline_of "$n")"; done
+  if adapt_differs "$cand/instr" "$target/$instr_rel"; then printf '%s\n' "$instr_rel"; fi
+  if [ -f "$cand/claude" ]; then printf '%s\n' "$CLAUDE_MD"; fi
+  if adapt_differs "$cand/ign" "$ign_abs"; then printf '%s\n' "${ign_abs#"$target"/}"; fi
+  if [ -f "$cand/format" ] && adapt_differs "$cand/format" "$target/$FORMAT_IGNORE"; then printf '%s\n' "$FORMAT_IGNORE"; fi
+  while read -r n src; do
+    if [ ! -e "$target/$n" ]; then printf '%s\n' "$n"; fi
+  done < <(adapt_scripts)
+}
+# adapt_check_paths: refused before the first write: a link that would take a write elsewhere, and in the committed layout an
+# ignore rule that would keep a file of the kit out of its commit
+adapt_check_paths() {
+  local rel link rule
+  while IFS= read -r rel; do
+    link="$(adapt_link "$rel")"
+    if [ -n "$link" ]; then
+      die "$link is a symbolic link, and the run would write through it. Nothing was written. Replace the link with a file or folder of the project, then run this again."
+    fi
+  done < <(
+    adapt_destinations
+    printf '%s\n' "${state_project#"$target"/}" "${stored_answers#"$target"/}"
+  )
+  [ "$A_layout" = "$LAYOUT_COMMITTED" ] || return 0
+  while IFS= read -r rel; do
+    if git -C "$target" check-ignore -q -- "$rel" 2>/dev/null; then
+      rule="$(git -C "$target" check-ignore -v -- "$rel")"
+      die "git ignores $rel, which the kit would commit. The rule: ${rule%%$'\t'*}. Nothing was written. Change the rule, or choose the private layout, which commits nothing."
+    fi
+  done < <(adapt_destinations)
+}
+# adapt_checks_record, adapt_checks_restore: which code checks apply, which were left out and why, for a later run
+adapt_checks_record() {
+  local name value record='{}'
+  for name in $CHECK_STATE; do
+    value="${!name:-}"
+    record="$(jq -c --arg k "$name" --arg v "$value" '.[$k] = $v' <<<"$record")"
+  done
+  st_update '.checks = $c' --argjson c "$record"
+}
+adapt_checks_restore() {
+  local name
+  jq -e -s 'length == 1 and (.[0] | has("checks"))' "$STATE" >/dev/null || return 0
+  for name in $CHECK_STATE; do printf -v "$name" '%s' "$(jq -r --arg k "$name" '.checks[$k]' "$STATE")"; done
 }
 
 adapt_changed() {   # true when a run would write anything
@@ -2427,6 +2552,7 @@ adapt_preflight() {
 $dirty"
   fi
   adapt_candidates
+  adapt_check_paths
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && { adapt_changed || [ "$A_mutation" != "$MUTATION_OFF" ]; } &&
      git -C "$target" rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
     die "the branch $KIT_BRANCH already exists. Merge or delete it, then run this again."
@@ -2458,6 +2584,8 @@ adapt_kit_files() {
   local n src orig
   if st_has kit-files; then return 0; fi
   adapt_candidates
+  adapt_check_paths
+  adapt_checks_record
   if [ "$A_layout" = "$LAYOUT_COMMITTED" ] && [ -z "$(st_get branch)" ] && { adapt_changed || [ "$A_mutation" != "$MUTATION_OFF" ]; }; then
     orig="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse HEAD)"
     git checkout -q -b "$KIT_BRANCH" || die "I could not make the branch $KIT_BRANCH" "$EXIT_FAILED"
@@ -2473,7 +2601,7 @@ adapt_kit_files() {
   if [ -f "$cand/claude" ]; then adapt_put "$cand/claude" "$target/CLAUDE.md"; fi
   if [ -s "$cand/ign" ]; then adapt_put "$cand/ign" "$ign_abs"; fi
   if [ -f "$cand/format" ]; then adapt_put "$cand/format" "$target/$FORMAT_IGNORE"; fi
-  adapt_make_dir "$target/$scripts_rel"
+  mkdir -p "$target/$scripts_rel"
   while read -r n src; do
     if [ ! -e "$target/$n" ]; then
       adapt_write "$src" "$target/$n"
@@ -2527,7 +2655,7 @@ adapt_handover() {
     fi
   done < <(adapt_scripts)
   profiles_says "$ak"
-  code_checks_unrun_say
+  code_checks_unrun_say "$target"
   feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
     "$(jq 'if .approvers_removed then 1 else 0 end' "$STATE")"
   auto_merge_says "$(auto_merge_on "$ak" && echo 1 || echo 0)" "$A_dev_branch" "$A_prod_branch"
@@ -2546,10 +2674,10 @@ adapt_doctor() {
   if [ "$rc" != 0 ]; then say "doctor reported a problem (exit $rc). The lines above say which."; fi
 }
 
-# adapt_tree: one line per uncommitted path of the working tree, with its status and a hash of its content.
+# adapt_tree [PATH...]: one line per uncommitted path of the working tree, with its status and a hash of its content.
 adapt_tree() {
   local line p
-  git status --porcelain --untracked-files=all | while IFS= read -r line; do
+  git status --porcelain --untracked-files=all -- "$@" | while IFS= read -r line; do
     p="${line:$PORCELAIN_PATH_START}"
     if [ -f "$p" ]; then printf '%s %s %s\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p" "$(shasum <"$p" | cut -d' ' -f1)"; else printf '%s %s -\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p"; fi
   done
@@ -2575,10 +2703,6 @@ adapt_branch_problem() {
   elif [ "$at" != "$(st_get base)" ] && ! adapt_own_commit; then
     printf 'the branch %s holds commits this script did not make' "$KIT_BRANCH"
   fi
-}
-
-adapt_start_over() {
-  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either fix what is described above or start over: delete the branch with git branch -D %s (only when it holds nothing you need), delete %s, and run this again.' "$KIT_BRANCH" "$state_project"
 }
 
 # adapt_prove_paths: a run killed inside the kit-files step recorded nothing it wrote. Every path the step writes that differs
@@ -2609,18 +2733,27 @@ adapt_prove_paths() {
   [ -z "$bad" ] || die "an earlier run of this script stopped while it wrote the kit's files, and these paths differ from the commit it started from in a way I cannot prove I wrote: $bad. They may hold your edits, so I will not build on them. Your files were left alone and nothing was changed. $(adapt_start_over)" "$EXIT_REFUSAL"
 }
 
-# A rerun of a run that stopped after it made kit-setup: go on only when everything is as the script left it. Otherwise the kit's
-# commit would take the owner's changes along, or a rollback would wipe them.
+# A rerun of a run that stopped partway: go on only when everything is as the script left it. Otherwise the kit's commit
+# would take the owner's changes along.
 adapt_resume_check() {
-  local problem now bad="" line p n src allowed
-  [ -n "$(st_get branch)" ] || return 0
-  problem="$(adapt_branch_problem)"
-  [ -z "$problem" ] || die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and $problem. $(adapt_start_over)" "$EXIT_REFUSAL"
+  local problem
+  if [ -n "$(st_get branch)" ]; then
+    problem="$(adapt_branch_problem)"
+    [ -z "$problem" ] || die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and $problem. $(adapt_start_over)" "$EXIT_REFUSAL"
+    adapt_resume_tree
+  fi
+  problem="$(adapt_written_changed)"
+  [ -z "$problem" ] || adapt_refuse "$problem"
+}
+adapt_resume_tree() {
+  local now bad="" line p n src allowed
   now="$(adapt_tree)"
   if adapt_own_commit; then
     [ -n "$now" ] || return 0
   elif st_has kit-files; then
-    [ "$now" != "$(st_get tree)" ] || return 0
+    now="$(adapt_tree_changed)"
+    [ -z "$now" ] || adapt_refuse "$now"
+    return 0
   else
     allowed=" $ak_rel $instr_rel CLAUDE.md ${ign_abs#"$target"/} $FORMAT_IGNORE "
     while read -r n src; do allowed="$allowed$n "; done < <(adapt_scripts)
@@ -2631,99 +2764,13 @@ adapt_resume_check() {
     done <<<"$now"
     if [ -z "$bad" ]; then adapt_prove_paths; return 0; fi
   fi
-  die "an earlier run of this script stopped partway after it made the branch $KIT_BRANCH, and the working tree is not as it left it. These paths are uncommitted:
-$(git status --porcelain --untracked-files=all | head -"$DIRTY_PATHS_SHOWN")
-$(adapt_start_over)" "$EXIT_REFUSAL"
+  adapt_refuse "$(adapt_tree | head -"$DIRTY_PATHS_SHOWN" | while IFS= read -r line; do adapt_line_path "$line"; printf '\n'; done)"
 }
 
-# adapt_forget: nothing is left of the run's writes, so the next run does the steps again
-adapt_forget() {
-  adapt_drop_backups
-  st_update 'del(.branch, .orig, .base, .tree, .written, .folders, .unsolved) | .steps -= ["kit-files", "mutation-tool"]'
-}
-# A step failed. Undo only the record of this run: a file whose content still has the recorded
-# hash (a new one is removed, a changed one gets its kept content back, tracked or not), then the folders the run made that are
-# empty. Every other path stays exactly as it is and is named. Then go back to the original branch and delete kit-setup when it
-# still points at its base. It acts only when HEAD is on kit-setup and kit-setup is where the script left it. It runs no reset
-# and no clean.
-adapt_rollback() {
-  local orig base="" problem="" p h k b f dir left undone="" why kept=() branch
-  [ -n "$STATE" ] || return 0
-  branch="$(st_get branch)"
-  # without a branch there is something to undo only in the private layout, and only for a check that stops the run
-  [ -n "$branch" ] || { [ "$A_layout" = "$LAYOUT_PRIVATE" ] && [ "$undo_on_stop" = 1 ]; } || return 0
-  if [ -n "$branch" ]; then
-    base="$(st_get base)"
-    problem="$(adapt_branch_problem)"
-  fi
-  if [ -n "$branch" ] && [ -z "$problem" ] && [ "$(git rev-parse HEAD)" != "$base" ]; then problem="the branch $KIT_BRANCH holds commits this script did not make"; fi
-  if [ -n "$problem" ]; then
-    say "I did not roll anything back: $problem. Your files and the branch are untouched. To start over by hand: put your work somewhere safe, delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), delete $state_project, and run this again." >&2
-    return 0
-  fi
-  orig="$(st_get orig)"
-  while IFS=$'\t' read -r p h k b; do
-    # what the run staged is unstaged, path by path, so nothing of it follows to the other branch
-    [ -z "$branch" ] || git reset -q -- "$p" >/dev/null 2>&1 || true
-    f="$target/$p"
-    [ -e "$f" ] || [ -L "$f" ] || continue
-    # without a branch the ignore lines stay: the state file under private/ has to stay ignored
-    if [ -z "$branch" ] && [ "$f" -ef "$ign_abs" ]; then continue; fi
-    # stopped before the write: the file still has its own content
-    if [ -n "$b" ] && cmp -s "$target/$b" "$f"; then continue; fi
-    if [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] && [ "$k" = "$WRITTEN_NEW" ]; then rm -f "$f"
-    elif [ -f "$f" ] && [ "$(adapt_hash "$f")" = "$h" ] && [ -f "$target/$b" ]; then cp "$target/$b" "$f"
-    else kept+=("$p"); continue; fi
-    undone="${undone:+$undone, }$p"
-  done < <(jq -r '.written[]? | [.path, .hash, .kind, .backup] | @tsv' "$STATE")
-  # the deepest first, so a parent is empty when its turn comes
-  while IFS= read -r dir; do
-    [ -z "$dir" ] || rmdir "$target/$dir" 2>/dev/null || true
-  done < <(jq -r '.folders[]?' "$STATE" | LC_ALL=C sort -r)
-  left="$({ git status --porcelain --untracked-files=all | cut -c4-; printf '%s\n' ${kept[@]+"${kept[@]}"}; } | awk 'NF && !seen[$0]++' | paste -sd, - | sed 's/,/, /g')"
-  if [ -z "$branch" ]; then
-    adapt_forget
-    say "I undid only what I could prove I made${undone:+ ($undone)}. A rerun starts the kit's files again." >&2
-    if [ "${#kept[@]}" -gt 0 ]; then say "Left alone, exactly as they are, because they changed after this run wrote them: ${kept[*]}." >&2; fi
-    return 0
-  fi
-  if ! why="$(git checkout -q "$orig" 2>&1)"; then
-    say "I could not go back to $orig: $why" >&2
-    say "I changed nothing more. Left alone, exactly as they are: ${left:-nothing}. The branch $KIT_BRANCH and the state file stay, so you can look at them." >&2
-    return 0
-  fi
-  if [ "$(git rev-parse -q --verify "refs/heads/$KIT_BRANCH" 2>/dev/null || true)" = "$base" ]; then git branch -q -D "$KIT_BRANCH"; fi
-  adapt_forget
-  say "I undid only what I could prove I made${undone:+ ($undone)} and put the project back on $orig. I removed the branch $KIT_BRANCH. A rerun starts the kit's files again." >&2
-  if [ -n "$left" ]; then say "Left alone, exactly as they are: $left. The script did not make these, or they changed after it did, so it did not undo them." >&2; fi
-}
-
-# adapt_record_installed BEFORE: note the files the install made or changed, so that a later stop undoes them too. BEFORE is
-# adapt_tree before the install. A file that was uncommitted already has no copy to go back to and is left alone.
-adapt_record_installed() {
-  local line p backup
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    p="${line:$PORCELAIN_PATH_START}"; p="${p% *}"
-    if ! adapt_records || [ ! -f "$target/$p" ] || grep -qF -- " $p " <<<"$1" ||
-       jq -e --arg p "$p" 'any(.written[]?; .path == $p)' "$STATE" >/dev/null; then continue; fi
-    if [ "${line:0:$PORCELAIN_STATUS_LEN}" = "$PORCELAIN_UNTRACKED" ]; then adapt_made "$target/$p"; continue; fi
-    backup="$(mktemp "$target/private/$BACKUP_NAME")"
-    git -C "$target" show "HEAD:$p" >"$backup" || die "I could not keep a copy of $p" "$EXIT_FAILED"
-    st_update '.written += [{path: $p, kind: $k, hash: $h, backup: $b}]' \
-      --arg p "$p" --arg k "$WRITTEN_CHANGED" --arg h "$(adapt_hash "$target/$p")" --arg b "${backup#"$target"/}"
-  done <<<"$(adapt_tree)"
-}
 adapt_mutation_tool() {
   if [ "$A_mutation" = "$MUTATION_OFF" ] || st_has mutation-tool; then return 0; fi
   say "Installing the mutation testing tool. Its output follows."
-  local before
-  before="$(adapt_tree)"
-  if ! sh -c "$mutation_install"; then
-    adapt_rollback
-    die "installing the mutation testing tool failed." "$EXIT_FAILED"
-  fi
-  adapt_record_installed "$before"
+  sh -c "$mutation_install" || adapt_stop "installing the mutation testing tool failed." 1
   if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
   finish mutation-tool
 }
@@ -2742,25 +2789,31 @@ adapt_exclude_copies() {
   updated="$(jq --arg kind "$EXCLUDE_VENDORED" --arg reason "$COPIES_EXCLUDE_REASON" \
     '.layout.exclude = ((.layout.exclude // []) + [$ARGS.positional[] | {path: ., kind: $kind, reason: $reason}])' \
     "$ak_rel" --args "${copies[@]}")" || die "I could not add the exclusions to $ak_rel" "$EXIT_FAILED"
-  printf '%s\n' "$updated" >"$cand/excluded"
-  adapt_write "$cand/excluded" "$target/$ak_rel"
+  # pipe_dir, not cand: a resumed run has built no candidates
+  printf '%s\n' "$updated" >"$pipe_dir/excluded"
+  adapt_write "$pipe_dir/excluded" "$target/$ak_rel"
   git add -- "$ak_rel"
+  adapt_bless "$ak_rel"
   say "$scripts_rel/ would be over its limit with the kit's scripts, so the structure check leaves those copies out: ${copies[*]}."
 }
 
-# adapt_baselines: today's cases of the checks. One that cannot run now stops the run, and the project is put back.
+# adapt_stage: everything on the run's branch, once the work tree is known to hold only what the run left
+adapt_stage() {
+  adapt_expect
+  git add -A
+  st_update '.tree = $t' --arg t "$(adapt_tree)"
+}
+
+# adapt_baselines: today's cases of the checks. One that cannot run now stops the run.
 adapt_baselines() {
   local settings=""
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
   # a run that was killed right after its commit has recorded them already
   if [ -n "$(st_get branch)" ] && [ "$(git rev-parse HEAD)" != "$(st_get base)" ]; then return 0; fi
-  undo_on_stop=1
-  if [ -n "$(st_get branch)" ]; then git add -A; adapt_exclude_copies; fi
+  if [ -n "$(st_get branch)" ]; then adapt_stage; adapt_exclude_copies; fi
   write_baselines "$scripts_rel" "$settings"
-  if [ -n "$(st_get branch)" ]; then st_update '.tree = $t' --arg t "$(adapt_tree)"; fi
   # shellcheck disable=SC2046  # the names are single words
   adapt_unsolved "$target" "$settings" $(code_checks)
-  undo_on_stop=0
   st_update '.unsolved = $u' --arg u "$unsolved_found"
 }
 
@@ -2791,23 +2844,29 @@ branch_copy() {
     if [ -d "$1/$(dirname "$lib")" ] && [ ! -e "$1/$lib" ]; then ln -s "$target/$lib" "$1/$lib"; fi
   done < <(find "$target" -path "$target/private" -prune -o -name node_modules -type d -print -prune)
 }
-# adapt_unsolved_now: a rerun reads what no baseline can hold from the project as it is: the work tree, where its adapter
-# makes the structure check's call, else the kit's branch
-adapt_unsolved_now() {
-  local dir="$target" settings="" name names=()
+# adapt_rerun_says: a rerun reads what no baseline can hold, and which checks are still left out, from the project as it
+# is: the work tree, where its adapter makes the structure check's call, else the kit's branch
+adapt_rerun_says() {
+  local dir="$target" settings="" name names=() read_it=1
   if [ "$A_layout" = "$LAYOUT_PRIVATE" ]; then settings="$ak_rel"; fi
   if ! wired_sh makes "$target/$ak_rel" "$target" "$STRUCTURE_KIND" ""; then
     st_update '.unsolved = ""'
-    git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1 || return 0
-    branch_tree="$(mktemp -d "$target/private/$BRANCH_COPY_NAME")"
-    branch_copy "$branch_tree"
-    dir="$branch_tree"
+    if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
+      branch_tree="$(mktemp -d "$target/private/$BRANCH_COPY_NAME")"
+      branch_copy "$branch_tree"
+      dir="$branch_tree"
+    else
+      read_it=0
+    fi
   fi
-  for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
-    if calls_check "$dir/$ak_rel" "$name"; then names+=("$name"); fi
-  done
-  adapt_unsolved "$dir" "$settings" ${names[@]+"${names[@]}"}
-  st_update '.unsolved = $u' --arg u "$unsolved_found"
+  if [ "$read_it" = 1 ]; then
+    for name in "$LITERALS_CHECK" "$VUE_CHECK"; do
+      if wired_sh makes "$dir/$ak_rel" "$dir" "$name" ""; then names+=("$name"); fi
+    done
+    adapt_unsolved "$dir" "$settings" ${names[@]+"${names[@]}"}
+    st_update '.unsolved = $u' --arg u "$unsolved_found"
+  fi
+  code_checks_unrun_say "$dir"
   if [ -n "$branch_tree" ]; then rm -rf "${branch_tree:?}"; branch_tree=""; fi
 }
 # unsolved_says: the end of the hand-over when the check cannot pass yet
@@ -2827,14 +2886,15 @@ adapt_commit() {
     # the script's own commit, made by a run that was killed right after it (adapt_resume_check proved it)
     st_update '.commit_sha = $s' --arg s "$(git rev-parse --short HEAD)"
   elif [ -n "$(st_get branch)" ]; then
-    git add -A
+    adapt_stage
     if git diff --cached --quiet; then
       git checkout -q "$orig"
       git branch -q -d "$KIT_BRANCH"
       st_update 'del(.branch)'
     else
       git commit -q -m "$KIT_SUBJECT" \
-        -m "Made by /scaffold in adapt mode. Nothing else in the project changed. Merge this branch to use the kit's flow."
+        -m "Made by /scaffold in adapt mode. Nothing else in the project changed. Merge this branch to use the kit's flow." ||
+        adapt_stop "the commit of the kit's files failed. The lines above say why."
       sha="$(git rev-parse --short HEAD)"
       st_update '.commit_sha = $s' --arg s "$sha"
     fi
@@ -2844,7 +2904,6 @@ adapt_commit() {
   handover="$(adapt_handover)"
   if [ -n "$(st_get branch)" ] && [ "$(git symbolic-ref -q --short HEAD 2>/dev/null || true)" = "$KIT_BRANCH" ]; then git checkout -q "$orig"; fi
   say "$handover"
-  adapt_drop_backups
   finish commit
 }
 
@@ -2862,9 +2921,10 @@ adapt_main() {
   # A rerun that has no branch yet still checks the tree and the branch name before it touches anything.
   if [ -n "$STATE" ] && ! st_has commit && ! st_has kit-files && [ -z "$(st_get branch)" ] && [ "$A_layout" = "$LAYOUT_COMMITTED" ]; then adapt_preflight; fi
   adapt_answers
+  adapt_checks_restore
   if st_has commit; then
     say "This project is already adapted: every step is recorded in $state_project."
-    adapt_unsolved_now
+    adapt_rerun_says
     if [ -n "$(st_get unsolved)" ]; then unsolved_says; fi
     if git rev-parse -q --verify "refs/heads/$KIT_BRANCH" >/dev/null 2>&1; then
       say "The kit's files are on the branch $KIT_BRANCH. To use them, a person merges it: git merge $KIT_BRANCH."
