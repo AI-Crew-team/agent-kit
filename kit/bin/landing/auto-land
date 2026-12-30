@@ -52,7 +52,11 @@
 #   4. `merge` is `clean` (`dirty` waits as a conflict; behind, blocked, unknown, unstable wait with that word).
 #   5. no check with bucket `fail` (`red check <name>`), none `pending`; with no check at all (a repository with no CI) the
 #      head needs a valid local pass of the declared check (lib.sh `check_pass_valid`: a marker or a ledger tree pass made for the adapter's current `check` and inputs, less than a week old), and the
-#      adapter a `check` key; the reason names `kit-bin/checks/check-commit`.
+#      adapter a `check` key; the reason names `kit-bin/checks/check-commit`. A head that changes the check's own settings has its
+#      pass under its own identity, which counts while the dev branch has not changed them (lib.sh `check_own_pass_valid`).
+#      Before that, with or without host checks (skipped by --now): `check`, `check_passed` and `check_inputs` in agent-kit.json
+#      are the same values at the head as at its merge base with origin/<dev branch>. A change, or a side that cannot be read,
+#      waits for the owner's merge; the reason names the changed keys.
 #   6. Where it came from. From the workflow (`request_flow_sign` in lib.sh: the request record says origin `workflow` or is
 #      broken, or a handoff folder names the branch as its integration branch): the item id is the record's `item`, else the
 #      handoff folder's id; `playtest.md` in that folder must exist and pass `kit-bin/gates/playtest-verdict --rev <head> --base
@@ -74,8 +78,9 @@
 #   A merge here is the host's squash merge. The project's `land` command never runs, so checks that only it makes do not run.
 # --now
 #   `auto-land --now CR`, run inside a project, is the owner's typed "merge" in a project with no `land` command: that request only. In an agent's session the
-#   request's head must be the one the owner was shown (kit-bin/gates/reviewed). It skips two conditions, the
-#   quiet time (8) and the `wait-for-owner` label (2), because that label waits for exactly this word. Every other condition
+#   request's head must be the one the owner was shown (kit-bin/gates/reviewed). It skips the quiet time (8), the
+#   `wait-for-owner` label (2), because that label waits for exactly this word, and the changed check settings (5), which wait
+#   for it too. Every other condition
 #   holds: a red check never merges. Exit 2 when the project takes no part (no adapter, `auto_merge` missing or false).
 # --applies
 #   One line about the project at --project, else the one it runs in, and whether the hourly merge really happens there. It
@@ -128,7 +133,7 @@
 #   that fails and says nothing is `failed: the code host's merge failed and said nothing`.
 # A request that is stuck
 #   After a request is decided in a normal run (not --dry-run, not --now), a reason that needs someone to act counts it as stuck:
-#   a conflict, a red check, no recorded pass, no item id, the title or message, a playtest verdict, an owner check, changes
+#   a conflict, a red check, changed check settings, no recorded pass, no item id, the title or message, a playtest verdict, an owner check, changes
 #   requested, an unanswered AskUserQuestion, an unreadable record, a merge state of unknown, blocked, behind or unstable, and a merge the host
 #   refused. Never stuck, whatever the length: quiet time, a draft, the label wait-for-owner, a pending check, the host's queue, a
 #   request already in the dev branch, one that is not open, another base, a merge state of draft, and any merge state other than
@@ -163,7 +168,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../lib.sh"
 source "$here/timer-linux.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,160p'
+readonly HELP_LINES='2,165p'
 readonly OPTION_WORDS=2
 readonly EXTRA_PATH=/opt/homebrew/bin:/usr/local/bin
 readonly DEFAULT_AFTER_MINUTES=60
@@ -200,6 +205,8 @@ readonly MERGE_DIRTY=dirty
 readonly BUCKET_FAIL=fail
 readonly BUCKET_PENDING=pending
 readonly KEY_CHECK=.check
+# The adapter keys that decide what counts as a pass: a request that changes one is left to the owner.
+readonly OWNER_KEYS='["check","check_passed","check_inputs"]'
 readonly STATE_SUBDIR=agent-kit
 readonly PLAYTEST_FILE=playtest.md
 readonly CODE_HOST=code-host
@@ -426,6 +433,31 @@ landed_already() {
   return 1
 }
 
+# adapter_at REV FILE: writes REV's agent-kit.json into FILE, `{}` when REV has none. Exit 1 when REV cannot be read.
+adapter_at() {
+  local listed
+  listed="$(git ls-tree --name-only "$1" -- "$LIB_ADAPTER_FILE" 2>/dev/null)" || return 1
+  if [ -z "$listed" ]; then echo '{}' >"$2"; else git cat-file blob "$1:$LIB_ADAPTER_FILE" >"$2" 2>/dev/null; fi
+}
+
+# settings_wait: returns 1 with WAIT set when R_HEAD changes one of OWNER_KEYS since it branched off origin's dev branch, or
+# when one of the two sides cannot be read.
+settings_wait() {
+  local base changed
+  if base="$(git merge-base "$LIB_ORIGIN/$DEV_BRANCH" "$R_HEAD" 2>/dev/null)" \
+    && adapter_at "$base" "$SCRATCH/adapter.base" && adapter_at "$R_HEAD" "$SCRATCH/adapter.head" \
+    && changed="$(jq -rn --argjson keys "$OWNER_KEYS" --slurpfile base "$SCRATCH/adapter.base" --slurpfile head "$SCRATCH/adapter.head" '
+      def one: if length == 1 and (.[0] | type) == "object" then .[0] else error("unreadable") end;
+      ($base | one) as $b | ($head | one) as $h
+      | [$keys[] | select(. as $k | ($b | has($k)) != ($h | has($k)) or $b[$k] != $h[$k])] | join(", ")' 2>/dev/null)"; then
+    [ -n "$changed" ] || return 0
+    WAIT="it changes $changed in $LIB_ADAPTER_FILE; the owner's merge takes it"
+  else
+    WAIT="$LIB_ADAPTER_FILE cannot be compared with $LIB_ORIGIN/$DEV_BRANCH; the owner's merge takes it"
+  fi
+  return 1
+}
+
 # after_wait: asks may-merge about R_ITEM's `After:` line; returns 1 with WAIT set. A wait for another item clears by itself,
 # so it is silent; a line it cannot use needs a person, so it counts as stuck.
 after_wait() {
@@ -482,6 +514,7 @@ evaluate() {
   [ -z "$name" ] || { WAIT="red check $name"; return 1; }
   name="$(jq -r --arg b "$BUCKET_PENDING" '[.checks[]? | select(.bucket == $b) | .name][0] // empty' <<<"$snap")"
   [ -z "$name" ] || { WAIT="pending check $name"; R_SILENT=1; return 1; }
+  [ -n "$NOW_CR" ] || settings_wait || return 1
   if [ "$(jq -r '(.checks // []) | length' <<<"$snap")" -eq 0 ]; then
     if [ -z "$(project_key "$KEY_CHECK")" ] || ! check_pass_valid "$R_HEAD"; then
       WAIT="the host shows no check and ${R_HEAD:0:$LIB_SHORT_SHA} has no recorded local pass (the adapter needs a check key; run kit-bin/checks/check-commit on it)"; return 1

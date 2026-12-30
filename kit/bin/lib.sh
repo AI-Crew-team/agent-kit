@@ -272,6 +272,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_PASS_MAX_SKEW=300
   readonly LIB_PASS_STAMP=+%Y-%m-%dT%H:%M:%SZ
   readonly LIB_INPUT_MISSING=missing
+  readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
   readonly LIB_OSM_DENIED_WORDS=2
   readonly LIB_LEDGER_PASS=pass
@@ -1043,7 +1044,8 @@ local_dev_ref() {
 # marker <git common dir>/agent-kit/checks/<sha> (stamp, identity, epoch) and a tree pass in check-ledger with the same
 # identity. A legacy marker or ledger row has no identity and proves nothing. A pass older than LIB_PASS_MAX_AGE proves
 # nothing, and a copy of a pass keeps the time of the run that earned it (check_pass_record ORIGIN), so no reader renews it. A
-# later failure of the same tree and identity in the ledger cancels an earlier pass in both stores.
+# later failure of the same tree and identity in the ledger cancels an earlier pass in both stores. A commit that changes the
+# check's own settings has its pass under its own identity, which check_pass_valid also takes from another folder.
 
 # tree_clean: exit 0 only when `git status --porcelain` ran and printed nothing. A status that fails (no repository, a
 # locked or broken index) is not a clean tree: it exits 1, so a caller never reads an error as "nothing changed".
@@ -1061,11 +1063,12 @@ check_inputs_valid() {
     else true end' "$1" >/dev/null 2>&1
 }
 
-# check_identity: prints the identity of the declared check; exit 1, printing nothing, when the adapter has no `check`, when
-# `check_inputs` is not an array of non-empty one-line strings, or when an input that exists cannot be read.
+# check_identity [ADAPTER]: prints the identity of the declared check; exit 1, printing nothing, when the adapter (default:
+# the one in use) has no `check`, when `check_inputs` is not an array of non-empty one-line strings, or when an input that
+# exists cannot be read.
 check_identity() {
   local adapter dir doc entry path digest lines=""
-  adapter="$(project_config)"; [ -n "$adapter" ] || return 1
+  adapter="${1:-$(project_config)}"; [ -n "$adapter" ] || return 1
   check_inputs_valid "$adapter" || return 1
   doc="$(jq -S -c --argjson policy "$LIB_CHECK_POLICY" --arg inputs "$LIB_KEY_CHECK_INPUTS" '
     def norm: if type == "string" then gsub("^\\s+|\\s+$"; "") else . end;
@@ -1143,12 +1146,61 @@ check_ledger_valid() {
   check_ledger_pass_epoch "$1" "$2" >/dev/null
 }
 
-# check_pass_valid REV: exit 0 when REV has a valid recorded pass of the declared check. No declared check, or an unreadable
-# one: exit 1.
+# check_checkout PATH...: writes the files at or under each PATH of the index into the work tree, as a checkout does (line
+# endings and filters; unlike `git archive`, no export attributes). Runs in check_commit_identity, at its work tree's root.
+check_checkout() {
+  local path specs=()
+  for path in "$@"; do specs+=(":(literal)$path"); done
+  git ls-files -z -- "${specs[@]}" >../list 2>/dev/null && git checkout-index -f -z --stdin <../list >/dev/null 2>&1
+}
+
+# check_commit_identity REV: check_identity as commit REV has it: its agent-kit.json and relative check_inputs (missing there
+# = missing), absolute and ~ inputs from disk. Exit 1 when that cannot be worked out, or an input holds `..`. A subshell, so
+# its EXIT trap removes the temp folder and leaves the caller's trap alone; the repository's own index is not touched.
+check_commit_identity() (
+  git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && rev="$(git rev-parse --verify --quiet "$1^{commit}")" || exit 1
+  tmp="$(mktemp -d 2>/dev/null)" || exit 1
+  trap 'cd / && rm -rf "$tmp"' EXIT
+  mkdir "$tmp/tree" && cd "$tmp/tree" || exit 1
+  export GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp/tree" GIT_INDEX_FILE="$tmp/index"
+  git read-tree "$rev" 2>/dev/null && git ls-files -s >../list || exit 1
+  # A link may point anywhere in the tree: with one, the whole commit is written.
+  if awk -v mode="$LIB_GIT_LINK_MODE" '$1 == mode { found = 1 } END { exit !found }' ../list; then
+    git checkout-index -a -f >/dev/null 2>&1 || exit 1
+  else
+    check_checkout "$LIB_ADAPTER_FILE" || exit 1
+  fi
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$LIB_ADAPTER_FILE" >/dev/null 2>&1 && check_inputs_valid "$LIB_ADAPTER_FILE" || exit 1
+  while IFS= read -r entry; do
+    case "$entry" in /* | \~/*) continue ;; esac
+    case "/$entry/" in */../*) exit 1 ;; esac
+    check_checkout "$entry" || exit 1
+  done < <(jq -r --arg inputs "$LIB_KEY_CHECK_INPUTS" '.[$inputs] // [] | .[]' "$LIB_ADAPTER_FILE")
+  check_identity "$tmp/tree/$LIB_ADAPTER_FILE"
+)
+
+# check_pass_for REV IDENTITY: exit 0 when either store holds a valid pass.
+check_pass_for() { check_marker_valid "$1" "$2" || check_ledger_valid "$1" "$2"; }
+
+# check_own_pass_valid REV: exit 0 when REV has a valid pass under its own identity, and that counts: the adapter in use is
+# the checked-in one without uncommitted edits, and origin's dev branch has the settings REV branched off with (merge base identity = tip identity).
+check_own_pass_valid() {
+  local top dev ref tip base id there
+  [ -z "${AGENT_KIT_PROJECT:-}" ] && top="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    && [ "$(project_config)" = "$top/$LIB_ADAPTER_FILE" ] && git -C "$top" diff --quiet HEAD -- "$LIB_ADAPTER_FILE" 2>/dev/null || return 1
+  id="$(check_commit_identity "$1")" && check_pass_for "$1" "$id" || return 1
+  dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; ref="$LIB_ORIGIN_REFS${dev:-$LIB_DEFAULT_BRANCH}"
+  tip="$(git rev-parse --verify --quiet "$ref^{commit}")" && base="$(git merge-base "$tip" "$1" 2>/dev/null)" || return 1
+  there="$(check_commit_identity "$tip")" || return 1
+  [ "$base" = "$tip" ] || [ "$(check_commit_identity "$base")" = "$there" ]
+}
+
+# check_pass_valid REV: exit 0 when REV has a valid recorded pass of the declared check: under the identity of this folder,
+# else under REV's own (check_own_pass_valid). No declared check, or an unreadable one: exit 1.
 check_pass_valid() {
   local id
-  id="$(check_identity)" || return 1
-  check_marker_valid "$1" "$id" || check_ledger_valid "$1" "$id"
+  if id="$(check_identity)" && check_pass_for "$1" "$id"; then return 0; fi
+  check_own_pass_valid "$1"
 }
 
 # check_pass_record SHA IDENTITY [ORIGIN]: record a pass of the declared check for SHA, which must be this worktree's HEAD.
