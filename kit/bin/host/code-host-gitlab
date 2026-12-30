@@ -9,6 +9,8 @@
 # `list BASE` prints the open merge requests into BASE, oldest first, drafts included.
 # `label CR add|remove NAME` adds or removes a label; GitLab creates a label on first use.
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
+# `merged BASE SINCE` prints the merge requests of this project merged into BASE and updated after SINCE, every page; a
+# page that fails or cannot be read fails the whole list.
 # `open` asks GitLab to remove the source branch when the new request merges, unless the machine setting
 # `remove_merged_branches` is "none"; the adapter is missing, unreadable or names no `environments.dev.branch`, origin does
 # not answer with its default branch, or the deletion log cannot be read or written (one line on stderr); or the branch is
@@ -24,6 +26,7 @@ readonly SHORT_SHA=7
 readonly LOG_LINES=200
 readonly PER_PAGE=100
 readonly NEWEST_ONLY=1
+readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 readonly OPTION_WORDS=2
 readonly REMOTE=origin
 readonly MR_URL_RE='^https?://([^/]+)/(.+)/-/merge_requests/([0-9]+)([/?#].*)?$'
@@ -157,11 +160,11 @@ branch_protected() {
   jq -r '.protected == true' <<<"$out"
 }
 
-# requests STATE FILTER VALUE: the merge requests of the origin project, every page.
+# requests STATE FILTER VALUE [ARGS...]: the merge requests of the origin project, every page.
 requests() {
   local pages
   # A failure ends here: bash does not pass set -e into $(...), and it must never read as "no requests".
-  pages="$(api --paginate -X GET "$P/merge_requests" -f state="$1" -f "$2=$3" -f per_page="$PER_PAGE")" || exit $?
+  pages="$(api --paginate -X GET "$P/merge_requests" -f state="$1" -f "$2=$3" -f per_page="$PER_PAGE" "${@:4}")" || exit $?
   jq -cs 'add // []' <<<"$pages"
 }
 
@@ -177,6 +180,16 @@ cmd_branch() {
     def ours: .source_project_id == .target_project_id;
     {protected: $p, open: (([$f[] | select(ours)] | length) + ($i | length) > 0),
      merged: [.[] | select(ours) | {head: .sha, base: .target_branch, merged_at: (.merged_at | utc), url: .web_url}]}' <<<"$merged"
+}
+
+cmd_merged() {
+  local base="${1:-}" since="${2:-}" merged
+  [ -n "$base" ] && [[ "$since" =~ $UTC_TIME_RE ]] || die "usage: merged BASE SINCE (UTC, YYYY-MM-DDTHH:MM:SSZ)"
+  origin
+  merged="$(requests merged target_branch "$base" -f updated_after="$since")" || exit $?
+  jq -c "$UTC_DEF"'
+    {merged: [.[] | select(.source_project_id == .target_project_id)
+      | {branch: .source_branch, head: .sha, merged_at: (.merged_at | utc), url: .web_url}]}' <<<"$merged"
 }
 
 # source_may_go BRANCH: whether a new request asks GitLab to remove BRANCH after the merge. Any doubt is no.
@@ -374,9 +387,9 @@ cmd_pipeline() {   # pipeline REF: the newest pipeline on the branch REF as {sta
             url: ($r.web_url // ""), sha: ($r.sha // "")} end' <<<"$pipelines"
 }
 
-[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch ..."
+[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged ..."
 c="$1"; shift
 case "$c" in
-  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch) "cmd_$c" "$@" ;;
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged) "cmd_$c" "$@" ;;
   *) die "unknown command '$c'" ;;
 esac

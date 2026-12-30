@@ -71,6 +71,10 @@
 #     the code host says a request from NAME into the dev branch merged at exactly the branch's commit
 #       (`code-host branch NAME`), after the first run of this pass in the repository (<git common dir>/agent-kit/
 #       branch-cleanup.since records when that was).
+#   The host calls do not grow with the local branches: one list of the requests merged into the dev branch
+#   (`code-host merged`, all pages) says which branches to ask `branch NAME` about. A list the host cannot give whole (a
+#   failed page, a rate limit) deletes nothing. `--branches --just-landed` (without --old-branches) looks at the landed
+#   branch alone and takes no list.
 #   Everything else that looks merged (only git shows it, by the --landed or --merged-into test above, or the host merged it
 #   before the first run) stays; --dry-run lists it, and --old-branches, for a person, deletes it (with --landed or
 #   --branches). Nothing is dated by the commits.
@@ -121,9 +125,12 @@ readonly TOOL_TASK_FILES=task-files
 readonly TOOL_CODE_HOST=code-host
 readonly TOOL_CODE_HOST_INFO=info
 readonly TOOL_CODE_HOST_BRANCH=branch
+readonly TOOL_CODE_HOST_MERGED=merged
 readonly HOST_EXIT_NONE=3
 readonly HOST_UNASKED="" HOST_OK=ok HOST_NONE=none HOST_FAILED=failed
 readonly HOST_ANSWER='type == "object" and (.protected | type == "boolean") and (.open | type == "boolean") and (.merged | type == "array")'
+readonly HOST_LIST='length == 1 and (.[0] | type == "object" and (.merged | type == "array")
+  and all(.merged[]; (.branch | type == "string") and (.head | type == "string")))'
 readonly SINCE_FILE=branch-cleanup.since
 readonly EPOCH_PATTERN='^[0-9]+$'
 readonly WHY_NO_ANSWER="the code host did not answer"
@@ -157,6 +164,10 @@ readonly OWN_WORK_PROGRAM='{ m = $0; sub(/^[^\t]*\t/, "", m) }
 readonly HOST_MERGE_PROGRAM='{ s = $0; sub(/^[^\t]*\t/, "", s); n = split(s, w, " "); q = sprintf("%c", 39)
     for (i = 2; i <= n; i++) { v = w[i]; gsub(q, "", v); if (w[i - 1] == "from") sub(/^[^\/]*\//, "", v)
       if (v == ENVIRON["OWN"] && (w[i - 1] == "from" || w[i - 1] == "branch")) { sub(/\t.*/, ""); print; break } } }'
+# listed_facts reads `branch TAB head TAB new` of the host's merged requests and prints three flags for the branch NAME at
+# SHA: a request merged at SHA, one of those merged after the first run, and one merged at another commit.
+readonly LISTED_PROGRAM='$1 == ENVIRON["NAME"] { if ($2 != ENVIRON["SHA"]) other = 1; else { same = 1; if ($3) new = 1 } }
+  END { print same + 0, new + 0, other + 0 }'
 readonly LANDINGS_OF_PROGRAM='BEGIN { id = ENVIRON["WANT_ID"] ""; tip = ENVIRON["WANT_TIP"] + 0 }
   $2 + 0 >= tip { n = split($3, a, ","); for (i = 1; i <= n; i++) { v = a[i] ""; gsub(/[[:space:]]/, "", v); sub(/^#/, "", v); if (v == id) { print $1; break } } }'
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -183,6 +194,8 @@ while [ $# -gt 0 ]; do
 done
 [ "$old_branches" -eq 0 ] || [ $((landed + branches_only)) -gt 0 ] || die "--old-branches goes with --landed or --branches"
 [ -z "$claim_name" ] || [ $((landed + branches_only)) -gt 0 ] || [ -n "$into" ] || die "--just-landed goes with --landed, --branches or --merged-into"
+# Right after a landing the branch pass looks at the landed branch alone.
+only=""; [ "$branches_only" -eq 0 ] || [ "$old_branches" -eq 1 ] || only="$claim_name"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
 claim_sha=""; [ -z "$claim_commit" ] || claim_sha="$(git rev-parse --verify --quiet "$claim_commit^{commit}" 2>/dev/null)" || claim_sha=""
 if [ -n "$(project_config)" ]; then command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"; fi
@@ -531,11 +544,31 @@ host_start() {
   host_default="$(jq -r '.default_branch // empty' <<<"$HOST_OUT" 2>/dev/null)" || host_fail "unreadable answer to $TOOL_CODE_HOST_INFO"
 }
 
-# host_facts NAME SHA: sets PROTECTED, OPEN, HOST_PROOF, HOST_AT and HOST_OTHER (a merged request of another commit).
+# load_merged: the host's requests merged into the dev branch, asked once, whatever the number of local branches. A dry run
+# and --old-branches ask for all of them; another run for those since the first cleanup.
+load_merged() {
+  local from="$since"
+  [ -z "$only" ] && [ "$list_loaded" -eq 0 ] && [ "$host_state" = "$HOST_OK" ] || return 0
+  list_loaded=1
+  [ "$dry" -eq 0 ] && [ "$old_branches" -eq 0 ] || from=0
+  host_ask "$TOOL_CODE_HOST_MERGED" "$(project_key "$LIB_KEY_DEV_BRANCH")" "$(jq -rn --argjson t "$from" '$t | todate')" || return 0
+  jq -es "$HOST_LIST" >/dev/null 2>&1 <<<"$HOST_OUT" &&
+    jq -r --argjson since "$since" '.merged[] | [.branch, .head, (if (.merged_at | try fromdateiso8601 catch 0) > $since then 1 else 0 end)] | @tsv' \
+      <<<"$HOST_OUT" >"$tmp/merged" 2>/dev/null ||
+    host_fail "unreadable answer to $TOOL_CODE_HOST_MERGED"
+}
+
+# listed_facts NAME SHA: sets LIST_SAME, LIST_NEW and LIST_OTHER from that list.
+listed_facts() {
+  read -r LIST_SAME LIST_NEW LIST_OTHER <<<"$(env NAME="$1" SHA="$2" awk -F'\t' "$LISTED_PROGRAM" "$tmp/merged")"
+}
+
+# host_facts NAME SHA ASK: sets PROTECTED, OPEN, HOST_PROOF, HOST_AT and HOST_OTHER (a merged request of another commit).
+# With ASK 0 the host is not asked: the list alone only gives the reason a branch stays. Deleting takes `branch NAME`.
 host_facts() {
   local dev out
-  PROTECTED=false; OPEN=false; HOST_PROOF=0; HOST_AT=""; HOST_OTHER=0
-  [ "$host_state" = "$HOST_OK" ] || return 0
+  PROTECTED=false; OPEN=false; HOST_PROOF="$LIST_SAME"; HOST_AT=""; HOST_OTHER="$LIST_OTHER"
+  [ "$3" -eq 1 ] && [ "$host_state" = "$HOST_OK" ] || return 0
   host_ask "$TOOL_CODE_HOST_BRANCH" "$1" || return 0
   jq -e "$HOST_ANSWER" >/dev/null 2>&1 <<<"$HOST_OUT" || { host_fail "unreadable answer for $1"; return 0; }
   dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
@@ -586,12 +619,13 @@ say_doubt() {
 
 # plan_branches: $tmp/plan holds `name sha remote` for each branch to delete; a dry run prints why a merged one stays.
 plan_branches() {
-  local ref sha name holder why alias claimed merged
-  : >"$tmp/plan"
+  local ref sha name holder why alias claimed merged ask
+  : >"$tmp/plan"; : >"$tmp/merged"; list_loaded=0
   git for-each-ref --format='%(refname) %(objectname)' "$HEADS_PREFIX" >"$tmp/heads"
   while read -r ref sha <&3; do
     name="${ref#"$HEADS_PREFIX"}"
     [ "$name" != "$into" ] || continue
+    [ -z "$only" ] || [ "$name" = "$only" ] || continue
     ! bc_long_lived "$name" "$default_branch" || continue
     ! stays_in_doubt "$name" || continue
     if alias="$(git symbolic-ref -q "$ref")"; then
@@ -610,7 +644,13 @@ plan_branches() {
     [ -z "$into" ] || [ $((claimed + merged)) -gt 0 ] || continue
     host_start
     ! bc_long_lived "$name" "$host_default" || continue
-    host_facts "$name" "$sha"
+    load_merged
+    listed_facts "$name" "$sha"
+    # The host is asked only about a branch this run may delete, so the calls do not grow with the branches that stay.
+    ask=0
+    if [ -n "$only" ] || [ $((claimed + LIST_NEW)) -gt 0 ]; then ask=1
+    elif [ "$old_branches" -eq 1 ] && [ $((merged + LIST_SAME)) -gt 0 ]; then ask=1; fi
+    host_facts "$name" "$sha" "$ask"
     if [ $((claimed + merged + HOST_PROOF)) -eq 0 ]; then
       [ "$dry" -eq 0 ] || [ -n "$into" ] || [ "$HOST_OTHER" -eq 0 ] || echo "kept branch $name: $WHY_AFTER_MERGE"
       continue

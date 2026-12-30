@@ -26,6 +26,9 @@
 #   rerun CR CHECK         the link
 #   branch NAME            JSON: protected, open, merged (head, base, merged_at, url); exit 3 without requests. Until it
 #                          answers or exits 3, sweep keeps every branch
+#   merged BASE SINCE      JSON: merged (branch, head, merged_at, url): every request merged into BASE after SINCE (UTC),
+#                          all pages; exit 1 when the list is not whole; exit 3 without requests. Until it answers,
+#                          sweep deletes only the branch a landing names
 #
 # Exit codes
 #   0  done.  1  the host refused or failed.  2  bad arguments, or a CR, item or repository the host cannot find.
@@ -88,7 +91,7 @@ if [ "${1:-}" = merge ] && ! why="$(owner_word code-host "$@" 2>&1)"; then
 fi
 
 case "${1:-}" in
-  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch) die "$1 is not set up: fill it in in $0" ;;
+  info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|branch|merged) die "$1 is not set up: fill it in in $0" ;;
   '') die "usage: driver-template.sh COMMAND [ARGS...] (kit-docs/code-host-driver.md)" ;;
   *) die "unknown command '$1'" ;;
 esac

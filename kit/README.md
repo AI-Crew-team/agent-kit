@@ -224,6 +224,8 @@ A short-lived branch is deleted only on positive proof, in a project whose `agen
 - **This landing merged it.** `catch-up`, `auto-land`, `/auto-ship` and `/build` (for its slices) pass the branch and its commit to `sweep --just-landed <branch> <commit>`. Git has to confirm it: the branch is at that commit, and the dev branch holds it or a commit with exactly its files (a slice: the merge at the integration branch's tip took it in). A claim git cannot confirm deletes nothing.
 - **The code host says so.** Its request from the branch merged into the dev branch, at exactly the branch's commit, after the kit's first cleanup in the repository.
 
+The host is asked for one list of the requests merged into the dev branch, and then only about the branches it names, so the calls do not grow with your local branches; a list it cannot give whole deletes nothing. Right after a landing only the landed branch is looked at; the next sweep takes the others.
+
 Everything else that looks merged stays and is listed by `kit-bin/landing/sweep --landed --dry-run`: a merge only git shows (a plain git remote has no host to ask), one the host dates before the first cleanup, a branch at another commit than the merged one. `kit-bin/landing/sweep --landed --old-branches` deletes the ones that git or the host shows merged; run it with `--dry-run` first. The kit guesses no merge date from commits.
 
 The branch on the host goes too, only when the host's request merged it at the remote's exact commit. With a driver whose host removes the source branch itself, new change requests are opened with that on; with the other, the head branch is deleted after the kit's own merge (`kit/docs/code-host-driver.md`).

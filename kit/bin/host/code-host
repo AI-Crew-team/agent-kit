@@ -2,7 +2,7 @@
 # code-host: one front door to the repository's code host, for /auto-ship, /approve-ship and kit-bin/host/cr-watch.
 # Usage: kit-bin/host/code-host COMMAND [ARGS...]     kit-bin/host/code-host driver
 #   Runs COMMAND through the driver for this repository. The commands and their output are the driver contract in
-#   kit-docs/code-host-driver.md: info, item, find, list, open, snapshot, merge, hold, draft, reply, resolve, log, rerun, label, pipeline, branch.
+#   kit-docs/code-host-driver.md: info, item, find, list, open, snapshot, merge, hold, draft, reply, resolve, log, rerun, label, pipeline, branch, merged.
 #   `driver` prints the driver it would use and why, and runs nothing.
 # Merge needs a proof of done, or a request made outside the delivery flow
 #   `merge CR --method M [--message TEXT] --record PLAYTEST.md`: the record is the item's playtest.md (kit-docs/stages.md,

@@ -15,6 +15,7 @@ readonly REMOVE_FIELD="remove_source_branch=true" QUEUED=queued TEXT_WRITTEN="te
 readonly LONG_SOURCES="develop main qa release/1.2 release staging prod production dev"
 readonly H1=1111111111111111111111111111111111111111 H2=2222222222222222222222222222222222222222 H3=3333333333333333333333333333333333333333
 readonly MERGED_LINE="merged $H1"
+readonly FEW_BRANCHES=3 MANY_BRANCHES=40 MANY=150 TWO_PAGES=2 FIRST_PAGE=1
 readonly PR_A=1 PR_B=2 PR_FORK=3 PR_CLOSED=4 PR_ELSE=5 PR_STACKED=8 PR_OPEN=9
 readonly TAB=$'\t' BASELINE_ANCIENT=1 NO_WRITE=400 NO_READ=200 BACK_TO_RW=600 DEFAULT_OTHER=trunk
 readonly SAY_DEL_REMOTE="deleted remote branch" SAY_DEL="deleted branch" SAY_BACK="to bring it back:"
@@ -36,14 +37,15 @@ SSH
 chmod +x "$tmp/ssh"; export GIT_SSH_COMMAND="$tmp/ssh" GIT_SSH_VARIANT=simple
 
 # The fake host state, $STATE: prs.json (GitHub's shape, as `gh pr list --json` names the fields), protected (names, one per
-# line), branches (names the host has), fail (every call fails), queue (a merge is queued).
+# line), branches (names the host has), fail (every call fails), queue (a merge is queued), failpage / cutpage (the number of
+# the page of the merged list that fails, or comes half).
 export STATE="$tmp/state"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 { printf '%s\037' "$@"; printf '\n'; } >>"$STATE/calls"
 [ ! -e "$STATE/fail" ] || { echo "gh: could not connect" >&2; exit 1; }
-jqx=""; head=""; base=""; state=""; path=""; q=()
+jqx=""; head=""; base=""; state=""; path=""; q=(); per=""; page=1
 cmd="${1:-} ${2:-}"
 if [ "${1:-}" = api ]; then
   shift
@@ -60,13 +62,13 @@ if [ "${1:-}" = api ]; then
   case "$path" in *\?*) IFS='&' read -r -a more <<<"${path#*\?}"; q+=(${more[@]+"${more[@]}"}); path="${path%%\?*}" ;; esac
   for kv in ${q[@]+"${q[@]}"}; do
     v="${kv#*=}"; v="${v//%2F//}"; v="${v//%3A/:}"
-    case "${kv%%=*}" in head) head="${v#*:}" ;; base) base="$v" ;; state) state="$v" ;; esac
+    case "${kv%%=*}" in head) head="${v#*:}" ;; base) base="$v" ;; state) state="$v" ;; per_page) per="$v" ;; page) page="$v" ;; esac
   done
   path="${path//%2F//}"
   out() { if [ -n "$jqx" ]; then jq -r "$jqx" <<<"$1"; else printf '%s\n' "$1"; fi; }
   protected() { grep -qxF -- "$1" "$STATE/protected" 2>/dev/null; }
   missing() { echo '{"message":"Branch not found","status":"404"}'; echo "gh: Branch not found (HTTP 404)" >&2; exit 1; }
-  rest='[.[] | {number, html_url: .url, state: (if .state == "OPEN" then "open" else "closed" end), draft: .isDraft, merged_at: .mergedAt,
+  rest='[.[] | {number, html_url: .url, updated_at: (.updatedAt // .mergedAt), state: (if .state == "OPEN" then "open" else "closed" end), draft: .isDraft, merged_at: .mergedAt,
     head: {ref: .headRefName, sha: .headRefOid, repo: {full_name: (if .isCrossRepository then "fork/r" else "o/r" end)}},
     base: {ref: .baseRefName, repo: {full_name: "o/r"}}, merge_commit_sha: (.mergeCommit.oid // null)}]'
   case "$path" in
@@ -82,8 +84,11 @@ if [ "${1:-}" = api ]; then
     repos/o/r/branches/*) n="${path#repos/o/r/branches/}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
       if protected "$n"; then p=true; else p=false; fi; out "$(jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}')" ;;
     repos/o/r/pulls)
-      out "$(jq -c --arg h "$head" --arg b "$base" --arg s "${state:-open}" \
-        "[.[] | select((\$h == \"\" or .headRefName == \$h) and (\$b == \"\" or .baseRefName == \$b) and (\$s == \"all\" or ((.state == \"OPEN\") == (\$s == \"open\"))))] | $rest" "$STATE/prs.json")" ;;
+      [ "$page" != "$(cat "$STATE/failpage" 2>/dev/null)" ] || { echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
+      answer="$(jq -c --arg h "$head" --arg b "$base" --arg s "${state:-open}" \
+        "[.[] | select((\$h == \"\" or .headRefName == \$h) and (\$b == \"\" or .baseRefName == \$b) and (\$s == \"all\" or ((.state == \"OPEN\") == (\$s == \"open\"))))] | $rest" "$STATE/prs.json")"
+      [ -z "$per" ] || answer="$(jq -c --argjson n "$per" --argjson p "$page" 'sort_by(.updated_at) | reverse | .[($p - 1) * $n:$p * $n]' <<<"$answer")"
+      if [ "$page" = "$(cat "$STATE/cutpage" 2>/dev/null)" ]; then printf '%s' "${answer:0:${#answer}/2}"; else out "$answer"; fi ;;
     *) echo "fake gh: unsupported api path '$path'" >&2; exit 1 ;;
   esac
   exit 0
@@ -143,7 +148,8 @@ case "$path" in
     if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}' ;;
   projects/g%2Fp/merge_requests)
     if [ "$method" = POST ]; then echo '{"iid":9,"web_url":"https://gitlab.example.com/g/p/-/merge_requests/9"}'
-    else mrs | jq -c --arg s "$source_b" --arg t "$target_b" --arg st "$state" '[.[] | select(($s == "" or .source_branch == $s) and ($t == "" or .target_branch == $t) and ($st == "" or $st == "all" or .state == $st))]'; fi ;;
+    else answer="$(mrs | jq -c --arg s "$source_b" --arg t "$target_b" --arg st "$state" '[.[] | select(($s == "" or .source_branch == $s) and ($t == "" or .target_branch == $t) and ($st == "" or $st == "all" or .state == $st))]')"
+      if [ -e "$STATE/cutpage" ]; then printf '%s' "${answer:0:${#answer}/2}"; else printf '%s\n' "$answer"; fi; fi ;;
   projects/g%2Fp/merge_requests/*) if [ "$method" = PUT ]; then echo '{}'; else mrs | jq -c --arg n "${path##*/}" '.[] | select((.iid | tostring) == $n)'; fi ;;
   *) echo "fake glab: unexpected $method $path" >&2; exit 1 ;;
 esac
@@ -381,7 +387,8 @@ fi
 
 # --- a branch brought back after a remote-only deletion by the merge stays -------------------------------------------------------------
 sweep_branches() {   # the branch pass in R, with the github driver over the fake gh
-  mkdir -p "$R/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$R/.git/agent-kit/branch-cleanup.since"
+  mkdir -p "$R/.git/agent-kit"
+  [ -f "$R/.git/agent-kit/branch-cleanup.since" ] || echo "$BASELINE_ANCIENT" >"$R/.git/agent-kit/branch-cleanup.since"
   out="$(cd "$R" && "$src/kit/bin/landing/sweep" --branches "$@" 2>&1)"
 }
 has_local() { git -C "$R" show-ref -q --verify "refs/heads/$1"; }
@@ -401,5 +408,82 @@ prepare; merge_pr; sweep_branches
 contains "the leftover: says the full commit and the command" "$SAY_DEL $B ($HEAD_SHA); $SAY_BACK git branch $B $HEAD_SHA" "$out"
 git -C "$R" branch "$B" "$HEAD_SHA"; sweep_branches --old-branches
 has_local "$B" || { echo "  brought back after the leftover went: deleted"; fails=$((fails+1)); }
+
+# --- `merged BASE SINCE`, both hosts ----------------------------------------------------------------------------------------------------
+readonly EVER=1970-01-01T00:00:00Z LATER=2026-02-01T00:00:00Z OLDER=2025-01-01T00:00:00Z
+list_merged() { ( cd "$R" && "$ch" merged "$1" "$2" 2>"$tmp/err" ); }
+refused() {   # refused LABEL: a failure other than "no requests here", and nothing printed
+  { [ "$rc" != 0 ] && [ "$rc" != "$EXIT_NONE" ]; } || { echo "  $1: exit $rc (want a failure other than 3)"; fails=$((fails+1)); }
+  same "$1: prints nothing" "" "$out"
+}
+merged_cases() {   # merged_cases HOST
+  local h="$1"
+  reset
+  pr "$PR_A" MERGED feat/x "$H1" develop false false "$ISO"
+  pr "$PR_FORK" MERGED feat/fork "$H2" develop true false "$ISO"
+  pr "$PR_CLOSED" CLOSED feat/closed "$H3" develop
+  pr "$PR_ELSE" MERGED feat/elsewhere "$H3" main false false "$ISO"
+  pr "$PR_OPEN" OPEN feat/open "$H3" develop
+  out="$(list_merged develop "$EVER")"; check "$h: merged" 0 "$?"
+  same "$h: merged: this repository's merged requests into the base" "[[\"feat/x\",\"$H1\",\"$ISO\"]]" "$(q '[.merged[] | [.branch, .head, .merged_at]]')"
+  : >"$STATE/fail"; out="$(list_merged develop "$EVER")"; rc=$?; refused "$h: merged, unreachable"
+  rm "$STATE/fail"; : >"$STATE/cutpage"; [ "$h" != github ] || echo "$FIRST_PAGE" >"$STATE/cutpage"
+  out="$(list_merged develop "$EVER")"; rc=$?; refused "$h: merged, a list cut off halfway"
+}
+URL_BASE="https://github.com/$REPO_PATH/pull/"; reset; newrepo ghl "git@github.com:$REPO_PATH.git"; merged_cases github
+URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"; reset; newrepo gll "git@gitlab.example.com:$GL_PATH.git"; merged_cases gitlab
+
+# GitHub's pages: all of them, until one was last updated before SINCE; a later page that fails or comes half fails the list
+URL_BASE="https://github.com/$REPO_PATH/pull/"; reset; newrepo ghp "git@github.com:$REPO_PATH.git"
+jq -nc --arg s "$H1" --arg t "$ISO" --argjson n "$MANY" \
+  '[range($n) | {number: (. + 1), url: "u\(.)", state: "MERGED", headRefName: "feat/p\(.)", headRefOid: $s, baseRefName: "develop", isDraft: false, isCrossRepository: false, mergedAt: $t}]' >"$STATE/prs.json"
+out="$(list_merged develop "$EVER")"; check "github pages" 0 "$?"; same "github pages: every entry" "$MANY" "$(q '.merged | length')"
+same "github pages: one call each" "$TWO_PAGES" "$(grep -c . "$STATE/calls")"
+: >"$STATE/calls"; out="$(list_merged develop "$LATER")"; check "github pages since" 0 "$?"
+same "github pages: nothing updated since, one call" "$ONE_LINE" "$(grep -c . "$STATE/calls")"
+: >"$STATE/calls"; out="$(list_merged develop "$OLDER")"; same "github pages: all updated since, every page" "$TWO_PAGES" "$(grep -c . "$STATE/calls")"
+echo "$TWO_PAGES" >"$STATE/failpage"; out="$(list_merged develop "$EVER")"; rc=$?; refused "github: the second page fails"
+rm "$STATE/failpage"; echo "$TWO_PAGES" >"$STATE/cutpage"; out="$(list_merged develop "$EVER")"; rc=$?; refused "github: the second page comes half"
+
+# --- the host calls do not grow with the local branches, and a list cut off halfway deletes nothing --------------------------------------
+many() {   # many HOST URL COUNT: a repository with one merged branch, proven by the host, and COUNT unmerged ones
+  local i=0 sha
+  calls_n=$((calls_n + 1)); reset; newrepo "calls$calls_n" "$2"
+  feature feat/done; pr "$PR_A" MERGED feat/done "$HEAD_SHA" develop false false "$ISO"
+  sha="$(git -C "$R" commit-tree 'develop^{tree}' -p develop -m unmerged)"
+  while [ "$i" -lt "$3" ]; do i=$((i + 1)); git -C "$R" branch "feat/unmerged$i" "$sha"; done
+  mkdir -p "$R/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$R/.git/agent-kit/branch-cleanup.since"
+  : >"$STATE/calls"
+}
+counted_run() {   # counted_run HOST URL COUNT MODE: sets `calls`
+  many "$1" "$2" "$3"
+  case "$4" in
+    scan) sweep_branches ;;
+    landing) sweep_branches --just-landed feat/done "$HEAD_SHA" ;;
+    old) date +%s >"$R/.git/agent-kit/branch-cleanup.since"; sweep_branches --old-branches ;;
+  esac
+  calls="$(grep -c . "$STATE/calls")"
+  ! has_local feat/done || { echo "  $1 $4 with $3: the merged branch stays: $out"; fails=$((fails+1)); }
+  same "$1 $4 with $3: and on origin" "" "$(remote_sha feat/done)"
+  has_local feat/unmerged1 || { echo "  $1 $4 with $3: an unmerged branch is gone"; fails=$((fails+1)); }
+  ! grep -q "feat/unmerged" "$STATE/calls" || { echo "  $1 $4 with $3: the host is asked about an unmerged branch"; fails=$((fails+1)); }
+}
+calls_n=0
+for hu in "github git@github.com:$REPO_PATH.git https://github.com/$REPO_PATH/pull/" \
+    "gitlab git@gitlab.example.com:$GL_PATH.git https://gitlab.example.com/$GL_PATH/-/merge_requests/"; do
+  set -- $hu; h="$1"; url="$2"; URL_BASE="$3"
+  for mode in scan landing old; do
+    counted_run "$h" "$url" "$FEW_BRANCHES" "$mode"; few="$calls"
+    counted_run "$h" "$url" "$MANY_BRANCHES" "$mode"
+    same "$h, $mode: as many host calls with $MANY_BRANCHES branches as with $FEW_BRANCHES" "$few" "$calls"
+  done
+  many "$h" "$url" "$FEW_BRANCHES"; : >"$STATE/cutpage"; [ "$h" != github ] || echo "$FIRST_PAGE" >"$STATE/cutpage"
+  for how in "" --old-branches; do
+    sweep_branches $how
+    has_local feat/done || { echo "  $h: a list cut off halfway $how: the branch is gone"; fails=$((fails+1)); }
+    [ -n "$(remote_sha feat/done)" ] || { echo "  $h: a list cut off halfway $how: the remote branch is gone"; fails=$((fails+1)); }
+    contains "$h: a list cut off halfway $how: says why" "the code host did not answer" "$out"
+  done
+done
 
 exit "$fails"

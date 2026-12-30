@@ -442,6 +442,28 @@ same "exit 3 is silent" "" "$err"
 out="$(run --branches --dry-run)"; listed feat/proven "$SAY_UNPROVEN" "no requests on the host"
 run --branches "$OPT_OLD" >/dev/null; branch_gone feat/proven "--old-branches"; branch_kept feat/sq "...and only git proof"
 
+# --- the list of merged requests: not whole, it deletes nothing ----------------------------------------------------------------
+for mode in cut "$HOST_FAILED" "$HOST_NO_COMMAND" garbage; do
+  hosted "list-$mode"; baseline "$BASELINE_ANCIENT"; ready feat/a feat/b; echo "$mode" >"$HOST_DIR/merged-mode"
+  for how in "$OPT_BRANCHES" "$OPT_BRANCHES $OPT_OLD" --landed; do
+    out="$(run $how)"; check "list $mode, $how" 0 "$?"
+    both_kept feat/a "list $mode, $how"; both_kept feat/b "list $mode, $how"
+  done
+  err="$(run_err --branches)"; one_line "list $mode" "$err"; contains "list $mode: says why" "did not answer" "$err"
+  out="$(run --branches --dry-run)"; lacks "list $mode: nothing would go" "$SAY_WOULD_ANY" "$out"
+  # right after a landing no list is needed: the landed branch alone is asked about
+  : >"$HOST_DIR/calls"; run --branches "$OPT_JUST" feat/a "$(sha_of feat/a)" >/dev/null
+  both_gone feat/a "list $mode: the landed branch"; both_kept feat/b "list $mode: another branch after a landing"
+  lacks "after a landing: no list" "merged " "$(cat "$HOST_DIR/calls")"
+  lacks "after a landing: no other branch is asked about" "branch feat/b" "$(cat "$HOST_DIR/calls")"
+  rm "$HOST_DIR/merged-mode"; run --branches >/dev/null; both_gone feat/b "control: the list is whole again"
+done
+# only a branch the list names is asked about
+hosted asked; baseline "$BASELINE_ANCIENT"; ready feat/listed; work feat/unlisted
+run --branches >/dev/null; both_gone feat/listed "a listed branch"
+contains "the listed branch is asked about" "branch feat/listed" "$(cat "$HOST_DIR/calls")"
+lacks "an unlisted branch is not asked about" "branch feat/unlisted" "$(cat "$HOST_DIR/calls")"
+
 # --- the machine setting (Done when 8) --------------------------------------------------------------------------------------------
 hosted s; merged feat/x; with_origin feat/x; host_says_merged feat/x "" develop "$ISO_FUTURE"
 g worktree add -q -b feat/wt "$(wt wt)" develop; echo x >"$(wt wt)/x.txt"; git -C "$(wt wt)" add -A; at "$T_NEW" git -C "$(wt wt)" commit -q -m x; merge feat/wt; host_says_merged feat/wt "" develop "$ISO_FUTURE"
