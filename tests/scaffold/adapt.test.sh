@@ -419,7 +419,7 @@ migrate_case() {
   [ "$lay" != private ] || prefix="private/"
   old_check="$(jq -r .check <<<"$want")"
   new_check="$(jq -r .check "$f" 2>/dev/null | tr '\n' ' ')"; new_check="${new_check% }"
-  [[ "$new_check" == "bash ${prefix}scripts/structure/check-structure.sh"*"$old_check"* ]] ||
+  [[ "$new_check" == *"${prefix}scripts/structure/check-structure.sh"*"$old_check"* ]] ||
     { echo "  5: $lay layout, migrate_old_keys $yn: check is not the structure check, then '$old_check': $new_check"; fails=$((fails+1)); }
   want="$(jq -S --arg c "$(jq -r .check "$f" 2>/dev/null)" '.check = $c | .layout.profile = "scripts"' <<<"$want")"
   have="$(jq -S . "$f" 2>&1)"

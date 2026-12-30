@@ -16,10 +16,11 @@ readonly EXIT_DONE=0 EXIT_REFUSED=2
 readonly SHOWN_BYTES=800 PILE=13 MAGIC=4242
 readonly STRUCTURE_BASELINE=structure-baseline.json LITERALS_BASELINE=literals-baseline.json VUE_BASELINE=vue-template-baseline.json
 readonly STRUCTURE_CALL='bash scripts/structure/check-structure.sh'
-readonly PRIVATE_STRUCTURE_CALL='bash private/scripts/structure/check-structure.sh'
+# in the private layout the calls find private/ from any linked worktree, so only the paths below it are fixed
+readonly PRIVATE_STRUCTURE=private/scripts/structure/check-structure.sh
 readonly LITERALS_CALL='node scripts/lint/code-checks\.mjs literals( \.)?([ &);]|$)'
 readonly VUE_CALL='node scripts/lint/code-checks\.mjs vue-template( \.)?([ &);]|$)'
-readonly PRIVATE_LITERALS_CALL='node private/scripts/lint/code-checks\.mjs literals([ &);]|$)'
+readonly PRIVATE_LITERALS_CALL='private/scripts/lint/code-checks\.mjs"? literals([ &);]|$)'
 readonly TPL="$src/kit/templates/project"
 readonly SCAFFOLD="$src/kit/skills/scaffold/scripts/scaffold.sh"
 readonly RUNNER="$src/kit/bin/checks/project-checks"

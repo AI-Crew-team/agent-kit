@@ -183,10 +183,10 @@ message() {
   check "$name message exit" "$EXIT_MISSING" "$rc"
   contains "$name line 1 names the check" "$check_name" "$(head -n 1 <<<"$out")"
   at=1
-  step "$name copy" 'templates/project/lint'
-  step "$name adopt" "node lint/code-checks\.mjs $check_name \. --update-baseline"
+  step "$name copy" 'templates/project/lint/? .*scripts/lint/'
+  step "$name adopt" "node scripts/lint/code-checks\.mjs $check_name \. --update-baseline"
   step "$name commit" 'commit.*baseline|baseline.*commit'
-  step "$name enforce" "node lint/code-checks\.mjs $check_name \.([^ a-z-]| [^-]|$)"
+  step "$name enforce" "node scripts/lint/code-checks\.mjs $check_name \.([^ a-z-]| [^-]|$)"
   matches "$name: the last step names CI" '(^|[^A-Za-z])CI([^A-Za-z]|$)' "$out"
   matches "$name: and the commit hook" 'commit hook' "$out"
 }
