@@ -1,6 +1,6 @@
 // Runs literals.go with the project's own go. Anything short of a report of every file is CannotRun.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,8 +8,8 @@ import { CannotRun, fill, Need } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
-// The copied lint/ folder itself
-const OWN_FOLDER = fileURLToPath(new URL("../", import.meta.url));
+// only the kit's own repository holds this; the project checks tell it by the same file (project-checks/code/lib/wired.sh)
+const KIT_REPO_MARKER = "kit/project-checks/comment-limit.sh";
 const GO = "go";
 const ASK_ROOT = Object.freeze(["env", "GOROOT"]);
 const BINARY_DIR = "bin";
@@ -36,13 +36,15 @@ const reasonOf = (result) => result.error?.message ?? result.stderr.trim().slice
 
 /** The findings in the Go files (paths relative to root): { file, line, key, message }. */
 export function scanGo(root, files, { text }) {
+  // the kit's Go file in a copy of its folder is not the project's code, so it alone starts no go; in the kit's repository
+  // it is source like any other
+  const kitRepository = existsSync(join(root, KIT_REPO_MARKER));
+  const own = kitRepository ? files : files.filter((file) => !shippedByKit(resolve(root, file), root));
+  if (!own.length) return [];
   // asked in the project, so that a version manager or a toolchain line picks the project's go
   const asked = run(GO, ASK_ROOT, { cwd: root });
   if (asked.status !== EXIT_OK) {
-    // a project without Go of its own needs no go just because the scanner lies in it, in this copy or another of the kit's
-    const own = (file) => resolve(root, file).startsWith(OWN_FOLDER) || shippedByKit(resolve(root, file), root);
-    if (files.every(own)) return [];
-    throw new CannotRun(fill(MESSAGES.NO_GO, { count: files.length, reason: reasonOf(asked) }), Need.GO);
+    throw new CannotRun(fill(MESSAGES.NO_GO, { count: own.length, reason: reasonOf(asked) }), Need.GO);
   }
   const go = join(asked.stdout.trim(), BINARY_DIR, GO);
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
@@ -50,7 +52,7 @@ export function scanGo(root, files, { text }) {
     const result = run(go, [RUN, SCANNER, ...(text ? [] : [NO_TEXT])], {
       cwd: temp,
       env: { ...process.env, ...RUN_ENV },
-      input: [root, ...files].join(NUL),
+      input: [root, ...own].join(NUL),
     });
     if (result.status !== EXIT_OK) throw new CannotRun(fill(MESSAGES.FAILED, { reason: reasonOf(result) }));
     try {
