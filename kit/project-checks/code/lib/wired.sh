@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Sourced by code-literals.sh, vue-template.sh and folder-structure.sh: is a call of a copied check run by a file that runs
-# things, or by the `check` of the project's adapter? A text search, line by line: a call built in code, or reached through
-# `cd`, is not seen and the check reports it missing. Exit codes as ../../README.md.
+# things, or by the `check` of the project's adapter? A text search, line by line, the lines of a YAML block scalar taken
+# together (separate items of a `script:` list are not): a call built in code, or reached through `cd`, is not seen and the
+# check reports it missing. Exit codes as ../../README.md.
 readonly EXIT_DONE=0
 readonly EXIT_MISSING=1
 readonly EXIT_NOT_APPLICABLE=2
@@ -58,6 +59,12 @@ readonly OTHER_BRANCH='(^|[;[:space:]])(else|elif)([;[:space:]]|$)'
 readonly EXITS_FAILING='(^|[;{[:space:]])(exit|return)[[:space:]]+([1-9][0-9]*|"?\$[A-Za-z_{])'
 # the shell files whose lines are one program, so that what an earlier line does holds for a later one
 readonly SHELL_FILES='(\.sh$|(^|/)\.husky/)'
+readonly YAML_FILES='\.ya?ml$'
+# the line that opens a YAML block scalar, `KEY: |`, `- KEY: |` or `- |`; the groups are what stands before the key, the key,
+# and the indentation the header names
+readonly BLOCK_HEADER='^( *(-[[:space:]]+)?)([^[:space:]:#]+:[[:space:]]+)?[|>][-+]?([0-9]*)[-+]?[[:space:]]*$'
+readonly BEFORE_KEY_GROUP=1 KEY_GROUP=3 INDENT_GROUP=4
+readonly BLANK_LINE='^[[:space:]]*$'
 # a script that is about to be copied counts as there
 coming_script=""
 # the words that stand for the project's own command in a printed step
@@ -255,6 +262,7 @@ script_there() {
 # runs FILE BASE CALL_PATTERN: FILE makes the call, the script it names exists, seen from BASE, and its failure is kept
 runs() {
   local line rest script call="$3" words before after command strict="" at count earlier="" whole=""
+  local yaml="" column="" strip="" indent
   local -a texts=()
   case "${1##*/}" in
     # the adapter's check is one command for `sh -c`: its lines belong together
@@ -268,7 +276,26 @@ runs() {
       while IFS= read -r line || [ -n "$line" ]; do texts+=("$line"); done < <(commands "$1") ;;
   esac
   [[ "$1" =~ $SHELL_FILES ]] && whole=1
+  [[ "$1" =~ $YAML_FILES ]] && yaml=1
   for line in ${texts[@]+"${texts[@]}"}; do
+    # in a YAML file `column` is set inside a block: its lines are one program, without the block's indentation
+    if [ -n "$yaml" ]; then
+      [ -n "$column" ] && [[ "$line" =~ $BLANK_LINE ]] && continue
+      indent="${line%%[^ ]*}"
+      if [ -n "$column" ] && [ "${#indent}" -gt "$column" ]; then
+        strip="${strip:-${#indent}}"
+        line="${line:$((${#indent} < strip ? ${#indent} : strip))}"
+      else
+        column="" strip="" earlier="" whole=""
+        if [[ "$line" =~ $BLOCK_HEADER ]]; then
+          column="${#indent}"
+          [ -z "${BASH_REMATCH[KEY_GROUP]}" ] || column="${#BASH_REMATCH[BEFORE_KEY_GROUP]}"
+          [ -z "${BASH_REMATCH[INDENT_GROUP]}" ] || strip=$((column + BASH_REMATCH[INDENT_GROUP]))
+          whole=1
+          continue
+        fi
+      fi
+    fi
     line="${line//"$MAIN_WORKTREE"/$MAIN_MARK}"
     rest="$line"
     while [[ "$rest" =~ $call ]]; do
