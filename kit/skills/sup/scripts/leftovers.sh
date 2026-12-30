@@ -55,7 +55,7 @@ while [ -n "$p" ] && [ "$p" -gt "$INIT_PID" ]; do
   pp="$(parent_of "$p")"
   [ -z "$pp" ] && break
   if [ -n "$session" ] && [ "$pp" = "$session" ]; then own_top="$p"; break; fi
-  if [ -z "$session" ] && ps -o comm= -p "$pp" 2>/dev/null | /usr/bin/grep -Eq '(^|/)claude$'; then
+  if [ -z "$session" ] && ps -o comm= -p "$pp" 2>/dev/null | command -p grep -Eq '(^|/)claude$'; then
     session="$pp"; own_top="$p"; break
   fi
   p="$pp"

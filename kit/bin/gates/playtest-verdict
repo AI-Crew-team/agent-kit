@@ -524,7 +524,7 @@ proof_row_ok() {
     tf="${ev%%#*}"; text="${ev#*#}"
     [ "$tf" != "$ev" ] && [ -n "$text" ] || fail "not ready: row $id: test evidence reads <test file>#<text of the test name>, not '$ev'"
     git cat-file -e "$tip:$tf" 2>/dev/null || fail "not ready: row $id: the test file $tf is not in ${tip:0:$SHORT_SHA}. Point the row at the file that holds the test"
-    git show "$tip:$tf" 2>/dev/null | grep -qF -- "$text" || fail "not ready: row $id: '$text' is not in $tf at ${tip:0:$SHORT_SHA}. Fix the row, or write the test"
+    grep -qF -- "$text" < <(git show "$tip:$tf" 2>/dev/null) || fail "not ready: row $id: '$text' is not in $tf at ${tip:0:$SHORT_SHA}. Fix the row, or write the test"
     return 0
   fi
   [ -s "$dir/$ev" ] || fail "not ready: row $id: evidence $ev is missing or empty in the handoff folder. Save it and write the row again"

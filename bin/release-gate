@@ -50,7 +50,7 @@ while read -r lref lsha _rref _rsha; do
     "$wt/$RUNNER" $run_list 2>&1 | tee "$out"; rc="${PIPESTATUS[0]}"
     if [ "$use_ledger" -eq 1 ]; then
       # one record call for every passed suite: the keys share one cache
-      passed="$(/usr/bin/grep "$PASS_LINE" "$out" | awk -v n="$SUITE_FIELD" '{print $n}')"
+      passed="$(command -p grep "$PASS_LINE" "$out" | awk -v n="$SUITE_FIELD" '{print $n}')"
       # shellcheck disable=SC2086
       [ -z "$passed" ] || (cd "$wt" && "$ledger" "$LEDGER_RECORD" $passed >/dev/null 2>&1) || true
     fi

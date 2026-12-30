@@ -1512,7 +1512,7 @@ readme_section() {
         printf '%s\t- `%s`: %s\n' "$key" "$shown" "$line"
       done
       jq -r '.generator_paths[]' "$STATE" | while IFS= read -r p; do
-        if printf '%s\n' "$kit" | cut -f1 | grep -qxF -- "$p"; then continue; fi
+        if grep -qxF -- "$p" < <(printf '%s\n' "$kit" | cut -f1); then continue; fi
         line="$(jq -r --arg p "$p" '.[$p] // ""' "$gfiles" | tr '\n' ' ' | sed -E 's/ +$//')"
         shown="$p"; if [ -d "$p" ]; then shown="$p/"; fi
         printf '%s\t- `%s`: %s\n' "$p" "$shown" "$line"

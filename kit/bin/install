@@ -431,7 +431,9 @@ to_write="$work/$WRITE_TSV"; to_unwrite="$work/$UNWRITE_TSV"; owned_rendered="$w
 render="$work/$RENDER_FOLDER"
 mkdir -p "$render"
 recorded_hash() { jq -r --arg d "$1" '(.rendered // [])[] | select(.dest == $d) | .hash' <<<"$old"; }
-is_recorded() { recorded_hash "$1" | grep -qxF -- "$2"; }   # dest hash
+# No pipe into grep -q under pipefail: grep stops at its hit, and a writer that writes on (cut of coreutils 9.11 writes
+# line by line) ends with an error, so a hit would read as none.
+is_recorded() { grep -qxF -- "$2" < <(recorded_hash "$1"); }   # dest hash
 
 # --- plan: the person's own rules -----------------------------------------------
 own_file="$agent_dir/$LIB_OWN_RULES_FILE"; own_rel="${own_file#"$profile"/}"
@@ -485,7 +487,7 @@ plan_own_move() {
     if [ -n "$from" ]; then { printf '\n%s\n' "$LIB_OWN_SPLIT"; cat "$dest"; } >>"$own_text"
     else cat "$dest" >"$own_text"; from="$dest"; own_write=1; fi
   done
-  if [ ! -s "$own_moves" ] && ! own_exists && own_sources | cut -f2 | grep -qxF -- "$OWN_TEXT"; then
+  if [ ! -s "$own_moves" ] && ! own_exists && grep -qxF -- "$OWN_TEXT" < <(own_sources | cut -f2); then
     say "? $own_rel is gone, so $PROFILE_AGENTS_MD has no own rules; the originals are in $STATE_FOLDER/$BACKUPS_FOLDER"
   fi
 }
@@ -609,7 +611,7 @@ jq -r '(.rendered // []) | group_by(.dest)[] | .[0].dest' <<<"$old" | while IFS=
   fi
 done
 own_moved() {   # own_moved DEST: its text moves to AGENTS.own.md in this run, or did in one that died
-  cut -f1 "$own_moves" | grep -qxF -- "$1" || [ "$(own_state "$1")" = "$OWN_SETTLED" ]
+  grep -qxF -- "$1" < <(cut -f1 "$own_moves") || [ "$(own_state "$1")" = "$OWN_SETTLED" ]
 }
 own_conflict() {   # own_conflict DEST KIND: says why the person's rules file stops the install; fails when it does not
   local rel="${1#"$profile"/}"

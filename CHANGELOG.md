@@ -18,6 +18,7 @@
 - **The kit works with jq 1.6,** which Debian 12 ships. The log of check runs is written again and the test of a skill's start works, both used names that jq 1.6 refuses. An empty file or answer no longer counts as a yes there, and a log with several lines is read as a whole: `revert --item` reverts once, not never or twice.
 - Publishing a shared spec or plan works with gitleaks 8.16 too. A scan in which git fails now refuses the files instead of passing them.
 - An update no longer stops on git 2.51 and 2.52, which RHEL 10 ships, when an older version's tag has moved. Those releases then fetched no tag at all.
+- **The kit works on Alpine and with the newest `cut`.** It called `grep` at a place Alpine does not have. And coreutils 9.11 could make an install or the merge check read a line that is there as missing.
 
 ## v0.0.6
 

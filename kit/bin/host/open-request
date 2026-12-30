@@ -155,9 +155,9 @@ shown="$(git rev-parse HEAD)"
 sh -c "$open_cmd" <"$scratch/text.md" >"$scratch/open.out"; rc=$?
 cat "$scratch/open.out"
 [ "$rc" -eq 0 ] || fail "the adapter's open_item failed (exit $rc)"
-link="$(/usr/bin/grep -m 1 -E "$LINK_RE" "$scratch/open.out" || true)"
+link="$(command -p grep -m 1 -E "$LINK_RE" "$scratch/open.out" || true)"
 [ -n "$link" ] || exit 0
-/usr/bin/grep -qxF -- "$TEXT_WRITTEN" "$scratch/open.out" \
+command -p grep -qxF -- "$TEXT_WRITTEN" "$scratch/open.out" \
   || echo "open-request: the adapter ignored the text: set the request's title by hand to: $title" >&2
 
 # The record.

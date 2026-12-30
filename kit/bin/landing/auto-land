@@ -297,7 +297,7 @@ list_add() {
   main="$(main_worktree "$dir")" || die "$dir is not a git repository"
   [ "$(abs_dir "$main")" = "$dir" ] || die "$dir is not the main worktree of its repository ($main is)"
   f="$(list_file)"
-  if ! entries | /usr/bin/grep -qxF -- "$dir"; then
+  if ! command -p grep -qxF -- "$dir" < <(entries); then
     mkdir -p "$(dirname "$f")" || die "cannot make the folder of $f"
     printf '%s\n' "$dir" >>"$f" || die "cannot write $f"
     echo "added $dir"
@@ -312,7 +312,7 @@ list_add() {
 list_remove() {
   local dir f
   dir="$(abs_dir "$1")"; f="$(list_file)"
-  if [ -f "$f" ] && entries | /usr/bin/grep -qxF -- "$dir"; then
+  if [ -f "$f" ] && command -p grep -qxF -- "$dir" < <(entries); then
     D="$dir" awk '{ l = $0; sub(/#.*/, "", l); gsub(/^[ \t]+|[ \t]+$/, "", l); if (l != ENVIRON["D"]) print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f" || die "cannot write $f"
     echo "removed $dir"
   else
@@ -373,7 +373,7 @@ applies() {
   takes_part; rc=$?
   if [ "$rc" -eq "$EXIT_UNKNOWN" ]; then echo "unknown: $NO_PART"; return "$rc"; fi
   if [ "$rc" -ne 0 ]; then echo "does not apply: $NO_PART"; return "$rc"; fi
-  entries | /usr/bin/grep -qxF -- "$(pwd -P)" || missing="the project is not on the auto-land list"
+  command -p grep -qxF -- "$(pwd -P)" < <(entries) || missing="the project is not on the auto-land list"
   if ! job_status >/dev/null 2>&1; then missing="$missing${missing:+; }the timer is not running"; fi
   when="into $DEV_BRANCH after $AM_AFTER quiet minutes"
   if [ -n "$missing" ]; then echo "not set up: $missing ($when)"; return "$EXIT_NOT_SET_UP"; fi
@@ -415,7 +415,7 @@ landed_already() {
     [ "$base" != "$head" ] || return 0
     [ "$tree" != "$(git rev-parse "$base^{tree}")" ] || continue
     merged="$(git merge-tree --write-tree "$ref" "$head" 2>/dev/null)" && [ "$merged" = "$(git rev-parse "$ref^{tree}")" ] && return 0
-    git log --format=%T "$head..$ref" 2>/dev/null | /usr/bin/grep -qxF -- "$tree" && return 0
+    command -p grep -qxF -- "$tree" < <(git log --format=%T "$head..$ref" 2>/dev/null) && return 0
   done
   return 1
 }

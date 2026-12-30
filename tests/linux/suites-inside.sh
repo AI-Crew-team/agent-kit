@@ -11,6 +11,7 @@ readonly DEB_PACKAGES="bash git jq perl curl ca-certificates lsof sqlite3 nodejs
   python3 python3-yaml shellcheck zip unzip file xz-utils diffutils findutils gawk bsdutils"
 readonly RPM_PACKAGES="bash git jq perl /usr/bin/shasum curl ca-certificates lsof sqlite nodejs procps-ng cronie
   python3 python3-pyyaml ShellCheck zip unzip file xz diffutils findutils gawk tar /usr/bin/script shadow-utils"
+readonly APK_LINKED_TOOLS="grep stat mktemp"   # in /bin only
 # Alpine has only busybox versions of the tools from coreutils on; the last four are for the suites.
 readonly APK_PACKAGES="bash git jq perl perl-utils curl ca-certificates lsof sqlite nodejs procps-ng coreutils
   findutils grep sed gawk diffutils tar busybox-suid python3 py3-yaml shellcheck zip unzip file xz util-linux-misc
@@ -31,6 +32,8 @@ prepare)
   elif command -v apk >/dev/null; then
     # shellcheck disable=SC2086  # one word per package
     apk add -U $APK_PACKAGES
+    # The suites call these by their path on the other systems. tests/repo/portable-tools.test.sh keeps the kit from it.
+    for tool in $APK_LINKED_TOOLS; do [ -e "/usr/bin/$tool" ] || ln -s "/bin/$tool" "/usr/bin/$tool"; done
   else
     # ShellCheck is in EPEL there.
     ! grep -q '^ID="*almalinux' /etc/os-release || dnf install -y epel-release
