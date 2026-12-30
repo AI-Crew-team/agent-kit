@@ -248,6 +248,33 @@ done
 setup; add "$(owner 'merge the pair')"; held 'unread words' "$A"
 reason_has 'unread words' '"merge the pair"'; reason_has 'unread words' 'Wordings it reads'
 
+# --- A later message that holds back. It ends the approval of the request it names, or every approval when it names none. --
+kept_yes() { setup "$ask_ab"; add "$(owner yes)" "$(says 'Done.')" "$(owner "$1")"; }
+for w in "#$B later" "#$B can go later" "postpone #$B" "we will do #$B tomorrow" "close #$B" "reject #$B" "redo #$B" "close $B" "reject $B" \
+  "not $B" "remove $B" "postpone $B" "redo $B please" "I want to review $B myself" "$B is broken" "there is a bug in $B, fix it" \
+  "I found a problem with !$B" "$B fails for me" "let's discuss $B" "we'll do $B tomorrow" "$LB looks odd"; do
+  kept_yes "$w"; held "held back ($w)" "$B"; pass "the other stays ($w)" "$A"
+  add "$(says ok)" "$(owner thanks)"; held "held back, later ($w)" "$B"
+done
+for w in "fix the login bug in #$A first" "#$A is broken" "someone else has to approve #$A"; do
+  kept_yes "$w"; held "held back ($w)" "$A"; pass "the other stays ($w)" "$B"
+done
+for w in 'close it' 'please rebase it first' "that's wrong" "I'm not happy with this" "don't do that" 'freeze' 'стоп' 'не треба' 'зачекай' \
+  'nein' 'bad idea' 'this is wrong' 'it is broken' 'rework it' 'delay it' 'redo' 'postpone' 'reject' 'later' 'first run the migration by hand'; do
+  kept_yes "$w"; held "held back, none named ($w)" "$A" "$B"
+  add "$(says ok)" "$(owner thanks)"; held "held back, none named, later ($w)" "$A" "$B"
+done
+# A later approval that picks ends what it does not name.
+for w in "merge only #$A" "just merge #$A" "only #$A" 'only the first one'; do
+  kept_yes "$w"; held "picked ($w)" "$B"
+done
+# A plain question, a message about something else and an approval of another request leave it.
+for w in 'and the docs?' "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'thanks' 'update the readme too' "merge #$C"; do
+  kept_yes "$w"; pass "still approved ($w)" "$A" "$B"
+done
+# "1. yes" to one question that names two requests could mean the first only.
+setup "$ask_ab"; add "$(owner '1. yes')"; held 'one number, two requests' "$A" "$B"
+
 # --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
 for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
   "Can I merge [!$A]($LB)?" "Can I merge [!$A](https://other.example.invalid/x)?" "[tidy up](https://x.invalid \"Can I merge $LA?\")" \
