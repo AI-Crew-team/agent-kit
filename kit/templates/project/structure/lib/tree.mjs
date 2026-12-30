@@ -1,15 +1,16 @@
 // Paths, path patterns, and which root owns a folder: parts, layout.roots, the flat repository, the folders with a fixed
 // meaning directly under one of those, and the top files of a repository with parts. The deepest root wins.
+import { HERE, ProfileName } from "./shared/names.mjs";
+
 export const SEP = "/";
 export const TOP = "";
-const HERE = ".";
 const ANY_DEEP = "**";
 const ANY_ONE = "*";
 const DOT = ".";
 
-export const FIXED_ROOTS = Object.freeze({ scripts: "scripts", docs: "assets", contracts: "assets" });
-const DOT_FOLDER_PROFILE = "scripts";
-const TOP_PROFILE = "scripts";
+export const FIXED_ROOTS = Object.freeze({ scripts: ProfileName.SCRIPTS, docs: ProfileName.ASSETS, contracts: ProfileName.ASSETS });
+const DOT_FOLDER_PROFILE = ProfileName.SCRIPTS;
+const TOP_PROFILE = ProfileName.SCRIPTS;
 export const RootKind = Object.freeze({ PART: "part", ROOT: "root", FLAT: "flat", FIXED: "fixed", TOP: "top" });
 
 export const shown = (path) => path || HERE;

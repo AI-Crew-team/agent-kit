@@ -3,33 +3,59 @@ import { addCase, belowData, DATA_FOLDERS, TESTS_FOLDER, UNCOUNTED_LEVELS } from
 import { finding, key, Rule, some } from "./report.mjs";
 import { Language } from "./source.mjs";
 import { join, matches, nameOf, parentOf, relativeTo, segmentsOf, SEP, within } from "./tree.mjs";
+import { CHOICE_JOIN, LIST_JOIN, PACKAGE_FILE, RULES_DOC } from "./shared/names.mjs";
+import { fill } from "./shared/text.mjs";
 
 const ALWAYS_ACCEPTED = new Set([Language.SHELL, Language.HTML]);
-const BUILD_FILES = ["go.mod", "Package.swift", "Cargo.toml", "pyproject.toml", "build.gradle", "build.gradle.kts", "package.json", "*.csproj"];
+const BUILD_FILES = ["go.mod", "Package.swift", "Cargo.toml", "pyproject.toml", "build.gradle", "build.gradle.kts", PACKAGE_FILE, "*.csproj"];
 const ANY_PREFIX = "*";
-const JOIN = ", ";
-const LAYER_REMEDY = "Move it into a layer.";
+const Message = Object.freeze({
+  LAYER_REMEDY: "Move it into a layer.",
+  AREA_HOLDS: "an area holds {layers}, {beside} and {tests}",
+  FOLDER_BESIDE: "a folder {name} beside the layers",
+  FILE_BESIDE: "a file {name} beside the layers",
+  NO_ENTRY: "no {entry}",
+  EVERY_ENTRY: "every area has its entry {entry}",
+  ADD_ENTRY: "Add {entry} and export what other areas use from it.",
+  LAYERS_ONLY: "an area with layers holds only {layers} and entry files",
+  OUTSIDE: "tests live outside {folder}",
+  BELOW: "below {folder}/",
+  AT_ROOT: "in {folder}/ at the root",
+  ENDING: "below a folder ending in {end}",
+  TESTS_LIVE: "tests live {places}",
+  MISPLACED: "{count} test files out of place ({names})",
+  MOVE_TESTS: "Move them to the test folder of this profile.",
+  UNSUPPORTED: "{count} {language} files",
+  COVERS: "the {profile} profile covers {languages}",
+  COVER_REMEDY: "Register the folder in layout.roots with a profile that covers it, or extend the profile ({doc}).",
+  ONLY: "only {builds}",
+  NO_BUILD: "no build file",
+  UNOWNED_BUILD: "a build file in the {profile} root",
+  ACCEPTS: "that profile accepts {accepted}",
+  OWN_PROFILE: "Register this folder with the profile of the app it builds.",
+});
 
 const matchesName = (name, pattern) => (pattern.startsWith(ANY_PREFIX) ? name.endsWith(pattern.slice(1)) : name === pattern);
 export const isBuildFile = (path) => BUILD_FILES.some((pattern) => matchesName(nameOf(path), pattern));
 
 function strictArea(cases, module, area, folders) {
-  const layers = module.layers.join(JOIN);
+  const layers = module.layers.join(LIST_JOIN);
   const beside = [module.entry, ...(module.beside ?? [])];
-  const allowed = `an area holds ${layers}, ${beside.join(JOIN)} and ${TESTS_FOLDER}`;
+  const allowed = fill(Message.AREA_HOLDS, { layers, beside: beside.join(LIST_JOIN), tests: TESTS_FOLDER });
   for (const child of area.children) {
     const name = nameOf(child);
     if (module.layers.includes(name) || name === TESTS_FOLDER) continue;
-    addCase(cases, Rule.MODULE_LAYER, child, folders.get(child).all, `a folder ${name} beside the layers`, allowed, LAYER_REMEDY);
+    addCase(cases, Rule.MODULE_LAYER, child, folders.get(child).all, fill(Message.FOLDER_BESIDE, { name }), allowed, Message.LAYER_REMEDY);
   }
   for (const file of area.direct) {
     const name = nameOf(file.path);
     if (beside.includes(name)) continue;
-    addCase(cases, Rule.MODULE_LAYER, file.path, [file], `a file ${name} beside the layers`, allowed, LAYER_REMEDY);
+    addCase(cases, Rule.MODULE_LAYER, file.path, [file], fill(Message.FILE_BESIDE, { name }), allowed, Message.LAYER_REMEDY);
   }
   if (!area.direct.some((file) => nameOf(file.path) === module.entry)) {
-    addCase(cases, Rule.MODULE_ENTRY, area.path, area.all, `no ${module.entry}`, `every area has its entry ${module.entry}`,
-      `Add ${module.entry} and export what other areas use from it.`);
+    const values = { entry: module.entry };
+    addCase(cases, Rule.MODULE_ENTRY, area.path, area.all, fill(Message.NO_ENTRY, values), fill(Message.EVERY_ENTRY, values),
+      fill(Message.ADD_ENTRY, values));
   }
 }
 
@@ -39,8 +65,8 @@ function looseArea(cases, module, area, folders) {
   for (const child of area.children) {
     const name = nameOf(child);
     if (layers.includes(name) || UNCOUNTED_LEVELS.has(name)) continue;
-    addCase(cases, Rule.MODULE_LAYER, child, folders.get(child).all, `a folder ${name} beside the layers`,
-      `an area with layers holds only ${layers.join(JOIN)} and entry files`, LAYER_REMEDY);
+    addCase(cases, Rule.MODULE_LAYER, child, folders.get(child).all, fill(Message.FOLDER_BESIDE, { name }),
+      fill(Message.LAYERS_ONLY, { layers: layers.join(LIST_JOIN) }), Message.LAYER_REMEDY);
   }
 }
 
@@ -69,13 +95,13 @@ function placed(file, rule) {
 }
 
 const describe = (rule) => {
-  if (rule.outside) return `tests live outside ${rule.outside}`;
+  if (rule.outside) return fill(Message.OUTSIDE, { folder: rule.outside });
   const places = [
-    ...(rule.below ?? []).map((folder) => `below ${folder}/`),
-    ...(rule.rootBelow ?? []).map((folder) => `in ${folder}/ at the root`),
-    ...(rule.belowEndsWith ?? []).map((end) => `below a folder ending in ${end}`),
+    ...(rule.below ?? []).map((folder) => fill(Message.BELOW, { folder })),
+    ...(rule.rootBelow ?? []).map((folder) => fill(Message.AT_ROOT, { folder })),
+    ...(rule.belowEndsWith ?? []).map((end) => fill(Message.ENDING, { end })),
   ];
-  return `tests live ${places.join(" or ")}`;
+  return fill(Message.TESTS_LIVE, { places: places.join(CHOICE_JOIN) });
 };
 
 export function testCases(files, cases) {
@@ -87,8 +113,8 @@ export function testCases(files, cases) {
     misplaced.get(file.folder).found.push(file);
   }
   for (const [folder, { rule, found }] of misplaced) {
-    addCase(cases, Rule.TEST_PLACE, folder, found, `${found.length} test files out of place (${some(found.map((f) => nameOf(f.path)))})`,
-      describe(rule), "Move them to the test folder of this profile.");
+    const observed = fill(Message.MISPLACED, { count: found.length, names: some(found.map((f) => nameOf(f.path))) });
+    addCase(cases, Rule.TEST_PLACE, folder, found, observed, describe(rule), Message.MOVE_TESTS);
   }
 }
 
@@ -107,9 +133,9 @@ export function languageFindings(files) {
     const top = [...folders.keys()].filter((folder) => ![...folders.keys()].some((other) => other !== folder && within(folder, other)));
     return top.map((folder) => {
       const count = [...folders].filter(([path]) => within(path, folder)).reduce((sum, [, list]) => sum + list.length, 0);
-      return finding(Rule.UNSUPPORTED, folder, `${count} ${language} files`,
-        `the ${profile.name} profile covers ${profile.languages.join(JOIN)}`,
-        "Register the folder in layout.roots with a profile that covers it, or extend the profile (kit/docs/structure.md).");
+      return finding(Rule.UNSUPPORTED, folder, fill(Message.UNSUPPORTED, { count, language }),
+        fill(Message.COVERS, { profile: profile.name, languages: profile.languages.join(LIST_JOIN) }),
+        fill(Message.COVER_REMEDY, { doc: RULES_DOC }));
     });
   });
 }
@@ -119,8 +145,8 @@ export function buildFindings(tracked, tree, profiles) {
     const root = tree.ownerOf(parentOf(path));
     const profile = root && profiles.get(root.profile);
     if (!profile || profile.builds.some((pattern) => matchesName(nameOf(path), pattern))) return [];
-    const accepted = profile.builds.length ? `only ${profile.builds.join(JOIN)}` : "no build file";
-    return [finding(Rule.UNOWNED_BUILD, join(path), `a build file in the ${profile.name} root`,
-      `that profile accepts ${accepted}`, "Register this folder with the profile of the app it builds.")];
+    const accepted = profile.builds.length ? fill(Message.ONLY, { builds: profile.builds.join(LIST_JOIN) }) : Message.NO_BUILD;
+    return [finding(Rule.UNOWNED_BUILD, join(path), fill(Message.UNOWNED_BUILD, { profile: profile.name }),
+      fill(Message.ACCEPTS, { accepted }), Message.OWN_PROFILE)];
   });
 }

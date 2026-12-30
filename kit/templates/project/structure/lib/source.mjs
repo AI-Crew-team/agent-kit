@@ -2,6 +2,7 @@
 // folders and layout.exclude.
 import { ExcludeKind } from "./settings.mjs";
 import { nameOf, parentOf, segmentsOf, within } from "./tree.mjs";
+import { ENCODING, LINE_END, WORD_GAP } from "./shared/names.mjs";
 
 export const Language = Object.freeze({
   TYPESCRIPT: "typescript", JAVASCRIPT: "javascript", VUE: "vue", ASTRO: "astro", SVELTE: "svelte", CSS: "css",
@@ -43,11 +44,10 @@ const EXTENSIONS = Object.freeze({
   [Language.LUA]: "lua",
   [Language.BLUEPRINT]: "blp",
 });
-const SPACE = " ";
-const BY_EXTENSION = new Map(Object.entries(EXTENSIONS).flatMap(([language, all]) => all.split(SPACE).map((ext) => [ext, language])));
+const BY_EXTENSION = new Map(Object.entries(EXTENSIONS).flatMap(([language, all]) => all.split(WORD_GAP).map((ext) => [ext, language])));
 // names that are data, text or images: never source, and their contents are not read
 const DATA_EXTENSIONS = new Set(
-  "json jsonc json5 yaml yml toml md mdx txt csv tsv xml png jpg jpeg gif webp avif svg ico icns pdf woff woff2 ttf otf mp3 mp4 webm wav zip gz lock sum mod snap".split(SPACE),
+  "json jsonc json5 yaml yml toml md mdx txt csv tsv xml png jpg jpeg gif webp avif svg ico icns pdf woff woff2 ttf otf mp3 mp4 webm wav zip gz lock sum mod snap".split(WORD_GAP),
 );
 const INTERPRETERS = [
   [/^(node|deno|bun)$/, Language.JAVASCRIPT],
@@ -67,8 +67,6 @@ const ENV_ARGUMENT = /^-|=/;
 const DOT = ".";
 const HEADER_BYTES = 8192;
 const HEADER_LINES = 10;
-const NEWLINE = "\n";
-const ENCODING = "utf8";
 const GENERATED = [/Code generated\b.*DO NOT EDIT/, /@generated\b/, /automatically generated and should not be edited/i];
 const GENERATED_NAME = /\.g(\.i)?\.cs$/;
 const DEPENDENCY_FOLDERS = new Set(["node_modules", ".venv"]);
@@ -84,7 +82,7 @@ function extensionOf(path) {
 // the language a shebang line names; an interpreter the list lacks still makes a script
 function shebangLanguage(content) {
   if (!content.subarray(0, SHEBANG.length).equals(Buffer.from(SHEBANG))) return null;
-  const line = content.toString(ENCODING, SHEBANG.length, HEADER_BYTES).split(NEWLINE, 1)[0].trim();
+  const line = content.toString(ENCODING, SHEBANG.length, HEADER_BYTES).split(LINE_END, 1)[0].trim();
   const words = line.split(WORDS);
   let program = nameOf(words.shift() ?? "");
   if (program === ENV) program = nameOf(words.find((word) => !ENV_ARGUMENT.test(word)) ?? "");
@@ -93,7 +91,7 @@ function shebangLanguage(content) {
 
 function isGenerated(path, content) {
   if (GENERATED_NAME.test(path)) return true;
-  const header = content.toString(ENCODING, 0, HEADER_BYTES).split(NEWLINE, HEADER_LINES);
+  const header = content.toString(ENCODING, 0, HEADER_BYTES).split(LINE_END, HEADER_LINES);
   return header.some((line) => GENERATED.some((marker) => marker.test(line)));
 }
 

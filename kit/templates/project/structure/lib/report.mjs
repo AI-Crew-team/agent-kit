@@ -1,4 +1,7 @@
 // The words of the output: rule names, the line of one finding, and what a run prints.
+import { LINE_END, LIST_JOIN, PROGRAM_PREFIX } from "./shared/names.mjs";
+import { fill } from "./shared/text.mjs";
+import { shown } from "./tree.mjs";
 
 export const LIMIT = 12;
 export const Exit = Object.freeze({ CLEAN: 0, FINDINGS: 1, BROKEN: 2 });
@@ -27,27 +30,30 @@ export const BASELINE_RULES = new Set([
   Rule.SIZE, Rule.SIZE_TESTS, Rule.FAMILY_NAME, Rule.FAMILY_DEPTH, Rule.MODULE_LAYER, Rule.MODULE_ENTRY, Rule.TEST_PLACE,
 ]);
 
-const PREFIX = "check-structure:";
 const NAMES_SHOWN = 3;
 const BASELINED = " (baseline)";
 const CONTROL = /[\u0000-\u001f\u007f]/g;
-const JOIN = ", ";
-const TOP_SHOWN = ".";
 const KEY_SEPARATOR = "\0";
-const NEWLINE = "\n";
+const Message = Object.freeze({
+  MORE: " and {more} more",
+  FINDING: "{prefix} {rule} {path}: {observed}; {allowed}. {remedy}",
+  SUMMARY: "{baselined} baselined cases, {warnings} warnings, {families} one-file families (--list shows them).",
+  NOTE: "note: {note}",
+  NO_HISTORY: "note: the history check did not run: {reason}",
+});
 
 export const key = (first, second) => [first, second].join(KEY_SEPARATOR);
 
 // the first few names, then how many more
 export function some(names) {
   const more = names.length - NAMES_SHOWN;
-  return names.slice(0, NAMES_SHOWN).join(JOIN) + (more > 0 ? ` and ${more} more` : "");
+  return names.slice(0, NAMES_SHOWN).join(LIST_JOIN) + (more > 0 ? fill(Message.MORE, { more }) : "");
 }
 
 export const finding = (rule, path, observed, allowed, remedy) => ({ rule, path, observed, allowed, remedy });
 
 const printable = (text) => text.replace(CONTROL, (char) => JSON.stringify(char).slice(1, -1));
-const line = ({ rule, path, observed, allowed, remedy }) => printable(`${PREFIX} ${rule} ${path || TOP_SHOWN}: ${observed}; ${allowed}. ${remedy}`);
+const line = (found) => printable(fill(Message.FINDING, { ...found, prefix: PROGRAM_PREFIX, path: shown(found.path) }));
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 export function printReport({ current, state, past, list }) {
@@ -62,11 +68,11 @@ export function printReport({ current, state, past, list }) {
   const out = [...sorted];
   if (list) out.push(...current.warnings.map(printable));
   else if (sorted.length) {
-    out.push(`${state.baselined.size} baselined cases, ${current.warnings.length} warnings, ${current.families} one-file families (--list shows them).`);
+    out.push(fill(Message.SUMMARY, { baselined: state.baselined.size, warnings: current.warnings.length, families: current.families }));
   }
-  out.push(...current.notes.map((note) => `note: ${note}`));
-  if (past.unavailable) out.push(`note: the history check did not run: ${past.unavailable}`);
-  if (out.length) process.stdout.write(out.join(NEWLINE) + NEWLINE);
+  out.push(...current.notes.map((note) => fill(Message.NOTE, { note })));
+  if (past.unavailable) out.push(fill(Message.NO_HISTORY, { reason: past.unavailable }));
+  if (out.length) process.stdout.write(out.join(LINE_END) + LINE_END);
   if (list) return Exit.CLEAN;
   return sorted.length ? Exit.FINDINGS : Exit.CLEAN;
 }

@@ -10,8 +10,16 @@ import { history } from "./lib/history.mjs";
 import { loadProfiles } from "./lib/profiles.mjs";
 import { Exit, printReport } from "./lib/report.mjs";
 import { Broken, loadSettings, parseArgs } from "./lib/settings.mjs";
+import { PROGRAM_PREFIX } from "./lib/shared/names.mjs";
+import { fill } from "./lib/shared/text.mjs";
 
 const FIRST_ARGUMENT = 2;
+const Message = Object.freeze({
+  NO_HISTORY: "--update-baseline cannot compare with the history: {reason} Give the base with --base REF.",
+  NOT_CHANGED: "{prefix} the baseline was not changed, because it may not record growth.\n",
+  WROTE: "note: wrote {file}: {violations} violations, {exceptions} exceptions.\n",
+  NOT_RUN: "{prefix} could not run: {text}\n",
+});
 
 function main() {
   const options = parseArgs(process.argv.slice(FIRST_ARGUMENT));
@@ -28,17 +36,18 @@ function main() {
 
 function update(current, stored, past) {
   if (past.unavailable && stored.exists) {
-    throw new Broken(`--update-baseline cannot compare with the history: ${past.unavailable} Give the base with --base REF.`);
+    throw new Broken(fill(Message.NO_HISTORY, { reason: past.unavailable }));
   }
   if (past.findings.length) {
     printReport({ current, state: { findings: [], baselined: new Set() }, past, list: false });
-    process.stderr.write("check-structure: the baseline was not changed, because it may not record growth.\n");
+    process.stderr.write(fill(Message.NOT_CHANGED, { prefix: PROGRAM_PREFIX }));
     return Exit.FINDINGS;
   }
   const next = baseline.write(stored, current);
   const state = baseline.compare(next, current);
   const code = printReport({ current, state, past, list: false });
-  process.stdout.write(`note: wrote ${next.file}: ${next.violations.length} violations, ${next.exceptions.length} exceptions.\n`);
+  const counts = { file: next.file, violations: next.violations.length, exceptions: next.exceptions.length };
+  process.stdout.write(fill(Message.WROTE, counts));
   return code;
 }
 
@@ -46,6 +55,6 @@ try {
   process.exitCode = main();
 } catch (error) {
   const text = error instanceof Broken ? error.message : (error.stack ?? String(error));
-  process.stderr.write(`check-structure: could not run: ${text}\n`);
+  process.stderr.write(fill(Message.NOT_RUN, { prefix: PROGRAM_PREFIX, text }));
   process.exitCode = Exit.BROKEN;
 }

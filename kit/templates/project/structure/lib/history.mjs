@@ -1,16 +1,30 @@
 // Nobody raises the numbers by hand: the tree at the merge base, analysed with today's settings, says how far each case
 // is allowed. A moved or split pile is no growth; a new file in a growing pile is, and so is a rise of the total.
 import { analyse } from "./analyse.mjs";
-import { exceptedIds } from "./baseline.mjs";
+import { exceptedIds, SIDES } from "./baseline.mjs";
 import { finding, key, LIMIT, Rule, SIZE_RULES, some } from "./report.mjs";
 import { Broken } from "./settings.mjs";
 import { join, parentOf, relativeTo, segmentsOf, SEP, shown, TOP, within } from "./tree.mjs";
+import { LIST_JOIN } from "./shared/names.mjs";
+import { fill } from "./shared/text.mjs";
 
 const MAJORITY = 0.5;
 const NOT_CI = new Set(["", "false", "0"]);
 const ORIGIN = "origin/";
-const SIDE_RULES = Object.freeze([["production", Rule.SIZE], ["tests", Rule.SIZE_TESTS]]);
 const HOW_TO_FETCH = 'Fetch the history: GitLab GIT_DEPTH: "0", GitHub checkout fetch-depth: 0, or git fetch --unshallow.';
+const Message = Object.freeze({
+  UNRESOLVED: "the base {ref} cannot be resolved.",
+  UNRELATED: "the base {ref} has no common commit with HEAD (a shallow clone?).",
+  GREW: "{rule} grew to {count} with new files: {names}",
+  WAS: "at the base it was {count}",
+  ONLY_SHRINK: "A baselined case may only shrink: put new files in a folder of their own.",
+  TOTAL_ROSE: "the {rule} total above the limit rose; grown: {paths}",
+  TOTALS: "{now} now, {before} at the base",
+  SPLIT: "Moving files may not add to the total: split the piles that grew.",
+  RAISED: "the exception raises {side} to {count}",
+  NO_MORE: "An exception may not allow more than the package already held.",
+  CANNOT_RUN: "the history check cannot run: {reason} {howToFetch}",
+});
 
 const inCi = () => process.env.CI !== undefined && !NOT_CI.has(process.env.CI);
 const floor = (rule) => (SIZE_RULES.has(rule) ? LIMIT : 0);
@@ -19,9 +33,9 @@ function mergeBase(repository, options, settings) {
   const branch = settings.devBranch ?? settings.defaultBranch;
   const ref = options.base ?? settings.base ?? (repository.hasOrigin() ? ORIGIN + branch : branch);
   const commit = repository.commit(ref);
-  if (!commit) return { reason: `the base ${ref} cannot be resolved.` };
+  if (!commit) return { reason: fill(Message.UNRESOLVED, { ref }) };
   const merge = repository.mergeBase(commit);
-  return merge ? { merge } : { reason: `the base ${ref} has no common commit with HEAD (a shallow clone?).` };
+  return merge ? { merge } : { reason: fill(Message.UNRELATED, { ref }) };
 }
 
 // the folder a moved file was renamed from, taken to be its root: the same path below it, or else the same depth
@@ -91,32 +105,32 @@ function growth(current, past, renames, excepted) {
     const added = fresh(found, past, renames);
     if (!added.length) continue;
     rule.reported = true;
-    findings.push(finding(Rule.GROWTH, found.path, `${found.rule} grew to ${found.count} with new files: ${some(added)}`,
-      `at the base it was ${old}`, "A baselined case may only shrink: put new files in a folder of their own."));
+    const grew = fill(Message.GREW, { rule: found.rule, count: found.count, names: some(added) });
+    findings.push(finding(Rule.GROWTH, found.path, grew, fill(Message.WAS, { count: old }), Message.ONLY_SHRINK));
   }
   for (const [name, rule] of rules) {
     if (rule.now <= rule.before || rule.reported || !rule.grown.length) continue;
-    findings.push(finding(Rule.GROWTH, rule.grown[0].path,
-      `the ${name} total above the limit rose; grown: ${rule.grown.map((found) => shown(found.path)).join(", ")}`,
-      `${rule.now} now, ${rule.before} at the base`, "Moving files may not add to the total: split the piles that grew."));
+    const paths = rule.grown.map((found) => shown(found.path)).join(LIST_JOIN);
+    findings.push(finding(Rule.GROWTH, rule.grown[0].path, fill(Message.TOTAL_ROSE, { rule: name, paths }),
+      fill(Message.TOTALS, { now: rule.now, before: rule.before }), Message.SPLIT));
   }
   return findings;
 }
 
 // a side that was already over the limit keeps at most that ceiling
 function ceilings(stored, past) {
-  return stored.exceptions.flatMap((exception) => SIDE_RULES.flatMap(([side, rule]) => {
+  return stored.exceptions.flatMap((exception) => SIDES.flatMap(([side, rule]) => {
     const old = past.cases.get(key(rule, exception.path))?.count;
     if (old === undefined || exception[side] <= old) return [];
-    return [finding(Rule.GROWTH, exception.path, `the exception raises ${side} to ${exception[side]}`, `at the base it was ${old}`,
-      "An exception may not allow more than the package already held.")];
+    const raised = fill(Message.RAISED, { side, count: exception[side] });
+    return [finding(Rule.GROWTH, exception.path, raised, fill(Message.WAS, { count: old }), Message.NO_MORE)];
   }));
 }
 
 export function history(repository, options, settings, profiles, current, stored) {
   const { merge, reason } = mergeBase(repository, options, settings);
   if (!merge) {
-    if (inCi()) throw new Broken(`the history check cannot run: ${reason} ${HOW_TO_FETCH}`);
+    if (inCi()) throw new Broken(fill(Message.CANNOT_RUN, { reason, howToFetch: HOW_TO_FETCH }));
     return { findings: [], unavailable: reason };
   }
   if (!current.cases.size && !stored.exceptions.length) return { findings: [], unavailable: null };

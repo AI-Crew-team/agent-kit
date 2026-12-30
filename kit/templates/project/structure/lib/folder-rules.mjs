@@ -1,6 +1,8 @@
 // The rules about folders: how many files one holds, what it is called, how deep a family goes, and the one-file families.
 import { finding, key, LIMIT, Rule } from "./report.mjs";
 import { join, matches, nameOf, parentOf, relativeTo, segmentsOf, SEP, within } from "./tree.mjs";
+import { RULES_DOC, WORD_GAP } from "./shared/names.mjs";
+import { fill } from "./shared/text.mjs";
 
 export const TESTS_FOLDER = "__tests__";
 export const DATA_FOLDERS = new Set(["testdata", "fixtures"]);
@@ -13,9 +15,20 @@ const PARTITION = /^((part|group|batch|chunk|split|section|set)[-_]?\d+|\d+)$/i;
 const NUMBERED = /^(.*?[^-_\d])[-_]?(\d+)$/;
 const VERSION_STEM = "v";
 const FAMILY_LEVELS = 2;
-const SPACE = " ";
 const SOURCE_FILES = "source files";
 const TEST_FILES = "test files";
+const Message = Object.freeze({
+  SIZE_ALLOWED: "at most {limit} in one folder",
+  SIZE_REMEDY: "Split it into folders named for what they hold ({doc}).",
+  CATCH_ALL: "a catch-all folder named {name}",
+  PARTITION: "a numbered partition named {name}",
+  NAME_ALLOWED: "a folder is named for what it holds",
+  NAME_REMEDY: "Rename it, or move its files to the folders they belong to.",
+  DEPTH: "{levels} family levels below the family root",
+  DEPTH_ALLOWED: "at most {limit}",
+  DEPTH_REMEDY: "Move the files up, or make the family its own area.",
+  ONE_FILE: "warning: one-file-family {path}: only {name}; a family starts at two files.",
+});
 
 const isData = (segments) => segments.some((segment) => DATA_FOLDERS.has(segment));
 export const belowData = (folder) => isData(segmentsOf(folder));
@@ -62,8 +75,8 @@ export function sizeCases(folders, cases) {
     const rest = counted.filter((file) => !tests.includes(file));
     for (const [rule, files, what] of [[Rule.SIZE, rest, SOURCE_FILES], [Rule.SIZE_TESTS, tests, TEST_FILES]]) {
       if (files.length <= LIMIT) continue;
-      addCase(cases, rule, path, files, [files.length, what].join(SPACE), `at most ${LIMIT} in one folder`,
-        "Split it into folders named for what they hold (kit/docs/structure.md).");
+      addCase(cases, rule, path, files, [files.length, what].join(WORD_GAP), fill(Message.SIZE_ALLOWED, { limit: LIMIT }),
+        fill(Message.SIZE_REMEDY, { doc: RULES_DOC }));
     }
   }
 }
@@ -129,8 +142,7 @@ export function nameCases(folders, tree, profiles, cases) {
     if (exempt(path) || flagged.some((above) => within(path, above))) continue;
     flagged.push(path);
     addCase(cases, Rule.FAMILY_NAME, path, folders.get(path).all,
-      catchAll ? `a catch-all folder named ${name}` : `a numbered partition named ${name}`,
-      "a folder is named for what it holds", "Rename it, or move its files to the folders they belong to.");
+      fill(catchAll ? Message.CATCH_ALL : Message.PARTITION, { name }), Message.NAME_ALLOWED, Message.NAME_REMEDY);
   }
 }
 
@@ -159,12 +171,12 @@ export function depthCases(folders, tree, profiles, cases) {
     const { all } = folders.get(path);
     const counted = !UNCOUNTED_LEVELS.has(nameOf(path));
     if (found.levels === FAMILY_LEVELS + 1 && counted) {
-      addCase(cases, Rule.FAMILY_DEPTH, path, all, `${found.levels} family levels below the family root`,
-        `at most ${FAMILY_LEVELS}`, "Move the files up, or make the family its own area.");
+      addCase(cases, Rule.FAMILY_DEPTH, path, all, fill(Message.DEPTH, { levels: found.levels }),
+        fill(Message.DEPTH_ALLOWED, { limit: FAMILY_LEVELS }), Message.DEPTH_REMEDY);
     }
     if (all.length === 1 && !found.data && !found.pack && !single.some((above) => within(path, above))) {
       single.push(path);
-      warnings.push(`warning: one-file-family ${join(path)}: only ${nameOf(all[0].path)}; a family starts at two files.`);
+      warnings.push(fill(Message.ONE_FILE, { path: join(path), name: nameOf(all[0].path) }));
     }
   }
   return warnings;
