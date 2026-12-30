@@ -6,6 +6,8 @@
 source "$(dirname "$0")/../code-checks/lib/code-checks.sh"
 readonly NEEDS='code-checks needs: ' REASON='stand-in: this run failed' KILL='kill -9 $$'
 readonly NO_SUCH=no-such-linter EXIT_LINTER_FAILED=70
+# a stand-in of a tool that is there answers its version call, and does what its case says for every other run
+readonly ANSWERS='case "$1" in version | --version) exit 0 ;; esac'
 
 # script FILE BODY...: an executable shell script
 script() { local file="$1"; shift; mkdir -p "$(dirname "$file")"; printf '%s\n' '#!/bin/sh' "$@" >"$file"; chmod +x "$file"; }
@@ -28,9 +30,9 @@ put go.mod 'module demo'
 put main.go 'package main'
 stage
 run; missing "no go" 'the go command'
-script "$tmp/go-env/go" "echo '$REASON' >&2" 'exit 1'
+script "$tmp/go-env/go" "$ANSWERS" "echo '$REASON' >&2" 'exit 1'
 with "$tmp/go-env"; failing "go env fails"
-script "$tmp/go-killed/go" "$KILL"
+script "$tmp/go-killed/go" "$ANSWERS" "$KILL"
 with "$tmp/go-killed"; failing "go env is killed"
 script "$tmp/go-run/go" "echo $tmp/go-root"
 script "$tmp/go-root/bin/go" "echo '$REASON' >&2" 'exit 1'
@@ -44,9 +46,9 @@ mkdir -p "$tmp/no-python"
 ln -s "$node_bin" "$tmp/no-python/node"
 ln -s "$(command -v git)" "$tmp/no-python/git"
 PATH="$tmp/no-python" run; missing "no python3" python3
-script "$tmp/python-killed/python3" "$KILL"
+script "$tmp/python-killed/python3" "$ANSWERS" "$KILL"
 with "$tmp/python-killed"; failing "python3 is killed"
-script "$tmp/python-fails/python3" "echo '$REASON' >&2" 'exit 1'
+script "$tmp/python-fails/python3" "$ANSWERS" "echo '$REASON' >&2" 'exit 1'
 with "$tmp/python-fails"; failing "python3 fails"
 
 # --- the linter --------------------------------------------------------------------------------------------------------------

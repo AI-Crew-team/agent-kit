@@ -27,9 +27,11 @@ fi
 if [ ! -f "$probe" ]; then echo "  fmt-probe.sh: ${probe#"$src"/} does not exist"; exit 1; fi
 
 mkdir -p "$tmp/stubs"
-printf '#!/bin/sh\ncp "%s" "$1"\n' "$expected" >"$tmp/stubs/good"
-printf '#!/bin/sh\nprintf "\\n<!-- extra -->\\n" >>"$1"\n' >"$tmp/stubs/differs"
-printf '#!/bin/sh\nexit %s\n' "$STUB_EXIT" >"$tmp/stubs/fails"
+# every stand-in is there: it answers its version call, and does what its case says with a file
+answers='[ "$1" != --version ] || exit 0'
+printf '#!/bin/sh\n%s\ncp "%s" "$1"\n' "$answers" "$expected" >"$tmp/stubs/good"
+printf '#!/bin/sh\n%s\nprintf "\\n<!-- extra -->\\n" >>"$1"\n' "$answers" >"$tmp/stubs/differs"
+printf '#!/bin/sh\n%s\nexit %s\n' "$answers" "$STUB_EXIT" >"$tmp/stubs/fails"
 chmod +x "$tmp/stubs/good" "$tmp/stubs/differs" "$tmp/stubs/fails"
 
 before="$(find "$sd" -type f | LC_ALL=C sort | xargs shasum | shasum)"
@@ -74,6 +76,18 @@ if ! PATH="$PNPM_PATH" command -v oxfmt >/dev/null 2>&1; then
   check "pnpm that cannot run oxfmt falls back" "$EXIT_PRETTIER" "$rc"
   grep -Eq '^prettier: ' <<<"$out" || { echo "  failing pnpm: expected a 'prettier: ...' line, got '$out'"; fails=$((fails+1)); }
 fi
+
+# a version manager's shim of oxfmt, with no version set, is no oxfmt
+mkdir -p "$tmp/shim"
+printf '#!/bin/sh\necho "No version is set for shim: oxfmt" >&2\nexit 1\n' >"$tmp/shim/oxfmt"
+chmod +x "$tmp/shim/oxfmt"
+out="$(cd "$tmp/proj" && env -u AGENT_KIT_OXFMT PATH="$tmp/shim:/usr/bin:/bin" bash "$probe" 2>&1)"; rc=$?
+check "an oxfmt shim" "$EXIT_PRETTIER" "$rc"
+grep -Eq '^prettier: .*not found' <<<"$out" || { echo "  oxfmt shim: expected 'prettier: ...not found', got '$out'"; fails=$((fails+1)); }
+printf '#!/bin/sh\nif [ "$1 $2" = "exec oxfmt" ]; then shift; shift; [ "$1" != --version ] || exit 0; exec "%s" "$@"; fi\nexit %s\n' "$tmp/stubs/good" "$STUB_EXIT" >"$tmp/pbin/pnpm"
+out="$(cd "$tmp/proj" && env -u AGENT_KIT_OXFMT PATH="$tmp/shim:$PNPM_PATH" bash "$probe" 2>&1)"; rc=$?
+check "an oxfmt shim beside the project's own oxfmt" 0 "$rc"
+[ "$out" = oxfmt ] || { echo "  oxfmt shim and pnpm: expected the line 'oxfmt', got '$out'"; fails=$((fails+1)); }
 
 # the fixtures stay as they were: the probe formats a copy
 after="$(find "$sd" -type f | LC_ALL=C sort | xargs shasum | shasum)"

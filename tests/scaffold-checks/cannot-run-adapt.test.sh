@@ -123,12 +123,38 @@ swift_no_python() {
   check_passes "Swift without python3"
 }
 
+# a version manager's shim, with no version set: it is on PATH and exits 1 whatever it is asked
+# shimmed CASE TOOL REPO_FUNCTION PROFILE CHECK NEED: the check that needs TOOL is left out, and the run finishes
+shimmed() {
+  local dir="$tmp/shim-$1"
+  script "$dir/$2" <<EOF2
+echo "No version is set for shim: $2" >&2
+exit 1
+EOF2
+  "$3" "$1"; adapt_answers committed ".profile = \"$4\""
+  # no linter but the shim: the fixtures' oxlint would otherwise serve
+  PATH="$dir:$(path_without oxlint eslint "$2")" adapt
+  exits "$1: adapt" "$EXIT_DONE"
+  if [ -n "$5" ]; then
+    matches "$1: the check is named as left out" "$5 check $LEFT_OUT_WORDS" "$out"
+    matches "$1: it says what to install" "To add it: install $6" "$out"
+  else
+    no_ "$1: nothing is left out" grep -qF "$LEFT_OUT_WORDS" <<<"$out"
+  fi
+}
+go_project() { repo "$1"; put go.mod 'module demo' '' "$GO_LINE"; put main.go 'package main' '' 'func main() {}'; commit; }
+py_project() { repo "$1"; put src/app.py "print($MAGIC)"; commit; }
+readonly GO_LINE='go 1.25'
+
 later python tool python literals "$(python_killed)"
 later parse unparsable
 later config unreadable_config
 later vue compiler vue "throw new Error(\"$MARK\");" "$MARK"
 later half-vue compiler half-vue 'exports.parse = () => ({});' 'compiler'
 later swift swift_no_python
+later eslint-shim shimmed eslint-shim eslint go_project go-server '' ''
+later go-shim shimmed go-shim go go_project go-server literals 'the go command'
+later python-shim shimmed python-shim python3 py_project python literals python3
 later first written first literals "$(node_dies first-literals "$FIRST_LITERALS")"
 later structure written structure structure "$(node_dies first-structure "$FIRST_STRUCTURE")"
 later open written open literals "$(node_dies open "$OPEN_LITERALS")"

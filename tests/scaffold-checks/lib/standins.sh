@@ -61,6 +61,7 @@ EOF2
 # go_env_fails: a go that is there and fails at `go env GOROOT`
 go_env_fails() {
   script "$tmp/standin/go-env/go" <<EOF2
+[ "\$1" != version ] || exit 0
 echo "$MARK" >&2
 exit 1
 EOF2
