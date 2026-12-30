@@ -75,7 +75,7 @@ All optional, under `code_checks` in `agent-kit.json`, or the same object in a f
 }
 ```
 
-`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions (in Python it adds to `_`, `gettext` and `ngettext`). `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint.
+`exclude` takes globs from `ROOT` (`*`, `**`, `?`, `{a,b}`). `text: false` allows strings with whitespace. `keyFunctions` replaces the list of i18n functions (in Python it adds to `_`, `gettext` and `ngettext`). `linter` replaces the command; it is run as oxlint when one of its parts has a file name that starts with `oxlint`, else as ESLint. A bare name that is not on `PATH` counts as a missing tool; a command written with a path that cannot be started is a wrong setting and stops the check.
 
 ## Disable comments
 

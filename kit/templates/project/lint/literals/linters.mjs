@@ -230,7 +230,9 @@ function report(setup, args, temp) {
   closeSync(out);
   const name = setup.command.join(SPACE);
   if (result.error) {
-    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: spawnReason(result, SHOWN_CHARS) }), needIfMissing(result.error, command));
+    // only a bare name is looked up on PATH and can be missing: a path that cannot be started is a wrong setting
+    const need = basename(command) === command ? needIfMissing(result.error, command) : undefined;
+    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: spawnReason(result, SHOWN_CHARS) }), need);
   }
   const text = readFileSync(file, ENCODING);
   const values = { command: name, folder: setup.folder, output: shown([result.stderr, text].join(NEWLINE)) };
