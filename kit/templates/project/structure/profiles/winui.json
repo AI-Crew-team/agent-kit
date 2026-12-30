@@ -1,0 +1,14 @@
+{
+  "name": "winui",
+  "status": "unproven",
+  "summary": "A WinUI app in C#.",
+  "languages": ["csharp", "xaml"],
+  "builds": ["*.csproj"],
+  "modules": [{"path": "*/*", "layers": ["Domain", "Data", "UI"], "strict": false, "entry": null, "except": ["Controls"]}],
+  "familyRoots": ["*/*/Domain", "*/*/Data", "*/*/UI", "*/Controls"],
+  "routes": [],
+  "fixed": [],
+  "tests": [{"files": "Tests?\\.cs$", "belowEndsWith": ["Tests"]}],
+  "goCounts": false,
+  "uncounted": []
+}

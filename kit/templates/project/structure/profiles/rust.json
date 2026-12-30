@@ -1,0 +1,14 @@
+{
+  "name": "rust",
+  "status": "unproven",
+  "summary": "A Rust server or client.",
+  "languages": ["rust", "sql"],
+  "builds": ["Cargo.toml"],
+  "modules": [{"path": "src/*", "layers": ["domain", "app", "adapters", "data", "ui"], "strict": false, "entry": null, "except": []}],
+  "familyRoots": ["src/*/domain", "src/*/app", "src/*/adapters", "src/*/data", "src/*/ui"],
+  "routes": [],
+  "fixed": [],
+  "tests": [],
+  "goCounts": false,
+  "uncounted": []
+}

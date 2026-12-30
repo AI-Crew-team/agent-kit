@@ -1,0 +1,14 @@
+{
+  "name": "assets",
+  "status": "proven",
+  "summary": "Schemas, queries and styles, with no program.",
+  "languages": ["graphql", "sql", "protobuf", "css", "html"],
+  "builds": [],
+  "modules": [],
+  "familyRoots": [],
+  "routes": [],
+  "fixed": [],
+  "tests": [],
+  "goCounts": false,
+  "uncounted": ["html"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "swift-ios",
+  "status": "unproven",
+  "summary": "An iPhone or iPad app built as a Swift package.",
+  "languages": ["swift", "c", "objective-c", "graphql"],
+  "builds": ["Package.swift"],
+  "modules": [{"path": "Sources/*/*", "layers": ["domain", "data", "ui"], "strict": false, "entry": null, "except": []}],
+  "familyRoots": ["Sources/*/*/domain", "Sources/*/*/data", "Sources/*/*/ui", "App/*"],
+  "routes": [],
+  "fixed": [],
+  "tests": [{"files": "Tests?\\.swift$", "below": ["Tests"], "belowEndsWith": ["Tests", "UITests"]}],
+  "goCounts": false,
+  "uncounted": []
+}

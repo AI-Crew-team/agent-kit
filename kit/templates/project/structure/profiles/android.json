@@ -1,0 +1,14 @@
+{
+  "name": "android",
+  "status": "unproven",
+  "summary": "An Android app or its Gradle modules.",
+  "languages": ["kotlin", "java", "graphql"],
+  "builds": ["build.gradle", "build.gradle.kts"],
+  "modules": [{"path": "**", "layers": ["domain", "data", "ui"], "strict": false, "entry": null, "except": []}],
+  "familyRoots": ["**/domain", "**/data", "**/ui"],
+  "routes": [],
+  "fixed": [{"path": "**/src/*/java", "packageChain": true}, {"path": "**/src/*/kotlin", "packageChain": true}],
+  "tests": [{"files": "Test\\.(kt|java)$", "outside": "src/main"}],
+  "goCounts": false,
+  "uncounted": []
+}
