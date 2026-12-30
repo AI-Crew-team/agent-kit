@@ -112,7 +112,7 @@ The check also reads the tree at the merge base of the base branch and `HEAD`, w
 
 The base is `--base`, else `base` in `agent-kit.json`, else `origin/<environments.dev.branch>`, else `origin/main`, without `origin/` when there is no such remote. In CI, fetch the full history (GitLab `GIT_DEPTH: "0"`, GitHub checkout `fetch-depth: 0`), or the run exits 2. On your own computer a missing base only prints a note.
 
-You can also rename the folder of a whole part or root, or move a flat repository into a new part. Change the path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most of the moved files in the folder must come from that one place. New files do not count.
+You can also rename the folder of a whole part or root, or move a flat repository into a new part. Change the path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most of the moved files in the folder must come from that one place. New files do not count. When a flat repository becomes a part, a pile that moves somewhere outside that part in the same change counts as new. Move that pile first, in a change of its own, and make the part in the next one.
 
 ## Go exceptions
 
