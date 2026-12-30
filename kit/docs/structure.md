@@ -110,7 +110,7 @@ Adopt it with `--update-baseline`, on a branch whose base already holds the old 
 
 The check also reads the tree at the merge base of the base branch and `HEAD`, with today's settings. A case may only be as large as it was there. You can rename a pile, split it or move files between piles as long as the total above the limit does not rise. A new file in a growing pile is `baseline-growth`, even if you edited the baseline by hand. `--update-baseline` refuses to write growth.
 
-The base is `--base`, else `base` in `agent-kit.json`, else `origin/<environments.dev.branch>`, else `origin/main`, without `origin/` when there is no such remote. In CI, fetch the full history (GitLab `GIT_DEPTH: "0"`, GitHub checkout `fetch-depth: 0`), or the run exits 2. On your own computer a missing base only prints a note.
+The base is `--base`, else `base` in `agent-kit.json`, else `origin/<environments.dev.branch>`, else `origin/main`, without `origin/` when there is no such remote. In CI, fetch the full history (`GIT_DEPTH: "0"`, `fetch-depth: 0` or your CI's own setting), or the run exits 2. On your own computer a missing base only prints a note.
 
 You can also rename the folder of a whole part or root, or move a flat repository into a new part. Change the path in the settings in the same change, and the old cases stay old. The check finds the old place from git's renames, so most of the moved files in the folder must come from that one place. New files do not count. When a flat repository becomes a part, a pile that moves somewhere outside that part in the same change counts as new. Move that pile first, in a change of its own, and make the part in the next one.
 

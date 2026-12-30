@@ -11,7 +11,7 @@ import { fill } from "./shared/text.mjs";
 const MAJORITY = 0.5;
 const NOT_CI = new Set(["", "false", "0"]);
 const ORIGIN = "origin/";
-const HOW_TO_FETCH = 'Fetch the history: GitLab GIT_DEPTH: "0", GitHub checkout fetch-depth: 0, or git fetch --unshallow.';
+const HOW_TO_FETCH = 'Fetch the history: GIT_DEPTH: "0", fetch-depth: 0 or your CI\'s own setting, or git fetch --unshallow.';
 const Message = Object.freeze({
   UNRESOLVED: "the base {ref} cannot be resolved.",
   UNRELATED: "the base {ref} has no common commit with HEAD (a shallow clone?).",
