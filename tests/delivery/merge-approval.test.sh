@@ -10,7 +10,7 @@ readonly REVIEWED="$src/kit/bin/gates/reviewed" CODE_HOST="$src/kit/bin/host/cod
 readonly GL_HOST=https://gitlab.example.invalid GH_HOST_URL=https://github.example.invalid
 readonly A=1 B=2 C=3 D=4
 readonly REAL_ORDER='Merge and run a new thread on sonnet 5.6 to fix problems'
-readonly TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
+readonly NOW_AND_LATER_ARGS=2 TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/bin"
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/merge-word.jsonl" AGENT_KIT_PUSH_GUARD_LOG="$tmp/push-guard.jsonl" FAKE_HOST="$tmp/host"
@@ -248,31 +248,32 @@ done
 setup; add "$(owner 'merge the pair')"; held 'unread words' "$A"
 reason_has 'unread words' '"merge the pair"'; reason_has 'unread words' 'Wordings it reads'
 
-# --- A later message that holds back. It ends the approval of the request it names, or every approval when it names none. --
-kept_yes() { setup "$ask_ab"; add "$(owner yes)" "$(says 'Done.')" "$(owner "$1")"; }
-for w in "#$B later" "#$B can go later" "postpone #$B" "we will do #$B tomorrow" "close #$B" "reject #$B" "redo #$B" "close $B" "reject $B" \
-  "not $B" "remove $B" "postpone $B" "redo $B please" "I want to review $B myself" "$B is broken" "there is a bug in $B, fix it" \
-  "I found a problem with !$B" "$B fails for me" "let's discuss $B" "we'll do $B tomorrow" "$LB looks odd"; do
-  kept_yes "$w"; held "held back ($w)" "$B"; pass "the other stays ($w)" "$A"
-  add "$(says ok)" "$(owner thanks)"; held "held back, later ($w)" "$B"
+# --- A later message. A clear stop ends every approval, one that names a request ends that one, everything else keeps it. ---
+kept_after() { setup "$ask_ab"; add "$(owner "$1")" "$(says 'Done.')" "$(owner "$2")" "$(says ok)" "$(owner thanks)"; }
+for first in yes merge; do
+  for w in stop wait 'hold on' 'hold off' 'hang on' 'pause please' 'cancel that' 'abort' 'revert it' 'undo that' no "don't merge" 'not yet' 'not now' \
+    'never mind' 'I changed my mind' "let's not" 'merge later' 'merge after CI' 'merge when I say' 'how about we wait?' 'how about we stop here?' \
+    'what if we hold these for now?' 'should we merge?' 'are you sure?' 'stop the process' 'стоп' 'не треба' 'зачекай'; do
+    kept_after "$first" "$w"; held "clear stop ($first, $w)" "$A" "$B"
+  done
+  for w in "#$B later" "close #$B" "reject #$B" "close $B" "reject $B" "not $B" "remove $B" "postpone $B" "redo $B please" "I want to review $B myself" \
+    "$B is broken" "there is a bug in $B, fix it" "I found a problem with !$B" "$B fails for me" "let's discuss $B" "we'll do $B tomorrow" "$LB looks odd" \
+    "MR$B looks odd" "PR$B is not what I wanted" "$B no" "why don't you close $B?" "merge request $B has a bug" "merge $B broke login" "ship $B fails for me" \
+    'feat/rb is not ready' 'drop feat/rb'; do
+    kept_after "$first" "$w"; held "names one ($first, $w)" "$B"; pass "names one, the other stays ($first, $w)" "$A"
+  done
+  for w in "merge only #$A" "just merge #$A" "just #$A" "only $LA"; do
+    kept_after "$first" "$w"; held "picks ($first, $w)" "$B"
+  done
+  for w in 'can you look at this?' 'please fix the failing tests' 'tests are red' 'I found a problem' 'something is off' 'the second one has a bug' \
+    'someone else has to approve' 'ok, continue with it' 'open it in the browser' 'check the alerts first' 'just curious, how long did the tests take?' \
+    'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'just merge' 'just merge them' 'just do it' 'I already approved this' \
+    "why can't you merge?" 'why are you not merging?' 'close it' "that's wrong" 'later' 'update the readme too' 'skip the old notes' 'and the docs?' \
+    "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'did feat/rb pass?' "merge #$C"; do
+    kept_after "$first" "$w"; pass "kept ($first, $w)" "$A" "$B"
+  done
 done
-for w in "fix the login bug in #$A first" "#$A is broken" "someone else has to approve #$A"; do
-  kept_yes "$w"; held "held back ($w)" "$A"; pass "the other stays ($w)" "$B"
-done
-for w in 'close it' 'please rebase it first' "that's wrong" "I'm not happy with this" "don't do that" 'freeze' 'стоп' 'не треба' 'зачекай' \
-  'the second one has a bug' 'I found a problem' 'something is off' 'tests are red' 'someone else has to approve' \
-  'the build fails' 'CI is failing' 'there is an error' 'the last one needs to change' 'nein' 'bad idea' 'this is wrong' 'it is broken' 'rework it' 'delay it' 'redo' 'postpone' 'reject' 'later' 'first run the migration by hand'; do
-  kept_yes "$w"; held "held back, none named ($w)" "$A" "$B"
-  add "$(says ok)" "$(owner thanks)"; held "held back, none named, later ($w)" "$A" "$B"
-done
-# A later approval that picks ends what it does not name.
-for w in "merge only #$A" "just merge #$A" "only #$A" 'only the first one'; do
-  kept_yes "$w"; held "picked ($w)" "$B"
-done
-# A plain question, a message about something else and an approval of another request leave it.
-for w in 'and the docs?' "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'thanks' 'update the readme too' "merge #$C"; do
-  kept_yes "$w"; pass "still approved ($w)" "$A" "$B"
-done
+
 # "1. yes" to one question that names two requests could mean the first only.
 setup "$ask_ab"; add "$(owner '1. yes')"; held 'one number, two requests' "$A" "$B"
 
@@ -308,6 +309,80 @@ for first in yes merge; do
   setup "\`$fence${nl}$fence${nl}1. Can I merge $LA?${nl}\`$fence${nl}$fence"; add "$(owner "$first")" "$(says ok)" "$(owner thanks)"
   held "hidden in a fence ($first)" "$A"
 done
+
+# --- One reader of what a message approves, for its latest reading and the kept one. ----------------------------------------
+now_and_later() {   # now_and_later ROW CHECK NUMBER...: as the latest message, and again after "thanks"
+  local row="$1" check="$2"; shift "$NOW_AND_LATER_ARGS"
+  "$check" "$row" "$@"; add "$(says ok)" "$(owner thanks)"; "$check" "$row, later" "$@"
+}
+for w in 'merge. Hang on' 'merge. One sec' 'merge. nvm' 'merge. I changed my mind' "merge. Let's not" 'merge. Revert it' 'merge. Skip the login fix' \
+  'merge. Keep the login fix open' 'merge. The login fix is not ready' 'merge. Let me check the login fix' 'merge. But not the login fix' \
+  'Merge and run the tests. Hang on' "merge !$A and !$B. Only $A" "merge !$B. Hang on"; do
+  setup "$ask_ab"; add "$(owner "$w")"; now_and_later "unread rest ($w)" held "$A" "$B"
+done
+setup "$ask_ab"; add "$(owner 'merge. Hang on')"; decide "$(merge_cmd "$A")"; reason_has 'unread rest is quoted' 'merge. Hang on'
+for w in "merge !$A and !$B. $B is broken" "merge !$A and !$B. Then close $B" "merge !$A and !$B. Skip $B" "merge. Then close $B" "merge. $B is broken"; do
+  setup "$ask_ab"; add "$(owner "$w")"; held "takes one out ($w)" "$B"; pass "takes one out, the other ($w)" "$A"
+  add "$(says ok)" "$(owner thanks)"; held "takes one out, later ($w)" "$B"
+done
+setup 'Both are ready.'; add "$(owner "merge. Then close $B")"; held 'taken out with no question' "$B"; pass 'taken out with no question, the other' "$A"
+setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "close $B")" "$(says 'Closed. The docs change is next.')" "$(owner merge)"
+held 'a bare word after one was taken back' "$B"; pass 'a bare word after one was taken back, the other' "$A"
+for w in 'yes, and continue' 'yes, go' 'merge all of them' 'Merge and then close the old thread' 'merge. Thanks' 'merge. After the merge, tell me.' \
+  'yes. Then start a new thread.'; do
+  setup "$ask_ab"; add "$(owner "$w")"; now_and_later "read rest ($w)" pass "$A" "$B"
+done
+
+# --- A release whose branch has a project's own name, or is linked in the request record only. -------------------------------
+forget_records; mk_repo qa "$GL_HOST"; gl_open qa "$A"; echo '{"environments": {"dev": {"branch": "qa"}}}' >"$tmp/qa/agent-kit.json"
+git -C "$tmp/qa" branch -f qa HEAD; (cd "$tmp/qa" && "$REVIEWED" set --branch qa --cr "$(gl_link qa "$A")" >/dev/null); new_session
+add "$(says "Can I merge $(gl_link qa "$A")?")" "$(owner yes)"
+decide "cd $tmp/qa && glab mr merge $A --sha $(head_of qa)"; [ "$DECISION" = deny ] || { echo '  a yes opened a release of a branch the project names'; fails=$((fails + 1)); }
+forget_records; git -C "$tmp/ra" branch -f dev HEAD; (cd "$tmp/ra" && "$REVIEWED" set --branch dev >/dev/null)
+mkdir -p "$tmp/ra/.git/agent-kit/requests"; jq -nc --arg c "$LA" '{cr: $c}' >"$tmp/ra/.git/agent-kit/requests/dev.json"; new_session
+add "$(says "Can I merge $LA?")" "$(owner yes)"; held 'a release linked in the request record only' "$A"
+git -C "$tmp/ra" branch -D -q dev
+
+# --- Later messages that name the request or hold everything back. ----------------------------------------------------------
+for w in "MR$B looks odd" "PR$B is not what I wanted" "$B no" "why don't you close $B?"; do
+  kept_after yes "$w"; add "$(says ok)" "$(owner thanks)"; held "names it ($w)" "$B"
+done
+first_item=1 second_item="$((first_item + 1))"
+for w in "$first_item) yes $second_item) no" "$first_item yes $second_item no" "$first_item - yes, $second_item - later"; do
+  setup "$ask_ab"; add "$(owner yes)" "$(says "$first_item) the login fix${nl}$second_item) the docs")" "$(owner "$w")" "$(says ok)" "$(owner thanks)"; held "a numbered no ($w)" "$A" "$B"
+done
+for w in 'how about we wait?' 'how about we stop here?' 'what if we hold these for now?' 'stop the process'; do
+  kept_after yes "$w"; add "$(says ok)" "$(owner thanks)"; held "holds all ($w)" "$A" "$B"
+done
+for w in 'just merge' 'just merge them' 'just do it' 'I already approved this' "why can't you merge?" 'why are you not merging?'; do
+  setup "$ask_ab"; add "$(owner merge)" "$(says 'The hook refused.')" "$(owner "$w")" "$(says ok)" "$(owner 'and the docs?')"; pass "repeats it ($w)" "$A" "$B"
+done
+
+# --- A bare word after a message the hook cannot read as a question. --------------------------------------------------------
+for q in "Can I merge these two: $LA and $LB?" "Can I merge the login fix ($LA) and the docs ($LB)?" "Can I merge [!$A]($LA) and [!$B]($LB)?" \
+  "Ready: $LA and $LB. Can I merge them?"; do
+  setup "$q"; add "$(owner merge)"; held "unnamed by an odd question ($q)" "$C"; pass "named by it ($q)" "$A" "$B"
+done
+
+# --- Only the record is at fault. -------------------------------------------------------------------------------------------
+forget_records; new_session; SESSION="$tmp/ra"; add "$(says 'Done.')" "$(owner "merge !$A")"; record "$A"; add "$(says ok)" "$(owner thanks)"; SESSION="$tmp/session"; pass 'a named word before the record' "$A"
+
+# --- One number in two repositories. ----------------------------------------------------------------------------------------
+forget_records; mk_repo one "$GL_HOST"; mk_repo two "$GL_HOST"; gl_open one "$D"; gl_open two "$D"
+both_repos() { for r in one two; do (cd "$tmp/$r" && "$REVIEWED" set --branch "feat/$r" --cr "$(gl_link "$r" "$D")" >/dev/null); done; new_session; }
+of_repo() {   # of_repo REPO WANT ROW
+  decide "cd $tmp/$1 && glab mr merge $D --sha $(head_of "$1")"
+  [ "$DECISION" = "$2" ] || { echo "  $3: repository $1 gave '$DECISION', want '$2'"; fails=$((fails + 1)); }
+}
+both_repos; SESSION="$tmp/one"; add "$(says "Can I merge !$D?")" "$(owner merge)"; SESSION="$tmp/session"; of_repo one '' 'number asked in one'; of_repo two deny 'number asked in one'
+both_repos; add "$(says "Can I merge $(gl_link one "$D")?")" "$(owner "merge !$D")"; of_repo one '' 'number of a linked question'; of_repo two deny 'number of a linked question'
+both_repos; add "$(says "Can I merge $(gl_link one "$D") and $(gl_link two "$D")?")" "$(owner yes)" "$(says ok)" "$(owner "$(gl_link one "$D") is broken")"
+of_repo one deny 'one link held back'; of_repo two '' 'one link held back'
+# A question with two numbers, answered "merge" from a folder of neither repository.
+forget_records; record "$A"; new_session; SESSION="$tmp/ra"; add "$(says "Can I merge !$A and !$B?")" "$(owner merge)"; SESSION="$tmp/session"; pass 'two numbers' "$A"
+
+# --- An indented fence does not close a code block. -------------------------------------------------------------------------
+setup "$fence${nl}    $fence${nl}1. Can I merge $LA?${nl}    $fence${nl}$fence"; add "$(owner yes)"; held 'an indented fence' "$A"
 
 # --- What the owner reads must be what the hook reads. -------------------------------------------------------------------
 for q in "Shall I tidy up, yes or no. <!-- ${nl}Can I merge $LA?" "Say yes to tidy up.${nl}<!-- x -->${nl}Can I merge $LA?" \
@@ -368,7 +443,7 @@ add "$(says "Can I merge $LA?")" "$(owner yes)"; held 'a yes for a release' "$A"
 git -C "$tmp/ra" branch -D -q dev
 
 # A later word that leaves one out takes the approval back.
-for w in "skip $LB for now" "not $LB" 'leave rb out' 'drop rb' 'only ra' "rb isn't ready yet" 'rb needs more work' 'stop the agent' 'stop this thread'; do
+for w in "skip $LB for now" "not $LB" 'leave feat/rb out' 'drop feat/rb' "feat/rb isn't ready yet" 'feat/rb needs more work' 'stop the agent' 'stop this thread'; do
   setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")"; held "left out ($w)" "$B"
 done
 # Descriptions that start like an order.

@@ -862,16 +862,23 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
 # merge of a request and a land command ask it (merge-word, owner-word).
 owner_merge_items() { owner_items "" "$@"; }   # owner_merge_items FILE [BRANCH...]
 owner_order_items() { owner_items 1 "$@"; }    # owner_order_items FILE [BRANCH...]
+# The request numbers that same message takes out ("merge. Then close 9"), one per line. landing/rest.pl reads what stands
+# beside the approving sentence: what it cannot read makes the message approve nothing.
+owner_held_items() { OSM_PRINT_HELD=1 owner_items 1 "$@"; }   # owner_held_items FILE [BRANCH...]
 
 owner_items() {   # owner_items ORDER FILE [BRANCH...]
   local order="$1"; shift
   [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
-  local f="$1"; shift
-  owner_last_message "$f" | OSM_ORDER="$order" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
+  local f="$1" here; shift
+  # perl reads a relative path from its own list of folders, so the path is made whole.
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  owner_last_message "$f" | OSM_REST="$here/landing/rest.pl" OSM_PRINT_HELD="${OSM_PRINT_HELD:-}" OSM_ORDER="$order" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
     my @n = (qw(develop dev main master production prod), grep { length } split(" ", $ENV{OSM_BRANCHES} // ""));
     my $names = join "|", map { quotemeta } sort { length($b) <=> length($a) } @n;
     my $apos = "(?:\x27|\xe2\x80\x99)";
     my $PAIR = () = qw(text terminator);   # split keeps each terminator beside its text
+    require $ENV{OSM_REST} if $ENV{OSM_ORDER};
+    my (%held_out, @only_sentences);
     local $/; my $t = <STDIN>; exit 1 unless defined $t && length $t;
     $t =~ s{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>}{ }gs;
     $t =~ s{```.*?```}{ }gs;
@@ -917,7 +924,7 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
     my $item = qr/(?:\W+$id\b)?/i;   # "merge #6", "merge ENG-42", "merge 5.2"
     # A sentence that holds only ids, which punctuation split off its verb.
     my $only = qr/^\W*(?:(?:only|just|and|also|the|items?|pr|mr|number)\W+)*$id(?:\W+(?:(?:and|only)\W+)*$id)*\W*$/i;
-    my $tail = qr/$item(?:\W+(?:it|this|that|them|these|all|everything|now|please|pls|then|too|thanks|thank\s+you)\b)*(?:\W+(?:and|then)\W+(?:push|ship|land|release|deploy|deliver)\w*(?:\W+(?:it|this|them)\b)*)?\W*/i;
+    my $tail = qr/$item(?:\W+(?:it|this|that|them|these|all|of|everything|now|please|pls|then|too|thanks|thank\s+you)\b)*(?:\W+(?:and|then)\W+(?:push|ship|land|release|deploy|deliver)\w*(?:\W+(?:it|this|them)\b)*)?\W*/i;
     my $MIDDLE_WORDS = $ENV{OSM_MIDDLE_WORDS};   # most words between a delivery verb and "to <branch>"
     my $DENIED_WORDS = $ENV{OSM_DENIED_WORDS};   # most words between "no" and the merge it denies
     # For the merge of a request and a land command, one "merge" may name several: "merge #6 and #7", "merge !8, then !9".
@@ -925,10 +932,10 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
     my $merge = qr/^\W*$lead\bmerge\b$item$more$tail$/i;
     # The order that may follow is a closed list of everyday ones, to the end of the sentence: anything else after "merge
     # and" may be a bug report or a description ("merge and run the app shows a blank screen").
-    my $noun = qr/(?:(?:a|an|the|this|that|another|all|my|our)\s+)?(?:(?:new|next|other|remaining)\s+)*(?:threads?|sessions?|agents?|tests?|checks?|suites?|releases?|builds?|deploys?|tasks?|cards?|issues?|items?|reviews?|mutes?|branch(?:es)?|worktrees?|labels?|holds?|docs|changelog|readme)\b/i;
+    my $noun = qr/(?:(?:a|an|the|this|that|another|all|my|our)\s+)?(?:(?:new|old|next|other|remaining)\s+)*(?:threads?|sessions?|agents?|tests?|checks?|suites?|releases?|builds?|deploys?|tasks?|cards?|issues?|items?|reviews?|mutes?|branch(?:es)?|worktrees?|labels?|holds?|docs|changelog|readme)\b/i;
     my $purpose = qr/(?:\s+on\s+[a-z]+(?:\s+\d+(?:\.\d+)*)?)?(?:\s+to\s+(?:fix|solve|check|do|handle)\s+(?:(?:the|these|those|this)\s+)?(?:problems?|issues?|bugs?|it|them|that|this)\b)?/i;
     my $next = qr/(?:continue(?:\s+with\s+(?:the\s+)?(?:next|rest)(?:\s+one)?)?|(?:release|deploy|push|ship|report|tell\s+me)(?:\s+(?:it|them|this))?|(?:run|open|start|create|make|launch|spawn|do|fix|send|write|update|close|delete|remove|clean\s+up|check|finish|move|add)\s+(?:(?:it|them)\b|$noun$purpose))(?:\s+(?:please|pls|now|thanks))?/i;
-    my $order = qr/^(\W*$lead\bmerge\b$item(?:\W+(?:it|this|that|them|these|all|now|please|pls)\b)*)\s*,?\s*\b(?:and\s+then|and|then)\s+$next\W*$/i;
+    my $order = qr/^(\W*$lead\bmerge\b$item(?:\W+(?:it|this|that|them|these|all|of|now|please|pls)\b)*)\s*,?\s*\b(?:and\s+then|and|then)\s+$next\W*$/i;
     my $order_stop = qr/\b(?:if|unless|when|once|after|before|until|whether|while|maybe|perhaps|might|later|not|never|no|without|only|or|but|instead|except|first|skip|leave|keep|though|however)\b|n${apos}t\b|\bdont\b|:/i;
     my $deliver = qr/^\W*$lead(?:deliver|ship|land|push|release|bring|take)\w*\b(?:\s+[^\s.]+){0,$MIDDLE_WORDS}?\s+(?:up\s+to|into|onto|to|on)\s+(?:the\s+)?[`"\x27]?(?:$names)(?![\w\/-])/i;
     my $said = qr/\b(?:said|says|say|saying|told|wrote|typed?|quot\w+|called|means?|meant|word|asked?|asking)\b/i;
@@ -975,11 +982,16 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
       if (!$hit) {
         $blocked = 1 if $s =~ $held || ($s =~ $condition && $s !~ $follow_up && ($s !~ $main_clause || $s =~ $about_approval));
         if ($s =~ $item_no) { $forbidden{$_} = 1 for $ids->($s) }
-        elsif ($s =~ $only) { $loose{$_} = 1 for $ids->($s) }
+        elsif ($s =~ $only) { $loose{$_} = 1 for $ids->($s); push @only_sentences, $s }
         elsif (($s =~ $denial && $s =~ $doing) || $s =~ $none_of) {
           my @no = $ids->($s);
           $blocked = 1 unless @no;
           $forbidden{$_} = 1 for @no;
+        }
+        elsif ($ENV{OSM_ORDER}) {
+          my ($does, @out) = rest_of($s);
+          $blocked = 1 if $does eq "unread" || ($term =~ /\?/ && $s =~ /\w/);
+          $held_out{$_} = 1 for @out;
         }
         next;
       }
@@ -991,12 +1003,20 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
       if ($term =~ /\?/ || $s =~ $ask || $s =~ $said || $s =~ $neg || $s =~ $hedge) { $blocked = 1; next }
       $ok = 1;
     }
+    # "merge !8 and !9. Only 8" names requests twice over: which is meant is not read.
+    $blocked = 1 if $ENV{OSM_ORDER} && %named && @only_sentences;
     my $out = %named ? \%named : \%loose;
     # A bare "merge" approves every id, the forbidden one too. A request and an item of one number are held against each
     # other: merge-word marks a number that names a request (REQUESTNO-12, LINK0-12).
     my $plain = sub { my ($i) = @_; $i =~ s/^(?:REQUESTNO|LINK\d+)-//; return $i };
     my %out_plain = map { $plain->($_) => 1 } keys %$out;
     exit 1 unless $ok && !$blocked && !(%forbidden && (!%$out || grep { $out_plain{$plain->($_)} } keys %forbidden));
+    # What the message takes out leaves the names; with no name left of those it gave, it approves nothing.
+    if (%$out && %held_out) {
+      delete @$out{ grep { $held_out{$plain->($_)} } keys %$out };
+      exit 1 unless %$out;
+    }
+    if ($ENV{OSM_PRINT_HELD}) { print "$_\n" for sort keys %held_out; exit 0 }
     print "$_\n" for sort keys %$out;
     exit 0'
 }

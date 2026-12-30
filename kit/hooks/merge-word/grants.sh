@@ -66,7 +66,9 @@ grant_events() {   # grant_events TRANSCRIPT
 # GRANT_ASKED with what the question before a bare latest "merge" named, GRANT_SAID with the latest words about a merge that are no approval, and GRANT_NOTE with why the latest message's yes counts for nothing.
 grants_read() {
   local transcript="$1" names="$2" events rows row type a b c d e text named name denied="" latest=1
-  GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_SAID=""
+  GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_ASKED_AT="" GRANT_SAID="" GRANT_TAKEN="" GRANT_LATER="" GRANT_SINCE=""
+  local bound="" bare=""
+  GRANT_BARE=""
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
   events="$(grant_events "$transcript")" || return 1
   [ -n "$events" ] || return 0
@@ -81,6 +83,8 @@ grants_read() {
         # shellcheck disable=SC2086  # the branch names are separate arguments
         (APPROVE_ITEMS=owner_order_items; named_requests "$a" $names >/dev/null) || GRANT_SAID="$a" ;;
       D) denied="$denied$a"$'\n' ;;
+      T) GRANT_LATER="$GRANT_LATER$a ; " ;;
+      B) bound="$a" ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
       C)
         # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named.
@@ -88,15 +92,33 @@ grants_read() {
         # shellcheck disable=SC2086  # the branch names are separate arguments
         named="$(APPROVE_ITEMS=owner_order_items; named_requests "$text" $names)" || continue
         # A bare word of the latest message that answered a question covers what the question named (GRANT_ASKED).
-        [ -n "$named" ] || [ -z "$latest" ] || GRANT_ASKED="$e"
+        if [ -n "$latest" ]; then
+          if [ -z "$named" ]; then bare=1 GRANT_ASKED="${e// /$'\n'}" GRANT_ASKED_AT="$d"
+          else
+            # A number the question linked means that request, not one of the same number elsewhere.
+            GRANT_ASKED="$(linked_only "$named" "$e")" GRANT_ASKED_AT="$d"
+          fi
+        fi
         latest=""
         if [ -n "$named" ]; then
-          while IFS= read -r name; do [ -z "$name" ] || grant_add "$GRANT_STRICT" "$a" "$c" "$(asked_as "$name" "$e")" "$denied"; done <<<"$named"
+          while IFS= read -r name; do [ -z "$name" ] || grant_add "$GRANT_WORD" "$a" "$c" "$(asked_as "$name" "$e")" "$denied"; done <<<"$named"
         else
           for name in $e; do grant_add "$GRANT_WORD" "$a" "$d" "$name" "$denied"; done
         fi ;;
     esac
   done <<<"$rows"
+  GRANT_BARE="$bare"
+  [ -z "$bare" ] || [ -n "$GRANT_ASKED" ] || GRANT_ASKED="${bound// /$'\n'}"
+}
+
+# The links NAMED means, when the question linked every number of it, else nothing.
+linked_only() {   # linked_only NAMED ASKED
+  local name one out=""
+  while IFS= read -r name; do
+    one="$(asked_as "$name" "$2")"
+    case "$one" in "$LINK_PREFIX"*) out="$out$one"$'\n' ;; *) return 0 ;; esac
+  done <<<"$1"
+  printf '%s' "${out%$'\n'}"
 }
 
 # A number the owner typed ("!12", "#12") is the request the question linked under that number, when it linked only one.
@@ -109,17 +131,38 @@ asked_as() {   # asked_as NAME ASKED
   if [ "$count" = 1 ]; then printf '%s' "$found"; else printf '%s' "$1"; fi
 }
 
-# grant_add KIND TIME FOLDER NAME DENIED: keeps the name, unless a later answer refused it.
+# grant_add KIND TIME FOLDER NAME DENIED: keeps the name, unless a later message held it back.
 grant_add() {
   local number="${4##*[#-]}" line item=""
   [ -n "$2" ] && [ -n "$4" ] || return 0
   case "$4" in "$REQUEST_NAMED"*|"$LINK_PREFIX"*) ;; *) item=1 ;; esac
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    if [ "$line" = "$GRANT_DENIED_ALL" ]; then [ -z "$item" ] || return 0
-    else [ "${line##*[#-]}" != "$number" ] || return 0; fi
+    if [ "$line" = "$GRANT_DENIED_ALL" ]; then [ -z "$item" ] || return 0; continue; fi
+    [ "${line##*[#-]}" = "$number" ] || continue
+    # A held link is that request; a held number is every request of that number.
+    case "$line$4" in "$LINK_PREFIX"*"$LINK_PREFIX"*) [ "$line" = "$4" ] || continue ;; esac
+    GRANT_TAKEN="$GRANT_TAKEN$4"$'\n'
+    return 0
   done <<<"$5"
+  [ -z "$GRANT_LATER" ] || GRANT_SINCE="$GRANT_SINCE$2$UNIT_SEP$GRANT_LATER"$'\n'
   GRANTS="$GRANTS$1$UNIT_SEP$2$UNIT_SEP$3$UNIT_SEP$4"$'\n'
+}
+
+# Exit 0 when a message after the approval of time AT names the branch, or the tracker item, recorded for the request REF
+# of folder DIR. Only the folder a command runs in has those records, so it is asked there and not while reading.
+named_since() {   # named_since AT DIR REF
+  local store file branch word number later=""
+  while IFS="$UNIT_SEP" read -r word branch; do [ "$word" != "$1" ] || later="$later$branch ; "; done <<<"$GRANT_SINCE"
+  [ -n "$later" ] && number="$(request_number "$3")" && [ -n "$number" ] && store="$(repo_dir "$2")" || return 1
+  while IFS= read -r file; do
+    branch="${file#"$store/$LIB_REVIEWED_SUBDIR/"}"; branch="${branch%.jsonl}"
+    jq -enR --arg n "$number" 'any(inputs | fromjson? | objects; (.cr // "" | tostring | capture("(?<n>[0-9]+)/?$").n) == $n)' "$file" >/dev/null 2>&1 || continue
+    word="$(item_from_name "$branch")" || word=""
+    case "$word" in *[A-Za-z]*) ;; *) word="" ;; esac
+    ! grep -qiwF -e "$branch" ${word:+-e "$word"} <<<"$later" || return 0
+  done < <(find "$store/$LIB_REVIEWED_SUBDIR" -type f -name '*.jsonl' 2>/dev/null)
+  return 1
 }
 
 repo_dir() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
@@ -151,6 +194,7 @@ merge_granted() {   # merge_granted KIND REF REPO RUNS_IN PIN
     [ -n "$named" ] && merge_named "$named" "$2" "$4" "$3" || continue
     # The project's own merge command with no request could land any recorded branch: no approval of a request covers that.
     { [ -n "$2" ] || [ "$1" != "$KIND_OWN" ]; } || continue
+    ! named_since "$at" "$dir" "${2:-$(reviewed_request "$dir" "$(branch_of "$dir")")}" || continue
     GRANT_SEEN=1
     out="$(REVIEW_GRANT=1; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; merge_review "$1" "$2" "$3" "$4" "$5" "$at")" || return 1
     [ -n "$out" ] || return 0
@@ -170,18 +214,28 @@ reviewed_request() {   # reviewed_request DIR BRANCH
 # A release request comes from a long-lived branch, and a release takes the word in the latest message, as before.
 # Exit 0 when request NUMBER or branch REF of folder DIR is such a one.
 from_long_lived() {   # from_long_lived DIR REF NAMES
-  local dir="$1" ref="$2" store file branch number
+  local dir="$1" ref="$2" store file branch number names
+  names="$3 $(project_branches "$dir")"
   store="$(repo_dir "$dir")/$LIB_REVIEWED_SUBDIR"
   number=""; [ -z "$ref" ] || number="$(request_number "$ref")"
-  if [ -z "$ref" ]; then branch="$(branch_of "$dir")" || return 1; is_long_lived "$branch" "$3"; return; fi
-  if [ -z "$number" ]; then is_long_lived "$ref" "$3"; return; fi
+  if [ -z "$ref" ]; then branch="$(branch_of "$dir")" || return 1; is_long_lived "$branch" "$names"; return; fi
+  if [ -z "$number" ]; then is_long_lived "$ref" "$names"; return; fi
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    branch="${file#*/"$LIB_REQUESTS_SUBDIR/"}"
+    ! is_long_lived "${branch%.json}" "$names" || return 0
+  done < <(request_records "$dir" "$number")
   [ -d "$store" ] || return 1
   while IFS= read -r file; do
     jq -enR --arg n "$number" 'any(inputs | fromjson? | objects; (.cr // "" | tostring | capture("(?<n>[0-9]+)/?$").n) == $n)' "$file" >/dev/null 2>&1 || continue
     branch="${file#"$store/"}"
-    ! is_long_lived "${branch%.jsonl}" "$3" || return 0
+    ! is_long_lived "${branch%.jsonl}" "$names" || return 0
   done < <(find "$store" -type f -name '*.jsonl')
   return 1
+}
+
+project_branches() {   # project_branches DIR: every environment's branch the folder's project names
+  (cd "$1" 2>/dev/null && project_key '[.environments | objects | .[] | objects | .branch | strings] | join(" ")') 2>/dev/null
 }
 
 is_long_lived() {   # is_long_lived BRANCH NAMES
@@ -194,20 +248,63 @@ is_long_lived() {   # is_long_lived BRANCH NAMES
 # Exit 0 when a merge or a land goes beyond what the question before the latest bare "merge" named (GRANT_ASKED). What the
 # hook cannot tie to a request (a variable for its number, a branch with no linked record) counts as beyond it.
 beyond_question() {   # beyond_question MERGES LANDINGS
-  local kind ref repo runs_in dir
+  local kind ref repo runs_in dir asked
   [ -n "$GRANT_ASKED" ] || return 1
   while IFS="$UNIT_SEP" read -r kind ref _ repo runs_in _; do
     [ -n "$kind" ] || continue
     [ "$ref" != "$UNKNOWN" ] || return 0
     dir="${runs_in:-$MW_CWD}"
     [ -n "$ref" ] || ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    [ -n "$ref" ] && merge_named "$GRANT_ASKED" "$ref" "$runs_in" "$repo" || return 0
+    asked="$(asked_in "${dir}")"
+    [ -n "$ref" ] && [ -n "$asked" ] && merge_named "$asked" "$ref" "$runs_in" "$repo" || return 0
   done <<<"$1"
   while IFS="$UNIT_SEP" read -r kind dir _ _; do
     [ -n "$kind" ] || continue
     [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || return 0
     ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    [ -n "$ref" ] && merge_named "$GRANT_ASKED" "$ref" "$dir" "" || return 0
+    asked="$(asked_in "$dir")"
+    [ -n "$ref" ] && [ -n "$asked" ] && merge_named "$asked" "$ref" "$dir" "" || return 0
+  done <<<"$2"
+  return 1
+}
+
+# GRANT_ASKED as it holds in folder DIR: a bare number is a request of the repository the question was asked in.
+asked_in() {   # asked_in DIR
+  local name here there=""
+  here="$(repo_dir "$1")" || here=""
+  [ -z "$GRANT_ASKED_AT" ] || there="$(repo_dir "$GRANT_ASKED_AT")" || there=""
+  while IFS= read -r name; do
+    case "$name" in
+      ''|"$LINK_PREFIX"*) ;;
+      *) [ -z "$there" ] || [ "$there" = "$here" ] || continue ;;
+    esac
+    printf '%s\n' "$name"
+  done <<<"$GRANT_ASKED"
+}
+
+# Exit 0 when a merge or a land is of a request the owner took back: a bare word does not bring it back, and neither does
+# the message that holds it back. HELD: the numbers the latest message holds back; a request a question named stays in.
+held_back() {   # held_back MERGES LANDINGS HELD
+  local taken="$3" name kind ref repo runs_in dir
+  # A request taken out of an earlier approval stays out of a bare word, unless the question before that word names it.
+  if [ -n "$GRANT_BARE" ]; then
+    while IFS= read -r name; do
+      [ -z "$name" ] || grep -qE -- "[#-]${name##*[#-]}\$" <<<"$GRANT_ASKED" ||
+        taken="$taken"$'\n'"${name##*[#-]}"
+    done <<<"$GRANT_TAKEN"
+  fi
+  [ -n "${taken//[[:space:]]/}" ] || return 1
+  while IFS="$UNIT_SEP" read -r kind ref _ repo runs_in _; do
+    [ -n "$kind" ] || continue
+    [ "$ref" != "$UNKNOWN" ] || return 0
+    dir="${runs_in:-$MW_CWD}"
+    [ -n "$ref" ] || ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
+    ! grep -qxF -- "$(request_number "$ref")" <<<"$taken" || return 0
+  done <<<"$1"
+  while IFS="$UNIT_SEP" read -r kind dir _ _; do
+    [ -n "$kind" ] && [ "$dir" != "$UNKNOWN" ] || continue
+    ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
+    [ -z "$ref" ] || ! grep -qxF -- "$(request_number "$ref")" <<<"$taken" || return 0
   done <<<"$2"
   return 1
 }
@@ -228,6 +325,7 @@ land_granted() {   # land_granted KIND FOLDER TARGET REWRITTEN IDS
     named="$(grant_names "$kind" "$at" "$folder" "$dir")"
     [ -n "$named" ] || continue
     merge_named "$named" "" "$dir" "" || { [ -n "$ref" ] && merge_named "$named" "$ref" "$dir" ""; } || continue
+    ! named_since "$at" "$dir" "$ref" || continue
     GRANT_SEEN=1
     out="$(REVIEW_GRANT=1; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; land_review "$1" "$2" "$3" "$4" "$at")" || return 1
     [ -n "$out" ] || return 0

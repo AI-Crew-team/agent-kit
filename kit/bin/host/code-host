@@ -137,7 +137,8 @@ ask_problem() {
   [[ "$MERGEABLE" == *" $merge "* ]] || { echo "$cr cannot be merged now (the host says: $merge). Next step, you: fix that, or run ask again when the host has worked it out"; return 0; }
   [[ "$head" =~ $FULL_COMMIT_SHA ]] && [ -n "$branch" ] || { echo "$cr: the host gives no head commit or branch. Next step, you: run snapshot $cr and read what it says"; return 0; }
   # A release: the hook takes a typed "merge" for it, never a "yes".
-  if [[ " $LIB_RELEASE_SOURCES " == *" $branch "* || "$branch" == release/* ]]; then
+  local named; named="$(cd "$dir" && project_key '[.environments | objects | .[] | objects | .branch | strings] | join(" ")')"
+  if [[ " $LIB_RELEASE_SOURCES $named " == *" $branch "* || "$branch" == release/* ]]; then
     echo "$cr is a release (it merges $branch), and a \"yes\" does not cover one. Next step, you: ask for it on its own, for a typed \"merge\""; return 0
   fi
   git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$dir" fetch -q "$LIB_ORIGIN" 2>/dev/null || true

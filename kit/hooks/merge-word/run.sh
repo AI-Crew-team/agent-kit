@@ -79,6 +79,7 @@ readonly REQUEST_LIB=request.sh
 readonly GRANTS_LIB=grants.sh
 readonly BEYOND_QUESTION="the owner's word answered a question that did not name this."
 readonly ASK_BOTH="The owner answered \"both\", but the question before it did not name exactly two requests."
+readonly HELD_BACK="the owner held this request back, in their latest message or before it."
 readonly WORKING_WORDS="\"merge\", \"merge !6\" or \"merge !6 and !7\" (with their own numbers), or \"yes\" to the question code-host ask prints"
 readonly QUOTE_CHARS=80
 readonly NEXT_AGENT="Next step, you (the agent):"
@@ -87,7 +88,7 @@ readonly NEXT_OWNER="Next step, the owner:"
 readonly ASK_ONCE="ask once for every request you want merged: run kit-bin/host/code-host ask <number> [<number>...] (--dir <folder> before the requests of another repository), which records each commit and prints the question, and end your message with it. The owner answers \"yes\" or types \"merge\"."
 readonly ASK_UNCLEAR="The owner answered your message, but the answer does not say which merge it approves: it asked about more than the merge without numbers."
 readonly ASK_UNNAMED="The owner answered yes, but the question before it named no request the hook can read."
-readonly GRANT_CHANGED="The owner approved this merge, but not the commit it holds now: a commit was added after their word, or it was recorded only after the question was sent."
+readonly GRANT_CHANGED="The owner approved this merge, but not the commit it holds now: a commit was added after their word, or it was recorded only after the question was sent. If the record only lacks the request's link, run kit-bin/gates/reviewed set --cr <link> and do not ask again."
 readonly UNPINNED_START="the merge names no commit"
 readonly OWNER_READER_REL=landing/owner-record.sh
 readonly UNIT_SEP=$'\x1f'
@@ -493,8 +494,13 @@ check() {
   # A bare "merge" that answered a question covers what the question named, not what came up since.
   if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     grants_read "$transcript" "$names" || exit 1
+    local taken=""
+    # shellcheck disable=SC2086  # the branch names are separate arguments
+    taken="$(owner_held_items "$transcript" $names)" || taken=""
     if beyond_question "$merges" "$landings"; then
       reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
+    elif held_back "$merges" "$landings" "$taken"; then
+      reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $HELD_BACK $NEXT_AGENT $ASK_ONCE" worded=1
     fi
   fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.
