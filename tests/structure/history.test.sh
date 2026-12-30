@@ -2,6 +2,7 @@
 # The history check: against merge-base(base, HEAD) with today's settings. Moved and split piles are no growth; a new file in
 # a growing pile is, and so is a rise of the total above the limit. Missing history is a note, or exit 2 in CI. And the run is
 # quick on a large repository.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly FIVE=5 TEN=10 FOURTEEN=14 FIFTEEN=15 SIXTEEN=16 TWENTY=20 HALF=15 BIG=30

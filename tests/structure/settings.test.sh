@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Settings the check cannot use end it with exit 2; a root or exclusion that matches nothing is the finding stale-setting.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly OTHER_VERSION_JSON='{"version":"none","exceptions":[],"violations":[]}'

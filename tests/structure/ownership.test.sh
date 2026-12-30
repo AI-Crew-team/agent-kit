@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Which profile owns which file: parts, a flat repository, nested roots, folders with a fixed meaning; and the findings for
 # source and build files that no profile accepts (unowned, unsupported-source, unowned-build, no-profile, unknown-profile).
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly TWO=2 REFUSED=3

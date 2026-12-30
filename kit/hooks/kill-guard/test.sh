@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Reads its commands with push-guard/shell-reader.pl, and runs under push-guard/guard.sh (both named here so bin/tests-affected
-# runs this suite when they change).
+# Reads its commands with push-guard/shell-reader.pl, and runs under push-guard/guard.sh.
 # Tests for the kill-guard hook: a PreToolUse hook on Bash that denies killing by pattern (pkill, killall) and a kill
 # whose targets come from a search, a command substitution or a pipe, and says nothing otherwise. Feeds it PreToolUse
 # JSON and reads the decision. Nothing here runs a kill: the hook only reads the command text. Exit code = failures.

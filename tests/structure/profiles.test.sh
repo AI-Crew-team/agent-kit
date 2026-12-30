@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Every shipped profile loads, passes a tree of its shape and fails a folder of 13; unproven ones say so. The program runs
 # from a copy, without the kit; its loader refuses a profile with an unknown or missing field.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly PROVEN=(vue astro-worker go-server go-command swift-macos js-service scripts assets)
