@@ -242,7 +242,7 @@ opened() {   # opened BRANCH BASE: push BRANCH (made from develop) through `open
   out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open "$2" 2>"$tmp/err")"; rc=$?
   git -C "$R" checkout -q develop 2>/dev/null
 }
-asks_removal() { tr '\037' '\n' <"$STATE/calls" | grep -qxF -- "$REMOVE_FIELD"; }
+asks_removal() { grep -qxF -- "$REMOVE_FIELD" < <(tr '\037' '\n' <"$STATE/calls"); }   # no pipe: grep -q can close one early
 reset; opened feat/gl develop; check "gitlab open" 0 "$rc"
 asks_removal || { echo "  gitlab open: no $REMOVE_FIELD"; fails=$((fails+1)); }
 contains "gitlab open: output as before" "$TEXT_WRITTEN" "$out"
@@ -367,7 +367,7 @@ merge_pr; check "tip moved" 0 "$rc"; same "tip moved: merge still succeeds" "$ME
 prepare; git -C "$BARE" config receive.denyDeletes true; merge_pr; check "refused deletion" 0 "$rc"
 same "refused deletion: stdout" "$MERGED_LINE" "$out"; kept_remote "$HEAD_SHA" "refused"
 contains "refused deletion: one line naming the branch" "$B" "$err"
-same "control: a merge deletes again after all these" "" "$(prepare >/dev/null; merge_pr; remote_sha "$B")"
+prepare; merge_pr; same "control: a merge deletes again after all these" "" "$(remote_sha "$B")"   # prepare counts: never in $(...)
 
 # the remote's default branch, asked live: an unlisted one, main and master stay as a request's head
 for n in "$DEFAULT_OTHER" main master; do
