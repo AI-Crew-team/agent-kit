@@ -2458,7 +2458,7 @@ adapt_start_over() {
   if [ -n "$(st_get branch)" ]; then
     back="go back with git checkout $(printf '%q' "$(st_get orig)"), delete the branch with git branch -D $KIT_BRANCH (only when it holds nothing you need), "
   fi
-  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either undo the changes named above or start over by hand: delete the files the run created and take out of the others only what it added, %sdelete %s, and run this again.' "$back" "$state_project"
+  printf 'I changed nothing, and I will not touch your files or the branch. To go on, put your own work somewhere safe, then either undo the changes named above or start over by hand: delete the files the run created and take out of the others only what it added, %sdelete %s and %s, and run this again.' "$back" "$state_project" "$stored_answers"
   if [ -n "$wrote" ]; then printf ' The run wrote:\n%s' "$wrote"; fi
 }
 # adapt_refuse PATHS: the rerun or the commit will not build on paths it cannot place

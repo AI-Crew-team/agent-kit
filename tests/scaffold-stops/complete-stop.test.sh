@@ -8,6 +8,8 @@ source "$(dirname "$0")/../scaffold-checks/lib/standins.sh"
 [ "$(id -u)" != 0 ] || { echo "  this suite takes away write permission, which does not stop root: run it as another user"; exit 1; }
 readonly STOP_WORDS='Nothing was undone' START_OVER_WORDS='The run wrote:'
 readonly EXIT_GIT=70 READ_ONLY=555 WRITABLE=755 PILE_FILES=13 COPIED_AT_ROOT=3
+# the script's own files, which starting over deletes
+readonly STATE_FILE=private/scaffold-state.json ANSWERS_FILE=private/scaffold-answers.json
 real_git="$(command -v git)"
 real_jq="$(command -v jq)"
 
@@ -88,6 +90,7 @@ refusal() {
   exits "a refused rerun" "$EXIT_REFUSED"
   is "a refused rerun: no second list" 0 "$(times_said "$STOP_WORDS")"
   is "a refused rerun: it says what the run wrote once" 1 "$(times_said "$START_OVER_WORDS")"
+  is "a refused rerun: it names both files to delete" 1 "$(times_said "delete $P/$STATE_FILE and $P/$ANSWERS_FILE")"
 }
 succeeds() {
   own_tmp succeeds
