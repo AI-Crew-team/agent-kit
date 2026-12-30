@@ -272,7 +272,7 @@ codex_session() {
   has_arg "$f" --ignore-user-config || bad "$l: loads user configuration"
   [ "$(optval "$f" --config -c)" = 'approval_policy="never"' ] || bad "$l: approval policy must be never"
   for feature in apps hooks skill_mcp_dependency_install; do
-    flagargs "$f" --disable | grep -qxF -- "$feature" || bad "$l: $feature is enabled"
+    grep -qxF -- "$feature" < <(flagargs "$f" --disable) || bad "$l: $feature is enabled"
   done
   confs="$({ flagargs "$f" --config; flagargs "$f" -c; } | tr '\n' ' ')"
   printf '%s\n' "$confs" | grep -qF -- "$NETWORK_OFF" || bad "$l: the network is not switched off ($NETWORK_OFF); config was: $confs"
