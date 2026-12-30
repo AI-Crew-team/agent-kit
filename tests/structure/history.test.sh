@@ -14,6 +14,10 @@ readonly RENAMED_SOURCE=lib RENAMED_PILE=web/lib/api
 readonly OLD_PILE=app/lib/api NEW_PART_PILE=web/lib/api NEW_PART_NEW_PILE=web/lib/store
 readonly ONE_PART='{"parts":{"app":{"path":"app","profile":"vue"}}}'
 readonly TWO_PARTS='{"parts":{"app":{"path":"app","profile":"vue"},"web":{"path":"web","profile":"vue"}}}'
+readonly LEAVING_PILE=scripts/api ARRIVED_PILE=web/lib/api STAYING_PILE=scripts/tools OUTSIDE=scripts/spare
+readonly PART_PILE=lib/store TWENTY_NINE=29
+readonly WEB_PART='{"parts":{"web":{"path":"web","profile":"vue"}}}'
+readonly WEB_AND_LIB='{"parts":{"web":{"path":"web","profile":"vue"},"lib":{"path":"lib","profile":"scripts"}}}'
 # move FROM_DIR TO_DIR COUNT: the files f1.sh..f<COUNT>.sh, renamed FROM_DIR-<n>.sh
 move() {
   local i; mkdir -p "$R/$2"
@@ -258,6 +262,40 @@ settings "$TWO_PARTS"
 checked
 rule_says "a new pile in a new part with one moved file" baseline-growth "$NEW_PART_NEW_PILE" added1.ts
 refuses "a new pile in a new part"
+
+# what did not move into the new part stays where it was, also when a folder is renamed on the way
+# beside_move NAME DIR COUNT: a pile under scripts/ and the pile DIR, adopted in a flat repository; the first one then
+# moves into a new part under another folder name
+beside_move() {
+  new_repo "$1"; flat vue
+  files "$LEAVING_PILE" "$FIFTEEN" .ts
+  files "$2" "$3" .ts
+  commit piles
+  run --update-baseline
+  base_commit
+  mkdir -p "$R/$(dirname "$ARRIVED_PILE")"
+  git -C "$R" mv "$LEAVING_PILE" "$ARRIVED_PILE"
+}
+# stays LABEL DIR COUNT: no growth, and both piles keep their entries
+stays() {
+  checked
+  no_rule "$1: no growth" baseline-growth
+  run --update-baseline
+  exits "$1: update" "$EXIT_CLEAN"
+  is "$1: the moved pile's entry" "$FIFTEEN" "$(entry folder-size "$ARRIVED_PILE")"
+  is "$1: the other pile's entry" "$3" "$(entry folder-size "$2")"
+}
+beside_move file-out "$STAYING_PILE" "$FIFTEEN"
+mkdir -p "$R/$OUTSIDE"
+git -C "$R" mv "$STAYING_PILE/f1.ts" "$OUTSIDE/f1.ts"
+files "$STAYING_PILE" 1 .ts added
+settings "$WEB_PART"
+stays "a file moved elsewhere from the same first folder" "$STAYING_PILE" "$FIFTEEN"
+beside_move other-part "$PART_PILE" "$BIG"
+git -C "$R" rm -q "$PART_PILE/f1.ts" "$PART_PILE/f2.ts"
+files "$PART_PILE" 1 .ts added
+settings "$WEB_AND_LIB"
+stays "a pile in a part named like the new folder" "$PART_PILE" "$TWENTY_NINE"
 
 # about 2,500 files, history comparison included
 new_repo large; flat scripts
