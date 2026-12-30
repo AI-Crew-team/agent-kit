@@ -6,7 +6,7 @@
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 
-readonly V1=v9.0.0 V2=v9.0.1 V3_RC=v9.0.2-rc1 V3=v9.0.2
+readonly BEFORE_PACKAGES=v8.9.0 V1=v9.0.0 V2=v9.0.1 V3_RC=v9.0.2-rc1 V3=v9.0.2
 readonly NONE_YET="no accounts yet" REMOVE_LINE="Remove the command too:" REINSTALL="reinstall the agent-kit package"
 readonly NONE_FOUND="found none of Claude Code, Codex, Antigravity or Grok"
 readonly NET_ORIGIN=https://example.invalid/agent-kit.git DEAD_PROXY=http://127.0.0.1:1
@@ -16,7 +16,12 @@ readonly PACKAGE_MANAGERS="apt-get dnf zypper apk" CODING_TOOLS="claude codex gr
 setup_home
 dist="$tmp/dist"
 copy_checkout "$dist"
-gitc -C "$dist" tag "$V1"
+# A launcher from before the packages does not know AGENT_KIT_FROM_PACKAGE.
+cp "$dist/agent-kit" "$tmp/launcher"
+grep -v AGENT_KIT_FROM_PACKAGE "$tmp/launcher" >"$dist/agent-kit"
+gitc -C "$dist" commit -qam "$BEFORE_PACKAGES"; gitc -C "$dist" tag "$BEFORE_PACKAGES"
+cp "$tmp/launcher" "$dist/agent-kit"
+gitc -C "$dist" commit -qam "$V1"; gitc -C "$dist" tag "$V1"
 # next_version TAG: one more commit on main, tagged.
 next_version() {
   echo "$1" >"$dist/kit/release-$1.txt"
@@ -326,6 +331,22 @@ same "move from install.sh: the checked-out version stays" "$(commit_of "$V1")" 
 same "move from install.sh: agent-kit is now the package's" "$command_path" "$(PATH="$moved_path" command -v agent-kit)"
 out="$(pkg accounts)"; ok_exit "second start after the move" 0 $?
 lacks "second start after the move" ".local/bin/agent-kit" "$out"
+
+# A launcher from before the packages links itself at every setup: with `setup`, with the first start of a tool, and
+# again when the accounts are there.
+for words in setup claude "accounts setup setup"; do
+  other_download "$BEFORE_PACKAGES" "$BEFORE_PACKAGES" "$BEFORE_PACKAGES"
+  make_bundle "$bundle" "$V2" "$BEFORE_PACKAGES" "$V2"
+  for word in $words; do
+    git -C "$source_dir" checkout -q "$BEFORE_PACKAGES"
+    out="$(PATH="$moved_path" AGENT_KIT_TOOLS=claude pkg "$word")"; ok_exit "an old launcher, $words" 0 $?
+  done
+  taken_over "an old launcher, $words"
+  same "an old launcher, $words: the account" "$V2" "$(release_of claude-main)"
+done
+git -C "$source_dir" checkout -q "$BEFORE_PACKAGES"
+out="$(pkg remove)"; ok_exit "remove with an old launcher" 0 $?
+lacks "remove with an old launcher" "brew" "$out"
 
 other_download "$V2" "$V2" "$V1" "$V2"
 make_bundle "$bundle" "$V2" "$V1" "$V2"

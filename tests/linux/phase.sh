@@ -313,6 +313,12 @@ take-over)
   [ ! -e "$OWN_LINK" ] && [ ! -L "$OWN_LINK" ] || fail "the old link is still there"
   hash -r
   [ "$(command -v agent-kit)" = /usr/bin/agent-kit ] || fail "agent-kit is not the package's command"
+  # The launcher of the script install still runs here, and its setup makes a link for itself.
+  ok_run agent-kit setup </dev/null
+  expect_release "$OLD_VERSION"
+  [ ! -e "$OWN_LINK" ] && [ ! -L "$OWN_LINK" ] || fail "setup put the old link back"
+  hash -r
+  [ "$(command -v agent-kit)" = /usr/bin/agent-kit ] || fail "after setup, agent-kit is not the package's command"
   ok_run agent-kit update </dev/null
   expect_release "$OLD_VERSION"
   ;;

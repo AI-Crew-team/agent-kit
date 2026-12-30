@@ -96,4 +96,7 @@ else
   git ls-remote "$BUNDLE" >/dev/null 2>&1 || unreadable
   first_download
 fi
+# A launcher from before the packages would put the old link back whenever it sets up. It skips that when told that
+# Homebrew started it, and only its `remove` would then name Homebrew too.
+if [ "${1:-}" != remove ] && ! grep -qF AGENT_KIT_FROM_PACKAGE "$SOURCE/agent-kit"; then export AGENT_KIT_FROM_BREW=1; fi
 AGENT_KIT_FROM_PACKAGE=1 exec bash "$SOURCE/agent-kit" "$@"
