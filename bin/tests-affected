@@ -28,6 +28,7 @@ readonly LIVE_DIR=tests/live/   # suites that call real services run only at a t
 readonly KIT_PREFIX=kit/
 readonly TESTS_PREFIX=tests/
 readonly WHOLE_FOLDERS='^(kit|bin|tests)$'   # a suite that reads one of these is left to the full run
+readonly ITEM_FIELDS=1,2   # skills/<name> or hooks/<name>
 readonly EXIT_USAGE=2
 list_only=0; base=""
 for a in "$@"; do
@@ -46,17 +47,18 @@ fi
 from="$(git merge-base "$base" HEAD 2>/dev/null)" || { echo "tests-affected: no merge base of $base and HEAD" >&2; exit "$EXIT_USAGE"; }
 changed="$( { git diff --name-only --no-renames "$from"; git ls-files --others --exclude-standard; } | sort -u)"
 root_keys="$(grep -v / <<<"$changed")"
+# bash 3.2 takes the ")" of a case pattern inside $( ) as the end of it, so the patterns below open with "(".
 # shellcheck disable=SC2094
 keys="$(while IFS= read -r p; do
-  case "$p" in */*) echo "$p" ;; *) continue ;; esac
+  case "$p" in (*/*) echo "$p" ;; (*) continue ;; esac
   case "$p" in
-    "$KIT_PREFIX"*) q="${p#"$KIT_PREFIX"}"
+    ("$KIT_PREFIX"*) q="${p#"$KIT_PREFIX"}"
       case "$q" in
-        skills/*/* | hooks/*/*) echo "$q"; cut -d/ -f1,2 <<<"$q" ;;
-        */*) echo "$q" ;;
-        *) printf '%s\n' "\$k/$q" "\$k\"/$q" ;;
+        (skills/*/* | hooks/*/*) echo "$q"; cut -d/ -f"$ITEM_FIELDS" <<<"$q" ;;
+        (*/*) echo "$q" ;;
+        (*) printf '%s\n' "\$k/$q" "\$k\"/$q" ;;
       esac ;;
-    "$TESTS_PREFIX"*) echo "${p#"$TESTS_PREFIX"}" ;;
+    ("$TESTS_PREFIX"*) echo "${p#"$TESTS_PREFIX"}" ;;
   esac
 done <<<"$changed" | sort -u)"
 # reads_root SUITE: the suite names a changed root file and reads the repo's own copy of it
@@ -69,8 +71,8 @@ reads_root() {
   return 1
 }
 folder_keys="$(while IFS= read -r p; do
-  p="${p%/*}"; case "$p" in */*) echo "$p" ;; esac   # its own folder
-  while p="${p%/*}"; case "$p" in */*/*) true ;; *) false ;; esac; do echo "$p"; done
+  p="${p%/*}"; case "$p" in (*/*) echo "$p" ;; esac   # its own folder
+  while p="${p%/*}"; case "$p" in (*/*/*) true ;; (*) false ;; esac; do echo "$p"; done
 done < <(grep / <<<"$changed") | sort -u | sed 's/[.]/\\./g' | paste -sd '|' -)"
 top_keys="$(grep / <<<"$changed" | cut -d/ -f1 | sort -u | grep -vE "$WHOLE_FOLDERS" | sed 's/[.]/\\./g' | paste -sd '|' -)"
 readonly NAME_END="(/?\\.?)([[:space:]\"');]|\\\$|\$)"
