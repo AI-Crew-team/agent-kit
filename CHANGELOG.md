@@ -12,6 +12,7 @@
 - **On GitHub, a merge no longer reports a failure after it worked.** The kit asked `gh` for a field it does not have, so every merge ended with an error and `hold` never worked. The hourly merge now also asks the host again when a merge command fails, and finishes a request that did merge. If the host gives no answer, the next run settles it.
 - In a shared project, a slice with a local ID such as `12.1` can merge into the integration branch of its item. It was refused there too.
 - Adapting an existing project: the plan now says the hourly merge is on when the project already turned it on. It said off.
+- Checks that wait for each other now run in the order they started. Before, a session that ran many short checks could keep getting the lock back while another waited. A check started by an older kit can still go first.
 - The kit can be built as deb, rpm and apk packages for Linux, with everything it needs, gitleaks included. Publishing them is a separate step that needs approval.
 - **The secret scan works with gitleaks 8.16,** which Ubuntu and Debian ship. Before, every text bound for Lanify was refused there. Some releases before 8.19 read a text in pieces and can miss a secret, 8.18.4 among them: the scan and `doctor` refuse those and say what to install.
 - The stage log works on Fedora, which has no `hostname` command, and the count of later fixes no longer prints warnings with a newer awk.
