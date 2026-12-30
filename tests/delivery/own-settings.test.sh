@@ -85,10 +85,12 @@ case "$cmd" in
   snapshot) cat "$fix/snap-${1##*/}.json" || exit 2 ;;
   merge)
     echo merge >>"$fix/merges"
-    snapf="$fix/snap-${1##*/}.json"; head="$(jq -r .head "$snapf")"; title="$(jq -r .title "$snapf")"
+    n="${1##*/}"; shift; msg=""
+    while [ $# -gt 0 ]; do case "$1" in --message) msg="$2"; shift 2 ;; *) shift ;; esac; done
+    snapf="$fix/snap-$n.json"; head="$(jq -r .head "$snapf")"; title="$(jq -r .title "$snapf")"
     o="$(git remote get-url origin)"
     export GIT_AUTHOR_NAME=h GIT_AUTHOR_EMAIL=h@example.com GIT_COMMITTER_NAME=h GIT_COMMITTER_EMAIL=h@example.com
-    new="$(git --git-dir="$o" commit-tree "$(git --git-dir="$o" rev-parse "$head^{tree}")" -p "$(git --git-dir="$o" rev-parse refs/heads/develop)" -m "$title" -m "Refs: #7")"
+    new="$(git --git-dir="$o" commit-tree "$(git --git-dir="$o" rev-parse "$head^{tree}")" -p "$(git --git-dir="$o" rev-parse refs/heads/develop)" -m "$title" -m "$msg")"
     git --git-dir="$o" update-ref refs/heads/develop "$new"
     jq --arg c "$new" '.state = "merged" | .merge_commit = $c' "$snapf" >"$snapf.t" && mv "$snapf.t" "$snapf"
     echo "merged $new" ;;
@@ -491,11 +493,17 @@ state() {
   git -C "$P" worktree list --porcelain
   (cd "$P" && find . -path ./.git/objects -prune -o ! -name index ! -name FETCH_HEAD -print | grep -vE '^\./\.git/(agent-kit|logs|refs)(/|$)' | LC_ALL=C sort)
 }
+# an adapter with uncommitted edits is not the checked-in one, so the request's own pass does not count
 before="$(state)"
-found "uncommitted settings in the main folder"
+not_found "uncommitted settings in the main folder"
+dry; contains "uncommitted settings in the main folder" "$REASON_NO_PASS" "$out"
+eq "uncommitted settings: auto-land leaves the project as it was" "$before" "$(state)"
+git -C "$P" checkout -q -- "$ADAPTER"
+before="$(state)"
+found "uncommitted work in the main folder"
 eq "check_pass_valid leaves the project as it was" "$before" "$(state)"
 eq "check_pass_valid leaves no temp files" "" "$(ls -A "$tmp/scratch")"
-dry; would_merge "uncommitted settings in the main folder"
+dry; would_merge "uncommitted work in the main folder"
 eq "auto-land leaves the project as it was" "$before" "$(state)"
 eq "auto-land leaves no temp files" "" "$(ls -A "$tmp/scratch")"
 

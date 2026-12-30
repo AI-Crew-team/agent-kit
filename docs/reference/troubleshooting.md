@@ -233,7 +233,7 @@ The project is not set up completely, or was set up by an older version. Type `/
 
 ### A finished change doesn't merge by itself
 
-Automatic merging is off unless `agent-kit.json` has the key `auto_merge`. With the key, a change waits until its tests passed and nobody touched it for the time you set, one hour unless you changed it. It also waits when the agent asked you something, when only you can check a point, or when the pull request has the label `wait-for-owner`. It merges only a pull request that the agents on this computer opened in this copy of the repository; one that a teammate opened, or that you opened by hand, waits for your "merge". Your computer must be on.
+Automatic merging is off unless `agent-kit.json` has the key `auto_merge`. With the key, a change waits until its tests passed and nobody touched it for the time you set, one hour unless you changed it. It also waits when the agent asked you something, when only you can check a point, or when the pull request has the label `wait-for-owner`. A change to what counts as passed tests (`check`, `check_passed` or `check_inputs` in `agent-kit.json`) always waits for your "merge". It merges only a pull request that the agents on this computer opened in this copy of the repository; one that a teammate opened, or that you opened by hand, waits for your "merge". Your computer must be on.
 
 To see whether the timer runs, use the folder of the account you set it up with:
 

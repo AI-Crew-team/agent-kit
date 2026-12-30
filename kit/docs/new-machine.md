@@ -112,7 +112,7 @@ Install only adds to `settings.json`. It never replaces a value someone else set
 
 ### 6b. The auto-merge timer (optional)
 
-The hourly merge is off unless a project's `agent-kit.json` has an `auto_merge` key: `"auto_merge": {"after_minutes": 60}` turns it on. It also needs this timer and the project on its list. Each computer merges only the requests its own agents opened, so teammates who share the key never merge each other's work; a request opened before this rule with no record waits for your "merge". That merge is the host's squash merge and does not run a project's `land` command; your typed "merge" does. In a project with the key, `/playtest` sets both up when they are missing; to do it yourself, run this once per machine, from one profile, by the profile's own link:
+The hourly merge is off unless a project's `agent-kit.json` has an `auto_merge` key: `"auto_merge": {"after_minutes": 60}` turns it on. It also needs this timer and the project on its list. Each computer merges only the requests its own agents opened, so teammates who share the key never merge each other's work; a request opened before this rule with no record waits for your "merge". So does a request that changes what counts as a passed check: `check`, `check_passed` or the `check_inputs` list in `agent-kit.json`. That merge is the host's squash merge and does not run a project's `land` command; your typed "merge" does. In a project with the key, `/playtest` sets both up when they are missing; to do it yourself, run this once per machine, from one profile, by the profile's own link:
 
 ```
 ~/my-profile/kit-bin/landing/auto-land --install-job
