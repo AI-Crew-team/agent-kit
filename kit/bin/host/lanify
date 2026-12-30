@@ -44,8 +44,8 @@ readonly SCHEME_SEPARATOR=://
 here="$(cd "$(dirname "$0")" && pwd -P)"
 readonly ADAPTER="$here/../../templates/project/trackers/lanify.sh"
 readonly RUNNER="$here/../with-secret"
-# shellcheck source=lanify-connection.sh
-source "$here/lanify-connection.sh"
+# shellcheck source=lanify-shared/connection.sh
+source "$here/lanify-shared/connection.sh"
 die() { echo "lanify: $*" >&2; exit "$EXIT_USAGE"; }
 
 cfg_value() {   # cfg_value KEY: the first non-empty `KEY=value` line of the machine file, else nothing

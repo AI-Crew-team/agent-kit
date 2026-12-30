@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# lanify-sessions: whether the sessions of a project show on its Lanify board, and the steps that make them show.
+#
+# Usage: lanify-sessions state|on|no|connect [DIR]   (DIR: the project's folder, default the current one)
+#   state    prints one word and asks no server: other (not a Lanify project, or Windows), declined, missing (no
+#            ~/.local/bin/lanify), old (a connector that cannot say), unknown (no usable answer in time), on or off.
+#   on       runs `lanify on KEY` with the project's key (a plain `lanify on` for an old connector), shows its answer and
+#            says whether the folder is linked. Takes back an earlier no. Exit 1 when the folder is not linked.
+#   no       records that you do not want this project's sessions in Lanify, which stops the reminder.
+#   connect  runs the public connect command of Lanify. Nothing else runs it.
+# The key is `tracker.project` of agent-kit.json. A no and the times of the reminder stay on this computer, under
+# ~/.local/state/agent-kit/lanify-sessions; nothing is written in the project. Exit 2: a wrong call, or `on` and `no`
+# outside a Lanify project.
+set -uo pipefail
+
+readonly EXIT_FAILED=1 EXIT_USAGE=2
+readonly USAGE_LINES=2,13
+readonly MAX_ARGS=2
+readonly CONNECT_URL=https://lanify.app/connect.sh
+readonly SAY_LINKED="This folder is linked to Lanify."
+readonly SAY_NOT_LINKED="This folder is NOT linked to Lanify."
+readonly SAY_CANNOT_TELL="This version of the lanify program cannot tell whether the folder is linked."
+readonly SAY_NOT_THERE="The lanify program is not on this computer; run lanify-sessions connect first."
+readonly SAY_NOT_CONNECTED="not connected"
+readonly SAY_DECLINED="Recorded: sessions of this project stay out of Lanify, and the reminder stops."
+readonly SAY_OTHER="not a Lanify project: agent-kit.json names no Lanify tracker with a project key (or this is Windows)"
+readonly SAY_NO_WINDOWS="the Lanify connector has no Windows version"
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+# shellcheck source=lanify-shared/connection.sh
+source "$here/lanify-shared/connection.sh"
+# shellcheck source=lanify-shared/folder-state.sh
+source "$here/lanify-shared/folder-state.sh"
+
+usage() { sed -n "${USAGE_LINES}p" "$0" | sed 's/^# \{0,1\}//'; }
+wrong() { usage >&2; exit "$EXIT_USAGE"; }
+die() { echo "lanify-sessions: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
+
+# The key of the current project, into KEY; ends the script for anything but a Lanify project.
+need_project() { KEY="$(lanify_project_key)" || die "$SAY_OTHER"; }
+
+cmd_state() {
+  local key
+  key="$(lanify_project_key)" || { echo "$LANIFY_OTHER"; return; }
+  if lanify_declined "$key"; then echo "$LANIFY_DECLINED"; return; fi
+  lanify_program_state
+}
+
+cmd_on() {
+  local before rc=0
+  need_project
+  before="$(lanify_program_state)"
+  [ "$before" != "$LANIFY_MISSING" ] || die "$SAY_NOT_THERE" "$EXIT_FAILED"
+  rm -f "$(lanify_state_dir "$KEY")/$LANIFY_DECLINED_FILE"
+  if [ "$before" = "$LANIFY_OLD" ]; then
+    "$LANIFY_PROGRAM" on </dev/null 2>&1 || rc=$?
+    echo "$SAY_CANNOT_TELL"
+    exit "$rc"
+  fi
+  # Its exit code proves nothing: a connector with no token says so and exits 0. The folder is read again.
+  "$LANIFY_PROGRAM" on "$KEY" </dev/null 2>&1
+  [ "$(lanify_program_state)" = "$LANIFY_ON" ] || { echo "$SAY_NOT_LINKED"; exit "$EXIT_FAILED"; }
+  echo "$SAY_LINKED"
+}
+
+cmd_no() {
+  need_project
+  { lanify_make_state_dir "$KEY" && : >"$(lanify_state_dir "$KEY")/$LANIFY_DECLINED_FILE"; } ||
+    die "cannot write under $LANIFY_SESSIONS_FOLDER" "$EXIT_FAILED"
+  echo "$SAY_DECLINED"
+}
+
+cmd_connect() {
+  ! is_windows || die "$SAY_NO_WINDOWS"
+  curl -fsSL "$CONNECT_URL" | sh
+  # A failed curl piped into sh still ends well, so the program is what tells.
+  lanify_has_program || die "$SAY_NOT_CONNECTED" "$EXIT_FAILED"
+}
+
+case "${1:-}" in -h | --help) usage; exit 0 ;; esac
+[ "$#" -ge 1 ] && [ "$#" -le "$MAX_ARGS" ] || wrong
+case "$1" in state | on | no | connect) ;; *) wrong ;; esac
+command -v jq >/dev/null 2>&1 || die "needs jq" "$EXIT_FAILED"
+[ -z "${2:-}" ] || cd "$2" 2>/dev/null || die "no such folder: $2"
+"cmd_$1"

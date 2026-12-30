@@ -36,8 +36,8 @@ give_up() { echo "Lanify: $1" >&2; exit 0; }
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 [ -n "${HOME:-}" ] || exit 0
-# shellcheck source=lanify-connection.sh
-source "$here/lanify-connection.sh"
+# shellcheck source=lanify-shared/connection.sh
+source "$here/lanify-shared/connection.sh"
 
 its_folder() {   # its_folder TOOL FOLDER: a settings folder of that tool, by the kit's record or by what the tool leaves there
   local mark marks
