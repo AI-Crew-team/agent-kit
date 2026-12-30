@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CannotRun, fill, Need, needIfMissing } from "../settings.mjs";
+import { CannotRun, fill, Need, needIfMissing, spawnReason } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
@@ -32,7 +32,7 @@ function run(command, args, options) {
   return spawnSync(command, args, { encoding: ENCODING, maxBuffer: BUFFER, ...options });
 }
 
-const reasonOf = (result) => result.error?.message ?? result.stderr.trim().slice(-SHOWN_CHARS);
+const reasonOf = (result) => spawnReason(result, SHOWN_CHARS);
 
 /** The findings in the Go files (paths relative to root): { file, line, key, message }. */
 export function scanGo(root, files, { text }) {

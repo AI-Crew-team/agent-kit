@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted, Need, needIfMissing } from "../settings.mjs";
+import { CannotRun, canonicalString, fill, globSource, isObject, isQuoted, Need, needIfMissing, spawnReason } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const ENCODING = "utf8";
@@ -218,7 +218,7 @@ function report(setup, args, temp) {
   closeSync(out);
   const name = setup.command.join(SPACE);
   if (result.error) {
-    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: result.error.message }), needIfMissing(result.error, command));
+    throw new CannotRun(fill(MESSAGES.NOT_STARTED, { command: name, reason: spawnReason(result, SHOWN_CHARS) }), needIfMissing(result.error, command));
   }
   const text = readFileSync(file, ENCODING);
   const values = { command: name, folder: setup.folder, output: shown([result.stderr, text].join(NEWLINE)) };

@@ -35,6 +35,7 @@ const Failure = Object.freeze({
   LANGUAGE: "cannot check a template in {lang}, only HTML",
   NO_SOURCE: "template src not found: {src}",
   NO_TREE: "this Vue compiler gives no template tree",
+  UNUSABLE_COMPILER: "the Vue compiler at {path} has no parse or no babelParse",
   NO_COMPILER: "no Vue 3 compiler found ({names}); install the project's packages",
   OPTION: "unknown option",
 });
@@ -375,6 +376,7 @@ export function checkTemplate(source, filename, compiler, { keyFunctions = KEY_F
 
 export function compilerFor(file) {
   const require = createRequire(join(resolve(dirname(file)), PACKAGE_JSON));
+  let unusable = "";
   for (const name of COMPILERS) {
     let found;
     try {
@@ -384,7 +386,10 @@ export function compilerFor(file) {
     }
     const compiler = require(found);
     if (compiler.parse && compiler.babelParse) return compiler;
+    unusable = found;
   }
+  // one that is installed and cannot be used is a failure: installing is not what is missing
+  if (unusable) throw new CannotRun(fill(Failure.UNUSABLE_COMPILER, { path: unusable }));
   throw Object.assign(new CannotRun(fill(Failure.NO_COMPILER, { names: COMPILERS.join(LIST_JOIN) })), { need: Need.VUE_COMPILER });
 }
 

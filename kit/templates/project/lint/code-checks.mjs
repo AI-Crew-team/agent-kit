@@ -10,7 +10,7 @@ import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./
 import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
 import { scanSwift } from "./literals/swift.mjs";
-import { CannotRun, fill, isString, loadSettings, matcher, Need, needIfMissing, PROJECT_FILE, Type } from "./settings.mjs";
+import { CannotRun, fill, isString, loadSettings, matcher, Need, needIfMissing, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
 const EXIT_CLEAN = 0;
@@ -210,7 +210,7 @@ function scan(root, language, files, { text, keyFunctions = [] }) {
     });
     const failed = (reason, need) => new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }), need);
     if (result.status !== EXIT_CLEAN && result.status !== EXIT_FINDINGS) {
-      throw failed(result.error?.message ?? result.stderr.trim().slice(-SHOWN_CHARS), needIfMissing(result.error, Need.PYTHON));
+      throw failed(spawnReason(result, SHOWN_CHARS), needIfMissing(result.error, Need.PYTHON));
     }
     let data;
     try {

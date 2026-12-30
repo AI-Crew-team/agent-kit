@@ -44,6 +44,9 @@ const NO_SUCH_COMMAND = "ENOENT";
 /** `need` when a command could not be started because it is not there. One that is there and fails needs nothing installed. */
 export const needIfMissing = (error, need) => (error?.code === NO_SUCH_COMMAND ? need : undefined);
 
+/** Why a spawned program failed: what it wrote, else the spawn's own error, which a program that exits early hides behind. */
+export const spawnReason = (result, limit) => result.stderr?.trim().slice(-limit) || result.error?.message || "";
+
 /** The check could not run: exit 2, never a pass. `need` is set only when the thing is not there to run. */
 export class CannotRun extends Error {
   constructor(message, need) {
