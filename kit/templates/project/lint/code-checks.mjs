@@ -10,7 +10,7 @@ import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./
 import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
 import { scanSwift } from "./literals/swift.mjs";
-import { CannotRun, fill, isString, loadSettings, matcher, Need, needIfMissing, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
+import { CannotRun, fill, isString, loadSettings, answers, matcher, Need, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
 const EXIT_CLEAN = 0;
@@ -208,15 +208,19 @@ function scan(root, language, files, { text, keyFunctions = [] }) {
       stdio: PIPE,
       maxBuffer: BUFFER,
     });
-    const failed = (reason, need) => new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }), need);
+    // asked after a failure only: a shim exits as a scan with findings does, and then writes no report
+    const failed = (reason) => {
+      const need = answers(PYTHON, undefined, { cwd: root }) ? undefined : Need.PYTHON;
+      return new CannotRun(fill(MESSAGES.SCAN_FAILED, { command: PYTHON, reason }), need);
+    };
     if (result.status !== EXIT_CLEAN && result.status !== EXIT_FINDINGS) {
-      throw failed(spawnReason(result, SHOWN_CHARS), needIfMissing(result.error, Need.PYTHON));
+      throw failed(spawnReason(result, SHOWN_CHARS));
     }
     let data;
     try {
       data = JSON.parse(result.stdout);
     } catch (error) {
-      throw failed(error.message);
+      throw failed(spawnReason(result, SHOWN_CHARS) || error.message);
     }
     for (const { file, line, key, message } of data) found.push({ rule: LITERAL_RULE, key, path: file, line, message });
   }

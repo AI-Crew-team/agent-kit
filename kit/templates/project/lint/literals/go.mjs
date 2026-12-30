@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CannotRun, fill, Need, needIfMissing, spawnReason } from "../settings.mjs";
+import { answers, CannotRun, fill, Need, spawnReason } from "../settings.mjs";
 import { shippedByKit } from "./shipped.mjs";
 
 const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
@@ -12,6 +12,9 @@ const SCANNER = fileURLToPath(new URL("./literals.go", import.meta.url));
 const KIT_REPO_MARKER = "kit/project-checks/comment-limit.sh";
 const GO = "go";
 const ASK_ROOT = Object.freeze(["env", "GOROOT"]);
+const ASK_VERSION = Object.freeze(["version"]);
+// the go that is installed, whatever toolchain the project's go.mod asks for
+const LOCAL_TOOLCHAIN = Object.freeze({ GOTOOLCHAIN: "local" });
 const BINARY_DIR = "bin";
 const RUN = "run";
 const NO_TEXT = "--no-text";
@@ -44,7 +47,8 @@ export function scanGo(root, files, { text }) {
   // asked in the project, so that a version manager or a toolchain line picks the project's go
   const asked = run(GO, ASK_ROOT, { cwd: root });
   if (asked.status !== EXIT_OK) {
-    throw new CannotRun(fill(MESSAGES.NO_GO, { count: own.length, reason: reasonOf(asked) }), needIfMissing(asked.error, Need.GO));
+    const there = answers(GO, ASK_VERSION, { cwd: root, env: { ...process.env, ...LOCAL_TOOLCHAIN } });
+    throw new CannotRun(fill(MESSAGES.NO_GO, { count: own.length, reason: reasonOf(asked) }), there ? undefined : Need.GO);
   }
   const go = join(asked.stdout.trim(), BINARY_DIR, GO);
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));

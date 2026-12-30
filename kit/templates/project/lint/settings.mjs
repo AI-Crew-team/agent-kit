@@ -1,4 +1,5 @@
 // What every check of this folder shares: the settings of a project (agent-kit.json), path globs and messages.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -43,6 +44,16 @@ const NO_SUCH_COMMAND = "ENOENT";
 
 /** `need` when a command could not be started because it is not there. One that is there and fails needs nothing installed. */
 export const needIfMissing = (error, need) => (error?.code === NO_SUCH_COMMAND ? need : undefined);
+
+const VERSION_ARGS = Object.freeze(["--version"]);
+const NO_STREAMS = "ignore";
+
+/**
+ * A tool is installed when its version call answers. A version manager's shim with no version set is on PATH and fails
+ * whatever it is asked, so the file alone says nothing. `options` are those of the spawn, its folder among them.
+ */
+export const answers = (command, args = VERSION_ARGS, options = {}) =>
+  spawnSync(command, args, { ...options, stdio: NO_STREAMS }).status === 0;
 
 /** Why a spawned program failed: what it wrote, else the spawn's own error, which a program that exits early hides behind. */
 export const spawnReason = (result, limit) => result.stderr?.trim().slice(-limit) || result.error?.message || "";

@@ -142,7 +142,8 @@ check_vulnerable() {
   if [ -n "${AGENT_KIT_AUDIT_VULN_CMD+set}" ]; then cmd="$AGENT_KIT_AUDIT_VULN_CMD"
   else
     cmd="$(default_vuln_cmd)"
-    [ -z "$cmd" ] || command -v "${cmd%% *}" >/dev/null 2>&1 || cmd=""   # a missing tool is not a finding
+    # a missing tool is not a finding, and one that does not answer its version call is missing
+    [ -z "$cmd" ] || (cd "$dir" && "${cmd%% *}" --version) >/dev/null 2>&1 || cmd=""
   fi
   [ -n "$cmd" ] || return 0
   (cd "$dir" && sh -c "$cmd") >/dev/null 2>&1 || rc=$?

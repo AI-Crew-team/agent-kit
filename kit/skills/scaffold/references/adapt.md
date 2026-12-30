@@ -23,7 +23,7 @@ The audit runs first, before the plan of step 1 and before any question. It read
 A finding is critical or an improvement, and small or large. The five critical problems, each with the command behind it:
 
 - A runtime past end of support (the Node, Go or Python version pinned in `.nvmrc`, `.node-version`, `engines.node`, `go.mod` or `pyproject.toml`, compared with `references/eol.json`).
-- A known vulnerability of high severity: `pnpm audit --audit-level high`, `npm audit --audit-level=high` or `govulncheck ./...`, chosen from the manifest. `AGENT_KIT_AUDIT_VULN_CMD` replaces it. A missing tool is not a finding.
+- A known vulnerability of high severity: `pnpm audit --audit-level high`, `npm audit --audit-level=high` or `govulncheck ./...`, chosen from the manifest. `AGENT_KIT_AUDIT_VULN_CMD` replaces it. A missing tool is not a finding, and one that does not answer `--version` is missing.
 - A secret in the repository: `gitleaks` over the working tree and the history. The value is never printed. Rotate it first, then remove it.
 - No lockfile (a Go module with `require` and no `go.sum` counts).
 - No automated check: no test script, test runner, test file or tests folder.
