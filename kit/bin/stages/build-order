@@ -3,8 +3,8 @@
 # Usage: kit/bin/stages/build-order N [--first]
 #   Reads <private_dir>/features/N-*/planning-handoff.md in the main worktree. A list line (`-`, `*`, `+`, `1.` or `1)`)
 #   is a slice: its id (Markdown marks and `#` stripped), an optional `(local)`, a title, and `after <id> (<reason>)`
-#   for each predecessor, or `after 12, 13`, or `after 12 and 13`. `after nothing` means none. Reasons are never read as
-#   ids. An indented line belongs to the entry above, and a heading ends the list.
+#   for each predecessor, or `after 12, 13`, or `after 12 and 13`, also in a bracket (`(after 12, 13)`) when one of its ids
+#   is listed. `after nothing` means none. Reasons are never read as ids. An indented line belongs to the entry above, and a heading ends the list.
 #   Prints one line per slice in the listed order, tab separated: id, filed or local, predecessors (or -), title.
 #   --first prints only the first slice that comes after nothing.
 #   Exit 0 listed. Exit 1, with one line, on an id listed twice, a predecessor that is not listed, or a cycle. Exit 2 on a
@@ -14,7 +14,7 @@ set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_NOTHING=3
-readonly HELP_LINES='2,13p'
+readonly HELP_LINES='2,12p'
 readonly TOOL=build-order
 readonly OPT_FIRST=--first
 readonly PLAN_FILE=planning-handoff.md
@@ -103,9 +103,23 @@ FIRST="$first" NAME="$TOOL" perl -CSD -e '
         $next = qr/^[*_`\]]*(?:\s*(?:,\s*and\s|,|&|\sand\s))\s*$marks($word)/;
       }
     }
-    $s->{after} = \@after;
 
     my @cuts = (length $masked);
+    # A bracket that is only "after <ids>" names predecessors, unless it follows a predecessor and so is its reason.
+    my $mark = qr/[*_`\]]*/;
+    my $list = qr/$marks$word$mark(?:\s*(?:,\s*and\s|,|&|\sand\s)\s*$marks$word$mark)*/;
+    while ($masked =~ /\((\x01*)\)/g) {
+      my ($at, $from, $length) = ($-[0], $-[1], $+[1] - $-[1]);
+      next if substr($masked, 0, $at) =~ /(?<![\w-])after\s+$list\s*$/i;
+      next unless substr($s->{rest}, $from, $length) =~ /^\s*after\s+($list)\s*$/i;
+      my @named = map { /^$marks($word)/ ? predecessor($1) : undef } split /\s*(?:,\s*and\s|,|&|\sand\s)\s*/, $1;
+      next if grep { !defined } @named;
+      next unless grep { $listed{$_} } @named;
+      push @after, grep { !$seen{$_}++ } @named;
+      push @cuts, $at;
+    }
+    $s->{after} = \@after;
+
     push @cuts, $-[0] if $masked =~ /\s\|(?=\s|$)/;
     push @cuts, $-[0] if $masked =~ /;/;
     push @cuts, $-[0] if $masked =~ /:\s/;

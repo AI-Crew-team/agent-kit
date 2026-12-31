@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
 # parent-command: the lines a closing message puts under Run next for item N, the parent of the item that was just done.
-# Usage: kit/bin/stages/parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3]
+# Usage: kit/bin/stages/parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3] [--after C]
 #   With two or more slices in N's build order (kit/bin/stages/build-order) it prints the command that builds the full
 #   scope and, where the tool has a one-slice build, the line for the first slice. --loop says the autoloop runs N.
 #   --tool defaults to claude; --in-t3 gives Codex its slice line.
-#   An XL (the `Size:` line of item.md, else `tracker.size`; an `agent:` value is skipped) walks its build order: the
+#   An XL (its size read as kit/bin/stages/item-size does, a `Size estimate:` aside) walks its build order: the
 #   first child that has not landed gets its ship or build command, or /planning when its spec is not approved. --loop
 #   changes nothing for an XL.
+#   --after C, for an XL: its child C is ready but not merged yet, so C counts as landed and the first line says so.
 #   While a prerequisite of N in another repository is open (kit/bin/gates/prerequisites), the first line is
 #   "First `<id>` in <name>, then #N: the same command does both.", also with fewer than two slices.
 #   Otherwise one slice, none, or no planning handoff prints nothing: the caller names `/build N`.
-#   Exit 0 printed or nothing to print. Exit 1, with one line, when the build order or the prerequisites are broken. Exit 2 on a usage error or
-#   outside a git worktree.
+#   Exit 0 printed or nothing to print. Exit 1, with one line, when the build order or the prerequisites are broken.
+#   Exit 2 on a usage error, an --after that names no child of an XL N, or outside a git worktree.
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
+source "$(dirname "$0")/tracker-lib.sh"
 source "$(dirname "$0")/../gates/prerequisites.sh"
 readonly EXIT_USAGE=2
 readonly HELP_LINES='2,15p'
 readonly TOOL=parent-command
-readonly USAGE="usage: parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3]"
-readonly OPT_LOOP=--loop OPT_TOOL=--tool OPT_IN_T3=--in-t3
+readonly USAGE="usage: parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3] [--after C]"
+readonly OPT_LOOP=--loop OPT_TOOL=--tool OPT_IN_T3=--in-t3 OPT_AFTER=--after
 readonly TOOL_CLAUDE=claude TOOL_CODEX=codex TOOL_GROK=grok TOOL_ANTIGRAVITY=antigravity
 readonly SIGIL_SLASH=/ SIGIL_DOLLAR='$'
 readonly BUILD_ORDER=build-order LANDED_REFS=landed-refs SPEC_APPROVED=spec-approved
@@ -31,12 +33,7 @@ readonly FIRST_FREE=-
 readonly MIN_SLICES=2
 readonly ITEM_FILE=item.md
 readonly PLAN_FILE=planning-handoff.md
-readonly SIZE_KEY=.tracker.size
-readonly SIZE_LABEL=Size:
 readonly SIZE_XL=XL
-readonly AGENT_PREFIX=agent:
-readonly ITEM_PLACEHOLDER='<N>'
-readonly TRACKER_TIMEOUT_S=10
 
 # The printed texts. %s is filled in the order the arguments are named in the comment above each.
 # sigil, id, id, count
@@ -57,9 +54,13 @@ readonly TEXT_CHILD_PLAN='`%splanning %s` plans the next child of #%s, %s.\n'
 readonly TEXT_FIRST='First `%s` in %s, then #%s: the same command does both.\n'
 # id
 readonly TEXT_ALL_LANDED='Every child of #%s has landed.\n'
+# child
+readonly TEXT_AFTER='After #%s merges: '
+# child, id
+readonly TEXT_AFTER_ALL_LANDED='After #%s merges, every child of #%s has landed.\n'
 
 die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
-n="" loop=0 in_t3=0 tool="$TOOL_CLAUDE"
+n="" loop=0 in_t3=0 tool="$TOOL_CLAUDE" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -68,6 +69,9 @@ while [ $# -gt 0 ]; do
     "$OPT_TOOL")
       [ $# -gt 1 ] || die "$USAGE"
       tool="$2"; shift ;;
+    "$OPT_AFTER")
+      [ $# -gt 1 ] && [ -n "$2" ] || die "$USAGE"
+      ready="${2#\#}"; shift ;;
     -*) die "$USAGE" ;;
     *) [ -z "$n" ] && [ -n "$1" ] || die "$USAGE"; n="${1#\#}" ;;
   esac
@@ -89,25 +93,17 @@ order() {
   [ "$rc" -eq 0 ] || exit "$rc"
 }
 
-# size_of ID: the item's size, or nothing.
+# size_of ID: the item's size from item.md, else the tracker, or nothing.
 size_of() {
-  local dir size="" cmd top
+  local dir size="" cmd
   dir="$(handoff_dir "$TOOL" "$1")" || dir=""
-  if [ -n "$dir" ] && [ -f "$dir/$ITEM_FILE" ]; then
-    size="$(awk -v label="$SIZE_LABEL" 'index($0, label) == 1 { sub("^" label "[ \t]*", ""); print $1; exit }' "$dir/$ITEM_FILE")"
+  [ -z "$dir" ] || [ ! -f "$dir/$ITEM_FILE" ] || size="$(size_word "$dir/$ITEM_FILE" "$LIB_SIZE_LABEL")"
+  if ! is_size "$size"; then
+    cmd="$(size_command "$1")"
+    case "$cmd" in '' | "$LIB_AGENT_PREFIX"*) return 0 ;; esac
+    size="$(tracker_size "$cmd")"
   fi
-  if [ -z "$size" ]; then
-    cmd="$(project_key "$SIZE_KEY")"
-    case "$cmd" in '' | "$AGENT_PREFIX"*) return 0 ;; esac
-    cmd="${cmd//"$ITEM_PLACEHOLDER"/$1}"
-    top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
-    # The whole process group is killed, so a command that hangs does not hold the caller's pipe.
-    size="$(cd "$top" && perl -e 'my $t = shift; my $p = fork // exit 1;
-      if (!$p) { setpgrp(0, 0); exec @ARGV or exit 1 }
-      local $SIG{ALRM} = sub { kill "KILL", -$p; exit 1 };
-      alarm $t; waitpid $p, 0; exit($? != 0)' "$TRACKER_TIMEOUT_S" sh -c "$cmd" 2>/dev/null </dev/null)" || return 0
-  fi
-  printf '%s' "$size" | tr -d '[:space:]'
+  printf '%s' "$size"
 }
 
 # slice_count: the slices in ORDER.
@@ -137,19 +133,24 @@ full_scope() {
 
 # next_child ID: the lines for the first child of the XL, in ORDER, that has not landed.
 next_child() {
-  local id="$1" child kind after title children="$ORDER"
+  local id="$1" child kind after title approved children="$ORDER"
   while IFS=$'\t' read -r child kind after title; do
+    [ "$child" != "$ready" ] || continue
     "$(kit_tool "$LANDED_REFS")" "$child" >/dev/null 2>&1 </dev/null && continue
+    approved=0
     if "$(kit_tool "$SPEC_APPROVED")" "$child" >/dev/null 2>&1 </dev/null; then
+      approved=1
       order "$child"
-      if [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then full_scope "$child" 0
-      else printf "$TEXT_CHILD_BUILD" "$sigil" "$child" "$child" "$title"; fi
-    else
-      printf "$TEXT_CHILD_PLAN" "$sigil" "$child" "$id" "$title"
     fi
+    # After order, so that a broken build order of the child prints nothing.
+    [ -z "$ready" ] || printf "$TEXT_AFTER" "$ready"
+    if [ "$approved" -eq 0 ]; then printf "$TEXT_CHILD_PLAN" "$sigil" "$child" "$id" "$title"
+    elif [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then full_scope "$child" 0
+    else printf "$TEXT_CHILD_BUILD" "$sigil" "$child" "$child" "$title"; fi
     return 0
   done <<<"$children"
-  printf "$TEXT_ALL_LANDED" "$id"
+  if [ -n "$ready" ]; then printf "$TEXT_AFTER_ALL_LANDED" "$ready" "$id"
+  else printf "$TEXT_ALL_LANDED" "$id"; fi
 }
 
 # first_open ID: the line for the first open prerequisite of ID in another repository, if any.
@@ -165,13 +166,18 @@ first_open() {
 
 git rev-parse --git-common-dir >/dev/null 2>&1 || die "not in a git worktree"
 order "$n"
+is_xl=0
+[ -z "$ORDER" ] || [ "$(size_of "$n")" != "$SIZE_XL" ] || is_xl=1
+if [ -n "$ready" ]; then
+  [ "$is_xl" -eq 1 ] || die "$OPT_AFTER is for a child of an XL, and #$n is no XL with a build order"
+  printf '%s\n' "$ORDER" | cut -f1 | grep -qxF -- "$ready" || die "#$ready is not in the build order of #$n"
+fi
 # Only a plan that has the section is asked: the gate also needs a handoff folder and an approved spec.
 dir="$(handoff_dir "$TOOL" "$n" 2>/dev/null)" || dir=""
 if [ -n "$dir" ] && [ -n "$(prereq_entries "$dir/$PLAN_FILE" 2>&1)" ]; then first_open "$n"; fi
-[ -n "$ORDER" ] || exit 0
-if [ "$(size_of "$n")" = "$SIZE_XL" ]; then
+if [ "$is_xl" -eq 1 ]; then
   next_child "$n"
-elif [ "$(slice_count)" -ge "$MIN_SLICES" ]; then
+elif [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then
   full_scope "$n" "$loop"
 fi
 exit 0
