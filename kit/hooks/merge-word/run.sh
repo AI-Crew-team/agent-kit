@@ -77,9 +77,8 @@ readonly TAGS_LIB=../push-guard/tags.sh
 readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
 readonly GRANTS_LIB=grants.sh
-readonly BEYOND_QUESTION="the owner's word answered a question that did not name this."
+readonly BEYOND_QUESTION="the owner's word does not cover this: the last question did not ask for it, or they took it back since."
 readonly ASK_BOTH="The owner answered \"both\", but the question before it did not name exactly two requests."
-readonly HELD_BACK="the owner held this request back, in their latest message or before it."
 readonly WORKING_WORDS="\"merge\", \"merge !6\" or \"merge !6 and !7\" (with their own numbers), or \"yes\" to the question code-host ask prints"
 readonly QUOTE_CHARS=80
 readonly NEXT_AGENT="Next step, you (the agent):"
@@ -491,13 +490,11 @@ check() {
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
     [ -z "$reason" ] || worded=1
   fi
-  # A bare "merge" that answered a question covers what the question named, not what came up since.
+  # A bare "merge" covers what the last question asked for, less what was refused since.
   if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     grants_read "$transcript" "$names" || exit 1
     if beyond_question "$merges" "$landings"; then
       reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
-    elif held_back "$merges" "$landings"; then
-      reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $HELD_BACK $NEXT_AGENT $ASK_ONCE" worded=1
     fi
   fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.

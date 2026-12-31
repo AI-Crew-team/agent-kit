@@ -2,9 +2,8 @@
 # The one reader of a message that may approve a merge. lib.sh runs it for a typed "merge" (owner_order_items) and
 # merge-word's asks.pl asks it about an answer to the agent's question. Pushes and tags keep lib.sh's strict reader.
 #
-# The WHOLE message has to be in the short list below, or it approves nothing:
-#   yes, thanks and the like; "merge", alone or with it, them, all, both or requests; "don't merge 9" beside a named order;
-#   and one further everyday order, without a condition, a time or a number.
+# The WHOLE message has to be in this short list, or it approves nothing: yes, thanks and the like; "merge", alone or with
+# it, them, all, both or requests; "don't merge 9" beside a named order; one further everyday order without a number.
 use strict;
 use warnings;
 use Encode qw(decode encode);
@@ -19,7 +18,7 @@ my $ACK = qr/(?:(?:$YES|$FILL|$WIDE)\b[\s,:-]*)/i;
 my $NOUN = qr/(?:(?:a|an|the|this|that|another|all|my|our)\s+)?(?:(?:new|old|next)\s+)*(?:threads?|sessions?|agents?|tests?|checks?|suites?|tasks?|cards?|issues?|items?|reviews?|mutes?|branch(?:es)?|worktrees?|labels?|docs|changelog|readme)\b/i;
 # A version right after a model's name is part of the name ("on sonnet 5.6"), and no number of a request.
 my $MODEL = qr/(?:sonnet|opus|haiku|fable|gpt|gemini|grok|codex|claude|astra)(?:[\s-]\d+(?:\.\d+)*)?/i;
-my $PURPOSE = qr/(?:\s+on\s+(?:$MODEL|[a-z]+))?(?:\s+to\s+(?:fix|solve|check|do|handle)\s+(?:(?:the|these|those|this)\s+)?(?:problems?|issues?|bugs?|it|them|that|this)\b)?/i;
+my $PURPOSE = qr/(?:\s+on\s+$MODEL)?(?:\s+to\s+(?:fix|solve|check|do|handle)\s+(?:(?:the|these|those|this)\s+)?(?:problems?|issues?|bugs?|it|them|that|this)\b)?/i;
 # The everyday orders. "close it" is none: it may turn the request itself down.
 my $ORDER = qr/(?:continue(?:\s+with\s+(?:the\s+)?(?:next|rest)(?:\s+one)?)?(?:\s+with\s+it)?|carry\s+on|run\s+\/[a-z][a-z-]*|(?:release|deploy|push|ship|report|tell\s+me)(?:\s+(?:it|them|this))?|(?:run|open|start|create|make|launch|spawn|do|send|write|update|check|finish|move|add|fix)\s+(?:(?:it|them)\b|$NOUN$PURPOSE)|(?:close|delete|remove|clean\s+up)\s+$NOUN$PURPOSE)/i;
 my $FURTHER = qr/(?:after\s+the\s+merge\b\s*,?\s*)?$ORDER(?:[\s,]+(?:please|pls|now|thanks)\b)*/i;
@@ -37,7 +36,6 @@ sub read_message {
   $t = encode('UTF-8', $chars);
   $t =~ s{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>}{ }gs;
   $t =~ s{```.*?```}{ }gs;
-  $t =~ s/^[ \t]*>.*$/ /gm;
   $t =~ s{(?<![a-z0-9])[`"\x27][ \t]*(#?$ID)[ \t]*[`"\x27](?![a-z0-9])}{ $1 }gi;
   return if $t =~ /\?/;
   # A picking word beside a number: which one is meant is not parsed.

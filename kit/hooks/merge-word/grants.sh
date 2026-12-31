@@ -21,6 +21,8 @@ readonly GRANT_DENIED_ALL='*'
 # What asks.pl names for a message that answered a question and holds something unread: no request has this number.
 readonly GRANT_NOTHING=0
 readonly GRANT_STRICT_FLAG=--strict
+# The key in GRANT_SINCE of what was typed since the last question, for a bare "merge".
+readonly GRANT_BARE_SINCE=bare
 
 # One line per owner event of the transcript, as asks.pl reads them: the owner's messages (owner_marks), each with the
 # agent's message directly before it, the answers picked in AskUserQuestion, and interrupts.
@@ -68,9 +70,9 @@ grant_events() {   # grant_events TRANSCRIPT
 # GRANT_ASKED with what the question before a bare latest "merge" named, GRANT_SAID with the latest words about a merge that are no approval, and GRANT_NOTE with why the latest message's yes counts for nothing.
 grants_read() {
   local transcript="$1" names="$2" events rows row type a b c d e text named name denied="" latest=1
-  GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_ASKED_AT="" GRANT_SAID="" GRANT_TAKEN="" GRANT_LATER="" GRANT_SINCE="" GRANT_QUESTION=""
-  local bound="" bare="" again="" again_at=""
-  GRANT_BARE=""
+  GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_ASKED_AT="" GRANT_SAID="" GRANT_LATER="" GRANT_SINCE="" GRANT_SCOPED=""
+  local bound="" bare="" asked="" cover="" where="" since=""
+  GRANT_BARE="" GRANT_GONE=""
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
   events="$(grant_events "$transcript")" || return 1
   [ -n "$events" ] || return 0
@@ -87,31 +89,23 @@ grants_read() {
       D) denied="$denied$a"$'\n' ;;
       T) GRANT_LATER="$GRANT_LATER$a ; " ;;
       B) bound="$a" ;;
-      K) GRANT_TAKEN="$GRANT_TAKEN$a"$'\n' ;;
+      Q) where="$a" asked="$b" cover="$c" GRANT_GONE="$d" since="$e$text" ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
-      R)
-        # An order after a general stop: a, b: time and folder of the last question, c: the request, d: the message.
-        d="${d//$'\x1e'/$'\n'}"
-        # shellcheck disable=SC2086  # the branch names are separate arguments
-        named="$(APPROVE_ITEMS=owner_order_items; named_requests "$d" $names)" && [ -z "$named" ] || continue
-        grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied"
-        again="$again$c"$'\n' again_at="$b" ;;
       C)
         # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named.
         if [ "$e" = "$REQUEST_NAMED$GRANT_NOTHING" ]; then
-          [ -z "$latest" ] || GRANT_ASKED="$e" GRANT_ASKED_AT="$d" latest=""
+          [ -z "$latest" ] || GRANT_ASKED="$e" GRANT_ASKED_AT="$d" GRANT_SCOPED=1 latest=""
           continue
         fi
         text="${text//$'\x1e'/$'\n'}"
         # shellcheck disable=SC2086  # the branch names are separate arguments
         named="$(APPROVE_ITEMS=owner_order_items; named_requests "$text" $names)" || continue
-        # A bare word of the latest message that answered a question covers what the question named (GRANT_ASKED).
         if [ -n "$latest" ]; then
-          GRANT_QUESTION="$e"
-          if [ -z "$named" ]; then bare=1 GRANT_ASKED="${e// /$'\n'}" GRANT_ASKED_AT="$d"
+          if [ -z "$named" ]; then bare=1
           else
             # A number the question linked means that request, not one of the same number elsewhere.
             GRANT_ASKED="$(linked_only "$named" "$e")" GRANT_ASKED_AT="$d"
+            [ -z "$GRANT_ASKED" ] || GRANT_SCOPED=1
           fi
         fi
         latest=""
@@ -123,9 +117,13 @@ grants_read() {
     esac
   done <<<"$rows"
   GRANT_BARE="$bare"
-  [ -z "$bare" ] || [ -n "$GRANT_ASKED" ] || GRANT_ASKED="${bound// /$'\n'}"
-  # After a general stop the word covers the last question's requests and no other.
-  [ -z "$again" ] || [ -z "$bare" ] || [ -n "$GRANT_QUESTION" ] || GRANT_ASKED="${again%$'\n'}" GRANT_ASKED_AT="$again_at"
+  [ -n "$bare" ] || return 0
+  # A bare "merge": the last question's requests, less the refused; with no question, those the agent's message linked.
+  # After a general stop the word alone covers nothing: what it takes again is in GRANTS, at the question's commits.
+  if [ "$asked" = stopped ]; then GRANT_ASKED="" GRANT_SCOPED=1
+  elif [ -n "$asked" ]; then GRANT_ASKED="${cover// /$'\n'}" GRANT_ASKED_AT="$where" GRANT_SCOPED=1
+  elif [ -n "$bound" ]; then GRANT_ASKED="${bound// /$'\n'}" GRANT_SCOPED=1; fi
+  [ -z "$since" ] || GRANT_SINCE="$GRANT_SINCE$GRANT_BARE_SINCE$UNIT_SEP$since"$'\n'
 }
 
 # The links NAMED means, when the question linked every number of it, else nothing.
@@ -159,7 +157,6 @@ grant_add() {
     [ "${line##*[#-]}" = "$number" ] || continue
     # A held link is that request; a held number is every request of that number.
     case "$line$4" in "$LINK_PREFIX"*"$LINK_PREFIX"*) [ "$line" = "$4" ] || continue ;; esac
-    GRANT_TAKEN="$GRANT_TAKEN$4"$'\n'
     return 0
   done <<<"$5"
   [ -z "$GRANT_LATER" ] || GRANT_SINCE="$GRANT_SINCE$2$UNIT_SEP$GRANT_LATER"$'\n'
@@ -262,27 +259,35 @@ is_long_lived() {   # is_long_lived BRANCH NAMES
   return 1
 }
 
-# Exit 0 when a merge or a land goes beyond what the question before the latest bare "merge" named (GRANT_ASKED). What the
-# hook cannot tie to a request (a variable for its number, a branch with no linked record) counts as beyond it.
+# Exit 0 when a merge or a land goes beyond what the latest bare "merge" covers (GRANT_ASKED), or is of a request the owner
+# took back. What the hook cannot tie to a request (a variable for its number, a branch with no linked record) is beyond.
 beyond_question() {   # beyond_question MERGES LANDINGS
-  local kind ref repo runs_in dir asked
-  [ -n "$GRANT_ASKED" ] || return 1
+  local kind ref repo runs_in dir
+  [ -n "$GRANT_SCOPED$GRANT_GONE$GRANT_SINCE" ] || return 1
   while IFS="$UNIT_SEP" read -r kind ref _ repo runs_in _; do
     [ -n "$kind" ] || continue
     [ "$ref" != "$UNKNOWN" ] || return 0
     dir="${runs_in:-$MW_CWD}"
     [ -n "$ref" ] || ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    asked="$(asked_in "${dir}")"
-    [ -n "$ref" ] && [ -n "$asked" ] && merge_named "$asked" "$ref" "$runs_in" "$repo" || return 0
+    covered "$dir" "$ref" "$runs_in" "$repo" || return 0
   done <<<"$1"
   while IFS="$UNIT_SEP" read -r kind dir _ _; do
     [ -n "$kind" ] || continue
-    [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || return 0
-    ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    asked="$(asked_in "$dir")"
-    [ -n "$ref" ] && [ -n "$asked" ] && merge_named "$asked" "$ref" "$dir" "" || return 0
+    [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || { [ -z "$GRANT_SCOPED" ] && continue; return 0; }
+    covered "$dir" "$(reviewed_request "$dir" "$(branch_of "$dir")")" "$dir" "" || return 0
   done <<<"$2"
   return 1
+}
+
+# By its number, or by the branch or item a later message named; and in the scope of the word, where it has one.
+covered() {   # covered DIR REF RUNS_IN REPO
+  local number="" asked
+  [ -z "$2" ] || number="$(request_number "$2")"
+  [ -z "$number" ] || [[ " $GRANT_GONE " != *" $number "* ]] || return 1
+  [ -z "$2" ] || ! named_since "$GRANT_BARE_SINCE" "$1" "$2" || return 1
+  [ -n "$GRANT_SCOPED" ] || return 0
+  asked="$(asked_in "$1")"
+  [ -n "$2" ] && [ -n "$asked" ] && merge_named "$asked" "$2" "$3" "$4"
 }
 
 # GRANT_ASKED as it holds in folder DIR: a bare number is a request of the repository the question was asked in.
@@ -297,38 +302,6 @@ asked_in() {   # asked_in DIR
     esac
     printf '%s\n' "$name"
   done <<<"$GRANT_ASKED"
-}
-
-# Exit 0 when a merge or a land under a bare word is of a request the owner took back. It returns when the question before
-# that word names it again, or the owner does.
-held_back() {   # held_back MERGES LANDINGS
-  local kind ref repo runs_in dir
-  [ -n "$GRANT_BARE" ] && [ -n "$GRANT_TAKEN$GRANT_SINCE" ] || return 1
-  while IFS="$UNIT_SEP" read -r kind ref _ repo runs_in _; do
-    [ -n "$kind" ] || continue
-    [ "$ref" != "$UNKNOWN" ] || return 0
-    dir="${runs_in:-$MW_CWD}"
-    [ -n "$ref" ] || ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    ! was_taken "$dir" "$ref" || return 0
-  done <<<"$1"
-  while IFS="$UNIT_SEP" read -r kind dir _ _; do
-    [ -n "$kind" ] && [ "$dir" != "$UNKNOWN" ] || continue
-    ref="$(reviewed_request "$dir" "$(branch_of "$dir")")"
-    ! was_taken "$dir" "$ref" || return 0
-  done <<<"$2"
-  return 1
-}
-
-# By its number, or by the branch or item a later message named.
-was_taken() {   # was_taken DIR REF
-  local number at
-  [ -n "$2" ] && number="$(request_number "$2")" && [ -n "$number" ] || return 1
-  ! grep -qE -- "[#-]$number( |\$)" <<<"$GRANT_QUESTION" || return 1
-  ! grep -qE -- "[#-]$number\$" <<<"$GRANT_TAKEN" || return 0
-  while IFS="$UNIT_SEP" read -r at _; do
-    [ -z "$at" ] || ! named_since "$at" "$1" "$2" || return 0
-  done <<<"$GRANT_SINCE"
-  return 1
 }
 
 # A land command lands the branch of its folder: an approval of that branch's request (or item) at its HEAD covers it.

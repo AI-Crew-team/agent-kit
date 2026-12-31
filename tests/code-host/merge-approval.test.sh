@@ -384,6 +384,57 @@ after_stop wait; git -C "$tmp/ra" commit -q --allow-empty -m 'new work after the
 held 'a new commit after the question' "$A"; pass 'the unchanged one' "$B"
 git -C "$tmp/ra" reset -q --hard 'HEAD~1'
 
+# --- What the owner typed is read whole by every cancel check, and one record holds what is refused. ----------------------
+# after_yes MESSAGE [NEXT]: "yes" to the question about A and B, then MESSAGE, then NEXT when given.
+after_yes() {
+  setup "$ask_ab"; add "$(owner yes)" "$(says 'Done.')" "$(owner "$1")"
+  [ -z "${2:-}" ] || add "$(says ok)" "$(owner "$2")"
+}
+readonly DONT=$'don\x27t'
+for w in '> stop' "$DONT **proceed**" 'scratching that' 'No need to proceed' 'merge both tomorrow' 'no problem' '- hold' '8) wait'; do
+  cancels 'the whole message' "$w"
+  after_yes "$w" merge; pass "and merge takes it again ($w)" "$A" "$B"
+done
+after_yes "$B. Only this one"; held 'a pick after a number and a stop' "$A" "$B"
+after_yes "$B. Only this one" thanks; held 'a pick after a number and a stop, then thanks' "$A" "$B"
+after_yes "$B. Only this one" merge; held 'a pick, then merge' "$A" "$B"
+for next in '' thanks merge; do
+  after_yes "$B. close it" "$next"; held "a leading number names a request ($next)" "$B"; pass "the other one ($next)" "$A"
+done
+for w in 'merge. run tests on hold' 'merge. run tests on Friday'; do
+  setup "$ask_ab"; add "$(owner "$w")"; held "a free word after on ($w)" "$A" "$B"
+done
+setup "$ask_ab"; add "$(owner "> stop${nl}merge")"; held 'a quoted line beside the order is not left out' "$A" "$B"
+
+# The table: every way to refuse x the next message x what may merge of A, B (asked about) and C (never asked about).
+ask_two="1. Can I merge $LA?${nl}2. Can I merge $LB?"
+# row REFUSAL NEXT ALLOWED...: ALLOWED merge, the other ones of A, B and C do not.
+row() {
+  local refusal="$1" next="$2" n; shift 2
+  if [ "$refusal" = numbered ]; then setup "$ask_two"; add "$(owner '1. yes 2. no')"
+  else setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "$refusal")"; fi
+  add "$(says ok)" "$(owner "$next")"
+  for n in "$A" "$B" "$C"; do
+    case " $* " in *" $n "*) pass "table ($refusal, $next)" "$n" ;; *) held "table ($refusal, $next)" "$n" ;; esac
+  done
+}
+# refusal                     merge         yes           merge B       thanks
+while IFS='|' read -r refusal on_merge on_yes on_named on_thanks; do
+  # shellcheck disable=SC2086  # a list of request numbers
+  { row "$refusal" merge $on_merge; row "$refusal" yes $on_yes; row "$refusal" "merge #$B" $on_named; row "$refusal" thanks $on_thanks; }
+done <<EOF
+$B is broken|$A|$A|$A $B|$A
+numbered|$A|$A|$A $B|$A
+$DONT merge $B|$A||$B|
+close $B|$A|$A|$A $B|$A
+merge only $A|||$B|
+wait|$A $B||$B|
+hold $A and $B|$A $B||$B|
+EOF
+for w in "merge $A. $DONT merge $B" "stop. $DONT merge $B"; do
+  after_yes "$w" merge; held "refused in words, then merge ($w)" "$B" "$C"; pass "the other one ($w)" "$A"
+done
+
 # --- A negated sentence or a delivery beside a named order is read whole. --------------------------------------------------
 for w in "merge !$A. Don't merge it before #$OTHER_REQUEST is in" "merge !$A. Do not merge before $MINUTES am" \
   "merge !$A. Don't ship it until #$OTHER_REQUEST is fixed" "merge !$A and !$B. Don't merge anything before #$OTHER_REQUEST" \

@@ -24,6 +24,8 @@ In Claude Code, also inside T3 Code, you approve once. When the agent asks "Can 
 3. An approval counts only when the whole message is one.
 4. "merge" after a stop approves what the agent last asked about, and lasts like any other approval.
 
+A bare "merge" never covers more than the last question asked for, and leaves out what you refused since.
+
 A message that only names a request takes that one back ("close #9"). Other messages keep the approval: after "tests are red" the hook does not stop the merge, the agent has to. In Codex, Grok and Antigravity only your latest message counts, and it has to say "merge". Tags, releases and pushes to long-lived branches need the word in your latest message in every tool. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
 
 In Antigravity, Codex and Grok the session must also prove that you typed the word:
