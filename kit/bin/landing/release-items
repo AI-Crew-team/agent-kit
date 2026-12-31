@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What ships: every item whose landing commit is on the dev branch and not on the production branch.
-# Usage: kit/bin/landing/release-items [--dev REF] [--prod REF]
+# Usage: kit/bin/landing/release-items [--one-way] [--dev REF] [--prod REF]
 #   Lists the first-parent line of PROD..DEV and reads each commit's `Refs:` trailer, as landed-refs does, a squash behind
 #   a merge commit included (`landing_line` in lib.sh): every id in a
 #   trailer is a landed item, with a leading `#` removed. An id that a landed item lists as its slice is left out: a line
@@ -22,6 +22,11 @@
 #   that is no id is named as `release-items: unreadable Refs: <short sha> <subject> (Refs: <trailer>)`. Neither line
 #   changes stdout or the exit code. Exit 2 on a usage error, a ref that is not a commit, a missing jq, outside a git worktree, or
 #   several handoff folders for one id.
+#   --one-way prints only what /release shows before the release word (docs/blast-radius.md, section 9): for each item of
+#   the list above whose door is one-way, `<id> <title>: <what a revert does not restore>`, and for one with no readable
+#   final door on this machine `<id> <title>: door not recorded on this machine, read its change request`. The door is the
+#   last final `Door:` line of item.md under features/ or shipped/, else a `One-way (...)` line in the item's landing
+#   commits (landing-message writes it there). The exit codes are the same.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
@@ -66,13 +71,21 @@ readonly PULL_NUMBER_TEXT='pull request #'
 readonly ALREADY_LISTED=' (already listed)'
 readonly COUNTED_FORMAT='%h%x1f%s%x1f%(trailers:key=Refs,valueonly,separator=%x2C)'
 readonly ONE_COMMIT=1
+readonly OPT_ONE_WAY=--one-way
+# The line of a landing commit that carries the change request's "Can it be undone" of a one-way change.
+readonly COMMIT_ONE_WAY_RE='^([-*] )?One-way \((.*)\).*$'
+readonly COMMIT_REASON_GROUP=2
+readonly REASON_JOINT='; '
+readonly NOT_RECORDED='door not recorded on this machine, read its change request'
+readonly NO_REASON='its door line names no reason, read its change request'
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-dev="" prod=""
+dev="" prod="" one_way=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    "$OPT_ONE_WAY") one_way=1; shift ;;
     "$OPT_DEV") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "release-items: --dev needs a ref" >&2; exit "$EXIT_USAGE"; }; dev="$2"; shift "$FLAG_AND_VALUE" ;;
     "$OPT_PROD") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || { echo "release-items: --prod needs a ref" >&2; exit "$EXIT_USAGE"; }; prod="$2"; shift "$FLAG_AND_VALUE" ;;
-    *) echo "release-items: unknown argument: $1 (usage: release-items [--dev REF] [--prod REF])" >&2; exit "$EXIT_USAGE" ;;
+    *) echo "release-items: unknown argument: $1 (usage: release-items [--one-way] [--dev REF] [--prod REF])" >&2; exit "$EXIT_USAGE" ;;
   esac
 done
 die() { echo "release-items: $*" >&2; exit "$EXIT_USAGE"; }
@@ -222,13 +235,15 @@ report_no_id() {
 
 # 1. every id in a Refs trailer, once, in landing order
 landed=()
+commits=()
 line_oldest="$(landing_line "$prod..$dev" | reverse_lines)"
 [ -n "$line_oldest" ] || exit 0
 # shellcheck disable=SC2086  # one sha per line, split on purpose
 report_unreadable $line_oldest
 out=()
-while IFS=$'\t' read -r _ refs; do
+while IFS=$'\t' read -r sha refs; do
   [ -n "${refs:-}" ] || continue
+  commits+=("$sha$FIELD_SEP$refs")
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     in_list "$id" ${landed[@]+"${landed[@]}"} || landed+=("$id")
@@ -273,13 +288,56 @@ for id in ${items[@]+"${items[@]}"}; do
   out=("${out[@]:0:$last}" "$parent" "${out[@]:$last}")
 done
 
+# title_of ID DIR: the `Title:` line of DIR's item.md, else the folder's slug.
+title_of() {
+  local title
+  title="$(value "$2/$ITEM_FILE" "$KEY_TITLE")"
+  [ -n "$title" ] || { title="${2##*/}"; title="${title#"$1"-}"; }
+  printf '%s\n' "$title"
+}
+# commit_reason ID: what the item's landing commits say a revert does not restore; empty when none of them says.
+commit_reason() {
+  local c sha refs line all=""
+  for c in "${commits[@]}"; do
+    sha="${c%%"$FIELD_SEP"*}" refs="${c#*"$FIELD_SEP"}"
+    # shellcheck disable=SC2046  # ids hold no space or pattern
+    in_list "$1" $(ids_of "$refs") || continue
+    while IFS= read -r line; do
+      [[ $line =~ $COMMIT_ONE_WAY_RE ]] || continue
+      line="${BASH_REMATCH[$COMMIT_REASON_GROUP]}"
+      case "$REASON_JOINT$all$REASON_JOINT" in *"$REASON_JOINT$line$REASON_JOINT"*) ;; *) all="$all${all:+$REASON_JOINT}$line" ;; esac
+    done < <(git log -n 1 --format=%B "$sha" | tr -d '\r')
+  done
+  printf '%s\n' "$all"
+}
+# one_way_line ID DIR: the --one-way line of an item whose feature folder is DIR (empty when none); nothing for a two-way one.
+one_way_line() {
+  local id="$1" d line door="" title="" what
+  for d in ${2:+"$2"} "$root/$SHIPPED_DIR/$id"-*; do
+    [ -d "$d" ] || continue
+    [ -n "$title" ] || title="$(title_of "$id" "$d")"
+    line="$(final_door "$d/$ITEM_FILE")" || continue
+    door="${line#*:}"
+    break
+  done
+  if [ -z "$door" ]; then
+    what="$(commit_reason "$id")"
+    what="${what:-$NOT_RECORDED}"
+  elif [[ $door == "$LIB_DOOR_ONE_WAY"* ]]; then
+    what="$(door_reason "$door")"
+    what="${what:-$NO_REASON}"
+  else
+    return 0
+  fi
+  echo "$id ${title:-(no handoff folder)}: $what"
+}
+
 # 4. name what gave no id, then print
 # shellcheck disable=SC2086  # one sha per line, split on purpose
 report_no_id $line_oldest
 for id in "${out[@]}"; do
   d="$(folder "$id")" || exit "$EXIT_USAGE"
+  if [ "$one_way" -eq 1 ]; then one_way_line "$id" "$d"; continue; fi
   if [ -z "$d" ]; then echo "$id (no handoff folder)"; continue; fi
-  title="$(value "$d/$ITEM_FILE" "$KEY_TITLE")"
-  [ -n "$title" ] || { title="${d##*/}"; title="${title#"$id"-}"; }
-  echo "$id $title"
+  echo "$id $(title_of "$id" "$d")"
 done

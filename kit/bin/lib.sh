@@ -236,6 +236,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_LINE_FEATURE=Feature LIB_LINE_SPEC=Spec LIB_LINE_CLEANUP=Cleanup LIB_CLEANUP_RE='^[^ ]+ [1-9][0-9]* [0-9a-f]{40}$'
   readonly LIB_DOCS_FEATURE=feature LIB_DOCS_CLEANUP=cleanup   # what docs_request prints
   readonly LIB_ITEM_KEY_RE='^([A-Z][A-Z0-9]*-[0-9]+)-'
+  # item.md's final door line (docs/blast-radius.md, section 9): written by /playtest or the fast track, never a guess.
+  readonly LIB_FINAL_DOOR_RE='^Door: (one-way|two-way)( \(.*\))? \((playtest|fast track), [^)]+\)$'
+  readonly LIB_DOOR_ONE_WAY='Door: one-way'
   readonly LIB_REQUESTS_SUBDIR=agent-kit/requests
   # shellcheck disable=SC2034  # read by kit-bin/gates/reviewed
   readonly LIB_REVIEWED_SUBDIR=agent-kit/reviewed   # kit-bin/gates/reviewed: the commit the owner was shown, per branch
@@ -1318,6 +1321,15 @@ handoff_dir() {
 handoff_file() {
   printf '%s\n' "$1/$2"
   [ -f "$1/$2" ]
+}
+
+# final_door FILE: the last final door line of an item.md as `<line number>:<line>`; returns 1 when there is none.
+final_door() { tr -d '\r' 2>/dev/null <"$1" | sed 's/[[:space:]]*$//' | grep -nE "$LIB_FINAL_DOOR_RE" | tail -n 1 | grep .; }
+# door_reason LINE: what a one-way door line says a revert does not restore; empty when it gives no reason.
+door_reason() {
+  local r="${1#"$LIB_DOOR_ONE_WAY"}"
+  r="${r% (*}"; r="${r# (}"
+  printf '%s\n' "${r%)}"
 }
 
 # --- outcome log (revert rate) -------------------------------------------------------------------------------------------

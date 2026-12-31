@@ -135,4 +135,30 @@ A project with no `one_way_paths` key gets a warning. Judge the change anyway.
 
 - The item gets the full method, sections 2 to 7, even outside `risk_paths`.
 - `/playtest` shows it to the owner, who reads the overview and tries the change. The change request says so under `## Can it be undone`.
+- `/auto-ship` asks before it merges one, unless its effect starts only in production (below), and `/release` shows each one before the release word.
 - Where the project turned the hourly merge on (`auto_merge` in its adapter; off without the key), a request this clone's agents opened still merges into the dev branch by itself, because dev is not production. It stops at `/release` for the owner. To stop it sooner, the owner adds the label `wait-for-owner`, or sets `"auto_merge": false` for the whole project.
+
+### Merging a one-way change into the dev branch
+
+The merge into the dev branch is not the release. So `/auto-ship` merges a one-way change without a question when its one-way effect starts only in production: nothing is lost, sent or paid until the release deploys it. The door stays recorded as one-way, with what a revert would not restore, and the release shows that before the owner gives the release word.
+
+It still asks before the merge when:
+
+- the merge itself, or the dev deploy it starts, deletes or changes stored data (dev data included), sends something to real people, moves money, publishes a contract that others already use there, or replaces a secret;
+- it cannot tell;
+- the project has no dev branch separate from production.
+
+The other gates stay: `wait-for-owner`, "Only you can check", required approvals.
+
+The lead writes one of these lines in `item.md`, under the final `Door: one-way (...)` line:
+
+- `One-way effect: production (<why nothing happens before>)`
+- `One-way effect: merge (<what happens>)`
+- `One-way effect: unclear (<what is not known>)`
+
+Each final reviewer is asked for the same line in its answer. The strictest of them counts: merge, then unclear, then production.
+
+`kit-bin/gates/one-way-ask <N> --base <base> --head <head>` reads the two lines. It also reads the diff, and asks whatever the line says when a migration drops, empties, renames or rewrites stored data outside its down section. That check knows common SQL and tool calls, not every way to lose data, so the line still has to be true.
+
+`kit-bin/landing/release-items --one-way` lists what the release shows. It takes the door from `item.md`, else from the landing commit's text.
+

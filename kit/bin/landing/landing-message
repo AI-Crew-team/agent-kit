@@ -10,7 +10,9 @@
 #   `feat: add login (#123)` and `fix: reject empty names (ENG-42)`. A slice `P.N` carries its parent in the suffix (`(#P)`,
 #   `(ENG-42)`) and keeps its own id in the trailer. A title that already ends with the suffix gets no second one. Title and description come from `kit-bin/host/code-host snapshot CR` (its `title` and `body`).
 #   The body is the text under the description's `## Why` and `## What changes` headings, the headings left out, each
-#   trimmed, in that order. A description with neither heading: the whole description, its first 40 lines. The message
+#   trimmed, in that order. A description with neither heading: the whole description, its first 40 lines.
+#   The text under `## Can it be undone` of a one-way change (it starts with `One-way`) is in the body either way, because
+#   `release-items --one-way` reads it there on a machine with no handoff folder for the item. The message
 #   always ends with one trailer paragraph, apart from the body by a blank line: the lines of the description's last paragraph
 #   (whatever sections come before it) that `git interpret-trailers` reads as trailers move into it, in their order, and `Refs: #N` is added there unless a `Refs:` trailer
 #   in it already lists N; text elsewhere in the body never decides that. Before it prints, the tool reads its own output
@@ -39,7 +41,7 @@ source "$here/../lib.sh"
 readonly EXIT_REFUSED=1
 readonly EXIT_USAGE=2
 readonly BODY_FIRST_LINE=2   # line 1 of a message is its subject
-readonly HELP_LINES='2,35p'
+readonly HELP_LINES='2,37p'
 readonly OPT_ITEM=--item
 readonly OPT_CHECK=--check
 readonly OPT_BODY_ONLY=--body-only
@@ -58,6 +60,8 @@ readonly TRAILER_PROBE_SUBJECT=$'x\n'
 readonly TITLE_RE='^[a-z]+(\([^)]+\))?!?: [^ ]'
 readonly SECTION_WHY=why
 readonly SECTION_WHAT="what changes"
+readonly SECTION_UNDO="can it be undone"
+readonly UNDO_ONE_WAY_RE='^([-*] )?One-way'
 readonly BODY_LINE_CAP=40
 readonly SLICE_RE='^(.+)\.[0-9]+$'
 readonly RULE_DOC="kit-docs/change-requests.md"
@@ -149,6 +153,14 @@ sections() {
     on { buf[++n] = $0 }
     END { if (on) flush() }'
 }
+# one_way_text TEXT: the text under the Can it be undone heading, when it says the change is one-way.
+one_way_text() {
+  local t
+  t="$(awk -v undo="$SECTION_UNDO" '
+    /^#/ { h = tolower($0); sub(/^#+[ \t]*/, "", h); sub(/[ \t]+$/, "", h); on = (h == undo); next }
+    on && (seen || $0 !~ /^[ \t]*$/) { seen = 1; print }' <<<"$1")"
+  ! [[ $t =~ $UNDO_ONE_WAY_RE ]] || printf '%s\n' "$t"
+}
 has_section() { grep -qiE "^#+[ 	]*($SECTION_WHY|$SECTION_WHAT)[ 	]*$" <<<"$1"; }
 # The description's last paragraph, whatever sections come before it, is asked of git: the lines `git interpret-trailers`
 # reads as trailers there move to the trailer paragraph in their order, and nothing else moves. Git rewrites a line's
@@ -176,6 +188,9 @@ fi
 if has_section "$desc"; then body="$(sections <<<"$desc")"
 else body="$(head -n "$BODY_LINE_CAP" <<<"$desc" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '/./,$!d')"; fi
 body="$(sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' <<<"$body" | sed '/./,$!d')"
+# a description with no Why or What changes is taken whole, and may already hold the line within its first lines
+one_way="$(one_way_text "$desc")"
+if [ -n "$one_way" ] && [[ $'\n'"$body"$'\n' != *$'\n'"${one_way%%$'\n'*}"$'\n'* ]]; then body="$body${body:+$'\n\n'}$one_way"; fi
 if [ -z "$(tr -d '[:space:]' <<<"$body")" ]; then
   [ "$allow_empty" -eq 1 ] || refuse "change request $cr has no description to take a summary from: a squash landing needs a body that says what was done ($RULE_DOC, \"Landing\"); write the Why and What changes sections, or pass $OPT_ALLOW_EMPTY"
   body=""
