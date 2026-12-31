@@ -8,8 +8,8 @@ sr_missing
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
-readonly STALL_PENDING=6 NEVER_STARTED='never started' NOT_LISTED='no longer lists' NO_WORKTREE='cannot make the worktree'
-readonly ANSWER_TEXT='Blue, please.' LATE_ANSWER=10 LAST_CALL=4 THIRD_ATTEMPT=3
+readonly STALL_PENDING=6 WAIT_NEEDS_INPUT=2 NEVER_STARTED='never started' NOT_LISTED='no longer lists' NO_WORKTREE='cannot make the worktree'
+readonly ANSWER_TEXT='Blue, please.' LATE_ANSWER=10 SECOND_ANSWER=2 LAST_CALL=4 THIRD_ATTEMPT=3
 readonly SLICE_DOC="$src/kit/docs/slice-worker.md"
 # the writes of the driver in one start: the kit's configuration, the claim, the prompt, the session id (claude), the PID
 readonly -a CLAUDE_WRITES=(1 2 3 4 5) T3_WRITES=(1 2 3 4) CLAUDE_AGAIN=(1 2 3 4) T3_AGAIN=(1 2 3)
@@ -48,8 +48,8 @@ scene_list_completed() { pending_runs completed 1; }
 scene_list_waiting() { pending_runs waiting 1; }
 scene_exit_completed() { pending_runs completed 0; }
 scene_exit_waiting() { pending_runs waiting 0; }
-scene_needs_completed() { pending_runs completed 2; }
-scene_needs_waiting() { pending_runs waiting 2; }
+scene_needs_completed() { pending_runs completed "$WAIT_NEEDS_INPUT"; }
+scene_needs_waiting() { pending_runs waiting "$WAIT_NEEDS_INPUT"; }
 
 result_counts() {   # result_counts STATUS EXIT: a result.md of this attempt is there, so it is read although a task runs
   scene "res_$1_$2"
@@ -60,7 +60,7 @@ result_counts() {   # result_counts STATUS EXIT: a result.md of this attempt is 
 scene_result_list_completed() { result_counts completed 1; }
 scene_result_list_waiting() { result_counts waiting 1; }
 scene_result_exit_completed() { result_counts completed 0; }
-scene_result_needs_waiting() { result_counts waiting 2; }
+scene_result_needs_waiting() { result_counts waiting "$WAIT_NEEDS_INPUT"; }
 
 scene_waits_for_input() {   # a thread that asks is a question, whatever else runs
   scene asks
@@ -219,7 +219,7 @@ scene_replacement_answers() {
   echo 'A later answer.' >"$(answer_file "$LATE_ANSWER")"
   finish claude
   want_rc "$EXIT_OK"; merged_really ${SL_A}; want_launches ${SL_A} "$LAST_CALL"
-  want_answer_lines "$S/prompt-c$LAST_CALL" 1 2 "$LATE_ANSWER"
+  want_answer_lines "$S/prompt-c$LAST_CALL" 1 "$SECOND_ANSWER" "$LATE_ANSWER"
 }
 scene_worker_doc() { S="$tmp/workerdoc"; grep -q 'Answer:' "$SLICE_DOC" || say "slice-worker.md does not say what 'Answer:' lines are"; }
 
