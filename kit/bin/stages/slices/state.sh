@@ -4,7 +4,7 @@
 
 # Every key a record may hold. A record is read back into R_<key>, and no other key of a file is evaluated.
 readonly REC_FIELDS="slice state mode runner attempt attempt_id branch from started thread pid pid_start head before merge check
-  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow session check_of check_run base answers"
+  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow t3_thread claude_session codex_thread accepted check_of check_run base answers"
 readonly QUESTION_MAX=400
 
 # --- the lock and the configuration -------------------------------------------------------------------------------------------

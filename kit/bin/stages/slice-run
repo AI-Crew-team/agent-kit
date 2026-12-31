@@ -3,7 +3,8 @@
 # order or whether a slice is done from a message.
 # Usage: kit/bin/stages/slice-run N --mode build|ship --parent BRANCH --worktree PATH --runner t3|claude
 #          [--provider ID] [--model ID] [--loop] [--snapshot FILE] [--timeout S]
-#        kit/bin/stages/slice-run N --status | --ready | --merge ID | --interrupted ID
+#        kit/bin/stages/slice-run N --status | --ready | --interrupted ID
+#        kit/bin/stages/slice-run N --merge ID [--accepted REASON]
 #        kit/bin/stages/slice-run N --claim [ID] --parent BRANCH --worktree PATH --mode build [--take-over]
 #        kit/bin/stages/slice-run N --answer ID          the answer to a stopped slice's question on stdin
 #        kit/bin/stages/slice-run N --halt
@@ -23,7 +24,14 @@
 #   same attempt on the same branch. A t3 thread cannot be stopped from here: it prints `interrupt <slice> <thread>` and
 #   changes nothing. A claude worker gets a Lanify note; one that a person stopped from Lanify is never replaced.
 #   --ready lists what could start and what waits. --claim makes a branch and a worktree for a session that builds the
-#   slice itself; --merge merges it. --interrupted says that the thread named by an `interrupt` line was stopped.
+#   slice itself, and prints them as JSON; with every slice merged and no playtest handoff it takes the finish claim
+#   instead ({"finish": true, ...}), the right to do the last step of the build. A claim is the session's by
+#   T3CODE_THREAD_ID, CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. --take-over replaces the claim of a session that is
+#   gone (a T3 Code thread that is not listed; any other session after loop.stall without work), or the finish claim.
+#   --merge merges a slice, a session's at the tip of its branch; after the last one its last line is `finish`.
+#   --accepted is the owner's acceptance of a session's slice whose review does not say merge: the review and the check
+#   are still needed, and the record keeps the reason. --interrupted says that the thread named by an `interrupt` line
+#   was stopped.
 #   Output: one line per slice `<id> <state> <thread or pid or -> <title>`, then the last line.
 #   Exit 0 `all done`; 1 the driver could not go on; 2 usage or a missing precondition, nothing started; 3 `run again`;
 #   4 `interrupt <slice> <thread>`: stop that thread, then --interrupted; 5 one `stopped <slice> <thread> <question>` line
@@ -34,9 +42,9 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
-readonly HELP_LINES='2,34p'
+readonly HELP_LINES='2,42p'
 readonly TOOL=slice-run
-readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID]|--merge ID|--answer ID|--interrupted ID|--halt"
+readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID] [--take-over]|--merge ID [--accepted REASON]|--answer ID|--interrupted ID|--halt"
 readonly DEFAULT_TIMEOUT=540 DEFAULT_POLL=2 DEFAULT_STAGE_TIMEOUT=5400 DEFAULT_STALL=1200
 readonly MAX_ATTEMPTS=2 MAX_FIXES=2
 readonly KEY_STAGE_TIMEOUT=.loop.stage_timeout KEY_STALL=.loop.stall
@@ -63,17 +71,21 @@ source "$here/slices/state.sh"
 source "$here/slices/workers.sh"
 # shellcheck source=slices/merge.sh
 source "$here/slices/merge.sh"
+# shellcheck source=slices/session-ids.sh
+source "$here/slices/session-ids.sh"
+# shellcheck source=slices/sessions.sh
+source "$here/slices/sessions.sh"
 
 die_usage() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
 die() { echo "$TOOL: $*" >&2; exit "$EXIT_FAILED"; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 
 action=drive target="" n="" take_over=0
-o_mode="" o_parent="" o_worktree="" o_runner="" o_provider="" o_model="" o_loop=0 o_snapshot="" o_timeout=""
+o_mode="" o_parent="" o_worktree="" o_runner="" o_provider="" o_model="" o_loop=0 o_snapshot="" o_timeout="" o_accepted=""
 set_action() { [ "$action" = drive ] || die_usage "$USAGE"; action="$1"; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --mode|--parent|--worktree|--runner|--provider|--model|--snapshot|--timeout)
+    --mode|--parent|--worktree|--runner|--provider|--model|--snapshot|--timeout|--accepted)
       [ $# -ge "$PAIR_WORDS" ] && [ -n "$2" ] || die_usage "$1 needs a value"
       printf -v "o_${1#--}" '%s' "$2"; shift "$PAIR_WORDS" ;;
     --loop) o_loop=1; shift ;;
@@ -90,6 +102,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$n" ] && valid_item_id "$n" || die_usage "$USAGE"
 [ -z "$target" ] || { target="${target#\#}"; valid_item_id "$target" || die_usage "'$target' is not a slice id"; }
+[ -z "$o_accepted" ] || [ "$action" = merge ] || die_usage "--accepted goes with --merge"
 case "$o_mode" in ""|"$MODE_BUILD"|"$MODE_SHIP") ;; *) die_usage "--mode is build or ship" ;; esac
 case "$o_runner" in ""|"$RUNNER_T3"|"$RUNNER_CLAUDE") ;; *) die_usage "--runner is t3 or claude" ;; esac
 timeout="${o_timeout:-$DEFAULT_TIMEOUT}"; [[ "$timeout" =~ $WHOLE_RE ]] || die_usage "--timeout takes whole seconds"
@@ -125,7 +138,7 @@ load_config
 load_order
 case "$action" in
   drive) require_drive ;;
-  claim|ready) [ -n "$PARENT" ] && [ -n "$PWT" ] && [ -n "$MODE" ] || die_usage "--$action needs --parent, --worktree and --mode" ;;
+  claim) [ -n "$PARENT" ] && [ -n "$PWT" ] && [ -n "$MODE" ] || die_usage "--claim needs --parent, --worktree and --mode" ;;
   merge|answer|interrupted) [ -f "$STATE/$RUN_FILE" ] || die_usage "no run for #$n yet" ;;
 esac
 take_lock

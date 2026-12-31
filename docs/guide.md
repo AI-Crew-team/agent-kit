@@ -199,6 +199,8 @@ The agent asks only what the code can't answer and recommends an answer each tim
 
 **The build order in plain words.** After your yes, the agent cuts the change into slices, small parts that are built one after another. Its last message says what each one does, for example: `3 waves: #57 (import screen) and #59 (CSV export), then #58 (undo an import), then #60 (help page)`. Slices in the same wave don't need each other. With more than four slices, each wave gets its own line.
 
+**One slice per session.** With the autoloop off, `/build 12` builds the first slice that is ready and then names the next command, such as `/build 12 slice:58`. Slices that don't wait for each other can be built in several sessions at once. The session that merges the last one finishes the item. This works in Claude Code and in Codex inside T3 Code; elsewhere one session builds every slice.
+
 ### 2. Build
 
 > **You:** `/build 12`

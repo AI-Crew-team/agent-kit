@@ -15,7 +15,8 @@
 #   In prose, suppress a refusal that asks for the stage command the owner already started.
 #   A chain under another heading is read as prose, so only each item's earliest stage is checked.
 #   A ship command (/approve-ship, /auto-ship) is no stage command, so it is never part of a chain.
-# When the last stage command typed in the transcript is `/build <N>`, kit/bin/gates/build-ended N must exit 0.
+# When the last stage command typed in the transcript is `/build <N>`, kit/bin/gates/build-ended N must exit 0; it gets this
+# session's id as AGENT_KIT_SESSION_ID, so that the finish of an item built in slices is asked of its holder only.
 # A build that finished slice review still needs a handoff. A later /playtest or /release command ends the build
 # check because the item may have landed and its branch may have been deleted.
 # While background work started in this turn is still pending, the hook stays quiet. Closing prose at that point
@@ -40,6 +41,7 @@
 # t3_thread_launch or create_threads call whose prompt names a stage command with an id, in this turn whatever its result, or
 # earlier with a result that is no error and after the last stage command the owner typed. The block starts `next-step: `
 # like the others; it counts toward the showings limit below. Without a session_id and with stop_hook_active it stays silent.
+# A `## build done: #N slice <id>` heading ends one slice of several: no thread, whatever stands under Run next.
 # For this check, text inside a ``` fence is a quotation and is ignored, and a user line with isSidechain or isCompactSummary
 # starts no turn and is no typing by the owner. A `planning done` heading whose item has the autoloop on (stages/autoloop-on)
 # ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
@@ -164,13 +166,15 @@ stage_commands() {
 strip_fences() {
   FENCE_RE="$FENCE_LINE" perl -ne 'BEGIN { $re = qr/$ENV{FENCE_RE}/ } if (/$re/) { $in ^= 1; next } print unless $in'
 }
-# done_heading: from the message on stdin, "STAGE ID NOT_READY" of its last done heading (NOT_READY is 1 with a not ready verdict line).
+# done_heading: from the message on stdin, "STAGE ID NOT_READY SLICE" of its last done heading (NOT_READY is 1 with a not ready
+# verdict line, SLICE is 1 for a `build done: #ID slice <id>` heading).
 done_heading() {
   NOT_READY_RE="$NOT_READY_LINE" perl -ne '
     BEGIN { $re = qr/$ENV{NOT_READY_RE}/i }
-    if (m{^\s*#+\s*(planning|build|playtest)\s+done:\s*#?('"$STAGE_ID"')}i) { ($s, $id) = (lc $1, $2); $id =~ s/[._-]+$//; }
+    if (m{^\s*#+\s*(planning|build|playtest)\s+done:\s*#?('"$STAGE_ID"')(\s+slice\s+#?'"$STAGE_ID"')?}i) {
+      ($s, $id) = (lc $1, $2); $sl = ($s eq "build" && defined $3) ? 1 : 0; $id =~ s/[._-]+$//; }
     $nr = 1 if /$re/;
-    END { print "$s $id " . ($nr ? 1 : 0) . "\n" if $s }'
+    END { print "$s $id " . ($nr ? 1 : 0) . " $sl\n" if $s }'
 }
 # handoff_target: prints "STAGE ID" for the stage a done stage hands over to, or nothing. Reads the caller's tail, runnext,
 # cmds, hstage, hid and hnr.
@@ -200,11 +204,12 @@ handoff_target() {
 # next thread was opened or tried; nothing otherwise, also on any error.
 handoff_problem() {
   [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && (cd "$cwd" && "$bin/$THREAD_HANDOFF") 2>/dev/null || return 0
-  local stage n skip text tail runnext cmds hstage hid hnr
+  local stage n skip text tail runnext cmds hstage hid hnr hslice
   text="$(printf '%s\n' "$msg" | tr -d '\r' | strip_fences)"
   closing_split "$text"
   cmds="$(printf '%s\n' "$tail" | stage_commands)"
-  read -r hstage hid hnr <<<"$(printf '%s\n' "$text" | done_heading)"
+  read -r hstage hid hnr hslice <<<"$(printf '%s\n' "$text" | done_heading)"
+  [ "$hslice" != 1 ] || return 0
   read -r stage n <<<"$(handoff_target)"
   [ -n "$n" ] || return 0
   skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg parent "$PARENT_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
@@ -294,7 +299,7 @@ main() {
         | if type == "string" then . elif type == "array" then (.[0] | select(.type? == "text") | .text) else empty end' \
         "$view" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(build|playtest|release)$/; if ($c ne "build") { $last = "" } elsif (defined $id) { $last = $id } } END { print $last // "" }' 2>/dev/null)"
     if [ -n "$item" ]; then
-      out="$(cd "$cwd" && "$bin/$BUILD_ENDED" "$item" 2>/dev/null)"; rc=$?
+      out="$(cd "$cwd" && AGENT_KIT_SESSION_ID="$session" "$bin/$BUILD_ENDED" "$item" 2>/dev/null)"; rc=$?
       [ "$rc" -eq "$EXIT_REFUSED" ] && problem="${out#build-ended: }" && ended=1
     fi
     # The stage command the owner typed last names the stage this session is running.

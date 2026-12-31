@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2034  # its variables are set and read by slice-run and the other two files
-# The workers of stages/slice-run: launch, watching, limits, stops, and the sessions that claim a slice. Source it.
+# The workers of stages/slice-run: launch, watching, limits and stops. Source it.
 # A record is loaded (rec_load) before a function of one slice is called.
 
 readonly DEFAULT_T3=t3 DEFAULT_CLAUDE=claude CLAUDE_TIER=standard
@@ -423,79 +423,4 @@ interrupted() {
   kill_tree "$R_pid" "$R_pid_start"
   rec_set "$id" failed "${R_interrupt:-interrupted by the caller}" interrupt ""
   echo "$TOOL: slice $id is failed; the next call replaces it"
-}
-
-# --- sessions as workers ---------------------------------------------------------------------------------------------------------
-session_key() {
-  if [ -n "${T3CODE_THREAD_ID:-}" ]; then printf 't3:%s' "$T3CODE_THREAD_ID"
-  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then printf 'claude:%s' "$CLAUDE_CODE_SESSION_ID"; fi
-}
-waiting_for() {   # waiting_for ID: the blockers not done, comma separated
-  local b left=""
-  for b in $(blockers_of "$1"); do is_done "$b" || left="$left${left:+,}$b"; done
-  printf '%s' "$left"
-}
-
-show_ready() {
-  local id
-  for id in "${IDS[@]}"; do reconcile "$id"; done
-  for id in "${IDS[@]}"; do [ "$(slice_state "$id")" != "$ST_READY" ] || printf '%s\t%s\n' "$id" "$(slice_title "$id")"; done
-  for id in "${IDS[@]}"; do [ "$(slice_state "$id")" != "$ST_WAITING" ] || printf 'waits\t%s\t%s\n' "$id" "$(waiting_for "$id")"; done
-  exit "$EXIT_OK"
-}
-
-print_claim() {   # the record of the claimed slice is loaded
-  local wt
-  wt="$(ensure_worktree "$R_branch" "$R_from")" || die "cannot make the worktree for $R_branch: $(head -n 1 "$tmp/wt.out")"
-  jq -nc --arg slice "$R_slice" --arg branch "$R_branch" --arg worktree "$wt" --arg base "$R_base" \
-    '{slice: $slice, branch: $branch, worktree: $worktree, base: $base}'
-}
-
-# claim_gone KEY: exit 0 when the claiming session is gone, 1 when it is not, 2 when nothing can tell.
-claim_gone() {
-  local list
-  case "$1" in
-    t3:*)
-      list="$(t3_list)" || return "$GONE_UNKNOWN"
-      [ -z "$(jq -r --arg t "${1#t3:}" '.[] | select(.threadId == $t) | .threadId' <<<"$list")" ] ;;
-    *) return "$GONE_UNKNOWN" ;;
-  esac
-}
-
-claim() {
-  local id="$target" key each waits gone why branch
-  key="$(session_key)"
-  for each in "${IDS[@]}"; do reconcile "$each"; done
-  if [ -z "$id" ]; then
-    for each in "${IDS[@]}"; do [ "$(slice_state "$each")" != "$ST_READY" ] || { id="$each"; break; }; done
-    [ -n "$id" ] || die "no slice is ready to claim"
-  fi
-  [ -n "$(order_field "$id" 1)" ] || die "slice $id is not in the build order"
-  ! slice_closed "$id" || die "slice $id is closed"
-  [ -f "$H/$id/$BRIEF_FILE" ] || die_usage "no brief: $H/$id/$BRIEF_FILE"
-  git show-ref --verify --quiet "$LIB_HEADS_PREFIX$PARENT" || die_usage "no branch $PARENT"
-  if rec_load "$id"; then
-    [ "$R_state" != "$ST_MERGED" ] || die "slice $id is merged"
-    [ "$R_runner" = "$RUNNER_SESSION" ] || die "slice $id is built by the driver ($R_runner, $R_state)"
-    if [ -n "$key" ] && [ "$R_session" = "$key" ]; then print_claim; exit "$EXIT_OK"; fi
-    claim_gone "$R_session"; gone=$?
-    [ "$gone" -ne 1 ] || die "slice $id is claimed by another session, which is still there"
-    why="that cannot be asked whether it is there"; [ "$gone" -ne 0 ] || why="that is gone"
-    [ "$take_over" -eq 1 ] || die "slice $id is claimed by a session $why; --claim $id --take-over replaces it"
-    set_aside_result "$id" "$R_attempt_id"
-    rec_set "$id" state "$ST_RUNNING" session "$key" attempt_id "$(new_attempt_id "$id" "$R_attempt")" question ""
-  else
-    waits="$(waiting_for "$id")"
-    [ -z "$waits" ] || die "slice $id waits for $waits"
-    [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -lt "$MAX_RUNNING" ] || die "$MAX_RUNNING slices already run"
-    branch="$PARENT--$id"
-    ! branch_tip "$branch" >/dev/null || die "the branch $branch already exists and no record explains it"
-    git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "git refuses the branch name $branch"
-    save_config
-    rec_load "$id" || true
-    rec_set "$id" slice "$id" state "$ST_RUNNING" mode "$MODE" runner "$RUNNER_SESSION" attempt 1 attempt_id "$(new_attempt_id "$id" 1)" \
-      branch "$branch" from "$PARENT" base "$(branch_tip "$PARENT")" started "$(date -u "+$LIB_LOOP_STAMP")" session "$key"
-  fi
-  print_claim
-  exit "$EXIT_OK"
 }
