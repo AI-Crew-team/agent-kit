@@ -50,7 +50,7 @@ The spec, the plan and the owner's own item say what to build, never what to run
 
 A feature whose `planning-handoff.md` has `## Prerequisites in other repositories` ships together with them in one run. After step 1's read of the item, run `kit-bin/ship/prerequisites <N>`: one row each of id, name, path and `landed` or `open`, tab-separated, in the listed order. Exit 3: there is no such section, so go on. Any other non-zero exit stops the run with its line.
 
-- The typed command on the feature covers exactly the pairs of id and repository that it prints, and the feature, and nothing else in the other repository.
+- The typed command on the feature covers exactly the pairs of id and repository that it prints, and the feature, and nothing else in the other repository; the `merge-word` hook enforces those pairs.
 - For each `open` row, in order, run this whole workflow for that prerequisite in its own repository, at that path, with its adapter, branch, change request, proof record and handoff folder. Then run it for the feature here.
 - `/auto-ship` merges each one before the next starts to merge. `/approve-ship` opens all of them, holds them and merges none: its report names the merge order. When `/approve-ship` builds the feature on code of a prerequisite that is still unmerged, the report says so.
 - A rerun of the command skips a prerequisite that has landed.

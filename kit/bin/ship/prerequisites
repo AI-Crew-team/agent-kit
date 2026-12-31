@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # prerequisites: what feature N needs from other repositories, from the `## Prerequisites in other repositories` section of
 # its planning-handoff.md (`- <id> in <name> (<reason>)`).
-# Usage: kit/bin/ship/prerequisites N
+# Usage: kit/bin/ship/prerequisites N [--pairs]
 #   Prints one `<id><TAB><name><TAB><path><TAB><landed|open>` line per entry, in the listed order. It fetches in each of
 #   those repositories. The plan must pass spec-approved, each NAME must pass ship/related-repo, and each prerequisite's
 #   item.md there must hold `Needed by: N in <name of this repository there> (<reason>)`.
 #   Exit 0: the rows. Exit 1: one line on stderr naming what is missing or does not match, and no rows. Exit 2: usage.
 #   Exit 3: the plan has no such section.
+#   --pairs prints `<id><TAB><name><TAB><path>` only: the same checks, with no fetch, so it needs no network (merge-word).
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 source "$(dirname "$0")/../landing/removal-setting.sh"
@@ -16,17 +17,21 @@ readonly TOOL=prerequisites
 readonly EXIT_MISSING=1
 readonly EXIT_USAGE=2
 readonly EXIT_NO_SECTION=3
-readonly HELP_LINES='2,9p'
+readonly HELP_LINES='2,10p'
 readonly HANDOFF_FILE=planning-handoff.md
 readonly ITEM_FILE=item.md
 readonly KEY_REPOSITORIES=.repositories
 readonly NEEDED_RE='^Needed by: #?([^ ]+) in ([^ ]+) \(.*\)$'
 readonly NEEDED_ID=1
 readonly NEEDED_NAME=2
+readonly OPT_PAIRS=--pairs
+readonly ARGS_WITH_PAIRS=2
 
 refuse() { echo "$TOOL: $*" >&2; exit "$EXIT_MISSING"; }
-usage() { echo "usage: $TOOL N" >&2; exit "$EXIT_USAGE"; }
+usage() { echo "usage: $TOOL N [$OPT_PAIRS]" >&2; exit "$EXIT_USAGE"; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+pairs=""
+if [ $# -eq "$ARGS_WITH_PAIRS" ] && [ "$2" = "$OPT_PAIRS" ]; then pairs=1; set -- "$1"; fi
 [ $# -eq 1 ] && [ -n "$1" ] || usage
 n="${1#\#}"
 case "$n" in -*) usage ;; esac
@@ -66,6 +71,7 @@ rows=""
 while IFS=$'\t' read -r id name; do
   path="$(prereq_path "$name")" || refuse "$id in $name: $path"
   why="$(needed_by "$path" "$id")" || refuse "$id in $name: $why"
+  if [ -n "$pairs" ]; then rows="$rows$id"$'\t'"$name"$'\t'"$path"$'\n'; continue; fi
   rc=0; why="$(prereq_landed "$path" "$id")" || rc=$?
   case "$rc" in
     0) state=landed ;;

@@ -14,6 +14,8 @@
 #     nothing else. It opens the run's own request: one that a record or a branch name ties to another item than the command's
 #     id is refused (`ship_allows`). A later message that names a request or an item narrows the run to it. /approve-ship
 #     never merges, so it opens nothing.
+#     With an id, a request in another repository than the one the command was typed in is opened only for a pair that
+#     `ship/prerequisites <id> --pairs` prints there (`pair_allows` in run.sh).
 #     The arguments may be the path of a ship plan (kit-docs/ship-workflow.md): the run's id is then the plan's `Item:`
 #     line (`ship_plan`).
 # Loaded with `source`. Also which repository a request is in (other_repo), which merge-word and the tag rules
@@ -72,11 +74,11 @@ request_links() {
 }
 
 # owner_typed FILE: one line per owner message of transcript FILE: the time it was typed (empty where the record has none),
-# FIELD_SEP, then the text, the owner's typed commands as "/name args", newlines as RECORD_SEP. The owner is who owner_texts in lib.sh says it is; a message T3 cannot place is an empty line.
+# FIELD_SEP, the folder its record carries (empty where it has none), FIELD_SEP, then the text, the owner's typed commands as "/name args", newlines as RECORD_SEP. The owner is who owner_texts in lib.sh says it is; a message T3 cannot place is an empty line.
 owner_typed() {   # owner_typed FILE
   jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ $TYPED_JQ"'
-    [inputs | fromjson? | select(type == "object") | retag] | owner_marks($t3[0])[]
-    | "\(.at // "")\u001f\(.text | gsub("\n"; "\u001e"))"' -r "$1" 2>/dev/null
+    [inputs | fromjson? | select(type == "object") | retag] as $all | $all | owner_marks($t3[0])[]
+    | "\(.at // "")\u001f\(($all[.i].cwd | strings | gsub("[\n\u001f]"; "")) // "")\u001f\(.text | gsub("\n"; "\u001e"))"' -r "$1" 2>/dev/null
 }
 
 # approves TEXT [BRANCH...]: owner_merge_items on TEXT as the owner's latest message: prints the items it names, exit 0 when
@@ -129,17 +131,19 @@ keeps_run() {   # keeps_run TEXT
 
 # ship_run_open FILE: exit 0 when the owner's latest typed /auto-ship in transcript FILE still runs: every owner message after it
 # is no stop (keeps_run) and no other command (a harmless one, such as /compact, is no stop). Sets SHIP_ARGS to the command's
-# arguments, SHIP_AT to the time it was typed and SHIP_NAMED to what a later message narrowed the run to. Call it in this shell, not in a substitution.
+# arguments, SHIP_AT to the time it was typed, SHIP_HOME to the folder it was typed in and SHIP_NAMED to what a later message narrowed the run to. Call it in this shell, not in a substitution.
 ship_run_open() {   # ship_run_open FILE
-  local line at text name open=1
-  SHIP_ARGS="" SHIP_NAMED="" SHIP_AT=""
+  local line at cwd text name open=1
+  SHIP_ARGS="" SHIP_NAMED="" SHIP_AT="" SHIP_HOME=""
   while IFS= read -r line; do
     at="${line%%"$FIELD_SEP"*}"
     text="${line#*"$FIELD_SEP"}"
+    cwd="${text%%"$FIELD_SEP"*}"
+    text="${text#*"$FIELD_SEP"}"
     text="${text//$RECORD_SEP/$'\n'}"
     if [[ "$text" =~ ^/([A-Za-z0-9_-]+:)?([A-Za-z0-9_-]+)([[:space:]]+(.*))?$ ]]; then
       name="${BASH_REMATCH[COMMAND_NAME_GROUP]}"
-      if [ "$name" = "$SHIP_COMMAND" ]; then open=0; SHIP_ARGS="${BASH_REMATCH[ARGS_GROUP]}" SHIP_NAMED="" SHIP_AT="$at"
+      if [ "$name" = "$SHIP_COMMAND" ]; then open=0; SHIP_ARGS="${BASH_REMATCH[ARGS_GROUP]}" SHIP_NAMED="" SHIP_AT="$at" SHIP_HOME="$cwd"
       elif [[ " $HARMLESS_COMMANDS " == *" $name "* ]]; then :
       else open=1; fi
     elif [ "$open" -eq 0 ] && ! keeps_run "$text"; then open=1
@@ -165,13 +169,13 @@ plan_argument() {   # plan_argument ARGS
   case "$p" in *$'\n'*) return 0 ;; *"$PLAN_SUFFIX") printf '%s' "$p" ;; esac
 }
 
-# The file PATH names: relative to the call's folder, else to that repository's main worktree. Nothing when neither has it.
+# The file PATH names: relative to the folder the run was typed in, else to the call's folder, else to that repository's main worktree. Nothing when neither has it.
 plan_file() {   # plan_file PATH
   local p="$1" base main
   if [ "${p#/}" != "$p" ]; then [ ! -e "$p" ] && [ ! -L "$p" ] || printf '%s' "$p"; return 0; fi
-  [ -n "$MW_CWD" ] || return 0
-  main="$(main_worktree "$MW_CWD")" || main=""
-  for base in "$MW_CWD" "$main"; do
+  main=""
+  [ -z "$MW_CWD" ] || main="$(main_worktree "$MW_CWD")" || main=""
+  for base in "${SHIP_HOME:-}" "$MW_CWD" "$main"; do
     [ -n "$base" ] || continue
     if [ -e "$base/$p" ] || [ -L "$base/$p" ]; then printf '%s' "$base/$p"; return 0; fi
   done
