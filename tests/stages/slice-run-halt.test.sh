@@ -12,13 +12,16 @@ readonly FIRST=13 SECOND=14 THIRD=15
 readonly TWO=2
 readonly LIVE_NOTE_SETUP='{"/a": {"written": "0"}}'
 readonly PERSON_STOPPED='a person stopped it in Lanify'
-readonly STRANGER_SLEEP=60 SETTLE_STEPS=75 NOT_ITS_START='Thu Jan  1 00:00:00 1970'
+readonly STRANGER_SLEEP=600 NOT_ITS_START='Thu Jan  1 00:00:00 1970'
 readonly OTHER_WORKTREE=elsewhere OTHER_BRANCH=feature/12-y
 
 settle() {   # settle CMD...: true as soon as CMD is
-  local i=0
-  while [ "$i" -lt "$SETTLE_STEPS" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$POLL"; i=$((i + 1)); done
-  return 1
+  local end=$((SECONDS + WAIT_LIMIT))
+  while :; do
+    "$@" >/dev/null 2>&1 && return 0
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep "$POLL"
+  done
 }
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 gone() { ! alive "$1"; }
@@ -166,11 +169,12 @@ scene_lanify_stop() {
 
 scene_lanify_stop_past_limit() {   # stopped and hanging: still the person's stop, never replaced
   scene lanify_limit; lanify_on
-  export AGENT_KIT_LOOP_STAGE_TIMEOUT="$TIMEOUT_SHORT"
   act ${FIRST} hang
   run_claude --timeout "$QUICK_WAIT"
   settle test -f "$S/active.13" || say "no worker on ${FIRST}"
+  settle test -n "$(session_of 1)" || say "no session id"
   : >"$notes/$(session_of 1).stopped"
+  export AGENT_KIT_LOOP_STAGE_TIMEOUT="$TIMEOUT_SHORT"
   finish claude
   stopped_by_person
 }

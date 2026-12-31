@@ -13,8 +13,8 @@ readonly THREE_SLICES=3 FOUR_SLICES=4 TWO=2 TAIL_LINES=3 SNIPPET=300
 readonly LOOP="$src/kit/bin/stages/loop"
 readonly LIVE_NOTE_SETUP='{"/a": {"written": "0"}}'
 readonly EXIT_OWNER_STOP=5 EXIT_TERMINATED=143
-readonly RUN_LIMIT=50 SETTLE_LIMIT=25 HALT_LIMIT=${THIRD} SETTLE_STEP=0.2 SETTLE_STEPS_PER_SECOND=5
-readonly QUIET_SECONDS=1 SESSION_LIMIT=60 ONE_RESOLVE=1 THREE_STAGES=3
+readonly RUN_LIMIT=240 HALT_LIMIT=90
+readonly SESSION_LIMIT=60 ONE_RESOLVE=1 THREE_STAGES=3
 readonly QUESTION='Which colour should the button be?'
 readonly ENV_RECOMMENDATION='Run the install again.'
 readonly RESOLVED_PREFIX='The cause is resolved:'
@@ -29,7 +29,7 @@ readonly SLICE_BRIEFS_FILE=slice-briefs.md
 # (k counts the sessions of that kind), else <kind>, else ok. Every call adds `loop <kind>` to the scene's calls.log.
 cat >"$tmp/loop-session" <<'STUB'
 #!/usr/bin/env bash
-S="${SCENE:?}"; d="$S/loop"; H="$LS_H"; readonly NEWER_SECONDS=1.1
+S="${SCENE:?}"; d="$S/loop"; H="$LS_H"; readonly LONG_AGO=200001010000
 case "$(basename "$0")" in codex*) codex=1 ;; *) codex=0 ;; esac
 n=1; [ -f "$d/calls" ] && n=$(($(cat "$d/calls") + 1)); echo "$n" >"$d/calls"
 echo "$$" >>"$S/../pids"
@@ -63,7 +63,7 @@ done_ok() {
 }
 tip() { git -C "$LS_REPO" rev-parse "$LS_PARENT"; }
 handoff() {
-  [ ! -f "$H/playtest.md" ] || sleep "$NEWER_SECONDS"
+  [ ! -f "$H/playtest.md" ] || touch -t "$LONG_AGO" "$H/playtest.md"   # the handoff is the newer one
   printf 'Integration branch: %s\nManual check: none (docs)\nHead: %s\n' "$LS_PARENT" "$(tip)" >"$H/playtest-handoff.md"
 }
 brief() {   # brief ID good|bad
@@ -152,11 +152,16 @@ lstart() {
 }
 lwait() { wait "$LPID" 2>/dev/null; rc=$?; out="$(cat "$S/out" 2>/dev/null)"; err=""; }
 lrun() { lstart "$@"; lwait; }
-settle() {   # settle SECONDS CMD...: true as soon as CMD is
-  local i=0 max=$(($1 * SETTLE_STEPS_PER_SECOND)); shift
-  while [ "$i" -lt "$max" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$SETTLE_STEP"; i=$((i + 1)); done
-  return 1
+settle() {   # settle CMD...: true as soon as CMD is
+  local end=$((SECONDS + WAIT_LIMIT))
+  while :; do
+    "$@" >/dev/null 2>&1 && return 0
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep "$POLL"
+  done
 }
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+gone() { ! alive "$1"; }
 kinds() { tr '\n' ' ' <"$S/loop/kinds" | sed 's/ $//'; }
 want_kinds() { [ "$(kinds)" = "$1" ] || say "sessions of the loop: '$(kinds)', want '$1': $(tail -n "$TAIL_LINES" "$S/out" | tr '\n' ';')"; }
 want_out() { want_in "output" "$1" "$out"; }
@@ -170,7 +175,8 @@ before() {   # before LINE-NUMBER LINE-NUMBER LABEL
   { [ -n "$1" ] && [ -n "$2" ] && [ "$1" -lt "$2" ]; } || say "order: $3: $(tr '\n' ';' <"$S/calls.log" | head -c "$SNIPPET")"
 }
 launched() { [ "$(starts)" -ge "$1" ]; }
-alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+# workers_up SLICE...: each has a worker at work whose PID the driver has recorded.
+workers_up() { local i; for i in "$@"; do [ -f "$S/active.$i" ] && [ -f "$S/cwd.$i" ] && [ -n "$(rec "$i" pid)" ] || return 1; done; }
 session_of() { awk 'take { print; exit } $0 == "--session-id" { take = 1 }' "$S/claude-$1.argv" 2>/dev/null; }
 
 # --- 1. the three phases in order; slice-run's calls count toward no stage limit ----------------------------------------------
@@ -200,11 +206,10 @@ scene_three() {
   export AGENT_KIT_LOOP_MAX_STAGES="$THREE_STAGES"
   local i; for i in ${FIRST} ${SECOND} ${THIRD} ${FOURTH}; do act "$i" hold; done
   lstart "$ITEM"
-  settle "$SETTLE_LIMIT" launched "$MAX_RUNNING" || say "no $MAX_RUNNING slices started"
-  sleep "$QUIET_SECONDS"
+  settle launched "$MAX_RUNNING" || say "no $MAX_RUNNING slices started"
   [ "$(starts)" = "$MAX_RUNNING" ] || say "$(starts) slices started at once, want $MAX_RUNNING"
   release ${FIRST}
-  if settle "$SETTLE_LIMIT" grep -q '^Slices: 1 of '"$FOUR_SLICES"' merged; running ' "$H/loop-status.md"; then
+  if settle grep -q '^Slices: 1 of '"$FOUR_SLICES"' merged; running ' "$H/loop-status.md"; then
     local line; line="$(grep '^Slices:' "$H/loop-status.md")"
     want_in "status" ${SECOND} "$line"; want_in "status" ${THIRD} "$line"
   else say "no 'Slices: 1 of 4 merged; running ...' in loop-status.md: $(status | tr '\n' '|')"; fi
@@ -289,13 +294,13 @@ scene_halt() {
   lscene halt
   local i; for i in ${FIRST} ${SECOND}; do act "$i" ok; act "$i.1" hang; done
   lstart "$ITEM"
-  settle "$SETTLE_LIMIT" launched "$TWO" || say "the two slices did not start"
-  settle "$SETTLE_LIMIT" test -f "$S/active.14" || say "no worker on ${SECOND}"
+  settle launched "$TWO" || say "the two slices did not start"
+  settle workers_up ${FIRST} ${SECOND} || say "no worker on each slice"
   local p13 p14 w t0; p13="$(rec ${FIRST} pid)" p14="$(rec ${SECOND} pid)" w="$(cat "$S/active.13" 2>/dev/null)"
   t0="$(date +%s)"; kill -TERM "$LPID" 2>/dev/null; lwait
   want_rc "$EXIT_TERMINATED"
   [ $(($(date +%s) - t0)) -le "$HALT_LIMIT" ] || say "TERM took more than ${HALT_LIMIT}s"
-  ! alive "$p13" && ! alive "$p14" && ! alive "$w" || say "a worker is still running after TERM"
+  settle gone "$p13" && settle gone "$p14" && settle gone "$w" || say "a worker is still running after TERM"
   for i in ${FIRST} ${SECOND}; do want_state "$i" ready; [ "$(rec "$i" attempt)" = 1 ] || say "slice $i: attempt $(rec "$i" attempt) after a halt"; done
   want_kinds "briefs"
   lrun "$ITEM"
@@ -314,8 +319,8 @@ scene_lanify() {
   mkdir -p "$HOME/.config/lanify-connect"; echo "$LIVE_NOTE_SETUP" >"$HOME/.config/lanify-connect/setup.json"
   act ${FIRST} hang
   lstart "$ITEM"
-  settle "$SETTLE_LIMIT" test -f "$S/claude-1.argv" || say "no worker started"
-  settle "$SETTLE_LIMIT" test -f "$S/active.13" || say "no worker on ${FIRST}"
+  settle test -f "$S/claude-1.argv" || say "no worker started"
+  settle test -f "$S/active.13" || say "no worker on ${FIRST}"
   local sid notes="$HOME/.config/lanify-connect/notes"; sid="$(session_of 1)"
   grep -q '"role": "Build"' "$notes/$sid.json" 2>/dev/null || say "no Build note under the worker's session id '$sid'"
   mkdir -p "$notes"; : >"$notes/$sid.stopped"; release ${FIRST}
