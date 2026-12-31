@@ -325,5 +325,83 @@ got="$(AGENT_KIT_NEXT_STEP=off run "$(stop_block '/playtest '"$ITEM_UNBUILT")")"
 out="$(printf 'not json' | bash "$here/run.sh")"; rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] || { echo "  bad input: exit $rc, out '$out'"; fails=$((fails + 1)); }
 
+# --- the parent's command: a ship command beside the first slice, and the thread handoff -------------------------------------
+readonly ITEM_PARENT=20
+readonly ITEM_ONE_SLICE=21
+readonly ITEM_LOOPED=22
+readonly ITEM_CYCLE=23
+readonly ITEM_FIRST_SLICE=13
+readonly NO_THREAD_PHRASE="the stage ended and no thread was opened"
+readonly NO_PARENT_PHRASE="the stage ended without the parent's command"
+parent_item() {   # parent_item ID BUILD-ORDER [AUTOLOOP-LINE]: an approved L item
+  local d="$feat/$1-parent"; mkdir -p "$d"
+  printf 'Spec: approved\n\n## Build order\n\n%s\n' "$2" >"$d/planning-handoff.md"
+  printf 'Title: parent\nSize: L\n%s\n' "${3:-}" >"$d/item.md"
+}
+parent_item "$ITEM_PARENT" $'- 24 Import screen\n- 25 Export button | after 24 (x)'
+parent_item "$ITEM_ONE_SLICE" $'- 26 Only one'
+parent_item "$ITEM_LOOPED" $'- 27 One\n- 28 Two' 'Autoloop: on (owner, /planning, 2026-12-01)'
+parent_item "$ITEM_CYCLE" $'- 29 One | after 30 (x)\n- 30 Two | after 29 (y)'
+printf '{"thread_handoff": true}\n' >"$tmp/handoff-on.json"
+printf '{"thread_handoff": false}\n' >"$tmp/handoff-off.json"
+unset AGENT_KIT_LOOP
+said "$tmp/tparent.jsonl" "planning ${ITEM_LONE}"
+export TRANSCRIPT="$tmp/tparent.jsonl"
+handoff() {   # handoff on|off: the machine setting for the cases that follow
+  export AGENT_KIT_SETTINGS="$tmp/handoff-$1.json" T3CODE_THREAD_ID=thread-under-test
+}
+ship_pair() {   # ship_pair SIGIL SHIP ID SECOND-COMMAND: a closing message with the parent's command and one more
+  printf '## planning done: #%s Title\nSize and route: L, full\nWhat I did\n- planned\nRun next\n1. /clear\n`%s%s %s` builds the full scope of #%s: all 2 slices, one change request that waits for your merge.\nSlice by slice instead: `%s` builds the first slice, Import screen.\n' \
+    "$3" "$1" "$2" "$3" "$3" "$4"
+}
+slice_cmd="/build ${ITEM_PARENT} slice:24"
+
+for setting in off on; do
+  handoff "$setting"
+  pass "handoff $setting: /approve-ship and the first slice" "$(ship_pair / approve-ship "$ITEM_PARENT" "$slice_cmd")"
+  pass "handoff $setting: /auto-ship and the first slice" "$(ship_pair / auto-ship "$ITEM_PARENT" "$slice_cmd")"
+  pass "handoff $setting: the Codex forms" "$(ship_pair '$' approve-ship "$ITEM_PARENT" "\$build ${ITEM_PARENT} slice:24")"
+  pass "handoff $setting: /approve-ship and /planning of the same item" "$(ship_pair / approve-ship "$ITEM_PARENT" "/planning ${ITEM_PARENT}")"
+  pass "handoff $setting: only the slice line" $'Run next\n1. /clear\n2. `'"$slice_cmd"$'`'
+  block "handoff $setting: a chain behind the pair still blocks" "stage commands" \
+    "$(ship_pair / approve-ship "$ITEM_PARENT" "$slice_cmd")"$'\nThen `/playtest '"$ITEM_PARENT"$'`.'
+  block "handoff $setting: stage commands of two items still block" "stage commands" \
+    $'Run next\n1. /planning '"$ITEM_UNBUILT"$'\n2. `'"$slice_cmd"$'`'
+  block "handoff $setting: a slice of an unapproved item is still refused" "/planning ${ITEM_DRAFT}" \
+    "$(ship_pair / approve-ship "$ITEM_DRAFT" "/build ${ITEM_DRAFT} slice:${ITEM_FIRST_SLICE}")"
+done
+
+handoff on
+block "handoff on: /build with no slice still asks for a thread" "$NO_THREAD_PHRASE" $'Run next\n1. /clear\n2. `/build '"$ITEM_PARENT"$'`'
+block "handoff on: /planning alone still asks for a thread" "$NO_THREAD_PHRASE" $'Run next\n1. /clear\n2. `/planning '"$ITEM_UNBUILT"$'`'
+
+done_msg() {   # done_msg STAGE ID: a closing message with a done heading and no Run next
+  printf '## %s done: #%s Title\nSize and route: L, full\nWhat I did\n- planned\n' "$1" "$2"
+}
+parent_done="$(done_msg planning "$ITEM_PARENT")"
+block "planning done, two slices, no Run next: the parent's command is asked for" "$NO_PARENT_PHRASE" "$parent_done"
+block "and the reason names the script" "kit-bin/stages/parent-command" "$parent_done"
+block_without "and it asks for no thread" "$NO_PARENT_PHRASE" "$NO_THREAD_PHRASE" "$parent_done"
+block_without "a single slice still asks for a thread" "$NO_THREAD_PHRASE" "$NO_PARENT_PHRASE" "$(done_msg planning "$ITEM_ONE_SLICE")"
+block_without "a build order with a cycle fails open to the thread" "$NO_THREAD_PHRASE" "$NO_PARENT_PHRASE" "$(done_msg planning "$ITEM_CYCLE")"
+pass "autoloop on: nothing is asked" "$(done_msg planning "$ITEM_LOOPED")"
+got="$(run "$(done_msg build "$ITEM_PARENT")")"
+case "$got" in *"$NO_PARENT_PHRASE"*) echo "  a build done heading asks for no parent command, got $got"; fails=$((fails + 1)) ;; esac
+
+# Once per turn: the feedback line the first block leaves in the transcript ends the check.
+cp "$tmp/tparent.jsonl" "$tmp/tparent-again.jsonl"
+jq -nc --arg c "Stop hook feedback:"$'\n'"next-step: ${NO_PARENT_PHRASE}. Run kit-bin/stages/parent-command ${ITEM_PARENT}." \
+  '{type: "user", isMeta: true, message: {role: "user", content: $c}}' >>"$tmp/tparent-again.jsonl"
+for active_now in false true; do
+  got="$(TRANSCRIPT="$tmp/tparent-again.jsonl" run "$parent_done" "$active_now")"
+  case "$got" in *'"block"'*) echo "  sent back twice in one turn (stop_hook_active $active_now): $got"; fails=$((fails + 1)) ;; esac
+done
+
+handoff off
+pass "handoff off: a done heading asks for nothing" "$parent_done"
+handoff on
+AGENT_KIT_LOOP=1 pass "in the loop: a done heading asks for nothing" "$parent_done"
+unset AGENT_KIT_SETTINGS T3CODE_THREAD_ID TRANSCRIPT
+
 [ "$fails" = 0 ] && echo "next-step: all tests pass"
 exit "$fails"
