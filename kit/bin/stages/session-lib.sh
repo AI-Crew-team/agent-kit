@@ -13,6 +13,7 @@
 # A caller that has to hold signals while processes are stopped sets hold_signals and defines release_signals.
 # The times are in UTC: in local time a changed time zone would make every recorded start time look like another process.
 
+# shellcheck disable=SC2034  # constants and answers that the sourcing script reads
 readonly TREE_GRACE_SECONDS=3
 readonly TREE_POLL=0.1
 readonly REAP_POLLS=20
@@ -74,9 +75,10 @@ reap() {
   return 1
 }
 
+readonly CLAUDE_ARGV_NAMED=6   # the arguments of claude_argv before the denied tools
 claude_argv() {
   local prompt="$1" model="$2" sid="$3" tools="$4" strict="$5" mcp="$6"
-  shift 6
+  shift "$CLAUDE_ARGV_NAMED"
   CLAUDE_ARGV=(-p "$prompt")
   [ -z "$model" ] || CLAUDE_ARGV+=(--model "$model")
   [ -z "$sid" ] || CLAUDE_ARGV+=("$SESSION_ID_OPT" "$sid")
@@ -105,11 +107,12 @@ readonly DETACH_PERL='
 '
 
 # shellcheck disable=SC2034  # LAUNCHED_PID and LAUNCHED_START are the caller's answer
+readonly STDIN_OPTION_WORDS=2 LAUNCH_FILE_WORDS=3   # `--stdin FILE`, and `OUT ERR RC`
 launch_detached() {
   local in=/dev/null out err rc i
-  if [ "${1:-}" = --stdin ]; then in="$2"; shift 2; fi
+  if [ "${1:-}" = --stdin ]; then in="$2"; shift "$STDIN_OPTION_WORDS"; fi
   out="$1" err="$2" rc="$3"
-  shift 3
+  shift "$LAUNCH_FILE_WORDS"
   rm -f "$rc"
   perl -e "$DETACH_PERL" -- "$rc" "$@" <"$in" >"$out" 2>"$err" &
   LAUNCHED_PID=$!

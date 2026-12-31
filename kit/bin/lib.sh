@@ -131,7 +131,8 @@ loop_marker_dir() {   # loop_marker_dir [DIR]: the folder of the markers of the 
   printf '%s/%s\n' "$common" "$LIB_LOOP_BRANCHES_SUBDIR"
 }
 # The file name of a branch: `%` first, so that no written `%2F` can look like a slash.
-loop_marker_name() { local name="${1//%/%25}"; printf '%s\n' "${name//\//%2F}"; }
+readonly LIB_PERCENT_CODE=%25 LIB_SLASH_CODE=%2F
+loop_marker_name() { local name="${1//%/$LIB_PERCENT_CODE}"; printf '%s\n' "${name//\//$LIB_SLASH_CODE}"; }
 loop_branch_exists() { git -C "${2:-.}" show-ref --verify --quiet "$LIB_HEADS_PREFIX$1"; }
 loop_marker_write() {   # loop_marker_write FILE BRANCH SEEN
   local tmp
@@ -187,7 +188,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_LOADED=1
   readonly LIB_SHA_BITS=256
   readonly LIB_LOOP_ON=1 LIB_LOOP_BRANCHES_SUBDIR=agent-kit/loop-branches LIB_LOOP_SEEN=present
-  readonly LIB_LOOP_STAMP=%Y-%m-%dT%H:%M:%SZ
+  readonly LIB_LOOP_STAMP=%Y-%m-%dT%H:%M:%SZ LIB_QUEUE_NAME=agent-kit-check-queue
   readonly LIB_HASH_ABSENT=absent LIB_HASH_UNREADABLE=unreadable
   readonly LIB_DS_STORE=.DS_Store
   readonly LIB_TIER_INHERIT=inherit
@@ -1737,7 +1738,7 @@ lock_perl() {
 # shellcheck disable=SC2034  # LIB_LOCK_WAITED, _FAILED and _REASON are read by check-commit and test-first
 check_lock_run() {
   # a LIB_ name: a local named like a variable the caller exported would replace its value for the command
-  local perl statusfile word n rc timeout poll LIB_SAMPLER_PATH
+  local perl statusfile word n rc timeout poll LIB_SAMPLER_PATH LIB_QUEUE_FILE
   LIB_LOCK_WAITED=0; LIB_LOCK_FAILED=0; LIB_LOCK_REASON=; LIB_SAMPLE_START=; LIB_SAMPLE_END=
   LIB_SAMPLER_PATH="$(kit_tool "$LIB_LOAD_SAMPLER")"
   if [ "${AGENT_KIT_CHECK_LOCK:-}" = "$LIB_LOCK_OFF" ]; then
@@ -1754,7 +1755,9 @@ check_lock_run() {
     return "$LIB_RC_ERROR"
   fi
   statusfile="$(mktemp)" || { echo "check lock: cannot make a temp file; the check was not run. Set AGENT_KIT_CHECK_LOCK=off to run it without the lock." >&2; return "$LIB_RC_ERROR"; }
-  "$perl" "$(kit_tool "$LIB_LOCK_RUNNER")" "$(lock_dir)/$LIB_LOCK_FILE" "$timeout" "$poll" "$statusfile" -- sh -c "$LIB_SAMPLE_THEN_RUN" sh "$LIB_SAMPLER_PATH" "$statusfile" "$1"
+  # the runner notes a wait in the git dir of the folder, which stages/slice-run reads as activity
+  LIB_QUEUE_FILE="$(git rev-parse --absolute-git-dir 2>/dev/null)" && LIB_QUEUE_FILE="$LIB_QUEUE_FILE/$LIB_QUEUE_NAME" || LIB_QUEUE_FILE=""
+  AGENT_KIT_CHECK_QUEUE_FILE="$LIB_QUEUE_FILE" "$perl" "$(kit_tool "$LIB_LOCK_RUNNER")" "$(lock_dir)/$LIB_LOCK_FILE" "$timeout" "$poll" "$statusfile" -- sh -c "$LIB_SAMPLE_THEN_RUN" sh "$LIB_SAMPLER_PATH" "$statusfile" "$1"
   rc=$?
   # the runner writes the first line, the command's wrapper the second
   { read -r word n; read -r LIB_SAMPLE_START; } <"$statusfile"

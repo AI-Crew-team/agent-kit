@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Slices of one item can run by themselves.** `kit-bin/stages/slice-run` starts a worker for each slice that is ready, in T3 Code threads or headless Claude Code sessions, watches it, and merges a slice into the parent branch only after a passing review and passing checks. A stopped slice comes back with its question. The time a command waits in the check queue is now recorded, so that wait does not count against a session's limit.
 - The process handling of the autoloop driver moved into `kit-bin/stages/session-lib.sh`, so that other drivers can share it. Nothing changes in how the loop runs.
 - **A branch can belong to the autoloop.** `kit-bin/stages/loop-branch add` marks it, for sessions that get no environment variable, such as a T3 Code thread. There the landing tools refuse, no thread handoff applies and the hooks act as in the loop. `sweep` drops the mark when the branch is gone.
 - **Text written by others no longer reaches a `/approve-ship` or `/auto-ship` run.** A card, comment or review comment that is not shown to be yours goes to a reader with no tools, which turns it into a few fixed fields. The run and its helpers get only those, through `kit-bin/host/read-item` and `read-talk`. `cr-watch` names such a comment and the command that reads it, and prints only your own comments. A run stops when the reader fails or the computer has none (Claude Code, or a Codex that can turn its shell off).

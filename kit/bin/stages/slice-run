@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# slice-run: the one program that orders, claims, starts, watches and merges the slices of an item. No session decides the
+# order or whether a slice is done from a message.
+# Usage: kit/bin/stages/slice-run N --mode build|ship --parent BRANCH --worktree PATH --runner t3|claude
+#          [--provider ID] [--model ID] [--loop] [--snapshot FILE] [--timeout S]
+#        kit/bin/stages/slice-run N --status | --ready | --merge ID | --interrupted ID
+#        kit/bin/stages/slice-run N --claim [ID] --parent BRANCH --worktree PATH --mode build [--take-over]
+#        kit/bin/stages/slice-run N --answer ID          the answer to a stopped slice's question on stdin
+#   A call starts what is ready, waits up to --timeout seconds (default 540) until a slice is merged or stopped, prints the
+#   state and exits; run it again while the last line says `run again`. There is no daemon. The state is in
+#   <handoff folder>/slice-run/, and a later call needs none of the flags of the first one; a flag that contradicts it is
+#   refused. One call per item at a time.
+#   The order: the `## Build order` of the item's planning handoff (stages/build-order), else --snapshot FILE with the lines
+#   `<id> <open|closed> <blocker ids, comma separated, or -> <title>`, tab separated. A slice starts when every slice it
+#   comes after is merged or closed, at most 3 at once. Every slice needs brief.md in <handoff folder>/<slice>/.
+#   Runner t3 starts a T3 Code thread, runner claude a headless session in <main folder>.worktrees/. A worker gets
+#   docs/slice-worker.md and writes result.md; a failed one is replaced once. A slice is merged into the parent branch,
+#   in the parent worktree, only with its head as result.md names it, a last review that ends `Verdict: merge`, and a
+#   passed check of the head and of the merge. A refused slice goes back to its worker at most twice.
+#   --ready lists what could start and what waits. --claim makes a branch and a worktree for a session that builds the
+#   slice itself; --merge merges it. --interrupted says that the thread named by an `interrupt` line was stopped.
+#   Output: one line per slice `<id> <state> <thread or pid or -> <title>`, then the last line.
+#   Exit 0 `all done`; 1 the driver could not go on; 2 usage or a missing precondition, nothing started; 3 `run again`;
+#   4 `interrupt <slice> <thread>`: stop that thread, then --interrupted; 5 one `stopped <slice> <thread> <question>` line
+#   for each stopped slice, last.
+#   Environment: AGENT_KIT_SLICE_T3 and AGENT_KIT_SLICE_CLAUDE (the commands), AGENT_KIT_SLICE_POLL (seconds between two
+#   looks, default 2). The limits of a session are loop.stage_timeout and loop.stall (docs/project-adapter.md), or
+#   AGENT_KIT_LOOP_STAGE_TIMEOUT and AGENT_KIT_LOOP_STALL.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
+readonly HELP_LINES='2,29p'
+readonly TOOL=slice-run
+readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID]|--merge ID|--answer ID|--interrupted ID"
+readonly DEFAULT_TIMEOUT=540 DEFAULT_POLL=2 DEFAULT_STAGE_TIMEOUT=5400 DEFAULT_STALL=1200
+readonly MAX_RUNNING=3 MAX_ATTEMPTS=2 MAX_FIXES=2
+readonly KEY_STAGE_TIMEOUT=.loop.stage_timeout KEY_STALL=.loop.stall
+readonly WHOLE_RE='^[0-9]+$'
+readonly RUN_DIR=slice-run RUN_FILE=run.json SNAPSHOT_FILE=snapshot LOCK_DIR=lock LOCK_PID_FILE=pid
+readonly ITEM_FILE=item.md BRIEF_FILE=brief.md SIZE_XL=XL
+readonly ORDER_NONE=3 ORDER_BROKEN=1 OPEN=open CLOSED=closed NO_BLOCKERS=-
+readonly LOCK_SETTLE=0.3
+readonly COL_STATE=2 COL_BLOCKERS=3 COL_TITLE=4   # the fields of an order line; the first is the id
+readonly SECOND_PARENT=^2                          # of a merge commit
+readonly PAIR_WORDS=2                              # a flag and its value, a key and its value
+readonly QUEUE_COL_BEGAN=2 QUEUE_COL_ENDED=3       # the columns of a line of the check queue file
+readonly MODE_BUILD=build MODE_SHIP=ship RUNNER_T3=t3 RUNNER_CLAUDE=claude RUNNER_SESSION=session
+readonly ST_WAITING=waiting ST_READY=ready ST_RUNNING=running ST_CHECKING=checking ST_MERGED=merged ST_STOPPED=stopped ST_CLOSED=closed
+
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+# shellcheck source=session-lib.sh
+source "$here/session-lib.sh"
+# shellcheck source=slices/state.sh
+source "$here/slices/state.sh"
+# shellcheck source=slices/workers.sh
+source "$here/slices/workers.sh"
+# shellcheck source=slices/merge.sh
+source "$here/slices/merge.sh"
+
+die_usage() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_FAILED"; }
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+
+action=drive target="" n="" take_over=0
+o_mode="" o_parent="" o_worktree="" o_runner="" o_provider="" o_model="" o_loop=0 o_snapshot="" o_timeout=""
+set_action() { [ "$action" = drive ] || die_usage "$USAGE"; action="$1"; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode|--parent|--worktree|--runner|--provider|--model|--snapshot|--timeout)
+      [ $# -ge "$PAIR_WORDS" ] && [ -n "$2" ] || die_usage "$1 needs a value"
+      printf -v "o_${1#--}" '%s' "$2"; shift "$PAIR_WORDS" ;;
+    --loop) o_loop=1; shift ;;
+    --take-over) take_over=1; shift ;;
+    --status|--ready) set_action "${1#--}"; shift ;;
+    --claim)
+      set_action claim; shift
+      case "${1:-}" in ""|-*) ;; *) target="$1"; shift ;; esac ;;
+    --merge|--answer|--interrupted)
+      [ $# -ge "$PAIR_WORDS" ] || die_usage "$1 needs a slice"; set_action "${1#--}"; target="$2"; shift "$PAIR_WORDS" ;;
+    -*) die_usage "unknown argument: $1 ($USAGE)" ;;
+    *) [ -z "$n" ] || die_usage "$USAGE"; n="${1#\#}"; shift ;;
+  esac
+done
+[ -n "$n" ] && valid_item_id "$n" || die_usage "$USAGE"
+[ -z "$target" ] || { target="${target#\#}"; valid_item_id "$target" || die_usage "'$target' is not a slice id"; }
+case "$o_mode" in ""|"$MODE_BUILD"|"$MODE_SHIP") ;; *) die_usage "--mode is build or ship" ;; esac
+case "$o_runner" in ""|"$RUNNER_T3"|"$RUNNER_CLAUDE") ;; *) die_usage "--runner is t3 or claude" ;; esac
+timeout="${o_timeout:-$DEFAULT_TIMEOUT}"; [[ "$timeout" =~ $WHOLE_RE ]] || die_usage "--timeout takes whole seconds"
+poll="${AGENT_KIT_SLICE_POLL:-$DEFAULT_POLL}"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die_usage "not in a git worktree"
+command -v jq >/dev/null 2>&1 || die_usage "jq is required"
+command -v perl >/dev/null 2>&1 || die_usage "perl is required"
+MAIN="$(main_worktree)" || die_usage "cannot find the main folder"
+CALLER="$PWD"   # relative --worktree and --snapshot are the caller's
+cd "$MAIN" || die_usage "cannot enter $MAIN"
+H="$(handoff_dir "$TOOL" "$n")" || die_usage "no handoff folder for #$n (features/$n-* in the main folder)"
+STATE="$H/$RUN_DIR"
+
+limit() {   # limit ENV-VALUE KEY DEFAULT
+  local v="$1"; [ -n "$v" ] || v="$(project_key "$2")"; [ -n "$v" ] || v="$3"
+  [[ "$v" =~ $WHOLE_RE ]] || die_usage "${2#.} is '$v' in agent-kit.json or its environment variable: use a whole number"
+  echo "$v"
+}
+STAGE_TIMEOUT="$(limit "${AGENT_KIT_LOOP_STAGE_TIMEOUT:-}" "$KEY_STAGE_TIMEOUT" "$DEFAULT_STAGE_TIMEOUT")" || exit "$EXIT_USAGE"
+STALL="$(limit "${AGENT_KIT_LOOP_STALL:-}" "$KEY_STALL" "$DEFAULT_STALL")" || exit "$EXIT_USAGE"
+
+tmp="$(mktemp -d)" || die "no temp folder"
+lock=""
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "${tmp:?}"
+  [ -z "$lock" ] || rm -rf "${lock:?}"
+}
+trap cleanup EXIT
+
+load_config
+load_order
+case "$action" in
+  drive) require_drive ;;
+  claim|ready) [ -n "$PARENT" ] && [ -n "$PWT" ] && [ -n "$MODE" ] || die_usage "--$action needs --parent, --worktree and --mode" ;;
+  merge|answer|interrupted) [ -f "$STATE/$RUN_FILE" ] || die_usage "no run for #$n yet" ;;
+esac
+take_lock
+
+case "$action" in
+  drive)
+    check_briefs
+    save_config
+    drive ;;
+  status)
+    for id in "${IDS[@]}"; do reconcile "$id"; done
+    finish_from_state ;;
+  ready) show_ready ;;
+  claim) claim ;;
+  merge) merge_one "$target" ;;
+  answer) answer "$target" ;;
+  interrupted) interrupted "$target" ;;
+esac

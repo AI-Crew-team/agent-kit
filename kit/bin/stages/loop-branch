@@ -12,6 +12,7 @@
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_NO=1 EXIT_USAGE=2
+readonly MAX_ARGS=2
 readonly HELP_LINES='2,11p'
 readonly TOOL=loop-branch
 readonly USAGE="usage: loop-branch add|remove|check [BRANCH]"
@@ -20,7 +21,7 @@ readonly ORIGIN_HEAD=refs/remotes/origin/HEAD ORIGIN_PREFIX=refs/remotes/origin/
 
 die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-[ $# -ge 1 ] && [ $# -le 2 ] || die "$USAGE"
+[ $# -ge 1 ] && [ $# -le "$MAX_ARGS" ] || die "$USAGE"
 verb="$1"; branch="${2:-}"
 case "$verb" in add|remove|check) ;; *) die "$USAGE" ;; esac
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
