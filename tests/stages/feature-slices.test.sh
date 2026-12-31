@@ -2,16 +2,18 @@
 # kit/bin/stages/feature-slices: the coordinator checks each slice request before the shared files go.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly OK=0 REFUSED=1 USAGE=2 LABEL_AND_WANT=2
-# The whole suite runs twice: with tracker IDs, and with the IDs of local children.
-if [ -z "${SLICE_TEST_IDS:-}" ]; then
+# The whole suite runs twice: with tracker IDs, and with the IDs of local children. The IDs are an argument of the second call, not
+# a variable: one left in the environment would skip a run.
+readonly IDS_FLAG=--ids
+if [ "${1:-}" != "$IDS_FLAG" ]; then
   readonly TRACKER_IDS="ABC-17 ABC-18 ABC-19" LOCAL_IDS="12 12.1 12.2"
   rc=0
   for ids in "$TRACKER_IDS" "$LOCAL_IDS"; do
-    SLICE_TEST_IDS="$ids" bash "$0" || { echo "  failed with the IDs $ids"; rc=1; }
+    bash "$0" "$IDS_FLAG" "$ids" || { echo "  failed with the IDs $ids"; rc=1; }
   done
   exit "$rc"
 fi
-read -r ITEM FIRST SECOND <<<"$SLICE_TEST_IDS"
+read -r ITEM FIRST SECOND <<<"${2:?}"
 readonly ITEM FIRST SECOND BRANCH="feat/$ITEM-search" DIR="docs/features/$ITEM-search" LOCAL="private/features/$ITEM-search"
 readonly FIRST_REQUEST=91 SECOND_REQUEST=92
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT

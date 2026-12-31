@@ -185,8 +185,11 @@ uncertain_table() {
     for target in "$TEMP_TARGET" "$TEMP_TARGET $REAL_TARGET" '$unknown'; do reads "$UNCLEAR" "${spelling//TARGET/$target}"; done
   done
 }
-spelling_table &
-uncertain_table &
+# beside FUNCTION: a table beside the rest. Its mark says that it came to its end.
+tables=()
+beside() { ( "$1"; : >"$tmp/$1.done" ) & tables+=("$!:$1"); }
+beside spelling_table
+beside uncertain_table
 # A trap: a path the command itself sets, or one that stands there, is refused; a folder from mktemp is let through.
 refused "OUT=$REAL_TARGET; trap 'rm -rf \"\$OUT\"' EXIT; make"
 refused "OUT=$REAL_TARGET; trap \"rm -rf \$OUT\" EXIT; make"
@@ -237,7 +240,7 @@ readonly -a HARMLESS=(
   "ssh host 'rm -rf /srv/x'" "python3 -c 'print(\"rm -rf\")'" 'npm run format -r' 'tar -xf rm.tar -r' "bash tests/run.sh hooks/temp-rm" "$sc $t/a"
 )
 harmless_table() { local command; for command in "${HARMLESS[@]}"; do reads "" "$command"; done; }
-harmless_table &
+beside harmless_table
 
 # --- Refused without an exact command: a real path, a mix, or a target that is not certain. ---
 refused "rm -rf $proj"
@@ -390,7 +393,10 @@ if ! PATH="$bin" command -v perl >/dev/null 2>&1 && [ ! -x /usr/local/bin/perl ]
   PATH="$bin" silent "rm -rf $t/a"
 fi
 
-wait
-fails="$(wc -l <"$failures")"
+for table in "${tables[@]}"; do
+  wait "${table%%:*}"
+  [ -e "$tmp/${table#*:}.done" ] || fail "${table#*:} stopped before its end"
+done
+fails="$(wc -l <"$failures")" || exit 1
 [ "$fails" -eq 0 ] && echo "temp-rm: all tests pass"
 exit "$((fails > 0))"

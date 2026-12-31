@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The check `hook tests` of a pull request (.github/workflows/hook-tests.yml): runs the hook suites that the commit in this
+# checkout affects compared with BASE, and passes only when each of them has its own pass.
+# Usage: bin/hook-check BASE
+#   BASE is the commit the request would be merged into. bin/tests-affected names the suites and tests/run.sh runs them.
+#   A missing program, a selection that breaks off, and a suite with no result, two results or any other result than a pass
+#   fail the check, whatever the exit code of the runner. A change that affects no hook suite passes, and says so.
+#   Exit 0: passed. 1: failed. 2: a bad call or a missing program.
+set -uo pipefail
+readonly EXIT_USAGE=2
+readonly SELECTOR=bin/tests-affected
+readonly RUNNER=tests/run.sh
+readonly NEEDED="git jq perl awk sort tee"
+readonly SUITE_FIELD=2
+fail() { echo "hook-check: $*" >&2; exit 1; }
+[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: hook-check BASE" >&2; exit "$EXIT_USAGE"; }
+base="$1"
+cd "$(dirname "$0")/.." || exit 1
+for program in $NEEDED; do
+  command -v "$program" >/dev/null 2>&1 || { echo "hook-check: $program is not installed" >&2; exit "$EXIT_USAGE"; }
+done
+head="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || fail "no commit is checked out"
+base_commit="$(git rev-parse --verify --quiet "$base^{commit}")" || fail "the base $base is not in this checkout"
+echo "hook-check: commit $head"
+echo "hook-check: compared with $base_commit"
+suites="$("$SELECTOR" --list-paths --hooks-only "$base_commit")" || fail "the hook suites could not be selected"
+if [ -z "$suites" ]; then
+  echo "hook-check: passed: the change affects no hook suite"
+  exit 0
+fi
+list=()
+while IFS= read -r suite; do list+=("$suite"); done <<<"$suites"
+out="$(mktemp)" || exit 1; trap 'rm -f "$out"' EXIT
+"$RUNNER" "${list[@]}" 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}")
+[ "${codes[1]}" -eq 0 ] || fail "the results could not be saved"
+# the lines of a suite's own output are indented, so they are no result
+results="$(awk -v n="$SUITE_FIELD" '/^(pass|FAIL|SKIP|PENDING) / { print $1 " " $n }' "$out" | sort)" || fail "the results could not be read"
+expected="$(printf 'pass %s\n' "${list[@]}" | sort)" || fail "the results could not be compared"
+if [ "$results" != "$expected" ]; then
+  printf 'expected:\n%s\ngot:\n%s\n' "$expected" "$results" >&2
+  fail "not every selected suite has one pass"
+fi
+[ "${codes[0]}" -eq 0 ] || fail "the runner failed (exit ${codes[0]})"
+echo "hook-check: passed: ${#list[@]} hook suites"
