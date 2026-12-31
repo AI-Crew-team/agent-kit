@@ -622,6 +622,7 @@ run_session() {
   local foreign
   session_why=""; session_stopped=0; session_sid=""
   if [ -e "$stop_marker" ]; then session_stopped=1; return 0; fi
+  [ -d "$wt" ] || ensure_worktree   # a run that starts in the slices phase has none yet, and its stop needs a critic
   if [ "$provider" = codex ]; then
     argv=(exec --json --ignore-user-config --disable apps --disable hooks --disable skill_mcp_dependency_install
       -c 'approval_policy="never"' -c 'sandbox_workspace_write.network_access=false')
