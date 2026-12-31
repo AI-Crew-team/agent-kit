@@ -290,7 +290,7 @@ is "--parent without a handoff folder makes none" "" "$(find "$feat" -name "$NO_
 
 # parent_usage LABEL NAMED ARGS...: exit 2, and stderr names NAMED
 parent_usage() {
-  local label="$1" named="$2"; shift 2
+  local label="$1" named="$2"; shift; shift
   run "$@"; check "$label" "$EXIT_USAGE" "$rc"; contains "$label: says why" "$named" "$err"
 }
 parent_usage "--parent without a value" '--parent' "$CHILD" --parent
