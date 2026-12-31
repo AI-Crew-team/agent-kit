@@ -20,7 +20,7 @@ Text goes in and out as UTF-8. JSON goes to stdout as one object. Times are UTC,
 | Command | Does | Prints |
 |---|---|---|
 | `info` | reads the repository | JSON: `driver` (its name), `change_requests` (`true`, or `false` for a host without them), `viewer` (the signed-in account, or `null`), `default_branch`, `merge_methods` (the ones the repository allows, of `merge`, `squash`, `rebase`), `closes` (the line that closes an item when the CR merges, `<N>` for its id, or `null`) |
-| `item N` | reads item N | JSON: `title`, `body`, `url`, `state` (`open` or `closed`) |
+| `item N` | reads item N | JSON: `title`, `body`, `url`, `state` (`open` or `closed`), `author` (its login, or `""`), `written_by` (below) |
 | `find BRANCH` | looks for an open CR from BRANCH | its link, or nothing |
 | `list BASE` | looks for the open CRs into BASE | their links, one per line, oldest first, drafts included; nothing when there is none |
 | `open BASE` | stdin: the title on the first line, then the description. Pushes the current branch to `origin`, never forced, then opens a CR from it into BASE, not a draft. With one open already, the push updates it, and text on stdin replaces its title and description. With none open and no title or description: exit 2, nothing pushed. Refuses BASE as the current branch. When `find` showed no open CR before and `open` printed a link, the front door records the CR for this clone's hourly merge; after a `find` that fails it records nothing and says so on stderr | `text: written` when it wrote the text, then the link. A host without change requests pushes the branch and prints one line, `none (<reason and the merge commands>)` |
@@ -55,6 +55,13 @@ The `merge-word` hook also holds these in an agent's session. After the owner's 
 
 An API call that writes a tag or a release is refused. A refused merge prints the command that works, and the same "merge" still counts.
 
+### Who wrote a text
+
+`written_by` says whose the current text is: `owner`, `other` or `unknown`. `owner` only when the host shows that the signed-in account wrote it: that account is the author and nobody else edited it. `other`: another account is the author. `unknown`: it cannot be shown either way. The kit treats `unknown` as `other`, and so does a driver that prints no `written_by`. Text that is not `owner` reaches a ship run only through `kit-bin/host/read-item` and `read-talk`, which give it to a reader with no tools (`ship-workflow.md`, "Text written by others").
+
+- **GitHub** shows the author, the last editor, the edit history and, for an issue, who renamed its title. An edit by another account, or a history too long to read, is `unknown`.
+- **GitLab** does not show who edited a description or a note, so only a text of the signed-in account that was never changed is `owner`. A note the session resolved counts as changed; the driver marks such a note `resolve_only`.
+
 ### The snapshot
 
 ```json
@@ -66,7 +73,7 @@ An API call that writes a tag or a release is refused. A refused merge prints th
   "decision": "approved | changes_requested | review_required | none",
   "queued": false, "merge_commit": null, "viewer": "<login>",
   "checks": [{"id": "", "name": "", "required": true, "url": "", "started": "", "bucket": "pass | fail | pending"}],
-  "talk": [{"kind": "", "who": "", "bot": false, "at": "", "url": "", "body": "", "thread": null}],
+  "talk": [{"kind": "", "who": "", "written_by": "owner | other | unknown", "bot": false, "at": "", "url": "", "body": "", "thread": null}],
   "head_marks": [{"who": "", "on_head": true}],
   "unresolved": [{"thread": "", "url": ""}]
 }
@@ -79,7 +86,7 @@ An API call that writes a tag or a release is refused. A refused merge prints th
 - `decision`: `review_required` when the host still needs an approving review (`cr-watch` exits 4 when that is all that blocks the merge); `changes_requested` when a reviewer asked for changes and has not taken it back.
 - `queued`: auto-merge is on, or the CR is in a merge queue.
 - `checks`: one entry per name, the newest run of it. A name tells two checks apart: the workflow and the job where the host runs several workflows (`ci / test`), else the job. `required`: the base branch requires it to pass; a host without required checks marks every check that must pass for the merge. `bucket`: `pass` covers success, neutral and skipped.
-- `talk`: everything people and bots wrote on the CR: comments, reviews with a body or a verdict, thread comments. Never a draft, never a system note, never a CI or deploy bot (its news arrives as checks). Its kind field is `comment`, `review (<verdict>)` or `thread comment on <path>`. `at` is when it was published, but a bot's comment counts at its last edit, because review bots rewrite their summary in place. `thread` is the id `reply` and `resolve` take, or `null`.
+- `talk`: everything people and bots wrote on the CR: comments, reviews with a body or a verdict, thread comments. Never a draft, never a system note, never a CI or deploy bot (its news arrives as checks). Its kind field is `comment`, `review (<verdict>)` or `thread comment on <path>`. `at` is when it was published, but a bot's comment counts at its last edit, because review bots rewrite their summary in place. `thread` is the id `reply` and `resolve` take, or `null`. `written_by` is above. `cr-watch` prints the text of an `owner` entry only, and reports an entry of the `viewer` when its `written_by` is `other` or `unknown`, except one with `resolve_only: true` (optional: only its time moved, by resolving the thread).
 - `head_marks`: one entry per review or bot comment, `on_head` when it reviewed the head commit (a review on it, or a comment that names its short commit).
 - `unresolved`: the threads still open.
 

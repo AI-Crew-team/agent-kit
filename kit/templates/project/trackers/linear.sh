@@ -18,7 +18,10 @@
 #   new [SIZE]        for the owner: read the item from stdin (first line the title, the rest the description) and create an issue in
 #                     team LINEAR_TEAM. With SIZE (XS S M L XL) it sets the estimate to tracker.sizes[SIZE]. The state is the team's
 #                     default. Prints the new issue's link, then, on the last line, its identifier.
-#   show N            print the title on the first line, then the identifier, the state name and the description.
+#   show N            print the title on the first line, then the identifier, the state name, `author:`, `written-by:`, a blank
+#                     line and the description. `written-by` is `owner` only when the key's user created the issue
+#                     (`creator`, `viewer`), no bot or outside user did, and nothing changed it since (`updatedAt` is
+#                     `createdAt`), `other` for another creator, else `unknown`: an edit by someone else cannot be ruled out.
 #   size N            print the size (XS, S, M, L or XL) whose tracker.sizes value is nearest the issue's estimate, the larger size on a
 #                     tie. Exit 1, printing nothing, when the issue has no estimate. The map comes from agent-kit.json: $AGENT_KIT_PROJECT,
 #                     else <git toplevel>/agent-kit.json, else <main worktree>/private/agent-kit.json.
@@ -224,9 +227,15 @@ case "$cmd" in
 
   "$CMD_SHOW")
     valid_id "${1:-}"
-    gql 'query Show($id: String!) { issue(id: $id) { identifier title description state { name } } }' "$(jq -n --arg id "$1" '{id: $id}')"
+    gql 'query Show($id: String!) { viewer { id } issue(id: $id) { identifier title description createdAt updatedAt creator { id name } botActor { id } externalUserCreator { id } state { name } } }' "$(jq -n --arg id "$1" '{id: $id}')"
     jq -e '.data.issue != null' "$RESP" >/dev/null || die "issue $1 not found" "$EXIT_FAILED"
-    jq -r '.data.issue | "\(.title)\nissue: \(.identifier)\nstatus: \(.state.name // "")\n\n\(.description // "")"' "$RESP"
+    jq -r 'def line: gsub("[\\p{Cc}]+"; " ");
+      .data.viewer.id as $me | .data.issue
+      | (if .creator.id == null or $me == null then "unknown"
+         elif .creator.id != $me then "other"
+         elif .botActor == null and .externalUserCreator == null and .createdAt != null and .createdAt == .updatedAt then "owner"
+         else "unknown" end) as $by
+      | "\(.title | line)\nissue: \(.identifier)\nstatus: \(.state.name // "" | line)\nauthor: \(.creator.name // "unknown" | line)\nwritten-by: \($by)\n\n\(.description // "")"' "$RESP"
     ;;
 
   "$CMD_SIZE")
