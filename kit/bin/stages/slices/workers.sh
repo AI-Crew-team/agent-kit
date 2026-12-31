@@ -83,7 +83,10 @@ launch() {
   local -a cmd=() stdin=()
   if [ "$R_runner" = "$RUNNER_CLAUDE" ]; then
     wt="$(ensure_worktree "$R_branch" "$R_from")" || { stop_slice "$id" "cannot make the worktree for $R_branch: $(head -n 1 "$tmp/wt.out")"; return 0; }
-    claude_argv "$(cat "$prompt")" "$(claude_model)" "" "$STAGE_TOOLS" "$STRICT_YES" "" "${SLICE_DENIED[@]}"
+    v="$(new_session_id)"
+    write_file "$(run_path sid)" "$v" || die "cannot write $(run_path sid)"
+    note_start "$MAIN" "$ROLE_BUILD" "$n" "$v"
+    claude_argv "$(cat "$prompt")" "$(claude_model)" "$v" "$STAGE_TOOLS" "$STRICT_YES" "" "${SLICE_DENIED[@]}"
     cmd=(env)
     for v in "${FOREIGN_VARS[@]}"; do cmd+=(-u "$v"); done
     [ "$LOOP" != 1 ] || cmd+=(AGENT_KIT_LOOP=1)
@@ -137,7 +140,43 @@ start_attempt() {
 Reason: $4"
   new_session "$id" "$KIND_START" "$aid" "$text"
 }
-start_slice() { rec_load "$1" || true; start_attempt "$1" 1 "$PARENT" ""; }
+# A record that is ready was halted: its attempt goes on, and does not count again.
+start_slice() {
+  if rec_load "$1" && [ "$R_state" = "$ST_READY" ] && [ -n "$R_run" ]; then resume_halted "$1"; return; fi
+  start_attempt "$1" 1 "$PARENT" ""
+}
+resume_halted() {
+  local id="$1" text
+  set_aside_result "$id" "$R_run.halted"
+  text="$(cat "$(run_path prompt)")"
+  if [ "$R_runner" != "$RUNNER" ]; then
+    [ "$RUNNER" != "$RUNNER_T3" ] || free_branch "$id"
+    rec_set "$id" runner "$RUNNER" kind "$KIND_START" thread ""
+  fi
+  new_session "$id" "$R_kind" "$R_run" "$text"
+}
+# free_branch ID: `t3 thread start` makes the branch of its thread. A branch with no work of its own is dropped, so that the
+# thread gets the same name; one with commits or files stays, and the thread's branch is cut from it.
+free_branch() {
+  local id="$1" wt
+  branch_tip "$R_branch" >/dev/null || return 0
+  if [ -z "$(git rev-list -n 1 "$LIB_HEADS_PREFIX$R_from..$LIB_HEADS_PREFIX$R_branch" 2>/dev/null)" ]; then
+    wt="$(worktree_of "$R_branch")"
+    if { [ -z "$wt" ] || git worktree remove "$wt" >/dev/null 2>&1; } && git branch -q -D "$R_branch" >/dev/null 2>&1; then return 0; fi
+  fi
+  rec_set "$id" from "$R_branch" branch "$R_branch--$RUNNER_T3"
+}
+
+# claude_stopped ID: a person stopped the claude session of the slice from Lanify: exit 0, and the slice is taken care of.
+# A result that already says done for this attempt counts. Else the slice stops, and is never replaced.
+claude_stopped() {
+  local file
+  [ "$R_runner" = "$RUNNER_CLAUDE" ] && note_stopped "$(cat "$(run_path sid)" 2>/dev/null)" || return 1
+  file="$(slice_folder "$1")/$RESULT_FILE"
+  if [ "$(result_line Attempt "$file")" = "$R_attempt_id" ] && [ "$(head -n 1 "$file" 2>/dev/null)" = "Result: $RESULT_DONE" ] &&
+     [[ "$(result_line Head "$file")" =~ $HEAD_RE ]]; then read_result "$1"
+  else stop_slice "$1" "$PERSON_STOPPED_QUESTION"; fi
+}
 
 # fail_slice ID REASON: one replacement, only after the old session is known to be over; a second failure stops the slice.
 fail_slice() {
@@ -170,7 +209,7 @@ watch() {
   if pid_alive; then check_limits "$id"; return 0; fi
   if [ -n "$R_pid" ]; then
     if [ -s "$(run_path rc)" ]; then ended "$id"
-    elif [ "$R_runner" = "$RUNNER_CLAUDE" ]; then fail_slice "$id" "the session ended without an exit code"
+    elif [ "$R_runner" = "$RUNNER_CLAUDE" ]; then claude_stopped "$id" || fail_slice "$id" "the session ended without an exit code"
     else follow_list "$id"; fi
     return 0
   fi
@@ -183,6 +222,7 @@ ended() {
   local id="$1" code out ran list thread
   code="$(cat "$(run_path rc)")"; out="$(run_path out)"
   if [ "$R_runner" = "$RUNNER_CLAUDE" ]; then
+    ! claude_stopped "$id" || return 0
     if [ "$code" != 0 ]; then fail_slice "$id" "the session exited with code $code: $(tail -n "$ERR_TAIL_LINES" "$(run_path err)" 2>/dev/null | tr '\n' ' ')"; return 0; fi
     if [ "$(jq -rs '[.[] | objects | select(.type == "result" or has("is_error"))] | last | .is_error // false' "$out" 2>/dev/null)" = true ]; then
       fail_slice "$id" "the session reported an error: $(jq -rs '[.[] | objects | select(.type == "result")] | last | .result // ""' "$out" 2>/dev/null)"; return 0
@@ -289,8 +329,9 @@ check_limits() {
   elif [ "$idle" -ge "$STALL" ]; then why="nothing changed for $STALL seconds"; fi
   if [ -z "$why" ]; then [ -z "$R_interrupt" ] || rec_set "$id" interrupt ""; return 0; fi
   if [ "$R_runner" = "$RUNNER_CLAUDE" ]; then
+    end_note
     kill_tree "$R_pid" "$R_pid_start"
-    fail_slice "$id" "$why and was stopped"
+    claude_stopped "$id" || fail_slice "$id" "$why and was stopped"
     return 0
   fi
   if [ -z "$R_thread" ]; then
@@ -302,6 +343,41 @@ check_limits() {
   rec_set "$id" interrupt "$why"
   INTERRUPTS="${INTERRUPTS}interrupt $id ${R_thread:--}
 "
+}
+
+# end_note: the driver ends the claude session of the loaded record, unless a person already did.
+end_note() {
+  local sid
+  sid="$(cat "$(run_path sid)" 2>/dev/null)"
+  note_stopped "$sid" || note_end_failed "$MAIN" "$sid"
+}
+
+# --- halt ----------------------------------------------------------------------------------------------------------------------
+# halt_slices: stops the claude workers and leaves them ready. A thread cannot be stopped from here, so it is only named.
+halt_slices() {
+  local id list found
+  for id in "${IDS[@]}"; do
+    rec_load "$id" && [ "$R_state" = "$ST_RUNNING" ] || continue
+    [ -n "$R_run" ] || R_run="$R_attempt_id"
+    case "$R_runner" in
+      "$RUNNER_CLAUDE") halt_claude "$id" ;;
+      "$RUNNER_T3")
+        found="$R_thread"
+        if [ -z "$found" ] && list="$(t3_list)"; then found="$(threads_of_attempt "$list" | head -n 1)"; fi
+        echo "interrupt $id ${found:--}" ;;
+    esac
+  done
+  exit "$EXIT_OK"
+}
+halt_claude() {
+  [ ! -s "$(run_path rc)" ] || return 0   # it ended on its own: the next call reads its result
+  if [ -z "$R_pid" ]; then
+    [ -s "$(run_path pid)" ] || sleep "$LOCK_SETTLE"   # the launch may not have written its PID yet
+    adopt_pid "$1"
+  fi
+  end_note
+  kill_tree "$R_pid" "$R_pid_start"
+  claude_stopped "$1" || rec_set "$1" state "$ST_READY" pid "" pid_start "" interrupt "" follow "" failed ""
 }
 
 # --- questions, interrupts ------------------------------------------------------------------------------------------------------

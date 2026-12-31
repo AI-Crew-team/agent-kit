@@ -211,6 +211,8 @@ Now you can leave. Separate agents do the work, because an agent that judges its
 
 After two rounds of review the agent stops and asks you, so a review can't go on without end. A small change gets one round.
 
+With the autoloop on, the agents go from planning to the playtest on their own. When the change has several slices, the autoloop builds each slice in its own session, or its own thread in T3 Code, and at most three at once.
+
 ### 3. Playtest
 
 > **You:** `/playtest 12`

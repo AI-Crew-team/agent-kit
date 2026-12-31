@@ -32,9 +32,23 @@ keep() {
   [ -z "$2" ] || [ -z "$1" ] || [ "$1" = "$2" ] || die_usage "$3 '$2' contradicts $STATE/$RUN_FILE ('$1')"
   printf '%s' "${2:-$1}"
 }
+# change STORED GIVEN NAME BUSY: the given value, else the stored one. While a slice runs, what run.json holds (also
+# nothing) stays.
+change() {
+  [ -z "$2" ] || [ "$1" = "$2" ] || [ "$4" -eq 0 ] || die_usage "$3 '$2' contradicts $STATE/$RUN_FILE ('$1') while a slice runs"
+  printf '%s' "${2:-$1}"
+}
+run_busy() {
+  local file
+  for file in "$STATE"/*.json; do
+    [ -f "$file" ] && [ "$file" != "$STATE/$RUN_FILE" ] || continue
+    case "$(jq -r '.state // empty' "$file" 2>/dev/null)" in "$ST_RUNNING"|"$ST_CHECKING") return 0 ;; esac
+  done
+  return 1
+}
 
 load_config() {
-  local f="$STATE/$RUN_FILE" s_parent="" s_worktree="" s_mode="" s_runner="" s_provider="" s_model="" s_loop=""
+  local busy=0 f="$STATE/$RUN_FILE" s_parent="" s_worktree="" s_mode="" s_runner="" s_provider="" s_model="" s_loop=""
   if [ -f "$f" ]; then
     eval "$(jq -r 'to_entries[] | select(.key | IN("parent","worktree","mode","runner","provider","model","loop")) | "s_" + .key + "=" + (.value | tostring | @sh)' "$f")" || die "cannot read $f"
   fi
@@ -44,12 +58,13 @@ load_config() {
   PARENT="$(keep "$s_parent" "$o_parent" --parent)" || exit "$EXIT_USAGE"
   PWT="$(keep "$s_worktree" "$o_worktree" --worktree)" || exit "$EXIT_USAGE"
   MODE="$(keep "$s_mode" "$o_mode" --mode)" || exit "$EXIT_USAGE"
-  RUNNER="$(keep "$s_runner" "$o_runner" --runner)" || exit "$EXIT_USAGE"
-  PROVIDER="$(keep "$s_provider" "$o_provider" --provider)" || exit "$EXIT_USAGE"
-  MODEL="$(keep "$s_model" "$o_model" --model)" || exit "$EXIT_USAGE"
+  [ ! -f "$f" ] || ! run_busy || busy=1
+  RUNNER="$(change "$s_runner" "$o_runner" --runner "$busy")" || exit "$EXIT_USAGE"
+  PROVIDER="$(change "$s_provider" "$o_provider" --provider "$busy")" || exit "$EXIT_USAGE"
+  MODEL="$(change "$s_model" "$o_model" --model "$busy")" || exit "$EXIT_USAGE"
   LOOP="${s_loop:-0}"
   if [ "$o_loop" -eq 1 ]; then
-    [ "$s_loop" != 0 ] || [ -z "$s_runner" ] || die_usage "--loop contradicts $STATE/$RUN_FILE"
+    [ "$LOOP" = 1 ] || [ "$busy" -eq 0 ] || die_usage "--loop contradicts $STATE/$RUN_FILE while a slice runs"
     LOOP=1
   fi
 }

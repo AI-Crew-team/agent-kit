@@ -10,6 +10,10 @@
 #                              starts CMD in a session of its own, stdin from FILE or /dev/null, stdout and stderr into
 #                              OUT and ERR, writes its exit code into RC when it ends, returns at once and sets
 #                              LAUNCHED_PID and LAUNCHED_START. CMD goes on when the caller ends.
+#   new_session_id             a lower-case UUID for a claude session, or nothing where none can be made
+#   note_start DIR ROLE ITEM SID, note_end_failed DIR SID, note_stopped SID
+#                              the Lanify note of a claude session (stages/live-note), written from the project folder DIR;
+#                              note_stopped answers whether a person stopped the session from Lanify
 # A caller that has to hold signals while processes are stopped sets hold_signals and defines release_signals.
 # The times are in UTC: in local time a changed time zone would make every recorded start time look like another process.
 
@@ -26,6 +30,14 @@ readonly STRICT_YES=yes
 readonly STRICT_NO=no
 readonly STAGE_TOOLS="Bash,Read,Edit,Write,Glob,Grep,Agent,Skill,ToolSearch"
 readonly SESSION_ID_OPT=--session-id
+readonly TOOL_LIVE_NOTE=live-note
+readonly NOTE_ROLE_VERB=role NOTE_END_VERB=end NOTE_STOPPED_VERB=stopped NOTE_FAILED=FAILED NOTE_SESSION_OPT=--session
+readonly ROLE_BUILD=Build
+readonly KERNEL_UUID_FILE=/proc/sys/kernel/random/uuid   # Debian has uuidgen only with the uuid-runtime package
+# slice-run runs this many slices of one item at a time, and the loop says so.
+readonly MAX_RUNNING=3
+# slice-run writes it as a slice's question, and the loop reads it to end as for any stop from Lanify.
+readonly PERSON_STOPPED_QUESTION='a person stopped it in Lanify'
 # The Bash deny of the callers also blocks `cat agent-kit.json` and `jq ... agent-kit.json`, so a session with Bash is told the way in.
 readonly READ_ADAPTER_NOTE="Read agent-kit.json with the Read tool. A Bash command that names agent-kit.json is denied in this session."
 
@@ -74,6 +86,22 @@ reap() {
   echo "${0##*/}: process $1 could not be stopped" >&2
   return 1
 }
+
+new_session_id() {
+  local id=""
+  if command -v uuidgen >/dev/null 2>&1; then id="$(uuidgen 2>/dev/null)"
+  elif [ -r "$KERNEL_UUID_FILE" ]; then id="$(cat "$KERNEL_UUID_FILE" 2>/dev/null)"; fi
+  printf '%s' "$id" | tr '[:upper:]' '[:lower:]'
+}
+# The connector writes <id>.stopped only for a session that has a note, so a claude session gets its note before it starts.
+note_start() {   # note_start DIR ROLE ITEM SID
+  [ -z "$4" ] || (cd "$1" && "$(kit_tool "$TOOL_LIVE_NOTE")" "$NOTE_ROLE_VERB" "$2" "$3" "$NOTE_SESSION_OPT" "$4") >/dev/null 2>&1 </dev/null || true
+}
+# The caller ends the session (a time limit, a stall, a signal); its note says so.
+note_end_failed() {   # note_end_failed DIR SID
+  [ -z "$2" ] || (cd "$1" && "$(kit_tool "$TOOL_LIVE_NOTE")" "$NOTE_END_VERB" "$NOTE_FAILED" "$NOTE_SESSION_OPT" "$2") >/dev/null 2>&1 </dev/null || true
+}
+note_stopped() { [ -n "$1" ] && "$(kit_tool "$TOOL_LIVE_NOTE")" "$NOTE_STOPPED_VERB" "$1" >/dev/null 2>&1 </dev/null; }
 
 readonly CLAUDE_ARGV_NAMED=6   # the arguments of claude_argv before the denied tools
 claude_argv() {
