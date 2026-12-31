@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bin/release check vX: every refusal of its first five steps, with no workflow started and no tag made; the order of the
+# bin/release check vX: every refusal before it starts a workflow, with no workflow started and no tag made; the order of the
 # steps; runs that are used again; a failed run, a failed gate and a main that moved leave no tag; success makes the tag on
 # the commit and pushes nothing. Stand-ins: stubs.sh and fake-gh.sh beside it.
 source "$(dirname "$0")/stubs.sh"
@@ -10,6 +10,7 @@ readonly WORKFLOWS=3
 readonly MAC_BASH='3\.2'
 readonly FORBIDDEN=403
 readonly ERRORS_FOREVER=1000
+readonly UNSEEN_FOREVER=1000
 # the reads of a run that has two states left before it is done
 readonly READS_BEFORE_DONE=2
 
@@ -19,6 +20,11 @@ refused() {   # refused LABEL REGEX: exit 1, the reason, no workflow, no tag, no
   says "$1: reason" "$2"
   is "$1: no workflow started" 0 "$(calls "$DISPATCH")"
   is "$1: no tag made" "" "$(local_tag "${3:-$VERSION}")"
+}
+refused_cheaply() {   # refused_cheaply LABEL REGEX: refused, before the Windows build and the gate
+  refused "$1" "$2"
+  is "$1: no Windows build" 0 "$(calls '^build-windows-package')"
+  is "$1: no gate" 0 "$(calls '^release-gate')"
 }
 
 # --- bad calls
@@ -63,6 +69,10 @@ is "tag on origin elsewhere: no workflow" 0 "$(calls "$DISPATCH")"
 new_case page-exists
 state '.releases = [{tag: $v, draft: true, latest: false, title: $v, notes: "", assets: [], id: 1}] + .releases' --arg v "$VERSION"
 refused "a release page of the version" 'page|draft'
+# gh says "release not found" although the page is there
+new_case page-unseen; state '.unseen = $n' --argjson n "$UNSEEN_FOREVER"
+state '.releases = [{tag: $v, draft: true, latest: false, title: $v, notes: "", assets: [], id: 1}] + .releases' --arg v "$VERSION"
+refused "a page that release view does not find" 'page|draft|release'
 new_case local-tag; g tag "$VERSION" "$PREVIOUS^{commit}"; old="$(local_tag "$VERSION")"
 release check "$VERSION"
 is "local tag elsewhere: exit code" "$RC_STOP" "$rc"
@@ -91,6 +101,17 @@ new_case packages-403; state '.variable = $v' --arg v "$FORBIDDEN"
 release check "$VERSION"
 is "variable not readable: goes on" "$RC_DONE" "$rc"
 says "variable not readable: says so" 'LINUX_PACKAGES'
+
+# --- the node_modules of the code checks, without which their suites skip and count as passed
+new_case no-modules; NODE_MODULES=""
+refused_cheaply "AGENT_KIT_TEST_NODE_MODULES unset" 'AGENT_KIT_TEST_NODE_MODULES'
+for missing in oxlint vue; do
+  new_case "modules-without-$missing"; NODE_MODULES="$case_dir/node_modules"
+  write_node_modules "$NODE_MODULES"
+  rm -rf "${NODE_MODULES:?}/$missing" "${NODE_MODULES:?}/.bin/$missing"
+  refused_cheaply "node_modules without $missing" "$missing"
+done
+NODE_MODULES="$work/node_modules"
 
 # --- success, and the order
 new_case ok; head="$(g rev-parse HEAD)"; refs="$(origin_refs)"; state '.hide_new = 1'
@@ -189,13 +210,16 @@ is "gh keeps failing: exit code" "$RC_STOP" "$rc"
 is "gh keeps failing: no tag" "" "$(local_tag "$VERSION")"
 
 # --- a rehearsal
-new_case rehearsal; export FAKE_UNAME=Linux
+new_case rehearsal; export FAKE_UNAME=Linux; NODE_MODULES=""
 changelog "$repo" "## Unreleased" "" "- soon"; commit_main "docs: x" push
 release check "$REHEARSAL"
 is "rehearsal on Linux: exit code" "$RC_DONE" "$rc"
 says "rehearsal on Linux: the bash of a Mac is unproved" "$MAC_BASH"
+is "rehearsal without node_modules: their suites are unproved" yes \
+  "$(grep -i unproved <<<"$out" | grep -qiE 'oxlint|vue|AGENT_KIT_TEST_NODE_MODULES' && echo yes)"
 is "rehearsal: the tag" "$(g rev-parse HEAD)" "$(local_tag "$REHEARSAL")"
 is "rehearsal: no published run for itself" 0 "$(calls "^dispatched published $REHEARSAL")"
 unset FAKE_UNAME
+NODE_MODULES="$work/node_modules"
 
 exit "$fails"

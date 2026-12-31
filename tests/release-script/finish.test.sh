@@ -9,6 +9,10 @@ readonly PAIR=2   # a name and its content
 readonly ERRORS_TOLERATED=9 ERRORS_TO_STOP=10 ERRORS_FOREVER=1000
 readonly RUN_READS='run (list|view)|actions/(.*)runs'
 readonly NOTES_FILE="$src/packaging/release/windows-notes.md"
+readonly UNSEEN_FOREVER=1000 MANY_RELEASES=40
+# above the ids of the pages the fixture starts with
+readonly FAR_FIRST_ID=2000
+readonly STALE_ZIP="the zip of another commit"
 
 # tagged TAG: the state after `check` and the push: the tag on origin at HEAD and the linux run of the push
 tagged() {
@@ -67,6 +71,9 @@ before "the publish before the README test" '^published-page' "^dispatched publi
 is "all uploads before the publish" yes "$(after_line "$(line_of '^published-page')" "$(last_line_of '^uploaded ')" && echo yes)"
 is "the publish carries --verify-tag" 1 "$(calls '^gh release edit .*--draft=false.*')"
 is "the publish carries --verify-tag (flag)" 1 "$(grep -E '^gh release edit .*--draft=false' "$gh_dir/calls.log" | grep -c -- '--verify-tag')"
+is "the publish carries --tag, without which gh checks no tag" 1 \
+  "$(grep -E '^gh release edit .*--draft=false' "$gh_dir/calls.log" | grep -cE -- "--tag[ =]$VERSION( |$)")"
+before "no page counts only when the list agrees" '^gh release list .*isDraft' '^gh release create'
 notes="$(page .notes)"
 contains "notes: the section of the tag" "$NOTE_LINE" "$notes"
 lacks "notes: not main's text" "ON-MAIN" "$notes"
@@ -117,6 +124,9 @@ release finish "$VERSION"
 is "approval: exit code" "$RC_APPROVAL" "$rc"
 says "approval: the link" "actions/runs/$LINUX_RUN_ID"
 says "approval: what to click" 'approv'
+says "approval: the next command" "bin/release finish $VERSION --wait"
+is "approval: no next command without --wait" "" "$(grep -E "finish $VERSION" <<<"$out" | grep -v -- --wait)"
+contains "AGENTS.md: the command to start on exit 3" "bin/release finish vX --wait" "$(cat "$src/AGENTS.md")"
 untouched "approval"
 new_case approval-wait; tagged "$VERSION"
 linux_run "$VERSION" '[["waiting",""],["waiting",""],["waiting",""],["completed","success"]]' success success
@@ -185,13 +195,24 @@ lacks "completed: notes set again" OLD-NOTES "$(page .notes)"
 contains "completed: notes of the tag" "$NOTE_LINE" "$(page .notes)"
 is "completed: published" false "$(page .draft)"
 
-new_case kept-zip; tagged "$VERSION"
-echo "the zip of the first try" >"$case_dir/zip"
-seed_draft true "$ZIP_NAME" "the zip of the first try" "$SUM_NAME" "$(file_sha "$case_dir/zip")  $ZIP_NAME"
+# a pair that agrees with itself may be from another commit: a draft always gets a new one
+seed_stale_pair() {   # seed_stale_pair DRAFT
+  printf '%s\n' "$STALE_ZIP" >"$case_dir/zip"
+  seed_draft "$1" "$ZIP_NAME" "$STALE_ZIP" "$SUM_NAME" "$(file_sha "$case_dir/zip")  $ZIP_NAME"
+}
+new_case stale-zip; tagged "$VERSION"; seed_stale_pair true
 release finish "$VERSION"
-is "an agreeing pair: exit code" "$RC_DONE" "$rc"
-is "an agreeing pair: the zip is not uploaded" 0 "$(calls "^uploaded $ZIP_NAME")"
-is "an agreeing pair: published" false "$(page .draft)"
+published_once "a draft with a stale pair"
+is "stale pair: the zip goes up again" 1 "$(calls "^uploaded $ZIP_NAME\$")"
+is "stale pair: the .sha256 goes up again" 1 "$(calls "^uploaded $SUM_NAME\$")"
+lacks "stale pair: the zip is the new one" "$STALE_ZIP" "$(cat "$gh_dir/assets/$VERSION/$ZIP_NAME")"
+
+new_case between-uploads; tagged "$VERSION"; seed_stale_pair true
+state '.fail = [{match: "^release upload .*windows[.]zip[.]sha256", skip: 0, times: 1}]'
+release finish "$VERSION"
+not_published "stopped between the two uploads"
+release finish "$VERSION"
+published_once "started again after the stop between the two uploads"
 
 # the tag leaves origin while the files go up
 new_case tag-gone; tagged "$VERSION"
@@ -208,6 +229,46 @@ state '.releases[] |= if .tag == $v then (.assets[] | select(.name == $n)).diges
 release finish "$VERSION"
 is "published page with a wrong digest: exit code" "$RC_STOP" "$rc"
 is "published page: no edit, no upload" 0 "$(calls '^gh release (create|upload|edit)')"
+
+new_case published-pair; tagged "$VERSION"
+release finish "$VERSION"
+: >"$gh_dir/calls.log"
+state '.releases[] |= if .tag == $v then (.assets[] | select(.name == $n)).digest = "sha256:wrong" else . end' \
+  --arg v "$VERSION" --arg n "$ZIP_NAME"
+release finish "$VERSION"
+is "published page, zip and .sha256 disagree: exit code" "$RC_STOP" "$rc"
+says "published page, zip and .sha256 disagree: named" 'zip|sha256'
+is "published page, a disagreeing pair: no edit, no upload" 0 "$(calls '^gh release (create|upload|edit)')"
+
+# --- gh says "release not found" although the page is there: the list has to agree, and no second draft is made
+no_second_draft() {   # no_second_draft LABEL
+  is "$1: no second draft" 0 "$(calls '^gh release create')"
+  is "$1: one release of the version" 1 "$(state_get "[.releases[] | select(.tag == \"$VERSION\")] | length")"
+}
+new_case unseen-once; tagged "$VERSION"; seed_draft true agent-kit_amd64.deb "package agent-kit_amd64.deb"
+state '.unseen = 1'
+release finish "$VERSION"
+published_once "not found once"
+no_second_draft "not found once"
+new_case unseen; tagged "$VERSION"; seed_draft true agent-kit_amd64.deb "package agent-kit_amd64.deb"
+state '.unseen = $n' --argjson n "$UNSEEN_FOREVER"
+release finish "$VERSION"
+not_published "not found every time"
+no_second_draft "not found every time"
+is "not found every time: nothing changed on the page" 0 "$(calls '^gh release (upload|edit)')"
+# the page is far down the list, past what gh lists without --limit
+new_case unseen-far; tagged "$VERSION"; seed_draft true agent-kit_amd64.deb "package agent-kit_amd64.deb"
+state '.releases = [range($n) | {tag: "v0.0.0-rc\(.)", draft: true, latest: false, title: "", notes: "", assets: [],
+  id: (. + $first)}] + .releases' --argjson n "$MANY_RELEASES" --argjson first "$FAR_FIRST_ID"
+state '.unseen = $n' --argjson n "$UNSEEN_FOREVER"
+release finish "$VERSION"
+not_published "a page far down the list"
+no_second_draft "a page far down the list"
+new_case list-down; tagged "$VERSION"
+state '.fail = [{match: "^release list", skip: 0, times: $n}]' --argjson n "$ERRORS_FOREVER"
+release finish "$VERSION"
+not_published "the list cannot be read"
+is "the list cannot be read: no draft" 0 "$(calls '^gh release create')"
 
 # --- the README test fails after the publish
 new_case readme-failed; tagged "$VERSION"

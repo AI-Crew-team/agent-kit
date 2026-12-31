@@ -14,10 +14,11 @@
 #   workflow run FILE [--ref main] [-f version=.. -f from=..]      (prints nothing)
 #   run list [--workflow FILE] [--event E] [--branch B] [--commit SHA] [--status S] [--limit N] --json ...
 #   run view ID --json ...           run download ID [-n linux-release] [-D DIR]
-#   release view [TAG] --json ...    release list --json ...
+#   release view [TAG] --json ...    release list [--limit N] --json ...   (30 entries without --limit, as gh)
 #   release create TAG [--verify-tag] [--draft] [--latest] --title T --notes-file F [FILE...]
 #   release upload TAG FILE... [--clobber]
-#   release edit TAG [--draft=false] [--latest] [--verify-tag] [--title T] [--notes-file F]
+#   release edit TAG [--draft=false] [--latest] [--tag TAG --verify-tag] [--title T] [--notes-file F]
+#     (as gh, edit looks for the tag only when --tag is given; publishing needs both)
 #   release download TAG [-p PATTERN] [-D DIR | -O FILE] [--clobber]
 # Polling: a run advances one state each time it is returned, so the script must read it again. Waits are counted in polls,
 # not in clock time: the suites' `sleep` returns at once.
@@ -34,6 +35,7 @@ readonly ASSETS="$FAKE_GH_DIR/assets" ARTIFACT="$FAKE_GH_DIR/artifact"
 readonly ARTIFACT_NAME=linux-release VARIABLE=LINUX_PACKAGES FORBIDDEN=403 MAIN=main
 readonly ZIP_SUFFIX=-windows.zip SUM_SUFFIX=.sha256 SHA_BITS=256 TWO_WORDS=2
 readonly EXIT_ERROR=1 EXIT_AUTH=4 EXIT_UNKNOWN=97
+readonly DEFAULT_LIST_LIMIT=30
 readonly ARGV="$*"
 
 append() { printf '%s' "$2" | tr '\n' ' ' >>"$1"; echo >>"$1"; }
@@ -49,7 +51,7 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 
 
 words=(); fields=()
 o_repo="" o_json="" o_jq="" o_ref="" o_workflow="" o_event="" o_branch="" o_commit="" o_status="" o_limit=""
-o_name="" o_dir="" o_title="" o_notes_file="" o_notes="" o_pattern="" o_output="" o_method=""
+o_tag="" o_name="" o_dir="" o_title="" o_notes_file="" o_notes="" o_pattern="" o_output="" o_method=""
 f_draft="" f_latest="" f_verify="" f_clobber="" f_nodrafts="" f_nopre=""
 option() {   # option NAME VALUE
   case "$1" in
@@ -69,6 +71,7 @@ option() {   # option NAME VALUE
     -t|--title) o_title="$2" ;;
     --notes-file) o_notes_file="$2" ;;
     --notes) o_notes="$2" ;;
+    --tag) o_tag="$2" ;;
     -p|--pattern) o_pattern="$2" ;;
     -O|--output) o_output="$2" ;;
     -X|--method) o_method="$2" ;;
@@ -210,18 +213,9 @@ check_tag() {
   git --git-dir "$(sg .origin)" rev-parse --verify -q "refs/tags/$1" >/dev/null || die "tag $1 doesn't exist in the repo $REPO"
 }
 digest_of() { sg '.releases[] | select(.tag == $t) | .assets[] | select(.name == $n) | .digest' --arg t "$1" --arg n "$2"; }
-windows_agree() {   # windows_agree TAG: the draft holds a zip and a .sha256 that says its digest
-  local zip written
-  zip="$(sg 'first(.releases[] | select(.tag == $t) | .assets[] | select(.name | endswith($s)) | .name) // ""' \
-    --arg t "$1" --arg s "$ZIP_SUFFIX")"
-  [ -n "$zip" ] && [ -n "$(digest_of "$1" "$zip$SUM_SUFFIX")" ] || return 1
-  written="$(cut -d' ' -f1 "$ASSETS/$1/$zip$SUM_SUFFIX")"
-  [ "sha256:$written" = "$(digest_of "$1" "$zip")" ]
-}
 upload() {   # upload TAG CLOBBER FILE...
-  local tag="$1" clobber="$2" source name old agreed=0 data; shift "$TWO_WORDS"
+  local tag="$1" clobber="$2" source name old data; shift "$TWO_WORDS"
   [ "$(sg '.releases[] | select(.tag == $t) | .draft' --arg t "$tag")" = true ] || violation "upload to the published release $tag"
-  windows_agree "$tag" && agreed=1
   mkdir -p "$ASSETS/$tag"
   for source in "$@"; do
     source="${source%%#*}"; name="${source##*/}"
@@ -229,10 +223,11 @@ upload() {   # upload TAG CLOBBER FILE...
     old="$(digest_of "$tag" "$name")"
     [ -z "$old" ] || [ "$clobber" = true ] || die "asset under the same name already exists: [$name]"
     append "$CALLS" "uploaded $name"
-    [ "$old" != "sha256:$(sha "$source")" ] || violation "upload of $name, whose digest was right already"
-    if [ "$agreed" -eq 1 ]; then
-      case "$name" in *"$ZIP_SUFFIX"|*"$ZIP_SUFFIX$SUM_SUFFIX") violation "replaced $name although the zip and its .sha256 agreed" ;; esac
-    fi
+    # the Windows pair is built anew for every run on a draft, so it may go up again
+    case "$name" in
+      *"$ZIP_SUFFIX"|*"$ZIP_SUFFIX$SUM_SUFFIX") ;;
+      *) [ "$old" != "sha256:$(sha "$source")" ] || violation "upload of $name, whose digest was right already" ;;
+    esac
     [ "$(sg '.drop | index($n) != null' --arg n "$name")" = false ] || continue
     data="$ASSETS/$tag/$name"
     if [ "$(sg '.corrupt | index($n) != null' --arg n "$name")" = true ]; then echo "corrupted on the way" >"$data"
@@ -245,7 +240,6 @@ upload() {   # upload TAG CLOBBER FILE...
 notes() { if [ -n "$o_notes_file" ]; then cat "$o_notes_file"; else printf '%s' "$o_notes"; fi; }
 publish() {   # publish TAG
   append "$CALLS" "published-page $1"
-  [ "$f_verify" = true ] || violation "publish without --verify-tag"
   st '.releases |= map(if .tag == $t then .draft = false else . end)' --arg t "$1"
   [ "$f_latest" = false ] || st '.releases |= map(.latest = (.tag == $t))' --arg t "$1"
 }
@@ -263,14 +257,16 @@ cmd_release() {
   local action="$w2" tag="$w3" json names name folder
   case "$action" in
     view)
+      # one of gh's two lookups failed: it says "not found" although the page is there
+      if [ -n "$tag" ] && [ "$(sg '.unseen > 0')" = true ]; then st '.unseen -= 1'; die "release not found"; fi
       [ -n "$tag" ] || tag="$(latest_tag)"
       need_release "$tag"
       json="$(release_views "$tag" | jq -c .cli)"
       show "$json" "$RELEASE_VIEW_FIELDS" ;;
     list)
-      json="$(release_views "" | jq -c --arg d "$f_nodrafts" --arg p "$f_nopre" --arg l "$o_limit" '
+      json="$(release_views "" | jq -c --arg d "$f_nodrafts" --arg p "$f_nopre" --arg l "${o_limit:-$DEFAULT_LIST_LIMIT}" '
         [.[].cli | select(($d != "true" or (.isDraft | not)) and ($p != "true" or (.isPrerelease | not)))] |
-        if $l == "" then . else .[:($l | tonumber)] end')"
+        .[:($l | tonumber)]')"
       show "$json" "$RELEASE_LIST_FIELDS" ;;
     create)
       [ -n "$tag" ] || unknown
@@ -285,7 +281,14 @@ cmd_release() {
       need_release "$tag"
       upload "$tag" "$f_clobber" ${rest_files[@]+"${rest_files[@]}"} ;;
     edit)
-      need_release "$tag"; check_tag "$tag"
+      need_release "$tag"
+      if [ -n "$o_tag" ]; then
+        [ "$o_tag" = "$tag" ] || violation "edit of $tag moves it to the tag $o_tag"
+        check_tag "$o_tag"
+      fi
+      if [ "$f_draft" = false ]; then
+        [ "$f_verify" = true ] && [ -n "$o_tag" ] || violation "publish without --tag and --verify-tag"
+      fi
       [ "$(sg '.releases[] | select(.tag == $t) | .draft' --arg t "$tag")" = true ] || violation "edit of the published release $tag"
       if [ -n "$o_notes_file$o_notes" ]; then st '.releases |= map(if .tag == $t then .notes = $v else . end)' --arg t "$tag" --arg v "$(notes)"; fi
       if [ -n "$o_title" ]; then st '.releases |= map(if .tag == $t then .title = $v else . end)' --arg t "$tag" --arg v "$o_title"; fi

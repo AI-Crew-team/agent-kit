@@ -17,6 +17,7 @@ readonly LINUX_RUN_ID=100
 readonly NEXT_RUN_ID=1000 NEXT_ASSET_ID=500 NEXT_RELEASE_ID=900
 readonly PREVIOUS_RELEASE_ID=800 OLDER_RELEASE_ID=799
 readonly POLL_SECONDS=30
+# the node_modules folder release() hands to bin/release; a case changes NODE_MODULES, empty means unset
 readonly SHA_BITS=256
 readonly ZERO_SHA=0000000000000000000000000000000000000000
 readonly DEBS_AND_RPMS="agent-kit_amd64.deb agent-kit_arm64.deb agent-kit.x86_64.rpm agent-kit.aarch64.rpm"
@@ -35,6 +36,14 @@ fail() { echo "  $*"; fails=$((fails + 1)); }
 is() { [ "$2" = "$3" ] || fail "$1: expected '$2', got '$3'"; }
 says() { grep -qiE -- "$2" <<<"$out" || fail "$1: output lacks /$2/: $(tail -n "$TAIL_LINES" <<<"$out")"; }
 readonly TAIL_LINES=8
+
+NODE_MODULES="$work/node_modules"
+
+write_node_modules() {   # write_node_modules DIR: what the suites of the code checks look for
+  mkdir -p "$1/.bin" "$1/oxlint" "$1/vue"
+  printf '#!/bin/sh\n' >"$1/.bin/oxlint"
+  chmod +x "$1/.bin/oxlint"
+}
 
 write_stubs() {   # write_stubs DIR
   mkdir -p "$1"
@@ -124,6 +133,7 @@ release_template() {
   "$REAL_GIT" -C "$r" push -q origin main "$OLDER" "$PREVIOUS"
   for name in $DEBS_AND_RPMS; do echo "package $name" >"$t/gh/artifact/$name"; done
   write_stubs "$work/stubs"
+  write_node_modules "$work/node_modules"
   jq -n --arg previous "$PREVIOUS" --arg older "$OLDER" --argjson next_run "$NEXT_RUN_ID" \
     --argjson next_asset "$NEXT_ASSET_ID" --argjson next_release "$NEXT_RELEASE_ID" \
     --argjson previous_id "$PREVIOUS_RELEASE_ID" --argjson older_id "$OLDER_RELEASE_ID" '
@@ -131,7 +141,7 @@ release_template() {
     def ok($jobs): {seq: [["queued", ""], ["in_progress", ""], ["completed", "success"]],
       jobs: ($jobs | map({name: ., conclusion: "success"}))};
     {signed_out: false, admin: true, variable: "on", origin: "", runs: [], hide_new: 0, fail: [], hooks: [], drop: [],
-     corrupt: [], kill_after: 0, gh_calls: 0, next_run: $next_run, next_asset: $next_asset, next_release: $next_release,
+     corrupt: [], kill_after: 0, gh_calls: 0, unseen: 0, next_run: $next_run, next_asset: $next_asset, next_release: $next_release,
      releases: [page($previous; true; $previous_id), page($older; false; $older_id)],
      dispatch: {"linux.yml": ok(["build", "suites"]), "windows.yml": ok(["kit"]), "published.yml": ok(["install"])}}
   ' >"$t/gh/state.json"
@@ -164,7 +174,8 @@ commit_main() {   # commit_main MESSAGE [push]: a commit in the fixture repo, wi
 # shellcheck disable=SC2120
 release() {   # release ARGS...: runs bin/release in the case; sets out and rc; then checks what must never happen
   mkdir -p "$case_dir/tmp"
-  out="$(cd "$repo" && env HOME="$case_dir/home" TMPDIR="$case_dir/tmp" PATH="$work/stubs:$PATH" FAKE_GH_DIR="$gh_dir" \
+  out="$(cd "$repo" && unset AGENT_KIT_TEST_NODE_MODULES &&
+    { [ -z "$NODE_MODULES" ] || export AGENT_KIT_TEST_NODE_MODULES="$NODE_MODULES"; } && env HOME="$case_dir/home" TMPDIR="$case_dir/tmp" PATH="$work/stubs:$PATH" FAKE_GH_DIR="$gh_dir" \
     AGENT_KIT_RELEASE_POLL="$POLL_SECONDS" perl "$BOUNDED" "$RUN_BOUND_SECONDS" bin/release "$@" 2>&1)"
   rc=$?
   never "release $*"
