@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Go exceptions: one exact package with a reason and a ceiling for production and tests. Only a person writes one.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly PKG=server/internal/tasks/domain OTHER=server/internal/billing/domain

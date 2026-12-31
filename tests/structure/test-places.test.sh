@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # test-place: each profile names where its test files live; one finding per folder, with the count.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly TWO=2 THREE=3

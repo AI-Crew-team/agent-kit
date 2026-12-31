@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Reads its commands with push-guard/shell-reader.pl, runs under push-guard/guard.sh, asks kit/bin/stages/scratch-clean whether
-# a path is a temp one, and kit/bin/landing/worktree-guard.sh whether a worktree is finished (all named here so
-# bin/tests-affected runs this suite when they change).
+# a path is a temp one, and kit/bin/landing/worktree-guard.sh whether a worktree is finished.
 # Tests for the temp-rm hook: a PreToolUse hook on Bash that refuses every recursive rm, however its options are written.
 # When every target is a temp path or a finished worktree, the refusal names the command to run instead; else it says to
 # list the paths and ask the owner. A command that runs no recursive rm gets no answer. Fixtures lie under a made-up TMPDIR;

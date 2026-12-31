@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # family-name: catch-all and numbered folder names are findings; versions and folders something else fixes are not.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly BAD=(a/misc b/other c/others d/util e/utils f/utilities g/helper h/helpers i/common j/stuff k/Utils l/COMMON)

@@ -13,6 +13,7 @@ The kit is developed, tested and released in this repository. It is written for 
 ## Tests
 
 - While working, run only the affected suites: `bin/tests-affected` (`--list` shows them). A commit runs no suite.
+- `bin/hook-inputs.tsv` says which kit files each hook reads, so a change to a shared file runs the right hook suites. A new hook gets a row, or `bin/tests-affected` stops. A new file that a hook or its tool loads gets one too, and nothing tells you when that row is missing: a change to the file then runs no hook suite.
 - The full run happens at a release: pushing a tag runs every suite without a valid pass on that commit (`bin/release-gate`) and refuses the push when one fails.
 - Suites live one folder deep by area (`tests/<area>/*.test.sh`). `tests/live/` calls real services and runs only at a tag. `tests/launcher.test.sh` and `tests/package.test.sh` test the installer and the Windows package.
 - A suite that lacks a tool ends as `SKIP`, with the reason under it. That is no pass: the run exits 1, and a tag push is refused. In a suite, say it with `incomplete` and end with `end_suite` (`tests/results/incomplete.sh`).

@@ -10,6 +10,7 @@
 #  - Runs the sweep from the main folder (also when the session starts in a linked worktree), detached, its output in
 #    ~/.local/state/agent-kit/session-sweep.log (one run's output, overwritten); then `held purge`.
 #  - At most once an hour for each repository (a stamp in <git common dir>/agent-kit/).
+#  - On Windows it starts nothing: whether a process uses a worktree cannot be established there. A kit without bin/lib.sh sweeps.
 #  - Returns in under a second, prints nothing, exits 0 (fails open). AGENT_KIT_SESSION_SWEEP=off turns it off.
 set -uo pipefail
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
@@ -18,7 +19,7 @@ tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/.config/agent-kit"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gitconfig"
 git config --global user.email t@example.com; git config --global user.name t; git config --global init.defaultBranch main
-unset AGENT_KIT_SESSION_SWEEP AGENT_KIT_SETTINGS CLAUDE_CONFIG_DIR
+unset AGENT_KIT_SESSION_SWEEP AGENT_KIT_SETTINGS CLAUDE_CONFIG_DIR AGENT_KIT_OS
 readonly MAX_RETURN_MS=1000       # the hook returns within a second
 readonly STUB_SLEEP_S=3           # the slow stub sweep outlives that
 readonly MS_PER_S=1000
@@ -49,6 +50,7 @@ echo "stub held output"
 STUB
 chmod +x "$kit/bin/landing/sweep" "$kit/bin/stages/held"
 cp "$here/../../bin/landing/removal-setting.sh" "$kit/bin/landing/"
+cp "$here/../../bin/lib.sh" "$kit/bin/"
 
 # Repositories: main work tree with a linked worktree, a second one, a bare one, a plain folder.
 mkrepo() { git init -q "$1"; echo one >"$1/f"; git -C "$1" add f; git -C "$1" commit -qm first; }
@@ -147,6 +149,14 @@ reset; out="$(run "$tmp/bare.git")"; silent "bare repository" "$out"; quiet "a b
 
 # The off switch.
 reset; out="$(AGENT_KIT_SESSION_SWEEP=off run "$repo")"; silent "off" "$out"; quiet "AGENT_KIT_SESSION_SWEEP=off"
+
+# Windows, as kit/bin/lib.sh tells it: neither the sweep nor the purge starts.
+reset; out="$(AGENT_KIT_OS=windows run "$repo")"; silent "Windows" "$out"; quiet "Windows"
+
+# Without kit/bin/lib.sh the hook cannot ask for the system, and sweeps as elsewhere.
+reset; mv "$kit/bin/lib.sh" "$kit/bin/lib.sh.off"
+out="$(run "$repo")"; silent "no lib.sh" "$out"; runs "no lib.sh"
+mv "$kit/bin/lib.sh.off" "$kit/bin/lib.sh"
 
 # Once an hour for each repository, by a stamp in the common git folder.
 reset

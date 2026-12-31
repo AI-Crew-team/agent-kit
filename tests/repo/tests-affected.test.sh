@@ -10,6 +10,9 @@ repo="$tmp/repo"; git init -q -b main "$repo"
 git -C "$repo" config user.email t@example.com; git -C "$repo" config user.name t; git -C "$repo" config commit.gpgsign false
 mkdir -p "$repo/bin" "$repo/docs" "$repo/kit/bin" "$repo/kit/skills/foo" "$repo/tests/lib" "$repo/tests/live" "$repo/tests/area"
 cp "$src/bin/tests-affected" "$repo/bin/"
+# the fixture's own bin/hook-inputs.tsv; tests/selection/hook-inputs.test.sh tests the repository's
+table="$repo/bin/hook-inputs.tsv"; echo '# hook, kind, path' >"$table"
+row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 printf '#!/usr/bin/env bash\necho "suites ran: $*"\n' >"$repo/tests/run.sh"; chmod +x "$repo/tests/run.sh"
 printf 'source lib/lib.sh\ncat kit/skills/foo/SKILL.md\n' >"$repo/tests/area/foo.test.sh"
 printf 'source lib/lib.sh\n"$k/kit/bin/tool"\n' >"$repo/tests/area/tool.test.sh"
@@ -54,7 +57,8 @@ check "a root file: the readers of the repo copy" "$(printf 'tests/area/cds.test
 
 # a hook test runs when its hook changes; on main the change is everything since the last release tag
 reset; mkdir -p "$repo/kit/hooks/guard"; echo true >"$repo/kit/hooks/guard/test.sh"; echo r >"$repo/kit/hooks/guard/run.sh"
-git -C "$repo" add kit; git -C "$repo" commit -qm hook; git -C "$repo" tag v1.0.0
+row guard none - >>"$table"
+git -C "$repo" add kit bin; git -C "$repo" commit -qm hook; git -C "$repo" tag v1.0.0
 check "nothing since the tag" "tests-affected: the change affects no suite; nothing to run" "$(affected --list)"
 echo s >>"$repo/kit/hooks/guard/run.sh"; git -C "$repo" commit -qam "change the hook"
 check "a change committed on main counts since the tag" "kit/hooks/guard/test.sh" "$(affected --list)"
@@ -91,6 +95,70 @@ printf 'cat "$src/kit/README.md"\n' >"$repo/tests/area/kitreadme.test.sh"; print
 echo k >"$repo/kit/README.md"; git -C "$repo" add -A; git -C "$repo" commit -qm readme; git -C "$repo" tag v1.4.0; echo m >>"$repo/kit/README.md"
 check "a file right in kit/: by its path, not its bare name" "$(printf 'tests/area/%s.test.sh\n' kitreadme kreadme)" "$(affected --list)"
 reset
+
+# a helper reaches the suites that source it, by a path from their own folder or from $src, also through another helper; a line
+# that only prints a source line does not count
+mkdir -p "$repo/tests/area/parts" "$repo/tests/far"; echo d >"$repo/tests/area/parts/deep.sh"
+printf 'source "$(dirname "${BASH_SOURCE[0]}")/deep.sh"\n' >"$repo/tests/area/parts/near.sh"
+printf 'source "$(dirname "$0")/parts/near.sh"\n' >"$repo/tests/area/beside.test.sh"
+printf '  . "$(dirname "$0")/../area/parts/near.sh"   # shared\n' >"$repo/tests/far/across.test.sh"
+printf 'source "$src/tests/area/parts/near.sh"\n' >"$repo/tests/far/root.test.sh"
+printf "put 'source \"\$(dirname \"\$0\")/../area/parts/near.sh\"'\n" >"$repo/tests/far/prints.test.sh"
+git -C "$repo" add -A; git -C "$repo" commit -qm helpers; git -C "$repo" tag v1.5.0
+sourcing="$(printf 'tests/%s.test.sh\n' area/beside far/across far/root)"
+echo m >>"$repo/tests/area/parts/deep.sh"; check "a helper of a helper" "$sourcing" "$(affected --list)"
+reset; rm "$repo/tests/area/parts/deep.sh"; check "a deleted helper" "$sourcing" "$(affected --list)"
+reset; git -C "$repo" mv tests/area/parts/deep.sh tests/area/parts/other.sh; check "a renamed helper: its old name" "$sourcing" "$(affected --list)"
+git -C "$repo" reset -q --hard
+
+# a folder name is compared as it is written, not as a pattern
+mkdir -p "$repo/kit/a+(b)"; echo n >"$repo/kit/a+(b)/n.md"; printf 'ls "$src/kit/a+(b)"\n' >"$repo/tests/area/odd.test.sh"; printf 'ls "$src/kit/aab"\n' >"$repo/tests/area/like.test.sh"
+git -C "$repo" add -A; git -C "$repo" commit -qm odd; git -C "$repo" tag v1.6.0; echo m >>"$repo/kit/a+(b)/n.md"
+check "a folder with signs in its name" "tests/area/odd.test.sh" "$(affected --list)"
+reset
+
+# --list-paths, for a program: paths and nothing else, and a BASE that is said
+check "paths of no change: no output" "" "$(affected --list-paths HEAD)"
+echo m >>"$repo/kit/hooks/guard/run.sh"; echo m >>"$repo/kit/bin/tool"
+readers="$(printf 'tests/area/%s.test.sh\n' bins tool)"
+check "paths of both kinds" "$(printf '%s\n' kit/hooks/guard/test.sh "$readers")" "$(affected --list-paths HEAD)"
+check "only the hooks" "kit/hooks/guard/test.sh" "$(affected --list-paths --hooks-only HEAD)"
+check "only the others" "$readers" "$(affected --list-paths --non-hooks HEAD)"
+refuses() {   # refuses LABEL TEXT ARG...: exit 2, TEXT on stderr, nothing on stdout
+  local label="$1" text="$2" out rc; shift; shift
+  out="$(cd "$repo" && bin/tests-affected "$@" 2>"$tmp/err")"; rc=$?
+  check "$label" "$EXIT_USAGE" "$rc"; check "$label: no list" "" "$out"; contains "$label" "$text" "$(cat "$tmp/err")"
+}
+refuses "paths without a BASE" usage --list-paths
+refuses "both filters" usage --list-paths --hooks-only --non-hooks HEAD
+refuses "two bases" usage --list-paths HEAD main
+refuses "a BASE that is not there" "no merge base of nowhere" --list-paths nowhere
+refuses "an unknown option" usage --list-paths --hooks HEAD
+reset
+
+# the hook table must fit the hooks, or there is no answer
+broken() { refuses "$1" "$2" --list-paths HEAD; git -C "$repo" reset -q --hard; git -C "$repo" clean -qfd; }
+echo x >"$repo/kit/bin/new"
+row gone none - >>"$table"; broken "a row for no hook" "not there: gone"
+row guard runtime kit/bin/gone >>"$table"; broken "an input that is gone" "not there: kit/bin/gone"
+row guard runtime kit/bin >>"$table"; broken "a folder without its slash" "not there: kit/bin"
+row guard runtime kit/bin/tool >>"$table"; broken "none and an input" "none and an input"
+row guard needs kit/bin/tool >>"$table"; broken "an unknown kind" "malformed row"
+echo "guard runtime kit/bin/tool" >>"$table"; broken "a row without tabs" "malformed row"
+row guard none - >>"$table"; broken "a row twice" "twice"
+mkdir "$repo/kit/hooks/late"; echo true >"$repo/kit/hooks/late/test.sh"; broken "a hook without a row" "no row for the hook late"
+rm "$repo/kit/hooks/guard/test.sh"; broken "a hook without its test" "no test.sh in kit/hooks/guard"
+rm "$table"; broken "no table" "cannot read"
+rm -r "${repo:?}/kit/hooks/guard"; echo '# none' >"$table"
+check "a hook removed with its row" "" "$(affected --list-paths --hooks-only HEAD)"
+git -C "$repo" reset -q --hard
+
+# a git that fails is no small change
+real_git="$(command -v git)"; mkdir "$tmp/shim"
+for part in "ls-files -z" "--others" "diff"; do
+  printf '#!/usr/bin/env bash\ncase " $* " in *" %s "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$part" "$real_git" >"$tmp/shim/git"; chmod +x "$tmp/shim/git"
+  PATH="$tmp/shim:$PATH" refuses "git $part fails" "tests-affected: cannot" --list-paths HEAD
+done
 
 # the policy in lefthook.yml: nothing before the tag push starts a suite
 hooks="$(awk '/^[a-z][a-z-]*:/ { on = ($0 != "pre-push:") } on' "$src/lefthook.yml")"
