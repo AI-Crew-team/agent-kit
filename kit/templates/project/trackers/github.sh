@@ -23,6 +23,10 @@
 #                     gh 2.94 or later it also links the new issue as a sub-issue of N; a failed link only warns.
 #                     Prints the new URL, then, on the last line, the new issue's number.
 #   create-slice N item  the same for a child item of an XL, without the `slice` label: it is an item of its own.
+#   children N        one line per subtask: `<number>\t<open|closed>\t<blockers>\t<title>`. Subtasks are N's sub-issues, in
+#                     their order, then every other issue whose body's last line is `Part of #N`, by number. It reads every
+#                     page of both (the second over every issue of the repository). The blockers are the numbers of the
+#                     body's `After:` line, or `-`. A sub-issue in another repository fails the command.
 #   file-bug SEV      SEV is `Bug` or `Critical`. Read a bug from stdin (first line the title, the rest the description)
 #                     and open an issue labelled `severity:bug` or `severity:critical`. Prints the new URL, then the number.
 #   move N STATUS [--close]
@@ -94,6 +98,8 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
+readonly PAGE_SIZE=100
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_CHECK="check"
@@ -103,7 +109,7 @@ die() { echo "tracker github.sh: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 
 usage() {
   [ -z "${cmd:-}" ] || echo "tracker github.sh: unknown command" >&2
-  echo "usage: github.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | check [LAST] | setup-labels" >&2
+  echo "usage: github.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | check [LAST] | setup-labels" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -140,6 +146,36 @@ readonly SHOW_PRINT='
      else "owner" end) as $by
   | "\(.title | line)\nissue: \(.number)\nstate: \(.state)\nauthor: \($author | line)\nwritten-by: \($by)\n\n\(.body // "")"'
 readonly ISSUE_URL_RE='^https://([^/]+)/([^/]+)/([^/]+)/issues/[0-9]+'
+
+# One line per issue of a REST answer, as JSON: what `children` needs of it.
+readonly CHILD_PICK='.[] | select(.pull_request == null) | {number, state, title, body, repository_url} | @json'
+# Sub-issues first, then the `Part of` issues by number; each once. Reasons in brackets are not blockers.
+# shellcheck disable=SC2016  # a jq program
+readonly CHILD_PRINT='
+  def unbracket: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; ""));
+  def after: [(.body // "" | split("\n")[]) | select(startswith("After:"))][0] // ""
+    | ltrimstr("After:") | unbracket
+    | [splits(",|&|\\sand\\s") | capture("^\\s*#?(?<id>[0-9]+)") | .id];
+  def last_line: [(.body // "" | split("\n")[]) | sub("\\s+$"; "") | select(. != "")] | last;
+  ($subs + ([$all[] | select(last_line == "Part of #\($n)")] | sort_by(.number)))
+  | reduce .[] as $i ([]; if any(.[]; .number == $i.number) then . else . + [$i] end)
+  | if any(.[]; .repository_url != null and (.repository_url | endswith("/repos/\($repo)") | not))
+    then error("a sub-issue lives in another repository, which this adapter cannot name") else . end
+  | .[] | "\(.number)\t\(.state | ascii_downcase)\t\(after | if length == 0 then "-" else join(",") end)\t\(.title | gsub("[\\p{Cc}]+"; " "))"'
+
+list_children() {   # list_children N: every page of the sub-issues and of the issues of the repository
+  local n="$1" view host repo subs all
+  command -v jq >/dev/null 2>&1 || die "jq is not installed"
+  view="$(gh issue view "$n" --json url --jq .url)" || exit "$EXIT_FAILED"
+  [[ "$view" =~ $ISSUE_URL_RE ]] || die "gh gave no link for issue $n" "$EXIT_FAILED"
+  host="${BASH_REMATCH[1]}"; repo="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  subs="$(gh api --hostname "$host" --paginate "repos/$repo/issues/$n/sub_issues?per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
+  all="$(gh api --hostname "$host" --paginate "repos/$repo/issues?state=$STATE_ALL&per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
+  # The two lists go in on stdin: a large repository would not fit on a command line.
+  view="$(printf '%s\n' "$subs" | jq -s -c . && printf '%s\n' "$all" | jq -s -c .)" || exit "$EXIT_FAILED"
+  view="$(printf '%s\n' "$view" | jq -rs --arg n "$n" --arg repo "$repo" ".[0] as \$subs | .[1] as \$all | $CHILD_PRINT")" || exit "$EXIT_FAILED"
+  [ -z "$view" ] || printf '%s\n' "$view"
+}
 
 readonly STATUSES="backlog to-do planning in-progress review dev-testing ready-for-release done"   # the defaults setup-labels creates
 readonly SIZES="XS S M L XL"
@@ -281,6 +317,11 @@ EOF_BODY
 )" || exit "$EXIT_FAILED"
     new_id "$out"
     link_parent "$out" "$1"
+    ;;
+
+  "$CMD_CHILDREN")
+    need_n "${1:-}"; need_gh
+    list_children "$1"
     ;;
 
   "$CMD_FILE_BUG")

@@ -19,6 +19,9 @@
 #   size N            print its size. Exit 1, printing nothing, when it has none.
 #   create-slice N    stdin: the slice's title, then its brief. Files slice `N.<k>` under item N. Prints its id.
 #   create-slice N item  the same for a child item of an XL: the next number, with `Child of: N`, not a slice.
+#   children N        one line per slice or child item of N, in the order filed: `<id>\t<open|closed>\t<blockers>\t<title>`.
+#                     `closed` is the last status. The blockers are the ids of the item's `After:` line, or `-`. Prints nothing
+#                     when there is none.
 #   move N STATUS [--close]
 #                     STATUS is one line of statuses.txt (see `statuses`). An unknown one exits 2 and lists the known ones.
 #                     `--close` is accepted and changes nothing: a file has no open or closed state.
@@ -37,7 +40,7 @@
 #
 # Exit codes
 #   0  done.
-#   1  `show`, `create-slice` or `move` of an item that does not exist; `size` of an item with no size; a spec link that is
+#   1  `show`, `create-slice`, `children` or `move` of an item that does not exist; `size` of an item with no size; a spec link that is
 #      missing, different, or ambiguous.
 #   2  it could not decide: no command or an unknown one, a bad id, size, status or severity, an empty title, no
 #      search text, or a missing `jq` when the adapter sets keys. Nothing is written.
@@ -75,6 +78,10 @@ readonly CMD_NEW="new"
 readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
+readonly CMD_CHILDREN="children"
+readonly HEADER_SLICE_OF="Slice of" HEADER_CHILD_OF="Child of"
+readonly AFTER_LABEL="After:"
+readonly STATE_OPEN="open" STATE_CLOSED="closed" NO_BLOCKERS="-"
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
@@ -206,7 +213,51 @@ move_item() {   # move_item N STATUS: the item must exist and STATUS be one of s
   add_status "$1" "$2"
 }
 
-status_of() { [ -f "$dir/$STATUS_LOG" ] && awk -v id="$1" '$1 == id { s = $2 } END { print s }' "$dir/$STATUS_LOG"; }
+status_of() { [ -f "$dir/$STATUS_LOG" ] && awk -v id="$1" '$1 "" == id "" { s = $2 } END { print s }' "$dir/$STATUS_LOG"; }
+
+# blockers FILE: the ids of the body's `After:` line, comma separated; reasons in brackets are not ids.
+blockers() {
+  awk -v label="$AFTER_LABEL" '
+    !body { if (/^\r?$/) body = 1; next }
+    index($0, label) == 1 {
+      s = substr($0, length(label) + 1)
+      while (gsub(/\([^()]*\)/, "", s)) {}
+      gsub(/[ \t]and[ \t]|&/, ",", s)
+      n = split(s, part, ",")
+      for (i = 1; i <= n; i++) {
+        t = part[i]; sub(/^[ \t#]+/, "", t)
+        if (!match(t, /^[A-Za-z0-9._-]+/)) continue
+        id = substr(t, 1, RLENGTH); sub(/[._-]+$/, "", id)
+        if (id ~ /[0-9]/) out = out (out == "" ? "" : ",") id
+      }
+      print out; exit
+    }' "$1"
+}
+
+subtask_ids() {   # every item id, in the order filed (status.md), then any item with no status line
+  {
+    [ ! -f "$dir/$STATUS_LOG" ] || awk '{ print $1 }' "$dir/$STATUS_LOG"
+    for f in "$dir/$ITEMS_DIR"/*"$ITEM_EXT"; do
+      [ -e "$f" ] || continue
+      f="${f##*/}"; printf '%s\n' "${f%"$ITEM_EXT"}"
+    done | sort -V
+  } | awk '!seen[$0]++'
+}
+
+children() {   # children N
+  local id f last state after title
+  need_item "$1"
+  last="$(awk 'NF { s = $0 } END { print s }' "$(statuses_file)")"
+  while IFS= read -r id; do
+    f="$dir/$ITEMS_DIR/$id$ITEM_EXT"
+    [ -f "$f" ] || continue
+    [ "$(header "$f" "$HEADER_SLICE_OF")" = "$1" ] || [ "$(header "$f" "$HEADER_CHILD_OF")" = "$1" ] || continue
+    state="$STATE_OPEN"; [ "$(status_of "$id")" != "$last" ] || state="$STATE_CLOSED"
+    after="$(blockers "$f")"
+    title="$(awk 'NR == 1 { gsub(/[[:cntrl:]]+/, " "); print; exit }' "$f")"
+    printf '%s\t%s\t%s\t%s\n' "$id" "$state" "${after:-$NO_BLOCKERS}" "$title"
+  done < <(subtask_ids)
+}
 
 need_record() {   # need_record N: the item of a spec link, which only the clone that files the items holds
   valid_id "$1"
@@ -249,9 +300,9 @@ set_spec_link() {   # set_spec_link N URL; tmp is global: the EXIT trap reads it
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 case "$cmd" in
-  "$CMD_NEW"|"$CMD_SHOW"|"$CMD_SIZE"|"$CMD_CREATE_SLICE"|"$CMD_MOVE"|"$CMD_STATUSES"|"$CMD_SEARCH"|"$CMD_FILE_BUG"|"$CMD_SET_SPEC_LINK"|"$CMD_CHECK_SPEC_LINK") dir="$(store)" ;;
-  '') die "usage: file.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL" ;;
-  *) die "unknown command (usage: file.sh new | show | size | create-slice | file-bug | move | statuses | search | set-spec-link | check-spec-link)" ;;
+  "$CMD_NEW"|"$CMD_SHOW"|"$CMD_SIZE"|"$CMD_CREATE_SLICE"|"$CMD_CHILDREN"|"$CMD_MOVE"|"$CMD_STATUSES"|"$CMD_SEARCH"|"$CMD_FILE_BUG"|"$CMD_SET_SPEC_LINK"|"$CMD_CHECK_SPEC_LINK") dir="$(store)" ;;
+  '') die "usage: file.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL" ;;
+  *) die "unknown command (usage: file.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link)" ;;
 esac
 
 case "$cmd" in
@@ -298,6 +349,10 @@ case "$cmd" in
     fi
     add_status "$id" "$STATUS_NEW"
     echo "$id"
+    ;;
+  "$CMD_CHILDREN")
+    [ $# -eq 1 ] || die "usage: file.sh children N"
+    children "$1"
     ;;
   "$CMD_MOVE")
     [ $# -ge "$MOVE_ARGS" ] && [ $# -le "$MOVE_MAX_ARGS" ] || die "usage: file.sh move N STATUS [--close]"

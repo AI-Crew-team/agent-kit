@@ -34,6 +34,9 @@
 #                     starts "Slice of N.". Prints the new identifier.
 #   create-slice N item  the same for a child item of an XL: a top-level task (no `parentId`, so it can have its own subtasks)
 #                     whose description starts "Parent: N.". Prints the new identifier.
+#   children N        one line per subtask of N, by number: `<identifier>\t<open|closed>\t<blockers>\t<title>`. `closed` is a
+#                     done or archived task. The blockers are the tasks of a BLOCKS relation that points at the subtask, else
+#                     the ids of its `After:` line, or `-`. It reads each subtask once.
 #   file-bug SEV      SEV is `Bug` or `Critical`. Create a task in the backlog lane with the project's label of that name.
 #                     The label must exist already (exit 1 when it is missing).
 #   statuses          print the lane names, one per line, in lane order.
@@ -115,6 +118,7 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
@@ -186,6 +190,17 @@ readonly LANIFY_HTTPS_URL="^https://$HTTPS_HOST(:[0-9]+)?(/[^?#]*)?\$"
 readonly Q_PROJECT='query AgentProject { agentViewer { workspace { id slug projects { id key lanes { id name status position } labels { id name } } } } }'
 readonly Q_WORKSPACE='query AgentWorkspace { agentViewer { connection { access } workspace { slug name } } }'
 readonly Q_TASK='query TaskByIdentifier($projectId: ID!, $identifier: String!) { taskByIdentifier(projectId: $projectId, identifier: $identifier) { task { id identifier title description revision size lane { id name status } } } }'
+readonly Q_SUBTASKS='query TaskSubtasks($projectId: ID!, $identifier: String!) { taskByIdentifier(projectId: $projectId, identifier: $identifier) { task { id } subtasks { identifier title description done archivedAt } } }'
+readonly Q_RELATIONS='query TaskRelations($projectId: ID!, $identifier: String!) { taskByIdentifier(projectId: $projectId, identifier: $identifier) { task { id } relations { kind outgoing other { identifier } } } }'
+# A subtask and its relations in, its line out. The `After:` line counts only where no blocking link does.
+readonly CHILD_JQ='
+  def unbracket: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; ""));
+  def after: [(.description // "" | split("\n")[]) | select(startswith("After:"))][0] // ""
+    | ltrimstr("After:") | unbracket
+    | [splits(",|&|\\sand\\s") | capture("^\\s*#?(?<id>[A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]*)") | .id | sub("[._-]+$"; "")];
+  ([$relations[] | select(.kind == "BLOCKS" and (.outgoing | not)) | .other.identifier]) as $links
+  | (if ($links | length) > 0 then $links else after end) as $by
+  | "\(.identifier)\t\(if .done or .archivedAt != null then "closed" else "open" end)\t\($by | if length == 0 then "-" else join(",") end)\t\(.title | gsub("[\\p{Cc}]+"; " "))"'
 readonly Q_SEARCH='query ProjectTasks($projectId: ID!) { tasks(projectId: $projectId) { identifier title description done } }'
 readonly M_CREATE='mutation CreateTask($input: NewTaskInput!) { createTask(input: $input) { id identifier } }'
 readonly M_MOVE='mutation MoveTasks($ids: [ID!]!, $laneId: ID!) { moveTasks(ids: $ids, laneId: $laneId) { id identifier } }'
@@ -249,7 +264,7 @@ finish() {   # the EXIT trap: a write that ended on an error nobody reported, su
 trap finish EXIT
 
 usage() {
-  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | workspace" >&2
+  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | workspace" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -487,9 +502,9 @@ cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK") ;;
   '') usage ;;
-  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | file-bug | move | statuses | search | set-spec-link | check-spec-link | workspace)" ;;
+  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link | workspace)" ;;
 esac
 if [ "${AGENT_KIT_LANIFY_WRITE:-}" != 1 ]; then
   case "$cmd" in
@@ -508,7 +523,7 @@ case "$cmd" in
       [ -n "$ok" ] || die "bad size '$size' (XS S M L XL)"
     fi
     ;;
-  "$CMD_SHOW" | "$CMD_SIZE") valid_id "${1:-}" ;;
+  "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CHILDREN") valid_id "${1:-}" ;;
   "$CMD_CREATE_SLICE")
     valid_id "${1:-}"
     case "${2:-}" in '' | "$SLICE_KIND_ITEM") ;; *) die "create-slice takes N, then nothing for a slice or 'item' for a child item of an XL, got '$2'" ;; esac
@@ -576,6 +591,22 @@ case "$cmd" in
       parent_id="$(jq -r '.id' <<<"$TASK")"
       create "$TITLE" "Slice of $1."$'\n\n'"$BODY" "" "" "$parent_id"
     fi
+    ;;
+
+  "$CMD_CHILDREN")
+    load_project
+    gql TaskSubtasks "$Q_SUBTASKS" "$(jq -n --arg p "$PROJECT_ID" --arg i "$1" '{projectId: $p, identifier: $i}')"
+    jq -e '.data.taskByIdentifier != null' "$RESP" >/dev/null || die "task $1 not found" "$EXIT_FAILED"
+    subtasks="$(jq -c '.data.taskByIdentifier.subtasks[]' "$RESP")" || die "Lanify did not list the subtasks" "$EXIT_FAILED"
+    lines=""
+    while IFS= read -r subtask; do
+      [ -n "$subtask" ] || continue
+      gql TaskRelations "$Q_RELATIONS" "$(jq -n --arg p "$PROJECT_ID" --argjson t "$subtask" '{projectId: $p, identifier: $t.identifier}')"
+      relations="$(jq -c '.data.taskByIdentifier.relations' "$RESP")" || die "Lanify did not list the relations" "$EXIT_FAILED"
+      line="$(jq -r --argjson relations "$relations" "$CHILD_JQ" <<<"$subtask")" || die "could not read a subtask" "$EXIT_FAILED"
+      lines="$lines$line"$'\n'
+    done <<<"$subtasks"
+    printf '%s' "$lines"
     ;;
 
   "$CMD_FILE_BUG")

@@ -18,6 +18,10 @@
 #                     tracker has sub-tasks, else as a separate item marked as a slice (a label where there are labels). Print
 #                     the new slice's id on the last line of stdout.
 #   create-slice N item  the same for a child item of an XL: not marked as a slice.
+#   children N        print one line per subtask of N, as `create-slice` makes them, in the tracker's order:
+#                     `<id>\t<open|closed>\t<blocker ids, comma separated, or ->\t<title>`. Every page, never a silent cut; a
+#                     closed subtask stays in the list, a blocker that is no sibling is printed too, and tabs and newlines in
+#                     a title become a space. Exit 0 and print nothing when there is none; exit 1 when N is not found.
 #   file-bug SEV      SEV is Bug or Critical. stdin: the title on the first line, then the description. Print the new id on the
 #                     last line of stdout.
 #   move N STATUS [--close]
@@ -51,6 +55,7 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
@@ -66,12 +71,13 @@ case "${1:-}" in
   "$CMD_SHOW") not_set_up "$CMD_SHOW" ;;
   "$CMD_SIZE") not_set_up "$CMD_SIZE" ;;
   "$CMD_CREATE_SLICE") not_set_up "$CMD_CREATE_SLICE" ;;
+  "$CMD_CHILDREN") not_set_up "$CMD_CHILDREN" ;;
   "$CMD_FILE_BUG") not_set_up "$CMD_FILE_BUG" ;;
   "$CMD_MOVE") not_set_up "$CMD_MOVE" ;;
   "$CMD_STATUSES") not_set_up "$CMD_STATUSES" ;;
   "$CMD_SEARCH") not_set_up "$CMD_SEARCH" ;;
   "$CMD_CHECK") not_set_up "$CMD_CHECK" ;;
   "$CMD_WRITE_SPEC") not_set_up "$CMD_WRITE_SPEC" ;;
-  '') die "usage: template.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | check [LAST] | write-spec N" ;;
-  *) die "unknown command (usage: template.sh new | show | size | create-slice | file-bug | move | statuses | search | check | write-spec)" ;;
+  '') die "usage: template.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | check [LAST] | write-spec N" ;;
+  *) die "unknown command (usage: template.sh new | show | size | create-slice | children | file-bug | move | statuses | search | check | write-spec)" ;;
 esac

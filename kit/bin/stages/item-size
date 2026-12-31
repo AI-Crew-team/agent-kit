@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # item-size: an item's size, the route the ship commands take from it, and the write of an estimate.
-# Usage: kit/bin/stages/item-size N [--route] [--tracker-size SIZE|none]
+# Usage: kit/bin/stages/item-size N [--route [--has-subtasks]] [--tracker-size SIZE|none]
 #        kit/bin/stages/item-size N --estimate SIZE --reason TEXT
 #   Reads `Size:` in the item's item.md, else `tracker.size` (run from the checkout's top, 10 s limit), else
 #   `Size estimate:` in item.md. Prints `<SIZE><tab><item|tracker|estimate>`. A tracker that fails, times out or prints
 #   no size counts as none. An `agent:` tracker.size is not run: it prints `agent<tab><instruction>`, and the session
 #   passes what it read with --tracker-size, which replaces the call.
 #   --route    for the ship commands: XS and S build; M, L and XL need planning. Prints one line.
+#   --has-subtasks  with --route: the tracker lists open subtasks, which count as slices, so M and L build.
 #   --estimate writes `Size estimate: <SIZE> (<reason>, <date>)` to item.md and never `Size:`.
 #   Exit 0 a size, or the item builds. 1 planning comes first, or --estimate found no handoff folder. 2 usage, a bad id
 #   or not in a project. 3 no size. 4 the session reads the size itself.
@@ -17,7 +18,7 @@ source "$here/../lib.sh"
 source "$here/tracker-lib.sh"
 source "$here/../landing/task-files-lib.sh"
 readonly EXIT_REFUSED=1 EXIT_USAGE=2 EXIT_NO_SIZE=3 EXIT_AGENT=4
-readonly HELP_LINES='2,13p'
+readonly HELP_LINES='2,14p'
 readonly TOOL=item-size
 readonly ITEM_FILE=item.md PLAN_FILE=planning-handoff.md
 readonly ESTIMATE_LABEL='Size estimate:'
@@ -27,7 +28,7 @@ readonly SOURCE_ITEM=item SOURCE_TRACKER=tracker SOURCE_ESTIMATE=estimate
 readonly SPEC_APPROVED=spec-approved
 
 usage() {
-  echo "usage: item-size N [--route] [--tracker-size SIZE|none] | item-size N --estimate SIZE --reason TEXT" >&2
+  echo "usage: item-size N [--route [--has-subtasks]] [--tracker-size SIZE|none] | item-size N --estimate SIZE --reason TEXT" >&2
   exit "$EXIT_USAGE"
 }
 die() { echo "$TOOL: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
@@ -36,16 +37,18 @@ case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; ex
 [ $# -ge 1 ] || usage
 n="${1#\#}"; shift
 valid_item_id "$n" || die "'$n' is not an item id (letters, digits, '.', '_' and '-')"
-route="" tracker_given="" tracker_value="" estimate_given="" estimate="" reason_given="" reason=""
+route="" subtasks="" tracker_given="" tracker_value="" estimate_given="" estimate="" reason_given="" reason=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --route) route=1; shift ;;
+    --has-subtasks) subtasks=1; shift ;;
     --tracker-size) [ $# -gt 1 ] || usage; tracker_given=1; tracker_value="$2"; shift; shift ;;
     --estimate) [ $# -gt 1 ] || usage; estimate_given=1; estimate="$2"; shift; shift ;;
     --reason) [ $# -gt 1 ] || usage; reason_given=1; reason="$2"; shift; shift ;;
     *) usage ;;
   esac
 done
+[ -z "$subtasks" ] || [ -n "$route" ] || usage
 [ -z "$tracker_given" ] || [ "$tracker_value" = "$NONE_WORD" ] || is_size "$tracker_value" || die "'$tracker_value' is not a size or '$NONE_WORD'"
 if [ -n "$estimate_given$reason_given" ]; then
   [ -n "$estimate_given" ] && [ -n "$reason" ] && [ -z "$route$tracker_given" ] || usage
@@ -125,6 +128,10 @@ case "$size" in
     else echo "plan: #$n is XL. Run /planning $n first."; fi
     exit "$EXIT_REFUSED" ;;
   *)
+    if [ -n "$subtasks" ]; then
+      echo "build: #$n is $size ($from) with subtasks in the tracker"
+      exit 0
+    fi
     if has_slices && "$(kit_tool "$SPEC_APPROVED")" "$n" >/dev/null 2>&1; then
       echo "build: #$n is $size ($from) with an approved plan"
       exit 0

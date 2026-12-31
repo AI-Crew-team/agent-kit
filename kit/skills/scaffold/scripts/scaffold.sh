@@ -356,8 +356,8 @@ Answers file, new mode: one JSON object. Every field must be present, except the
                      and profile (optional). Paths in test_paths and runtime_paths are relative to the part's folder.
   preview            command that starts the app and prints its address. Becomes preview.
   preview_stop       command that stops it. Becomes preview_stop.
-  tracker            file, github, linear, jira, lanify, or agent:NAME (NAME is the tracker's name; show, size, create_slice, new and
-                     file_bug become agent: lines). The first four copy that adapter to scripts/tracker.sh. lanify copies the kit's
+  tracker            file, github, linear, jira, lanify, or agent:NAME (NAME is the tracker's name; show, size, children, create_slice,
+                     new and file_bug become agent: lines). The first four copy that adapter to scripts/tracker.sh. lanify copies the kit's
                      launcher there, which calls kit-bin/host/lanify; that reads the machine-local file
                      ~/.config/agent-kit/lanify (url, workspace and token_item lines), or LANIFY_TOKEN from the environment.
   tracker_project    optional, lanify only: the Lanify project key, such as DEM. Becomes tracker.project. The tracker commands
@@ -1442,12 +1442,13 @@ copy_code_checks() {
   probe_code_checks "$target"
 }
 
-# The five tracker keys for a tracker with no adapter, as agent: lines. The wording is fixed; only the name changes.
+# The six tracker keys for a tracker with no adapter, as agent: lines. The wording is fixed; only the name changes.
 # The moments are not here: they come from the answers.
 agent_tracker_json() {
   jq -n --arg n "$tracker_name" '{
     show: "agent: use the \($n) tools to read item <N> and print its title on the first line, then its description",
     size: "agent: use the \($n) tools to read the size of item <N> and print one of XS, S, M, L or XL, or nothing when it has none",
+    children: "agent: use the \($n) tools to list every subtask of item <N>, one tab-separated line each, in order: id, open or closed, the ids that block it or -, title; nothing when there is none",
     create_slice: "agent: use the \($n) tools to create a slice as a child item of item <N> from the title and brief you were given, set as blocked by each item its After: line names when the tracker has such links, and print the new id",
     new: "agent: use the \($n) tools to create a new item from the title and description you were given, and print the new id",
     file_bug: "agent: use the \($n) tools to file a new item with the severity, title and description you were given, and print the new id"
@@ -2274,7 +2275,7 @@ adapt_ak_candidate() {
       def pickown($new; $old; $ph; $cmd): if $own != "1" then pick($new; $old; $ph)
         elif ($new == "" or $new == $ph) then (if ($old == null or $old == $ph or $old == "") then $cmd else $old end) else $new end;
       ($t.tracker | del(.moments, .sizes)
-        | (if $agent != null then del(.show, .new, .create_slice, .file_bug, .size) + $agent else . end)
+        | (if $agent != null then del(.show, .new, .create_slice, .file_bug, .size, .children) + $agent else . end)
         | map_values(pfx)
         | .name = $tn | .writes = $an.writes | .moments = $mo
         | (if ($an.sizes | length) > 0 then .sizes = $an.sizes else . end)) as $dt

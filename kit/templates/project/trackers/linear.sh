@@ -28,6 +28,9 @@
 #   create-slice N    read a slice from stdin (title, then brief) and create a sub-issue of N in N's team. Prints the link, then the
 #                     new identifier on the last line.
 #   create-slice N item  the same call for a child item of an XL: the new issue is still created under N and is not marked otherwise.
+#   children N        one line per sub-issue of N in N's sub-issue order, every page: `<identifier>\t<open|closed>\t<blockers>\t<title>`.
+#                     `closed` is a state of type completed, canceled or duplicate. The blockers are the issues of a `blocks`
+#                     relation that points at the sub-issue, or `-`.
 #   file-bug SEV      SEV is `Bug` or `Critical`. Read a bug from stdin and create an issue in team LINEAR_TEAM with the label named
 #                     `Bug`; Critical also sets priority 1 (Urgent). The label must exist already, in the team or the workspace: the
 #                     adapter never creates one (exit 1 when it is missing). Prints the link, then the identifier.
@@ -82,16 +85,19 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
 readonly STATES_PAGE_SIZE=250
 readonly SEARCH_PAGE_SIZE=50
+readonly CHILD_PAGE_SIZE=50
+readonly RELATION_PAGE_SIZE=20
 
 die() { echo "tracker linear.sh: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 
 usage() {
-  echo "usage: linear.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT" >&2
+  echo "usage: linear.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -197,13 +203,56 @@ create() {
   printf '%s\n' "$out"
 }
 
+readonly RELATION_FIELDS='nodes { type issue { identifier } } pageInfo { hasNextPage endCursor }'
+readonly Q_CHILDREN='query Children($id: String!, $after: String) { issue(id: $id) { children(first: '"$CHILD_PAGE_SIZE"', after: $after, includeArchived: true) { nodes { identifier title subIssueSortOrder state { type } inverseRelations(first: '"$RELATION_PAGE_SIZE"') { '"$RELATION_FIELDS"' } } pageInfo { hasNextPage endCursor } } } }'
+readonly Q_BLOCKERS='query Blockers($id: String!, $after: String) { issue(id: $id) { inverseRelations(first: '"$RELATION_PAGE_SIZE"', after: $after) { '"$RELATION_FIELDS"' } } }'
+
+# next_cursor JQ-PATH: the cursor of the next page of that connection, nothing after the last one
+next_cursor() {
+  local cursor
+  jq -e "$1.pageInfo.hasNextPage" "$RESP" >/dev/null || return 0
+  cursor="$(jq -r "$1.pageInfo.endCursor // empty" "$RESP")"
+  [ -n "$cursor" ] || die "Linear said there are more results but gave no cursor" "$EXIT_FAILED"
+  printf '%s\n' "$cursor"
+}
+
+list_children() {   # list_children N: nothing is printed until every page is read
+  local after="" seen=" " all="$WORK/children.json" child more
+  : >"$all"
+  while :; do
+    gql "$Q_CHILDREN" "$(jq -n --arg id "$1" --arg a "$after" '{id: $id, after: (if $a == "" then null else $a end)}')"
+    jq -e '.data.issue != null' "$RESP" >/dev/null || die "issue $1 not found" "$EXIT_FAILED"
+    jq -c '.data.issue.children.nodes[]' "$RESP" >>"$all"
+    after="$(next_cursor .data.issue.children)"
+    [ -n "$after" ] || break
+    case "$seen" in *" $after "*) die "Linear gave the same cursor twice" "$EXIT_FAILED" ;; esac
+    seen="$seen$after "
+  done
+  # a sub-issue with more blockers than one page: read the rest of its relations
+  more="$(jq -r 'select(.inverseRelations.pageInfo.hasNextPage) | "\(.identifier) \(.inverseRelations.pageInfo.endCursor)"' "$all")"
+  : >"$all.more"
+  while read -r child after; do
+    [ -n "$child" ] || continue
+    while [ -n "$after" ]; do
+      gql "$Q_BLOCKERS" "$(jq -n --arg id "$child" --arg a "$after" '{id: $id, after: $a}')"
+      jq -c --arg id "$child" '.data.issue.inverseRelations.nodes[] | {of: $id, type, issue}' "$RESP" >>"$all.more"
+      after="$(next_cursor .data.issue.inverseRelations)"
+    done
+  done <<EOF_MORE
+$more
+EOF_MORE
+  jq -rs --slurpfile more "$all.more" 'sort_by(.subIssueSortOrder) | .[] | . as $i
+    | ([.inverseRelations.nodes[], ($more[] | select(.of == $i.identifier)) | select(.type == "blocks") | .issue.identifier]) as $by
+    | "\(.identifier)\t\(if (.state.type | IN("completed", "canceled", "duplicate")) then "closed" else "open" end)\t\($by | if length == 0 then "-" else join(",") end)\t\(.title | gsub("[\\p{Cc}]+"; " "))"' "$all"
+}
+
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH") ;;
   '') usage ;;
-  *) die "unknown command (usage: linear.sh new | show | size | create-slice | file-bug | move | statuses | search)" ;;
+  *) die "unknown command (usage: linear.sh new | show | size | create-slice | children | file-bug | move | statuses | search)" ;;
 esac
 need_tools
 need_key
@@ -263,6 +312,11 @@ case "$cmd" in
     input="$(jq --arg title "$TITLE" --arg d "$BODY" \
       '.data.issue | {teamId: .team.id, parentId: .id, title: $title, description: $d}' "$RESP")"
     create "$input"
+    ;;
+
+  "$CMD_CHILDREN")
+    valid_id "${1:-}"
+    list_children "$1"
     ;;
 
   "$CMD_FILE_BUG")

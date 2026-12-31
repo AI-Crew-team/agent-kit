@@ -253,7 +253,7 @@ Not every change needs four steps.
 
 If a change turns out to be hard to undo, `/auto-ship` stops and asks before it merges.
 
-In a project that is set up, both commands check the task's size first. A task of size M or larger needs `/planning`, so they stop and say so.
+In a project that is set up, both commands check the task's size first. A task of size M or larger needs `/planning`, so they stop and say so. A task that is split into slices, by its plan or by subtasks in your tracker, is built slice by slice and ends in one pull request.
 
 Both commands also start from a plan file. Plan the change in one session and ask for a ship plan. The agent saves it and prints its path. Then open a new session and type one of these with that path:
 
