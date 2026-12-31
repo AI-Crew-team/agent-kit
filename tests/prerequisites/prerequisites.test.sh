@@ -145,6 +145,61 @@ run ../x; check "a bad id" "$USAGE" "$rc"
 run --nope; check "an unknown flag" "$USAGE" "$rc"
 run -h; check "-h: exit" "$OK" "$rc"; contains "-h names the script" prerequisites "$out"
 
+# --- --pairs: the same entries without the last column, from what is on this machine alone ---------------------------------------
+pairs() {   # pairs LABEL: exit 0 and exactly the three rows of id, name and path
+  run "$FEATURE" --pairs
+  check "$1: exit" "$OK" "$rc"
+  same "$1" "$(printf '%s\t%s\t%s\n%s\t%s\t%s\n%s\t%s\t%s' "$FIRST" api "$api" "$SECOND" web "$web" "$THIRD" api "$api")" "$out"
+}
+# counts_ssh: every fetch of the fixture goes through ssh, so this records any.
+counts_ssh() {
+  ssh_log="${app%/*}/ssh-calls"; : >"$ssh_log"
+  printf '#!/usr/bin/env bash\necho "$*" >>"%s"\nexec "%s" "$@"\n' "$ssh_log" "${app%/*}/fake-ssh" >"${app%/*}/counting-ssh"
+  chmod +x "${app%/*}/counting-ssh"; export GIT_SSH_COMMAND="${app%/*}/counting-ssh"
+}
+
+trio
+counts_ssh
+pairs "--pairs"
+same "--pairs: stderr" "" "$err"
+same "--pairs: no fetch" "" "$(cat "$ssh_log")"
+run "$FEATURE"; check "without the option: exit" "$OK" "$rc"
+[ -s "$ssh_log" ] || { echo "  the fetch counter records nothing, so it proves nothing"; fails=$((fails+1)); }
+git -C "$app" worktree add -q -b pairs-side "${app%/*}/wt/pairs" "$TWO_APP_DEV"
+DIR="${app%/*}/wt/pairs" pairs "--pairs from a linked worktree"
+land_remote api "$TWO_API_DEV" "$FIRST"; git -C "$api" fetch -q origin
+pairs "--pairs lists a landed prerequisite like any other"
+
+# No remote to reach and no branch to look in: only the landed lookup needs either.
+trio
+rm -rf "$(bare_of api)" "$(bare_of web)"
+for r in "$api" "$web"; do git -C "$r" remote set-head origin --delete; git -C "$r" for-each-ref --format='delete %(refname)' refs/remotes | git -C "$r" update-ref --stdin; done
+pairs "--pairs with no remote and no remote branch"
+same "no remote ref is left" "" "$(git -C "$api" for-each-ref refs/remotes)$(git -C "$web" for-each-ref refs/remotes)"
+run "$FEATURE"; check "without the option that fails" "$MISSING" "$rc"
+
+trio
+perl -pi -e 's/^Spec: approved$/Spec: in progress/' "$(handoff "$app" "$FEATURE")/planning-handoff.md"
+run "$FEATURE" --pairs; check "--pairs, not approved: exit" "$MISSING" "$rc"; contains "--pairs, not approved" "Spec" "$err"; lacks "--pairs, not approved: no row" "$TAB" "$out"
+
+trio
+item_in "$api" "$THIRD"
+run "$FEATURE" --pairs; check "--pairs, no Needed by: exit" "$MISSING" "$rc"; contains "--pairs, no Needed by" "$THIRD" "$err"; lacks "--pairs, no Needed by: no row" "$TAB" "$out"
+
+trio
+git -C "$web" remote set-url origin "$(origin_url other)"
+run "$FEATURE" --pairs; check "--pairs, another origin: exit" "$MISSING" "$rc"; contains "--pairs, another origin" web "$err"; lacks "--pairs, another origin: no row" "$TAB" "$out"
+
+trio
+printf 'Spec: approved\n\n## Build order\n\n- %s One\n' "$OTHER_ITEM" >"$(handoff "$app" "$FEATURE")/planning-handoff.md"
+run "$FEATURE" --pairs; check "--pairs, no section" "$NO_SECTION" "$rc"; same "--pairs, no section: stdout" "" "$out"
+
+trio
+run --pairs; check "--pairs with no id" "$USAGE" "$rc"
+run "$FEATURE" "$FIRST" --pairs; check "--pairs with two ids" "$USAGE" "$rc"
+run ../x --pairs; check "--pairs with a bad id" "$USAGE" "$rc"
+run -h; contains "-h names --pairs" "--pairs" "$out"
+
 # --- parent-command: the open prerequisite comes first, and is no slice -------------------------------------------------------
 readonly PARENT="$src/kit/bin/slices/parent-command"
 parent() { out="$(cd "$app" && "$PARENT" "$FEATURE" 2>"$tmp/err" </dev/null)"; rc=$?; err="$(cat "$tmp/err")"; }
