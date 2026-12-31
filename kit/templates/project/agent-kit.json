@@ -14,6 +14,7 @@
     "create_slice": "scripts/tracker.sh create-slice <N>",
     "file_bug": "scripts/tracker.sh file-bug",
     "size": "scripts/tracker.sh size <N>",
+    "children": "scripts/tracker.sh children <N>",
     "sizes": { "XS": 1, "S": 2, "M": 3, "L": 5, "XL": 8 },
     "moments": {
       "planning-started": "scripts/tracker.sh move <N> planning",
