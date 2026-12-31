@@ -115,6 +115,7 @@ These parts work in some tools only:
 | Private project files | Claude Code is sure to read them | The kit writes its section to `CLAUDE.local.md` in every tool. Choose committed files in `/scaffold` instead, so the section is in `AGENTS.md` |
 | Limited helpers | Claude Code | Some helpers, such as the one that looks things up, can only read in Claude Code. Elsewhere a helper gets the same instructions but not the limit |
 | `autoloop` | Claude Code and Codex | Type `/build` and `/playtest` yourself |
+| `/build` stopping to ask when its session runs on a model above the middle tier | Claude Code. In Codex only for a higher model, not for a higher effort | Grok has one model for both tiers. In Antigravity this is untested |
 
 `autoloop` in Codex can't use a task tracker that your agent reaches through an MCP server. Run `$build` and `$playtest` yourself for such a project.
 

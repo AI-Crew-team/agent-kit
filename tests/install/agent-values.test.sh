@@ -8,7 +8,7 @@ table='builder|sonnet|standard|sonnet
 test-author|sonnet|standard|sonnet
 transcript-reader|sonnet|standard|sonnet
 critic|opus|strong|opus
-manual-tester|opus|strong|opus
+manual-tester|sonnet|standard|sonnet
 mutation-judge|opus|strong|opus
 researcher|haiku|light|haiku
 reviewer|opus|strong|opus

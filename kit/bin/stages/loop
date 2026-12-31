@@ -29,7 +29,7 @@
 #   sessions (default 12) ends the same way. Running loop again after an owner stop announces autoloop-resumed and goes on
 #   from the files on disk. State is in <handoff>/loop-status.md (State:, Updated:, Question:, See:).
 #   Environment: AGENT_KIT_LOOP_CLAUDE (the claude command), AGENT_KIT_LOOP_NOTIFY (CMD "<message>"; default a macOS
-#   notification), AGENT_KIT_LOOP_MODEL and AGENT_KIT_LOOP_CRITIC_MODEL (default the strong tier; a set one gets no effort), AGENT_KIT_LOOP_AUX_TIMEOUT (seconds for
+#   notification), AGENT_KIT_LOOP_MODEL and AGENT_KIT_LOOP_CRITIC_MODEL (default the strong tier, the standard tier for /build; a set one gets no effort), AGENT_KIT_LOOP_AUX_TIMEOUT (seconds for
 #   a critic or resolver session, default 1800; they have no stall check). The optional `loop` object in agent-kit.json sets
 #   stage_timeout, stall (seconds) and max_resolves; the environment variable wins over the key. The build session runs with
 #   --strict-mcp-config; tracker.mcp_server names the one MCP server it gets through --mcp-config, found in the project's
@@ -62,6 +62,8 @@ readonly PROVIDER_ARGS=2
 readonly HELP_LINES='2,54p'
 readonly DEFAULT_CLAUDE=claude
 readonly DEFAULT_TIER=strong
+# /build only orchestrates: its subagents and reviewers carry their own models.
+readonly BUILD_TIER=standard
 readonly CODEX_EFFORT_KEY=model_reasoning_effort
 readonly CRITIC_MODEL_NAME=opus
 readonly DEFAULT_STAGE_TIMEOUT=5400
@@ -222,10 +224,13 @@ if [[ "$sz" =~ $SPEC_SIZES_RE ]]; then
   out="$("$(kit_tool "$TOOL_SPEC_APPROVED")" "$n" 2>&1)" || die "#$n is size $sz and its spec is not approved: ${out#"$TOOL_SPEC_APPROVED": }"
 fi
 
-# Model and effort: the strong tier for the provider, unless an AGENT_KIT_LOOP_*MODEL variable names a model (then no effort).
+# Model and effort: the strong tier for the provider (the build stage: the standard tier), unless an AGENT_KIT_LOOP_*MODEL variable names a model (then no effort).
 tier_model="$("$(kit_tool tier)" "$DEFAULT_TIER" --tool "$provider")" || die "no $DEFAULT_TIER tier for $provider (kit-bin/models/tier)"
 tier_effort="$("$(kit_tool tier)" "$DEFAULT_TIER" --tool "$provider" --effort)" || die "no $DEFAULT_TIER tier for $provider (kit-bin/models/tier)"
 model="${AGENT_KIT_LOOP_MODEL:-$tier_model}"; stage_effort=""; [ -n "${AGENT_KIT_LOOP_MODEL:-}" ] || stage_effort="$tier_effort"
+build_tier_model="$("$(kit_tool tier)" "$BUILD_TIER" --tool "$provider")" || die "no $BUILD_TIER tier for $provider (kit-bin/models/tier)"
+build_tier_effort="$("$(kit_tool tier)" "$BUILD_TIER" --tool "$provider" --effort)" || die "no $BUILD_TIER tier for $provider (kit-bin/models/tier)"
+build_model="${AGENT_KIT_LOOP_MODEL:-$build_tier_model}"; build_effort=""; [ -n "${AGENT_KIT_LOOP_MODEL:-}" ] || build_effort="$build_tier_effort"
 # The critic asks for CRITIC_MODEL_NAME, with the strong tier as the fallback (kit-bin/models/model); an empty answer leaves --model out.
 cmodel="${AGENT_KIT_LOOP_CRITIC_MODEL:-}"; critic_effort=""
 if [ -z "$cmodel" ]; then
@@ -514,6 +519,7 @@ This is a headless autoloop session. Never land into a long-lived branch, merge 
     fi
     [ -z "$m" ] || argv+=(-m "$m")
     [ "$1" != "$SESSION_CRITIC" ] || effort="$critic_effort"
+    if [ "$1" = "$SESSION_STAGE" ] && [ "$stage" = "$STAGE_BUILD" ]; then effort="$build_effort"; fi
     [ -z "$effort" ] || argv+=(-c "$CODEX_EFFORT_KEY=\"$effort\"")
     argv+=("$prompt")
   else
@@ -655,7 +661,7 @@ while :; do
     launch_mark="$tmp/$LAUNCH_FILE"; : >"$launch_mark"
     git -C "$main" for-each-ref --format='^%(objectname)' "$HEADS_PREFIX" >"$tmp/$TIPS_FILE" || fail_driver "cannot list the branches of $main"
     if [ "$stage" = "$STAGE_BUILD" ]; then
-      run_session "$SESSION_STAGE" "$H/$LOOP_DIR/$SESSION_STAGE-$k$JSON_EXT" "$model" "$STAGE_TOOLS" "$STRICT_YES" "$skill_prefix$stage $n" "$SESSION_STAGE" "$tracker_mcp"
+      run_session "$SESSION_STAGE" "$H/$LOOP_DIR/$SESSION_STAGE-$k$JSON_EXT" "$build_model" "$STAGE_TOOLS" "$STRICT_YES" "$skill_prefix$stage $n" "$SESSION_STAGE" "$tracker_mcp"
     else
       run_session "$SESSION_STAGE" "$H/$LOOP_DIR/$SESSION_STAGE-$k$JSON_EXT" "$model" "$STAGE_TOOLS" "$STRICT_NO" "$skill_prefix$stage $n"
     fi
