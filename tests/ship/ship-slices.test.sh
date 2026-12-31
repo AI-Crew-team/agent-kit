@@ -97,13 +97,11 @@ TRK
   done
 
   if [ -x "$SR" ]; then
-    i=0
-    while :; do
+    run_ship() {
       sr "$ITEM" --mode ship --parent "$PARENT" --worktree "$pwt" --runner claude --model "$SHIP_MODEL" --snapshot "$H/subtasks.tsv" --timeout "$CALL_WAIT"
       printf '%s\n%s\n' "$out" "$err" >>"$S/all-output"
-      i=$((i + 1))
-      [ "$rc" = "$EXIT_AGAIN" ] && [ "$i" -lt "$MAX_CALLS" ] || break
-    done
+    }
+    finish ship
     want_rc "$EXIT_OK"; want_last 'all done'
     merged_really ${SUB_2}; merged_really ${SUB_3}; parent_kept
     [ "$(launches ${SUB_1})" = 0 ] || say "the closed subtask was started"

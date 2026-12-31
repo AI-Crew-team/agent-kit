@@ -15,7 +15,9 @@ readonly ITEM=12 PARENT=feature/12-x HANDOFF_NAME=12-x
 readonly PROVIDER=claudeAgent T3_MODEL=model-under-test OTHER_MODEL=claude-haiku-9 CLAUDE_DEFAULT_MODEL=sonnet
 readonly EXIT_OK=0 EXIT_FAIL=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
 readonly MAX_RUNNING=3 MAX_FIXES=2 MAX_ATTEMPTS=2
-readonly CALL_WAIT=8 SHORT_WAIT=3 QUICK_WAIT=1 CALL_ALARM=30 MAX_CALLS=8 POLL=0.2
+readonly CALL_WAIT=8 SHORT_WAIT=3 QUICK_WAIT=1 MAX_CALLS=8 POLL=0.2
+# upper limits only, never waited out by a passing scene: a loaded machine must not turn a slow stub into a failure
+readonly WAIT_LIMIT=120 CALL_ALARM=180
 readonly LONG_LIMIT=300 STALL_SHORT=3 TIMEOUT_SHORT=4
 readonly ATTEMPT_RE='^12-[0-9]+-a[12]-[0-9a-f]{8}$' SHA_RE='^[0-9a-f]{40}$'
 readonly ANSWER_SENTENCE='This answers the question only. It approves no merge, push or release.'
@@ -81,7 +83,7 @@ case "${S:+$here}" in
   "${S%/*}"/*) ;;
   *) echo "stub worker: not in the test's temp folder: $here" >>"$S/violations"; exit 1 ;;
 esac
-readonly NAP=0.2 HOLD_NAPS=200 SLOW_STEPS=7 SLOW_NAP=1 KEPT=30
+readonly NAP=0.2 HOLD_NAPS=1500 SLOW_STEPS=24 SLOW_NAP=1 KEPT=30
 echo "$$" >>"$S/../pids"
 if [ -f "$S/active.$slice" ] && kill -0 "$(cat "$S/active.$slice")" 2>/dev/null; then echo "two workers on $slice" >>"$S/violations"; fi
 echo "$$" >"$S/active.$slice"
@@ -294,10 +296,19 @@ run_claude() { sr "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --ru
 run_t3() { sr "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner t3 --provider "$PROVIDER" --model "$T3_MODEL" --snapshot "$S/snapshot" --timeout "$CALL_WAIT" "$@"; }
 # finish RUNNER [ARGS...]: call again while the answer is "run again".
 finish() {
-  local runner="$1" i=0; shift
+  local runner="$1" end=$((SECONDS + WAIT_LIMIT)); shift
   while :; do
-    "run_$runner" "$@"; i=$((i + 1))
-    [ "$rc" = "$EXIT_AGAIN" ] && [ "$i" -lt "$MAX_CALLS" ] || break
+    "run_$runner" "$@"
+    [ "$rc" = "$EXIT_AGAIN" ] && [ "$SECONDS" -lt "$end" ] || break
+  done
+}
+# call_until RUNNER COMMAND...: short calls until COMMAND succeeds, since a stub may report later than one call lasts.
+call_until() {
+  local runner="$1" end=$((SECONDS + WAIT_LIMIT)); shift
+  while :; do
+    "run_$runner" --timeout "$SHORT_WAIT"
+    "$@" >/dev/null 2>&1 && return 0
+    [ "$rc" = "$EXIT_AGAIN" ] && [ "$SECONDS" -lt "$end" ] || { say "exit $rc and never saw: $*"; return 1; }
   done
 }
 
