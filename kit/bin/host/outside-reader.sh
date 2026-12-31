@@ -8,6 +8,7 @@
 # AGENT_KIT_READER_TIMEOUT the time limit in seconds.
 
 readonly READER_TIMEOUT_SECONDS=180
+readonly READER_UMASK=077
 readonly READER_TRIES=2
 readonly READER_MAX_CHARS=300
 readonly READER_MAX_ENTRIES=12
@@ -51,7 +52,7 @@ readonly READER_CHECK_TALK='only(["entries"]) | if (.entries | type) != "array" 
 | if ([.entries[].index] | sort) != ($want | sort) then error("indexes") else . end'
 
 reader_workdir() {
-  umask 077
+  umask "$READER_UMASK"
   READER_WORK="$(mktemp -d "${TMPDIR:-/tmp}/outside-reader.XXXXXX")" || return 1
   trap 'rm -rf "$READER_WORK"' EXIT
   trap 'exit 1' INT TERM HUP

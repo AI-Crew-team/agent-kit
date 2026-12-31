@@ -111,9 +111,9 @@ slice_count() { printf '%s\n' "$ORDER" | grep -c .; }
 
 # full_scope ID LOOP: the lines for an item whose ORDER holds two or more slices.
 full_scope() {
-  local id="$1" looped="$2" count slice="" title="" s kind after t slice_text="$TEXT_SLICE"
+  local id="$1" looped="$2" count slice="" title="" s after t slice_text="$TEXT_SLICE"
   count="$(slice_count)"
-  while IFS=$'\t' read -r s kind after t; do
+  while IFS=$'\t' read -r s _ after t; do
     if [ "$after" = "$FIRST_FREE" ]; then slice="$s" title="$t"; break; fi
   done <<<"$ORDER"
   if [ "$looped" -eq 1 ]; then
@@ -133,8 +133,8 @@ full_scope() {
 
 # next_child ID: the lines for the first child of the XL, in ORDER, that has not landed.
 next_child() {
-  local id="$1" child kind after title approved children="$ORDER"
-  while IFS=$'\t' read -r child kind after title; do
+  local id="$1" child after title approved children="$ORDER"
+  while IFS=$'\t' read -r child _ after title; do
     [ "$child" != "$ready" ] || continue
     "$(kit_tool "$LANDED_REFS")" "$child" >/dev/null 2>&1 </dev/null && continue
     approved=0

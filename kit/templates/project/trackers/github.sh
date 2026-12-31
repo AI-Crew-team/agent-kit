@@ -146,6 +146,10 @@ readonly SHOW_PRINT='
      else "owner" end) as $by
   | "\(.title | line)\nissue: \(.number)\nstate: \(.state)\nauthor: \($author | line)\nwritten-by: \($by)\n\n\(.body // "")"'
 readonly ISSUE_URL_RE='^https://([^/]+)/([^/]+)/([^/]+)/issues/[0-9]+'
+# the groups of ISSUE_URL_RE
+readonly URL_HOST=1
+readonly URL_OWNER=2
+readonly URL_NAME=3
 
 # One line per issue of a REST answer, as JSON: what `children` needs of it.
 readonly CHILD_PICK='.[] | select(.pull_request == null) | {number, state, title, body, repository_url} | @json'
@@ -168,7 +172,7 @@ list_children() {   # list_children N: every page of the sub-issues and of the i
   command -v jq >/dev/null 2>&1 || die "jq is not installed"
   view="$(gh issue view "$n" --json url --jq .url)" || exit "$EXIT_FAILED"
   [[ "$view" =~ $ISSUE_URL_RE ]] || die "gh gave no link for issue $n" "$EXIT_FAILED"
-  host="${BASH_REMATCH[1]}"; repo="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  host="${BASH_REMATCH[$URL_HOST]}"; repo="${BASH_REMATCH[$URL_OWNER]}/${BASH_REMATCH[$URL_NAME]}"
   subs="$(gh api --hostname "$host" --paginate "repos/$repo/issues/$n/sub_issues?per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
   all="$(gh api --hostname "$host" --paginate "repos/$repo/issues?state=$STATE_ALL&per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
   # The two lists go in on stdin: a large repository would not fit on a command line.
@@ -285,7 +289,7 @@ EOF_BODY
     else
       [[ "$(jq -r '.url // empty' <<<"$view")" =~ $ISSUE_URL_RE ]] || die "gh gave no link for issue $1" "$EXIT_FAILED"
       # The text printed is the one whose writer was checked: both come from this answer.
-      gh api --hostname "${BASH_REMATCH[1]}" graphql -f query="$SHOW_QUERY" -f owner="${BASH_REMATCH[2]}" -f name="${BASH_REMATCH[3]}" \
+      gh api --hostname "${BASH_REMATCH[$URL_HOST]}" graphql -f query="$SHOW_QUERY" -f owner="${BASH_REMATCH[$URL_OWNER]}" -f name="${BASH_REMATCH[$URL_NAME]}" \
         -F number="$1" --jq "$SHOW_PRINT"
     fi
     ;;
