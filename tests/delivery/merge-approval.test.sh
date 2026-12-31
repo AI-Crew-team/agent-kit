@@ -253,7 +253,10 @@ kept_after() { setup "$ask_ab"; add "$(owner "$1")" "$(says 'Done.')" "$(owner "
 for first in yes merge; do
   for w in stop wait 'hold on' 'hold off' 'hang on' 'pause please' 'cancel that' 'abort' 'revert it' 'undo that' no "don't merge" 'not yet' 'not now' \
     'never mind' 'I changed my mind' "let's not" 'merge later' 'merge after CI' 'merge when I say' 'how about we wait?' 'how about we stop here?' \
-    'what if we hold these for now?' 'should we merge?' 'are you sure?' 'stop the process' 'стоп' 'не треба' 'зачекай'; do
+    'what if we hold these for now?' 'should we merge?' 'are you sure?' 'stop the process' 'стоп' 'не треба' 'зачекай' \
+    "let's wait" 'let us wait' 'lets wait' 'better wait' "I'd rather wait" 'can we wait?' 'shall we wait?' "let's hold" "let's stop here" "let's pause" \
+    'I want you to stop' 'guys stop' "I'd hold off" 'need to wait' "let's do it later" "let's merge tomorrow" 'please leave them open' 'keep them open' \
+    'do nothing for now' 'wait until Monday' 'please wait for CI' 'stop the merge' 'stop all merging' 'stop what you are doing' 'guys, stop and wait'; do
     kept_after "$first" "$w"; held "clear stop ($first, $w)" "$A" "$B"
   done
   for w in "#$B later" "close #$B" "reject #$B" "close $B" "reject $B" "not $B" "remove $B" "postpone $B" "redo $B please" "I want to review $B myself" \
@@ -269,7 +272,7 @@ for first in yes merge; do
     'someone else has to approve' 'ok, continue with it' 'open it in the browser' 'check the alerts first' 'just curious, how long did the tests take?' \
     'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'let me check the alerts' 'keep it simple' 'I am not sure what that means' \
     'give me a second opinion on the docs' 'leave it running' 'ignore that warning' 'can you stop the dev server?' 'what is on hold?' 'just use 7 agents for it' \
-    "I only have $MINUTES minutes, be quick" "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' \
+    "I only have $MINUTES minutes, be quick" "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' 'hold the door label' 'why did it stop?' 'how long did it wait?' \
     "why can't you merge?" 'why are you not merging?' 'close it' "that's wrong" 'later' 'update the readme too' 'skip the old notes' 'and the docs?' \
     "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'did feat/rb pass?' "merge #$C"; do
     kept_after "$first" "$w"; pass "kept ($first, $w)" "$A" "$B"
@@ -328,7 +331,7 @@ for first in 'yes.' 'merge.'; do
   for w in "Also close $B" "Then close $B" "$B is broken" "Skip $B" "Wait $MINUTES minutes" 'Wait 5 minutes' 'Wait until 18:00' 'Not before 17:00' 'Give me 5 minutes' \
     "After $OTHER_REQUEST is merged" "Once $OTHER_REQUEST is in" "Hold until PR $OTHER_REQUEST is in" 'Skip the login fix, it has 3 bugs' "Stop, $B is broken" "Hang on, $B is broken" \
     "Don't merge until $B is fixed" 'When it is done, merge it' 'Once it is finished, merge it' 'When it is through, go ahead' 'If it fails, merge it' \
-    'Fix the other branch' 'Then fix the other branch' "Don't touch the other branch" 'Close the other item' 'Do the other review' 'Add a hold' \
+    'Fix the other branch' 'Then fix the other branch' "Don't touch the other branch" 'Close the other item' 'Do the other review' 'Add a hold' 'After the merge, merge it' 'After the merge, go ahead' 'After merging, tell me' 'After the merge, tell me and go ahead' \
     "Then close <$LB>" "<$LB> is broken"; do
     setup "$ask_ab"; add "$(owner "$first $w")"; now_and_later "approves nothing ($first $w)" held "$A" "$B"
   done
@@ -357,7 +360,8 @@ for w in "close $B" 'drop feat/rb' "only $A"; do
   add "$(says "Can I merge $LB?")" "$(owner yes)"; pass "asked again after '$w'" "$B"
 done
 for w in 'yes, and continue' 'yes, go' 'merge all of them' 'Merge and then close the old thread' 'merge. Thanks' 'Yes. Merge it.' \
-  'yes. Then start a new thread.'; do
+  'yes. Then start a new thread.' 'yes. After the merge, run /release.' 'merge. After the merge, run /release.' 'merge. After the merge run /release' \
+  'yes. After the merge, tell me.' 'yes. All green, thanks.' 'merge. All green!'; do
   setup "$ask_ab"; add "$(owner "$w")"; now_and_later "read rest ($w)" pass "$A" "$B"
 done
 

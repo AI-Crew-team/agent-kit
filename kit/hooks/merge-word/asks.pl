@@ -195,9 +195,17 @@ my $REPEAT = qr/^\W*(?:(?:ok|okay|yes|please)\W+)*(?:just\s+(?:merge|do)(?:\s+(?
 
 # What a sentence may open with and still be the owner's own order, or a question that asks for one.
 my $OPENING = qr/(?:(?:please|pls|ok|okay|actually|no|oh|well|hmm|um|and|but|so|hey|yes|just|wait|maybe|i\s+think)\b[\s,]*|(?:(?:can|could|would|will)\s+you|(?:we|you|i)\s+(?:should|need\s+to|have\s+to|must)|(?:how|what)\s+(?:about|if)(?:\s+we)?|why\s+(?:don\x27?t\s+(?:we|you)|not))\s+(?:please\s+)?)*/;
-my $STOP = qr/(?:stop|wait|hold|hang\s+on|pause|cancel\w*|abort\w*|halt|revert|undo|roll\s?back|withdr[ae]w\w*|revok\w+|retract\w*|rescind\w*|never\s*mind|nvm|scratch\s+that|(?:on\s+)?second\s+thoughts?|call\s+it\s+off|take\s+(?:it|that)\s+back|forget\s+(?:it|that)|not\s+so\s+fast|not\s+yet|not\s+now|(?:i(?:\x27ve|\s+have)?\s+)?changed?\s+my\s+mind|let\x27?s\s+not)\b/;
-# Stopping something else than the merge. "stop the process" may mean the merge.
-my $ELSEWHERE = qr/(?:stop|cancel|pause|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|preview|watcher|timer|job|container|build|tunnel|simulator|emulator|(?<=old )thread|(?<=other )thread|(?<=old )session|(?<=other )session)\b(?!.*\b(?:merg|ship|land))/;
+my $STOP = qr/(?:cancel\w*|abort\w*|halt|revert|undo|roll\s?back|withdr[ae]w\w*|revok\w+|retract\w*|rescind\w*|never\s*mind|nvm|scratch\s+that|(?:on\s+)?second\s+thoughts?|call\s+it\s+off|take\s+(?:it|that)\s+back|forget\s+(?:it|that)|not\s+so\s+fast|not\s+yet|not\s+now|(?:i(?:\x27ve|\s+have)?\s+)?changed?\s+my\s+mind|let\x27?s\s+not)\b/;
+# These end wherever they stand, unless something else than the merge is their object ("stop the dev server"). The agent
+# and its own thread are no "something else".
+my $HALT = qr/\b(?:stop|wait|hold(?:\s+(?:off|on))?|hang\s+on|pause)\b/;
+my $MERGE_OBJECT = qr/\s+(?:what(?:ever)?\s+you\b|(?:the|this|that)\s+(?:agent|run)\b|this\s+(?:thread|session)\b|(?:(?:the|this|that|all|my|our|any)\s+)?(?:[\w-]+\s+)?(?:merg\w*|landing|process|release|deploy\w*|prs?|mrs?|(?:pull|merge)\s+requests?|work)\b)/;
+# No object: the clause ends, or only goes on with how long, how or why.
+my $NO_OBJECT = qr/(?:\s+(?:here|there|now|for\s+now|please|right\s+(?:now|there|away)|immediately|a\s+(?:bit|minute|moment|second|sec)|it|this|that|them|these|everything|all|(?:with|on)\s+(?:it|this|that|them|these|(?:the\s+)?merges?)))*(?=\s*(?:$|[,:()"]|\s-|\b(?:until|till|before|unless|if|when|while|for|because|as|since|and|then|but|so|though|first)\b))/;
+# Other ways to say "not now".
+my $PUT_OFF = qr/\b(?:(?:leave|keep)\s+(?:it|them|these)\s+open|do\s+nothing|(?:merge(?:\s+(?:it|them|this|these))?|do\s+(?:it|them))\s+(?:later|tomorrow|tonight))\b/;
+# Cancelling something else than the merge.
+my $ELSEWHERE = qr/(?:cancel|abort)\s+(?:the|that|a|my|this)\s+(?:[\w-]+\s+)?(?:server|preview|watcher|timer|job|container|build|tunnel|simulator|emulator|(?<=old )thread|(?<=other )thread|(?<=old )session|(?<=other )session)\b(?!.*\b(?:merg|ship|land))/;
 
 sub takes_back {
   my ($t) = @_;
@@ -205,7 +213,7 @@ sub takes_back {
   my @parts = split /((?:[!?;]|(?<!\d)\.|\.(?!\d))+|\n+)/, $t;
   for (my $i = 0; $i < @parts; $i += 2) {
     my ($s, $end) = ($parts[$i], $parts[$i + 1] // '');
-    $s =~ s/\b(?:don\x27?t|do not|no need to)\s+(?:wait|hesitat|worr|ask|forget)\w*//g;
+    $s =~ s/\b(?:don\x27?t|do not|no need to)\s+(?:stop|pause|wait|hesitat|worr|ask|forget)\w*//g;
     next if $s =~ $REPEAT;
     my $question = $end =~ /\?/;
     # "Why haven't you merged?" asks for the merge.
@@ -218,6 +226,7 @@ sub takes_back {
     return 1 if $s =~ /\bare\s+you\s+sure\b/;
     return 1 if $question && $s =~ /^\W*$OPENING\bshould\s+(?:we|i|you)\b/ && $s =~ /\b(?:merg|ship|land)/;
     next if $question && $s !~ /^\W*(?:how|what)\s+(?:about|if)\b/ && $s =~ /^\W*(?:why|how|what|where|which|who|did|does|is|are|was|were|has|have)\b/ && $s !~ /n\x27t\b|\bnot\b/;
+    return 1 if $s =~ /$HALT(?:$MERGE_OBJECT|$NO_OBJECT)/ || $s =~ $PUT_OFF;
     return 1 if $s =~ /n\x27t\b|\b(?:not|never|dont|without|no)\b/ && $s =~ /\b(?:merg\w*|ship\w*|land(?:ing|ed|s)?|deliver\w*)\b/;
     return 1 if !$question && $s =~ /^\W*$OPENING(?:(?:then|only)\W+)*(?:merge|ship|land)\b/ && $s =~ /\b(?:when|if|after|once|until|unless|before|later)\b/;
   }

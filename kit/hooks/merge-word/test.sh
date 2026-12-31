@@ -1295,11 +1295,11 @@ done
 for open in "'" '"' '‘' '“' '„' '«' '‹'; do
   denies "$tmp/outside" "$(says_to "${open}merge")" "$ask"
 done
-for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" \
+for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
   "merge, don't wait" "don't worry, merge" "let’s merge"; do
   allows "$tmp/outside" "$(says_to "$w")" "$ask"
 done
-for w in "Tests don't fail any more${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+for w in "Tests don't fail any more${nl}merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
   denies "$tmp/outside" "$(says_to "$w")" "$ask"
 done
 allows "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${NAMED}$P_GH"
@@ -1622,8 +1622,9 @@ allows "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh13"
 denies "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh12"
 for w in "don't${nl}${nl}merge" "please do not${nl}merge" "not${nl}merge"; do denies "$tmp/outside" "$(says_to "$w")" "$gh12"; done
 
-# --- beside the order no time or condition is read, also one about the merge itself. ---
-for w in "merge. After the merge, run /release." "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
+# --- beside the order no time or condition is read, except "After the merge" before an everyday order. ---
+allows "$tmp/outside" "$(says_to "merge. After the merge, run /release.")" "$gh12"
+for w in "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
   "merge. Once you have merged, tell me." "merge #$REQ_NO. After the merge, start #13."; do
   denies "$tmp/outside" "$(says_to "$w")" "$gh12"
 done

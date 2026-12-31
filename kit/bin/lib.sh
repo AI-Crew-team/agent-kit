@@ -956,7 +956,8 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
     my $done = qr/(?:done|finished|completed?|through|landed|merged|in)/i;
     my $went = qr/(?:after|once|when)\s+(?:the\s+merge(?:\s+(?:is|has\s+been|has)\s+$done)?|(?:it|that)(?:\s+(?:is|has\s+been|has)|${apos}s)\s+$done|you(?:\s+(?:have|are)|${apos}(?:ve|re))?\s+$done(?:\s+(?:it|that))?)/i;
     my $failed = qr/if\s+(?:the\s+merge|merging|it|that)\s+(?:fails|failed|breaks|errors(?:\s+out)?|goes\s+wrong)/i;
-    my $follow_up = qr/$first(?:$went|$failed)\s*,\s*\S/i;
+    my $bare_after = $ENV{OSM_ORDER} ? qr/after\s+the\s+merge\b\s*,?/i : qr/(?!)/;   # rest.pl reads what follows
+    my $follow_up = qr/$first(?:$bare_after|(?:$went|$failed)\s*,)\s*\S/i;
     # "#12 no": the answer no, for that item.
     my $item_no = qr/^\W*#?$id\W+(?:no|nope|nah|nor)\W*$/i;
     my $main_clause = qr/,\s*\S/;
