@@ -81,10 +81,26 @@ is "source.json of the owner's subtask holds the body" "$OWN_BODY" "$(jq -r .bod
 nowhere "a subtask by someone else"
 
 # a subtask's own item.md beats tracker.size
-printf 'Title: x\nSize: XS (owner, 2026-01-02)\n' >"$H/$SUB_3/item.md"
+mkdir -p "$P/private/features/12.3-page"; printf 'Title: x\nSize: XS (owner, 2026-01-02)\n' >"$P/private/features/12.3-page/item.md"
 echo M >"$TD/size.$SUB_3"
 run "$ITEM"; check "again" "$EXIT_OK" "$rc"
 is "size: the subtask's item.md, then tracker.size" "${SUB_2}${TAB}S${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}XS${TAB}$OWN_TITLE" "$out"
+
+# the reading order of item-size --parent: Size: in $H/<id>, then in features/<id>-*, then tracker.size, then the estimates
+third_is() {   # third_is LABEL SIZE
+  run "$ITEM"; check "$1" "$EXIT_OK" "$rc"
+  is "$1" "${SUB_2}${TAB}S${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}$2${TAB}$OWN_TITLE" "$out"
+}
+inner="$H/$SUB_3/item.md" own="$P/private/features/12.3-page/item.md"
+printf 'Size: L\n' >"$inner"
+third_is "size: Size: in the parent's subfolder wins over the subtask's own folder" L
+printf 'Size estimate: XL (guess, 2026-01-02)\n' >"$inner"
+printf 'Size estimate: XS (guess, 2026-01-02)\n' >"$own"
+third_is "size: tracker.size wins over both estimates" M
+rm -f "$TD/size.$SUB_3"
+third_is "size: the estimate of the parent's subfolder comes first" XL
+rm -f "$inner"
+third_is "size: then the estimate of the subtask's own folder" XS
 
 # an estimate written with --parent is found when the snapshot runs again
 fresh resumed
