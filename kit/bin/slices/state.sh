@@ -4,7 +4,7 @@
 
 # Every key a record may hold. A record is read back into R_<key>, and no other key of a file is evaluated.
 readonly REC_FIELDS="slice state mode runner attempt attempt_id branch from started thread pid pid_start head before merge check
-  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow t3_thread claude_session codex_thread accepted check_of check_run base answers released"
+  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow t3_thread claude_session codex_thread accepted check_of check_run checked base answers released"
 readonly QUESTION_MAX=400
 
 # --- the lock and the configuration -------------------------------------------------------------------------------------------
@@ -211,9 +211,11 @@ finish() {
   esac
   exit "$1"
 }
+# nothing_moves: no call of the driver can change a record: no worker runs, and nothing waits for a merge that may happen.
+nothing_moves() { [ "$(count_in "$ST_RUNNING")" -eq 0 ] && { [ "$(count_in "$ST_CHECKING")" -eq 0 ] || held_merge >/dev/null; }; }
 finish_from_state() {
   if all_done; then finish "$EXIT_OK"; fi
-  if [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -eq 0 ] && [ "$(count_in "$ST_STOPPED")" -gt 0 ]; then finish "$EXIT_STOPPED"; fi
+  if nothing_moves && [ "$(count_in "$ST_STOPPED")" -gt 0 ]; then finish "$EXIT_STOPPED"; fi
   finish "$EXIT_AGAIN"
 }
 
@@ -231,7 +233,7 @@ drive() {
     start_ready
     [ -z "$INTERRUPTS" ] || finish "$EXIT_INTERRUPT"
     if all_done; then finish "$EXIT_OK"; fi
-    if [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -eq 0 ]; then
+    if nothing_moves; then
       [ "$(count_in "$ST_STOPPED")" -gt 0 ] || die "nothing runs and nothing can start$(released_note)"
       finish "$EXIT_STOPPED"
     fi

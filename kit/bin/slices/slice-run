@@ -19,8 +19,12 @@
 #   comes after is merged or closed, at most 3 at once. Every slice needs brief.md in <handoff folder>/<slice>/.
 #   Runner t3 starts a T3 Code thread, runner claude a headless session in <main folder>.worktrees/. A worker gets
 #   docs/slice-worker.md and writes result.md; a failed one is replaced once. A slice is merged into the parent branch,
-#   in the parent worktree, only with its head as result.md names it, a last review that ends `Verdict: merge`, and a
-#   passed check of the head and of the merge. A refused slice goes back to its worker at most twice.
+#   in the parent worktree, only with its head as result.md names it, a last review that ends `Verdict: merge` and names
+#   that head on its `Head:` line, and a passed check of the head and of the merge. A refused slice goes back to its worker
+#   at most twice. A failed merge that the parent has moved past cannot be taken out: no other slice is merged while it is
+#   there. Repair the parent and --answer (the next call checks the parent again), or reset it and --answer.
+#   --answer goes on with any stopped slice at the next call. Where there is no session or thread to send it to, that call
+#   starts a new attempt that names the answers. A thread that ends a turn with a background task running is still running.
 #   --halt stops the claude workers (by PID and start time) and leaves their slices ready: the next call goes on with the
 #   same attempt on the same branch. A t3 thread cannot be stopped from here: it prints `interrupt <slice> <thread>` and
 #   changes nothing. A claude worker gets a Lanify note; one that a person stopped from Lanify is never replaced.
@@ -31,9 +35,11 @@
 #   gone (a T3 Code thread that is not listed; any other session after loop.stall without work), or the finish claim.
 #   --release gives back the calling session's claim of a running slice (nothing uncommitted in its worktree): the slice
 #   is ready, keeps branch, worktree and base, and the next --claim takes it over. The driver never starts it.
-#   --merge merges a slice, a session's at the tip of its branch; after the last one its last line is `finish`.
-#   --accepted is the owner's acceptance of a session's slice whose review does not say merge: the review and the check
-#   are still needed, and the record keeps the reason. --interrupted says that the thread named by an `interrupt` line
+#   --merge merges a slice, a session's at the tip of its branch; after the last one its last line is `finish`. It first
+#   brings to an end a merge of another slice that is under check, and for a session's stopped slice whose failed merge is
+#   still on the parent it runs that check again.
+#   --accepted is the owner's acceptance of a session's slice whose review does not say merge: it replaces the verdict only,
+#   and the record keeps the reason. --interrupted says that the thread named by an `interrupt` line
 #   was stopped.
 #   Output: one line per slice `<id> <state> <thread or pid or -> <title>`, then the last line.
 #   Exit 0 `all done`; 1 the driver could not go on; 2 usage or a missing precondition, nothing started; 3 `run again`;
@@ -45,7 +51,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
-readonly HELP_LINES='2,45p'
+readonly HELP_LINES='2,51p'
 readonly TOOL=slice-run
 readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID] [--take-over]|--merge ID [--accepted REASON]|--release ID|--answer ID|--interrupted ID|--halt"
 readonly DEFAULT_TIMEOUT=540 DEFAULT_POLL=2 DEFAULT_STAGE_TIMEOUT=5400 DEFAULT_STALL=1200

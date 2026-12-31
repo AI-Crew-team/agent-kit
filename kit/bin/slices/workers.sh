@@ -107,12 +107,18 @@ launch() {
   rec_set "$id" pid "$LAUNCHED_PID" pid_start "$LAUNCHED_START"
 }
 
-# new_session ID KIND RUN TEXT: records the claim of a session before it is launched.
+# new_session ID KIND RUN TEXT [KEY VALUE]...: records the claim of a session before it is launched. The prompt is on disk
+# before the record names the run, and one write records it with the pairs given, so a driver killed anywhere in here leaves
+# either no claim or one the next call can launch.
+readonly SESSION_ARGS=4
 new_session() {
-  rec_set "$1" state "$ST_RUNNING" run "$3" kind "$2" started_epoch "$(now_epoch)" last_epoch "$(now_epoch)" \
+  local id="$1" kind="$2" run="$3" text="$4"
+  shift "$SESSION_ARGS"
+  write_file "$STATE/$run.prompt" "$text" || die "cannot write $STATE/$run.prompt"
+  rm -f "${STATE:?}/${run:?}.pid" "${STATE:?}/${run:?}.rc"   # of an earlier launch under the same run
+  rec_set "$id" "$@" state "$ST_RUNNING" run "$run" kind "$kind" started_epoch "$(now_epoch)" last_epoch "$(now_epoch)" \
     pid "" pid_start "" interrupt "" failed "" follow "" question "" tip "$(branch_tip "$R_branch")"
-  write_file "$(run_path prompt)" "$4" || die "cannot write $(run_path prompt)"
-  launch "$1"
+  launch "$id"
 }
 # set_aside_result ID TAG: the result of the session before must not count for the next one.
 set_aside_result() {
@@ -121,28 +127,63 @@ set_aside_result() {
   [ ! -f "$file" ] || mv -f "$file" "${file%.md}-$2.md"
 }
 
+attempt_branch() { if [ "$2" -eq 1 ]; then printf '%s--%s' "$PARENT" "$1"; else printf '%s--%s--%s' "$PARENT" "$1" "$2"; fi; }
+# answer_lines ID: every answer the owner gave the slice, for a worker that did not hear them.
+answer_lines() {
+  local file number numbers=""
+  for file in "$(slice_folder "$1")"/answer-[0-9]*.md; do
+    number="${file##*/answer-}"; number="${number%.md}"
+    [[ "$number" =~ $WHOLE_RE ]] && [ -f "$file" ] && numbers="$numbers$number
+"
+  done
+  [ -n "$numbers" ] || return 0
+  for number in $(sort -n <<<"$numbers"); do printf 'Answer: %s/answer-%s.md\n' "$(slice_folder "$1")" "$number"; done
+  printf '%s\n' "$ANSWER_SENTENCE"
+}
+
 # start_attempt ID ATTEMPT FROM REASON: claim, then launch. The branch must be new.
 start_attempt() {
-  local id="$1" attempt="$2" branch="$PARENT--$1" aid text why=""
-  [ "$attempt" -eq 1 ] || branch="$branch--$attempt"
+  local id="$1" attempt="$2" branch aid text answers why=""
+  branch="$(attempt_branch "$id" "$attempt")"
   if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then why="git refuses the branch name $branch"
-  elif branch_tip "$branch" >/dev/null; then why="the branch $branch already exists and no record explains it"; fi
+  elif branch_tip "$branch" >/dev/null; then why="the branch $branch already exists and no record explains it: rename or delete it, then --answer $id goes on"; fi
   if [ -n "$why" ]; then
-    rec_set "$id" slice "$id" mode "$MODE" runner "$RUNNER" attempt "$attempt" branch "$branch" thread "" pid ""
+    # no attempt_id: nothing of this attempt was ever started, and the branch is not the slice's
+    rec_set "$id" slice "$id" mode "$MODE" runner "$RUNNER" attempt "$attempt" attempt_id "" branch "$branch" from "$3" thread "" pid ""
     stop_slice "$id" "$why"; return 0
   fi
   aid="$(new_attempt_id "$id" "$attempt")"
-  rec_set "$id" slice "$id" state "$ST_RUNNING" mode "$MODE" runner "$RUNNER" attempt "$attempt" attempt_id "$aid" branch "$branch" \
-    from "$3" started "$(date -u "+$LIB_LOOP_STAMP")" thread "" head "" before "" merge "" check "" check_of "" reason "$4"
+  R_mode="$MODE" R_branch="$branch" R_attempt_id="$aid"
   set_aside_result "$id" "$aid"
   text="$(worker_lines "$id")"
   [ -z "$4" ] || text="$text
 Reason: $4"
-  new_session "$id" "$KIND_START" "$aid" "$text"
+  answers=""
+  [ "$attempt" -eq 1 ] || answers="$(answer_lines "$id")"
+  [ -z "$answers" ] || text="$text
+$answers"
+  new_session "$id" "$KIND_START" "$aid" "$text" slice "$id" mode "$MODE" runner "$RUNNER" attempt "$attempt" attempt_id "$aid" \
+    branch "$branch" from "$3" started "$(date -u "+$LIB_LOOP_STAMP")" thread "" head "" before "" merge "" check "" check_of "" reason "$4"
 }
-# A record that is ready was halted: its attempt goes on, and does not count again.
+# restart_attempt ID: a new attempt for an answered slice that had no session to tell. Its own commits are kept.
+restart_attempt() {
+  local id="$1" attempt=$((R_attempt + 1)) from="${R_from:-$PARENT}"
+  branch_tip "$from" >/dev/null || from="$PARENT"
+  if [ -n "$R_attempt_id" ]; then
+    if branch_tip "$R_branch" >/dev/null; then
+      [ -z "$(git rev-list -n 1 "$LIB_HEADS_PREFIX$PARENT..$LIB_HEADS_PREFIX$R_branch" 2>/dev/null)" ] || from="$R_branch"
+    else "$here/loop-branch" remove "$R_branch" >/dev/null 2>&1; fi
+  fi
+  while branch_tip "$(attempt_branch "$id" "$attempt")" >/dev/null; do attempt=$((attempt + 1)); done
+  start_attempt "$id" "$attempt" "$from" ""
+}
+# A record that is ready was halted (it has a run: its attempt goes on, and does not count again) or answered with no
+# session to tell (no run: the next attempt).
 start_slice() {
-  if rec_load "$1" && [ "$R_state" = "$ST_READY" ] && [ -n "$R_run" ]; then resume_halted "$1"; return; fi
+  if rec_load "$1" && [ "$R_state" = "$ST_READY" ]; then
+    if [ -n "$R_run" ]; then resume_halted "$1"; else restart_attempt "$1"; fi
+    return
+  fi
   start_attempt "$1" 1 "$PARENT" ""
 }
 resume_halted() {
@@ -214,12 +255,20 @@ watch() {
     return 0
   fi
   # A claim with no process: killed between claim and launch.
-  if [ "$R_runner" = "$RUNNER_CLAUDE" ] || [ "$R_kind" = "$KIND_SEND" ]; then launch "$id"; else follow_list "$id"; fi
+  if [ "$R_runner" = "$RUNNER_CLAUDE" ] || [ "$R_kind" = "$KIND_SEND" ]; then launch "$id"; else launch_unlisted "$id"; fi
+}
+# launch_unlisted ID: a claimed thread is started unless T3 Code already lists one of its attempt. A claim with no prompt
+# cannot be started and is read from the list. While T3 does not answer the claim stays as it is.
+launch_unlisted() {
+  local list
+  [ -f "$(run_path prompt)" ] || { follow_list "$1"; return 0; }
+  list="$(t3_list)" || { T3_DOWN=1; return 0; }
+  if [ -z "$(threads_of_attempt "$list")" ]; then launch "$1"; else follow_list "$1"; fi
 }
 
 # ended ID: the process of the session wrote its exit code.
 ended() {
-  local id="$1" code out ran list thread
+  local id="$1" code out ran list thread entry
   code="$(cat "$(run_path rc)")"; out="$(run_path out)"
   if [ "$R_runner" = "$RUNNER_CLAUDE" ]; then
     ! claude_stopped "$id" || return 0
@@ -235,12 +284,13 @@ ended() {
   thread="$(jq -r 'objects | .threadId // empty' "$out" 2>/dev/null | tail -n 1)"
   [ -z "$thread" ] || rec_set "$id" thread "$thread"
   case "$code" in
-    0)
+    0|"$T3_EXIT_WAITS")
+      if [ "$code" != 0 ] && [ -z "$R_thread" ]; then follow_list "$id"; return 0; fi
       list="$(t3_list)" || { T3_DOWN=1; return 0; }
-      ran="$(jq -r --arg t "$R_thread" '.[] | select(.threadId == $t) | .model // empty' <<<"$list")"
-      wrong_model "$id" "$MODEL" "$ran" || read_result "$id" ;;
-    "$T3_EXIT_WAITS")
-      if [ -n "$R_thread" ]; then thread_waits "$id"; else follow_list "$id"; fi ;;
+      entry="$(jq -c --arg t "$R_thread" 'first(.[] | select(.threadId == $t))' <<<"$list")"
+      ! still_pending "$id" "$entry" || return 0
+      if [ "$code" != 0 ]; then thread_waits "$id"
+      else wrong_model "$id" "$MODEL" "$(thread_model "$entry")" || read_result "$id"; fi ;;
     *) follow_list "$id" ;;   # a crash or a restart of T3 Code: the thread may well go on
   esac
 }
@@ -262,14 +312,29 @@ follow_list() {
   [ "$R_thread" = "$matches" ] || rec_set "$id" thread "$matches"
   [ "$R_follow" = list ] || rec_set "$id" follow list
   entry="$(jq -c --arg t "$matches" 'first(.[] | select(.threadId == $t))' <<<"$list")"
+  ! still_pending "$id" "$entry" || return 0
   status="$(jq -r '.status // ""' <<<"$entry")"
   [ "$(jq -r '.waitingForInput == true' <<<"$entry")" != true ] || status=waiting
   case "$status" in
     waiting) thread_waits "$id" ;;
-    completed) wrong_model "$id" "$MODEL" "$(jq -r '.model // empty' <<<"$entry")" || read_result "$id" ;;
+    completed) wrong_model "$id" "$MODEL" "$(thread_model "$entry")" || read_result "$id" ;;
     failed|interrupted|cancelled) fail_slice "$id" "the thread ended as $status" ;;
     *) check_limits "$id" ;;
   esac
+}
+
+thread_model() { jq -r '.model // empty' <<<"$1"; }
+# still_pending ID ENTRY: a turn that ended with a background task running is not the end of the thread's work; a finished
+# result.md of this attempt is. Returns 1 when the list entry says nothing of the kind; else it has dealt with the slice.
+still_pending() {
+  [ -n "$2" ] && jq -e '(.status == "completed" or .status == "waiting") and .waitingForInput != true
+    and ((.pendingBackgroundTasks // []) | length > 0)' <<<"$2" >/dev/null 2>&1 || return 1
+  if [ "$(result_line Attempt "$(slice_folder "$1")/$RESULT_FILE")" = "$R_attempt_id" ]; then
+    wrong_model "$1" "$MODEL" "$(thread_model "$2")" || read_result "$1"
+  else
+    [ "$R_follow" = list ] || rec_set "$1" follow list
+    check_limits "$1"
+  fi
 }
 
 # result_line KEY FILE: the value of the first `KEY: ` line.
@@ -392,6 +457,16 @@ $4"
   new_session "$id" "$KIND_SEND" "$R_attempt_id.$2" "$text"
 }
 
+# no_session ID: there is nobody to send an answer to: the slice never had a session, or T3 Code no longer lists its thread.
+# A list that cannot be read proves nothing, so the thread counts as there.
+no_session() {
+  local list
+  [ "$R_runner" != "$RUNNER_CLAUDE" ] || { [ -z "$R_pid" ]; return; }
+  [ -n "$R_thread" ] || return 0
+  list="$(t3_list)" || return 1
+  [ -z "$(jq -r --arg t "$R_thread" '.[] | select(.threadId == $t) | .threadId' <<<"$list")" ]
+}
+
 answer() {
   local id="$1" text k file
   rec_load "$id" || die_usage "no record of slice $id"
@@ -402,15 +477,22 @@ answer() {
   text="$text
 
 $ANSWER_SENTENCE"
-  if [ "$R_runner" = "$RUNNER_SESSION" ]; then
-    rec_set "$id" state "$ST_RUNNING" question "" answers "$k"
+  file="$(slice_folder "$id")/answer-$k.md"
+  [ "$R_runner" = "$RUNNER_SESSION" ] || write_file "$file" "$text" || die "cannot write $file"
+  if on_parent "$R_merge"; then
+    # the worker has nothing to do: the owner repaired the parent, or wants the check run again
+    rec_set "$id" state "$ST_CHECKING" check_of "$CHECK_REPAIR" check_run "" question "" answers "$k"
   else
-    [ -n "$R_pid$R_thread" ] || die "slice $id never had a session to answer"
-    file="$(slice_folder "$id")/answer-$k.md"
-    write_file "$file" "$text" || die "cannot write $file"
-    rec_set "$id" answers "$k"
-    resume "$id" "a$k" "$text" "Answer: $file
+    [ -z "$R_merge" ] || forget_merge "$id"
+    if [ "$R_runner" = "$RUNNER_SESSION" ]; then
+      rec_set "$id" state "$ST_RUNNING" question "" answers "$k"
+    elif no_session "$id"; then
+      rec_set "$id" state "$ST_READY" run "" question "" thread "" pid "" pid_start "" answers "$k"
+    else
+      rec_set "$id" answers "$k"
+      resume "$id" "a$k" "$text" "Answer: $file
 $ANSWER_SENTENCE"
+    fi
   fi
   echo "$TOOL: slice $id goes on with the answer"
 }
