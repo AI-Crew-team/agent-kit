@@ -81,10 +81,20 @@ is "source.json of the owner's subtask holds the body" "$OWN_BODY" "$(jq -r .bod
 nowhere "a subtask by someone else"
 
 # a subtask's own item.md beats tracker.size
-mkdir -p "$P/private/features/12.3-page"; printf 'Title: x\nSize: XS (owner, 2026-01-02)\n' >"$P/private/features/12.3-page/item.md"
+printf 'Title: x\nSize: XS (owner, 2026-01-02)\n' >"$H/$SUB_3/item.md"
 echo M >"$TD/size.$SUB_3"
 run "$ITEM"; check "again" "$EXIT_OK" "$rc"
 is "size: the subtask's item.md, then tracker.size" "${SUB_2}${TAB}S${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}XS${TAB}$OWN_TITLE" "$out"
+
+# an estimate written with --parent is found when the snapshot runs again
+fresh resumed
+child ${SUB_1} open - 'one'; shows ${SUB_1} owner One b
+run "$ITEM"; check "resume: first run" "$EXIT_OK" "$rc"
+is "resume: no size yet" "${SUB_1}${TAB}none${TAB}One" "$out"
+(cd "$P" && timeout "$RUN_SECONDS" "$src/kit/bin/ship/item-size" "$SUB_1" --parent "$ITEM" --estimate S --reason small </dev/null >"$tmp/size.out" 2>&1)
+check "resume: the estimate is written" "$EXIT_OK" "$?"
+run "$ITEM"; check "resume: second run" "$EXIT_OK" "$rc"
+is "resume: the second run prints the estimate" "${SUB_1}${TAB}S${TAB}One" "$out"
 
 # --- nothing to build -------------------------------------------------------------------------------------------------------
 fresh none

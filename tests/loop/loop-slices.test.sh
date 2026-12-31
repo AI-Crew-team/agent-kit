@@ -428,6 +428,62 @@ scene_lanify() {
   grep -qx autoloop-stopped "$S/events" || say "autoloop-stopped was not announced"
 }
 
+# --- 7b. starting the loop again after that stop goes on with the stopped slice -----------------------------------------------
+readonly RESTART_ANSWER_RE='started the loop again.*go on with the slice'
+# lanify_scene NAME [ID:BLOCKERS]...: lscene with Lanify as the tracker and its connector set up.
+lanify_scene() {
+  lscene "$@"
+  adapter '{"tracker": {"name": "Lanify", "project": "DEM"}}'
+  mkdir -p "$HOME/.config/lanify-connect"; echo "$LIVE_NOTE_SETUP" >"$HOME/.config/lanify-connect/setup.json"
+}
+worker_sid() {   # worker_sid SLICE: the session id of the slice's latest worker
+  local f
+  f="$(grep -lx "Slice: $1" "$S"/claude-*.argv 2>/dev/null | sort -V | tail -n 1)"
+  [ -z "$f" ] || awk 'take { print; exit } $0 == "--session-id" { take = 1 }' "$f"
+}
+stop_in_lanify() {   # stop_in_lanify SLICE: a person stops the worker that runs now
+  local notes="$HOME/.config/lanify-connect/notes" sid
+  settle test -f "$S/active.$1" || say "no worker on $1"
+  sid="$(worker_sid "$1")"; [ -n "$sid" ] || say "no session id for the worker of $1"
+  mkdir -p "$notes"; : >"$notes/$sid.stopped"; release "$1"
+}
+is_state() { [ "$(rec "$1" state)" = "$2" ]; }
+want_stopped_by_request() {
+  want_rc "$EXIT_OWNER_STOP"; want_state ${FIRST} stopped
+  want_status "$OWNER_STATE"; want_status "$STOP_LINE"; lacks_status "Question:"
+}
+scene_lanify_restart() {
+  need_sr || return
+  lanify_scene lanify_restart ${FIRST}:- ${SECOND}:${FIRST}
+  act ${FIRST}.1 hang; act ${FIRST}.2 hang
+  lstart "$ITEM"
+  stop_in_lanify ${FIRST}
+  lwait; want_stopped_by_request; want_launches ${FIRST} 1
+  rm -f "$S/release.$FIRST" "$S/active.$FIRST"
+  lstart "$ITEM"   # started again: the slice goes on, and the person stops it again
+  if settle test -f "$S/active.$FIRST"; then stop_in_lanify ${FIRST}; else say "the restart did not go on with slice ${FIRST}"; fi
+  lwait; want_stopped_by_request; want_launches ${FIRST} "$TWO"; want_kinds "briefs"
+  local a; a="$(cat "$H/${FIRST}/answer-1.md" 2>/dev/null)"
+  grep -qi -- "$RESTART_ANSWER_RE" <<<"$a" || say "the answer of the restart: '$a'"
+  [ ! -e "$H/${FIRST}/answer-2.md" ] || say "the slice was answered again in the run in which it was stopped"
+  lrun "$ITEM"
+  want_rc 0; want_out "$READY_LINE"; want_kinds "briefs finish playtest"
+  merged_really ${FIRST}; merged_really ${SECOND}; want_launches ${FIRST} "$THREE_SLICES"
+}
+scene_lanify_other_reason() {   # the restart answers only the slice a person stopped
+  need_sr || return
+  lanify_scene lanify_other_reason ${FIRST}:- ${SECOND}:-
+  act ${FIRST}.1 hang; act ${SECOND} needsinput
+  lstart "$ITEM"
+  settle is_state ${SECOND} stopped || say "slice ${SECOND} did not stop with its question"
+  stop_in_lanify ${FIRST}
+  lwait; want_stopped_by_request; want_state ${SECOND} stopped
+  lrun "$ITEM"
+  want_rc "$EXIT_OWNER_STOP"; merged_really ${FIRST}; want_state ${SECOND} stopped
+  want_launches ${SECOND} 1; [ ! -e "$H/${SECOND}/answer-1.md" ] || say "slice ${SECOND} was answered: $(cat "$H/${SECOND}/answer-1.md")"
+  want_status "Question: $QUESTION"; want_kinds "briefs critic"
+}
+
 # --- 8. --dry-run -------------------------------------------------------------------------------------------------------------
 dry_is() { local got; got="$(printf '%s\n' "$out" | grep '^would run')"; [ "$got" = "$1" ] || say "dry run said '$(tr '\n' ';' <<<"$out")', want '$(tr '\n' ';' <<<"$1")'"; }
 scene_dry() {
@@ -538,7 +594,7 @@ scene_briefs_partial() { briefs_stop partial ${SECOND}; }
 scene_briefs_bad() { briefs_stop badbrief ${SECOND}; }
 
 export AGENT_KIT_LOOP_STAGE_TIMEOUT="$SESSION_LIMIT"
-scenes order three stopped resolve resolve_cap resume driver_error slices_first halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
+scenes order three stopped resolve resolve_cap resume driver_error slices_first halt driver_fails_running loop_fails_running other_driver refused_call lanify lanify_restart lanify_other_reason dry flags t3 codex codex_t3 small one_slice old_way not_ready \
   briefs_nothing briefs_partial briefs_bad
 [ "$fails" = 0 ] && echo "loop-slices: all tests pass"
 exit "$((fails > 0))"
