@@ -49,7 +49,8 @@ scene_halt_claude() {
   halt
   want_rc "$EXIT_OK"
   gone "$p13" && gone "$p14" && gone "$w13" || say "a claude worker, or its child, is still running"
-  want_state ${FIRST} ready; want_state ${SECOND} ready; want_state ${THIRD} waiting
+  want_state ${FIRST} ready; want_state ${SECOND} ready
+  [ ! -e "$H/slice-run/${THIRD}.json" ] || say "a slice that never started has a record"
   [ "$(rec ${FIRST} attempt)" = 1 ] || say "the halted attempt counts: $(rec ${FIRST} attempt)"
   [ "$(starts)" = "$TWO" ] || say "--halt started something"
   finish claude
