@@ -6,6 +6,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/slice-run-lib.sh"
 sr_setup
+cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
 readonly FIRST=13 SECOND=14 THIRD=15 FOURTH=16
 readonly THREE_SLICES=3 FOUR_SLICES=4 TWO=2 TAIL_LINES=3 SNIPPET=300

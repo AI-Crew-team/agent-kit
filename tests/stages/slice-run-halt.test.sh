@@ -6,6 +6,7 @@ source "$src/tests/lib/slice-run-lib.sh"
 
 sr_missing
 sr_setup
+cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
 readonly FIRST=13 SECOND=14 THIRD=15
 readonly TWO=2
@@ -40,7 +41,8 @@ scene_halt_claude() {
   start_hung claude ${FIRST} ${SECOND}
   local p13 p14 w13 wt kept
   p13="$(rec ${FIRST} pid)" p14="$(rec ${SECOND} pid)" w13="$(cat "$S/active.13" 2>/dev/null)" wt="$(cat "$S/cwd.13" 2>/dev/null)"
-  git -C "$wt" commit -q --allow-empty -m kept; kept="$(git -C "$wt" rev-parse HEAD)"
+  kept=""
+  if [ -d "$wt" ]; then git -C "$wt" commit -q --allow-empty -m kept; kept="$(git -C "$wt" rev-parse HEAD)"; else say "no worktree of 13"; fi
   halt
   want_rc "$EXIT_OK"
   gone "$p13" && gone "$p14" && gone "$w13" || say "a claude worker, or its child, is still running"
