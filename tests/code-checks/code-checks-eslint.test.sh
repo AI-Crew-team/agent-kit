@@ -175,7 +175,7 @@ cannot "a command that is not there" no-such-eslint
 
 # files the project's config ignores are named, never silently passed
 readonly IGNORED_FILES=7
-ignored_note() { grep -E "^$NOTE_PREFIX .*ignored by the ESLint config were not checked" <<<"$out"; }
+ignored_note() { grep -E "^$NOTE_PREFIX .*ignored by the linter config were not checked" <<<"$out"; }
 project ignored-note
 put a.js 'export const f = () => 0;'
 stage
@@ -184,7 +184,7 @@ run; clean "nothing ignored"
 for ((i = 1; i <= IGNORED_FILES; i++)); do put "generated/g$i.js" 'export const f = (send) => send("generated");'; done
 stage
 run; clean "ignored files do not fail"
-contains "the note counts and names them" "note: $IGNORED_FILES file(s) ignored by the ESLint config were not checked: generated/g1.js" "$out"
+contains "the note counts and names them" "note: $IGNORED_FILES file(s) ignored by the linter config were not checked: generated/g1.js" "$out"
 lacks "only the first few are named" "generated/g$IGNORED_FILES.js" "$(ignored_note)"
 
 # a formatter changes no key: quoting of a string is not part of it, the spelling of a number is

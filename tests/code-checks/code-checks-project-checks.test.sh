@@ -50,6 +50,11 @@ fresh; put web/src/App.vue '<template />'; want "a .vue file in a folder" "$TEMP
 for file in main.go a/b/c/d/main.go App.swift ios/Sources/App/App.swift run.sh tool.py a/b/c/index.ts web/x.js web/x.vue; do
   fresh; put "$file" ''; want "source alone: $file" "$LITERALS" "$EXIT_MISSING"
 done
+# the same files as the check itself: tracked output counts, dependencies do not
+fresh; put build/a.mjs ''; want "source in build/ alone" "$LITERALS" "$EXIT_MISSING"
+fresh; put vendor/tool '#!/usr/bin/env bash'; want "a script in vendor/ alone" "$LITERALS" "$EXIT_MISSING"
+fresh; put vendor/m/v.go ''; put vendor/m/tool '#!/usr/bin/env bash'; put vendor/modules.txt ''
+want "only a Go vendor folder" "$LITERALS" "$EXIT_NOT_APPLICABLE"
 fresh; put bin/tool '#!/usr/bin/env bash'; want "a shell script without an extension" "$LITERALS" "$EXIT_MISSING"
 fresh; put main.go 'package main'; runner_script; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "a Go project that runs it" "$LITERALS" "$EXIT_DONE"
 fresh; put App.swift ''; runner_script; put .gitlab-ci.yml "    - $RUN_LITERALS"; want "a Swift project that runs it" "$LITERALS" "$EXIT_DONE"

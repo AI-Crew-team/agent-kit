@@ -30,6 +30,7 @@ finds "a TypeScript value, not its type" "a.ts:1"
 finds "a Vue script" "c.vue:$TWO"
 finds "a number" "a.ts:$THREE"
 no_path "ignorePatterns are kept" generated/x.ts
+contains "the output names what the config ignores" "1 file(s) ignored by the linter config were not checked: generated/x.ts" "$out"
 total "only this rule's findings" "$THREE"
 [ -s "$tmp/used" ] || fail "node_modules/.bin/oxlint was not used"
 is "the repository is as before" "$before" "$(listing)"

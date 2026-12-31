@@ -46,7 +46,7 @@ SQL|a.sql|db/b.sql
 CASES
 
 new_repo mixed
-touch_files a.rs b.rs c.rs d.kt e.kt vendor/x.rs node_modules/p/x.rs dist/x.rs ignored/x.rs gen/x.rs
+touch_files a.rs b.rs c.rs d.kt e.kt vendor/x.rs vendor/modules.txt node_modules/p/x.rs ignored/x.rs gen/x.rs
 printf 'ignored/\n' >"$R/.gitignore"
 touch_files README.md data.json ci.yml page.html style.css image.png
 source_file ok.py <<'PY'
@@ -55,7 +55,7 @@ PY
 settings '{"code_checks":{"literals":{"exclude":["gen/**"]}}}'
 stage
 run; clean "two uncovered languages beside clean code"
-note "left-out folders, ignored and excluded files are not counted" Rust "$THREE"
+note "dependencies, ignored and excluded files are not counted" Rust "$THREE"
 note "a second language" Kotlin "$TWO"
 [ "$(grep -c 'not covered' <<<"$out")" = "$TWO" ] || fail "only code is named, one note a language: $(grep 'not covered' <<<"$out")"
 run --list; note "--list" Rust "$THREE"

@@ -31,7 +31,16 @@ Exit code 0 is clean, 1 means findings, 2 means it could not check: no linter, a
 
 ## What is read
 
-Every file under `ROOT` that git tracks or would add. Left out: folders named `node_modules`, `dist`, `build`, `coverage`, `.output`, `.nuxt` and `vendor`, `*.min.js`, `*.d.ts`, and your `exclude` globs.
+Every file under `ROOT` that git tracks or would add, for both checks. What git tracks is read whatever its folder is called, because a person may have written it. Exclude checked-in output or copied code with `exclude`.
+
+| Left out | The run says so |
+|---|---|
+| Dependencies: `node_modules`, and a `vendor` folder with the `modules.txt` that `go mod vendor` writes | `note: 3 dependency file(s) in node_modules were not checked` |
+| Files that git does not track in a folder named `dist`, `build`, `coverage`, `.output`, `.nuxt` or `vendor` | `note: 2 file(s) that git does not track in build were not checked: ...` |
+| `*.min.js` | `note: 1 minified file(s) were not checked: ...` |
+| `*.d.ts` (they hold types), your `exclude` globs, and what git ignores and does not track | no |
+
+A note counts only files the check would have read, and names the first five places.
 
 | Files | `literals` does |
 |---|---|
@@ -46,7 +55,7 @@ A run names each language it found and cannot read, also when it passes: `note: 
 
 `vue-template` reads every `.vue` file.
 
-Files that your ESLint config ignores are not checked. The run passes and names them: `note: N file(s) ignored by the ESLint config were not checked: ...` (the first five).
+Files that your ESLint or oxlint config ignores are not checked. The run passes and names them: `note: N file(s) ignored by the linter config were not checked: ...` (the first five).
 
 A script with no config above it is still checked, with only this rule: by an oxlint found anywhere under `ROOT`, else an ESLint, else the one on `PATH` (or your `linter` setting). ESLint without a config reads plain JavaScript only. With no linter at all the run fails and names the files: add oxlint, or list them in `code_checks.literals.exclude`. Only copies of the kit's `lint/` and `structure/` folders are then skipped.
 
@@ -60,7 +69,24 @@ The linter has to be able to read each file it gets. ESLint needs a TypeScript p
 - One less fails too (`stale-baseline`): run `--update-baseline`. It only lowers, removes and moves entries. With anything new it changes nothing.
 - The file is compared with its version at the point where your branch left the base (`--base`, else `base` in `agent-kit.json`, else the dev environment's branch, else `origin/main` or `main`). An entry raised or added by hand fails (`baseline-growth`). Without that history you get a note, and exit 2 when `CI` is set.
 - On the base branch itself the comparison has nothing to say: run the check on change requests.
-- A change that makes more files or values count (a removed `exclude`, `text` turned on) adds cases that `--update-baseline` refuses. Delete the baseline and write it again; `baseline-growth` then fails that change, and a person has to accept the merge.
+- A change that makes more files or values count (a removed `exclude`, `text` turned on, a newer copy of this folder) adds cases that `--update-baseline` refuses. See [Take a newer copy](#take-a-newer-copy).
+
+## Take a newer copy
+
+1. Copy this whole folder over the project's `scripts/lint/` again.
+2. Run `node scripts/lint/code-checks.mjs literals --update-baseline`, and the same with `vue-template`. Cases that the new copy lets through leave the baseline. Commit the baseline files, and you are done.
+3. When it refuses, the new copy reads files that the old one skipped, and the output lists their cases. Name the values, or put a folder that nobody in the project writes under `exclude` in `agent-kit.json`. Then run step 2 again.
+4. To adopt the rest as old cases, write a baseline under a new name, in a change request with nothing else in it:
+
+```sh
+git rm -q literals-baseline.json
+node scripts/lint/code-checks.mjs literals --update-baseline --baseline literals-baseline-2.json
+git add literals-baseline-2.json
+```
+
+Then add `--baseline literals-baseline-2.json` to each call of the check, in `check` of `agent-kit.json` and in CI. The check passes, since the base has no file of that name to compare with. The reviewer sees the baseline as a renamed file whose added lines are the adopted cases, and a person merges the change, because it changes `check`. From that merge on, the new file only goes down.
+
+Writing a new baseline under the old name does not work: `baseline-growth` fails the check.
 
 ## Settings
 
@@ -91,6 +117,7 @@ Allowed where it stands:
 
 - `0`, `1`, `-1`, the empty string, `true`, `false`, `null`
 - import and export sources and attributes (`with { type: "json" }`), `import()`, TypeScript `import x = require(...)`, directives such as `"use strict"`
+- in a `.vue` file, the event in `emit("clear")` and the name in `useTemplateRef("bar")`, where Vue's type check compares them with their declaration: see [Names that Vue ties to a declaration](#names-that-vue-ties-to-a-declaration)
 - names that a tool reads from the source: the model name in `defineModel("open")` (its options are checked); everything in `import.meta.glob(...)`; the first argument of `require`, `vi.mock`, `vi.doMock`, `vi.importActual`, `vi.importMock` and `jest.mock`; the first argument of `new URL(x, import.meta.url)`; the arguments of `toMatchInlineSnapshot` and `toThrowErrorMatchingInlineSnapshot`
 - object, class and interface keys that are not computed
 - `typeof x === "..."`
@@ -98,6 +125,18 @@ Allowed where it stands:
 - the first argument of `t`, `$t`, `te`, `tm` or `rt`: an i18n key. When a ternary chooses the key, what it compares is checked, as are the expressions inside a key template string
 - TypeScript types and `enum` member values
 - other JSX attributes, such as `className` and `type`
+
+### Names that Vue ties to a declaration
+
+`defineEmits<{ clear: [] }>()` and `ref="bar"` need the plain name, so a constant would only write it twice. Both checks let the name through where `vue-tsc` fails on a misspelt one (tried with 3.4.4), and only there: the first argument, a plain string in quotes, in a component with `<script setup lang="ts">` or `lang="tsx"` (for `$emit`, a plain `<script lang="ts">` too). Run `vue-tsc` in the project; without it nothing compares these names.
+
+| Call | Let through | Still a finding, since a misspelt name passes `vue-tsc` or the function is not Vue's |
+|---|---|---|
+| `emit("clear")` in script or template | `emit`, or any other name, is a `const` filled by `defineEmits` in that file, with every event named in an object or a list written there, or in a type written in the same script | `defineEmits(NAMES)`, a type that takes any string (`(e: string): void`), an imported type or one built from another (`Record`, `Partial`, `extends`), which the check cannot see into, an `emit` from elsewhere or one that a parameter, `v-for` or slot redefines |
+| `$emit("clear")` in the template | the component declares events with `defineEmits`, `defineModel` or the `emits` option | no declaration, or one that does not count for `emit` either |
+| `useTemplateRef("bar")` | `const bar = useTemplateRef("bar")` at the top of the script, imported from `vue` under that name, in a component with a `ref="..."` in its template | a type given by hand (`useTemplateRef<HTMLInputElement>("bar")`), a call inside a function, in a composable or under another name |
+
+Every further argument is checked: `emit("change", "open")` reports `"open"`. The list in `defineEmits(["clear"])` is checked too, so declare events as a type.
 
 In Python, as well as the values above that exist there: `__all__` entries, every value in `Literal[...]`, string annotations, and the first argument of `_`, `gettext`, `ngettext` (both messages) and of your `keyFunctions`. An f-string with any literal part is a value. A capitalised name does not cover what is inside a `lambda` body. In shell, a constant statement (`readonly`, `declare -r`, `local -r`, `NAME=value`) allows its own numbers, not those of the next statement on the line.
 
@@ -136,6 +175,8 @@ A number, a string with any literal part (`"\(a):\(b)"` too, `"\(a)"` not) or a 
 node scripts/lint/vue/template-check.mjs [--json] FILE_OR_DIR...
 ```
 
+In a folder it reads every `.vue` file, but in `dist` and dot folders only those that git tracks, and in `node_modules` none. It names what it left out on stderr.
+
 It uses the project's own Vue 3 compiler, and cannot check a template in another language such as Pug, or a `<template src>` that is not there.
 
 | Finding | Fails on |
@@ -147,4 +188,4 @@ It uses the project's own Vue 3 compiler, and cannot check a template in another
 
 In a bound `:class` or `:style` a string that names a style is allowed, as in a static `class`: the value itself, a branch of `? :`, the right side of `&&`, `||` or `??`, an array item and an object value. A string that is compared (`{ on: tab === 'open' }`) or passed to a call is still a `literal`, and so is a number.
 
-Allowed: punctuation and symbols alone, the digits 0 and 1 alone, `0`, `1`, `-1`, `""`, booleans, `null`, i18n keys (also as the argument of a key function in a condition), the value of `v-t`, object keys, and fixed values of other attributes (`type="button"`).
+Allowed: the event in `emit("clear")` and `$emit("clear")` under the [same conditions as in the script](#names-that-vue-ties-to-a-declaration), punctuation and symbols alone, the digits 0 and 1 alone, `0`, `1`, `-1`, `""`, booleans, `null`, i18n keys (also as the argument of a key function in a condition), the value of `v-t`, object keys, and fixed values of other attributes (`type="button"`).

@@ -48,7 +48,7 @@ const Text = Object.freeze({
 const [checkFile, fromDir, casesFile] = process.argv.slice(ARGS_START);
 const compiler = createRequire(join(fromDir, PACKAGE_JSON))(COMPILER);
 const { checkTemplate } = await import(pathToFileURL(checkFile).href);
-const sfc = (template) => [TEMPLATE_OPEN, template, TEMPLATE_CLOSE, ""].join(NEWLINE);
+const sfc = (template, script = "") => [script, TEMPLATE_OPEN, template, TEMPLATE_CLOSE, ""].join(NEWLINE).trimStart();
 let failed = 0;
 const fail = (text) => {
   failed += 1;
@@ -68,7 +68,7 @@ function fits(test, findings) {
 const cases = JSON.parse(readFileSync(casesFile, ENCODING));
 for (const test of cases) {
   try {
-    const findings = checkTemplate(sfc(test.template), FILE_NAME, compiler);
+    const findings = checkTemplate(sfc(test.template, test.script), FILE_NAME, compiler);
     if (!fits(test, findings)) {
       const got = JSON.stringify(findings.map((f) => [f.kind, f.message].join(WORD_GAP)));
       fail(fill(Text.WRONG_KINDS, { id: test.id, want: JSON.stringify(test.findings), got }));

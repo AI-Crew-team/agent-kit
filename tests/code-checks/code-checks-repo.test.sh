@@ -39,10 +39,11 @@ check "this repository passes" 0 "$rc"
 [ "$rc" = 0 ] || head -n "$SHOWN_LINES" <<<"$out"
 
 # the words are split so that this suite holds no planted text of its own
-mkdir -p "$repo/kit/evals/planted/fixture" "$repo/kit/vendor"
+mkdir -p "$repo/kit/evals/planted/fixture" "$repo/kit/skills/playtest/scripts/vendor"
 word=planted
 printf 'export const f = (send) => send("%s words");\n' "$word" >"$repo/kit/evals/planted/fixture/x.mjs"
-printf 'export const f = (send) => send("%s words");\n' "$word" >"$repo/kit/vendor/x.mjs"
+printf 'export const f = (send) => send("%s words");\n' "$word" >"$repo/kit/skills/playtest/scripts/vendor/x.mjs"
+git -C "$repo" add -A
 lint
 check "eval fixtures and vendor stay out" 0 "$rc"
 printf 'export const f = (send) => send("%s words");\n' "$word" >"$repo/bin/planted.mjs"
