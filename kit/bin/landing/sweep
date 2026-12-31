@@ -34,7 +34,7 @@
 #   when it did something: `Cleaned: N worktree(s), M process(es)`, plus `, K branch(es)` when local branches went.
 #   Nothing else is printed when there is nothing to do.
 #   On Windows no mode removes a worktree (whether a process uses one cannot be established); one line says so.
-#   Every run that is no --dry-run also drops the loop markers (stages/loop-branch) of branches that are gone.
+#   Every run that is no --dry-run also drops the loop markers (slices/loop-branch) of branches that are gone.
 #   Exit 0. Exit 2 on a usage error, a --prod that is not a commit, a missing jq when an adapter exists, or outside a
 #   git worktree.
 #   --merged-into BRANCH is the other scan, for /build: only worktrees whose HEAD is in the second-parent side of a merge

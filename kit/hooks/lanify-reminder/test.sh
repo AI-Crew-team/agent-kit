@@ -185,8 +185,8 @@ for tool in $TOOLS; do
   done
 done
 
-# --- a marked branch (stages/loop-branch) in the call's folder is the loop --------------------------------------------------
-lb="$kit/bin/stages/loop-branch"
+# --- a marked branch (slices/loop-branch) in the call's folder is the loop --------------------------------------------------
+lb="$kit/bin/slices/loop-branch"
 if [ -x "$lb" ]; then
   connector off; forget
   git -C "$proj" switch -q -c loop-work
@@ -197,7 +197,7 @@ if [ -x "$lb" ]; then
   has "on an unmarked branch the line is back" "$ON_COMMAND" "$(line_of claude)"
   git -C "$proj" branch -q -D loop-work
 else
-  fail "marked branch: kit/bin/stages/loop-branch is missing"
+  fail "marked branch: kit/bin/slices/loop-branch is missing"
 fi
 
 [ ! -e "$tmp/curl.log" ] || fail "the hook ran curl"

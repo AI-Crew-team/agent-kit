@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Sizes in the ship commands: what kit/docs/ship-workflow.md says, the size rule's one home in kit/docs/stages.md and who
-# points at it, then the routes of kit/bin/stages/item-size on a fixture project with the default file tracker. Text checks
+# points at it, then the routes of kit/bin/ship/item-size on a fixture project with the default file tracker. Text checks
 # match key tokens, not whole sentences. No network, everything is in a mktemp folder.
-# reads: kit/docs kit/bin/stages
+# reads: kit/docs kit/bin/ship kit/bin/stages
 source "$(dirname "$0")/../lib/lib.sh"
 cd "$src" || exit 1
 readonly GAP=200 GAP_SHORT=80
@@ -67,7 +67,7 @@ tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"'
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT
-tool="$src/kit/bin/stages/item-size"
+tool="$src/kit/bin/ship/item-size"
 repo="$tmp/repo"; mkdir -p "$repo/scripts"
 git init -q -b main "$repo"
 cp "$src/kit/templates/project/trackers/file.sh" "$repo/scripts/tracker.sh"

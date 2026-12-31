@@ -3,16 +3,16 @@
 # fixture run the way the workflow orders it: children-snapshot, one brief per open subtask from source.json, slice-run in mode
 # ship with the stub worker. A planted instruction in a subtask by someone else reaches no prompt, brief, record, commit or
 # output. No network, no real host, model or T3.
-# reads: kit/docs kit/bin/stages
+# reads: kit/docs kit/bin/slices kit/bin/reader kit/bin/ship kit/bin/stages
 source "$(dirname "$0")/../lib/lib.sh"
 cd "$src" || exit 1
-# shellcheck source=../lib/reader-stub.sh
-source "$src/tests/lib/reader-stub.sh"
+# shellcheck source=../reader/reader-stub.sh
+source "$src/tests/reader/reader-stub.sh"
 readonly GAP=200 GAP_WIDE=400
 readonly GAP_SHORT=80
 # exit codes as the workflow text names them (the fixture run takes its own from the library)
 readonly EXIT_RUN_AGAIN=3 EXIT_ALL_CLOSED=5 EXIT_ORDER_UNCLEAR=6
-readonly SNAPSHOT_TOOL="$src/kit/bin/stages/children-snapshot"
+readonly SNAPSHOT_TOOL="$src/kit/bin/slices/children-snapshot"
 readonly SHIP_MODEL=claude-sonnet-9
 readonly FROM_OTHERS="From someone else's text (a reader's summary)"
 doc=kit/docs/ship-workflow.md
@@ -61,10 +61,10 @@ has "tools.md: T3 may quote comments in the wake message" 'wake.{0,'"$GAP_WIDE"'
 
 # --- the fixture run --------------------------------------------------------------------------------------------------------
 missing=""
-[ -x "$SNAPSHOT_TOOL" ] || { bad "kit/bin/stages/children-snapshot is missing: the fixture run is skipped"; missing=1; }
+[ -x "$SNAPSHOT_TOOL" ] || { bad "kit/bin/slices/children-snapshot is missing: the fixture run is skipped"; missing=1; }
 if [ -z "$missing" ]; then
-  # shellcheck source=../lib/slice-run-lib.sh
-  source "$src/tests/lib/slice-run-lib.sh"
+  # shellcheck source=../slices/slice-run-lib.sh
+  source "$src/tests/slices/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup
   cd "$tmp" || exit 1   # scene runs git init from here, and the library refuses git outside the temp folder
@@ -107,7 +107,7 @@ TRK
     [ "$(launches ${SUB_1})" = 0 ] || say "the closed subtask was started"
     no_violations
   else
-    say "kit/bin/stages/slice-run is missing: no workers run"
+    say "kit/bin/slices/slice-run is missing: no workers run"
   fi
 
   lacks "children-snapshot prints no planted text" "$PLANTED_TOKEN" "$snap"

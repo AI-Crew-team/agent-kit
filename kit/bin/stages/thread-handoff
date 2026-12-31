@@ -4,7 +4,7 @@
 #        kit/bin/stages/thread-handoff --set true|false   decide it for this machine
 #   It applies when the machine settings file ($AGENT_KIT_SETTINGS, else ~/.config/agent-kit/settings.json) has
 #   "thread_handoff": true (JSON true), T3CODE_THREAD_ID is non-empty and this is not the loop
-#   (AGENT_KIT_LOOP=1, or a branch that stages/loop-branch marked is checked out here).
+#   (AGENT_KIT_LOOP=1, or a branch that slices/loop-branch marked is checked out here).
 #   Exit 1 is silent for false, outside a T3 Code thread and in the loop. In a thread where nobody decided (no file, no
 #   key, a file that is no JSON object, or any other value, the string "true" too) it comes with one stderr line that
 #   starts `thread-handoff:` and says how to decide. It works outside a git repo.

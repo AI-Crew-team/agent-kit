@@ -10,7 +10,7 @@
 #   not done. A failing handoff is fine once the item landed: playtest.md's last `Verdict:` is `ready` or
 #   `ready (owner accepted: ...)` or `ready (autoloop accepted: ...)` and the handoff's integration branch is no longer a local branch.
 #   A folder that task-files cleaned after the landing (cleanup.md says landed) needs none of this.
-#   With slice-run/run.json (slices built by stages/slice-run or one session each) the records of slice-run decide, not
+#   With slice-run/run.json (slices built by slices/slice-run or one session each) the records of slice-run decide, not
 #   the reviews or a resume file: exit 1 without a playtest-handoff.md only when every slice of the build order is merged
 #   and slice-run/finish.json names no other session. This session's ids are T3CODE_THREAD_ID, CLAUDE_CODE_SESSION_ID,
 #   CODEX_THREAD_ID and AGENT_KIT_SESSION_ID (set by the next-step hook).
@@ -22,7 +22,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
 source "$here/../landing/task-files-lib.sh"
-source "$here/../stages/slices/session-ids.sh"
+source "$here/../slices/session-ids.sh"
 readonly EXIT_USAGE=2
 readonly HELP_LINES='2,20p'
 readonly TOOL=build-ended
@@ -32,7 +32,7 @@ readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
 readonly PROGRESS_FILE=build-progress.md
 readonly PLAN_FILE=planning-handoff.md
 readonly BRIEF_FILE=brief.md
-readonly BUILD_ORDER=../stages/build-order
+readonly BUILD_ORDER=../slices/build-order
 readonly RUN_FILE=slice-run/run.json SNAPSHOT_FILE=slice-run/snapshot FINISH_FILE=slice-run/finish.json
 readonly STATE_MERGED=merged STATE_CLOSED=closed
 readonly REVIEW_PREFIX=review-

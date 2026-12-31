@@ -158,7 +158,7 @@ The lead writes one of these lines in `item.md`, under the final `Door: one-way 
 
 Each final reviewer is asked for the same line in its answer. The strictest of them counts: merge, then unclear, then production.
 
-`kit-bin/gates/one-way-ask <N> --base <base> --head <head>` reads the two lines. It also reads the diff, and asks whatever the line says when a migration drops, empties, renames or rewrites stored data outside its down section. That check knows common SQL and tool calls, not every way to lose data, so the line still has to be true.
+`kit-bin/ship/one-way-ask <N> --base <base> --head <head>` reads the two lines. It also reads the diff, and asks whatever the line says when a migration drops, empties, renames or rewrites stored data outside its down section. That check knows common SQL and tool calls, not every way to lose data, so the line still has to be true.
 
 `kit-bin/landing/release-items --one-way` lists what the release shows. It takes the door from `item.md`, else from the landing commit's text.
 

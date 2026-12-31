@@ -121,7 +121,7 @@ require_owner_landing() {
   fi
 }
 
-# --- branches of the autoloop (stages/loop-branch) -----------------------------------------------------------------------------
+# --- branches of the autoloop (slices/loop-branch) -----------------------------------------------------------------------------
 # A T3 Code thread gets no environment variable, so a marker file says that a branch is the autoloop's. It lies in the git
 # common dir, holds the branch name, the time and whether the branch has existed yet. A marker made before its branch waits
 # for it; once the branch was there, the marker ends with it.
@@ -1767,7 +1767,7 @@ check_lock_run() {
     return "$LIB_RC_ERROR"
   fi
   statusfile="$(mktemp)" || { echo "check lock: cannot make a temp file; the check was not run. Set AGENT_KIT_CHECK_LOCK=off to run it without the lock." >&2; return "$LIB_RC_ERROR"; }
-  # the runner notes a wait in the git dir of the folder, which stages/slice-run reads as activity
+  # the runner notes a wait in the git dir of the folder, which slices/slice-run reads as activity
   LIB_QUEUE_FILE="$(git rev-parse --absolute-git-dir 2>/dev/null)" && LIB_QUEUE_FILE="$LIB_QUEUE_FILE/$LIB_QUEUE_NAME" || LIB_QUEUE_FILE=""
   AGENT_KIT_CHECK_QUEUE_FILE="$LIB_QUEUE_FILE" "$perl" "$(kit_tool "$LIB_LOCK_RUNNER")" "$(lock_dir)/$LIB_LOCK_FILE" "$timeout" "$poll" "$statusfile" -- sh -c "$LIB_SAMPLE_THEN_RUN" sh "$LIB_SAMPLER_PATH" "$statusfile" "$1"
   rc=$?

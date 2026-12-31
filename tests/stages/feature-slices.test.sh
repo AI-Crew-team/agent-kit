@@ -85,7 +85,7 @@ gone="${first_head//[0-9]/e}"; first ".head = \"$gone\" | .body |= sub(\"Reviewe
 run "a reviewed head the host lost needs a check of the merge" "$REFUSED" "${both[@]}"
 contains "it names the check" "check-commit $first_merge" "$out"; first
 git switch -q main; run "another branch" "$REFUSED" "${both[@]}"
-# Slices that stages/slice-run built and merged: no request; the slice folder holds its brief, numbered reviews and result.
+# Slices that slices/slice-run built and merged: no request; the slice folder holds its brief, numbered reviews and result.
 git switch -q "$BRANCH"
 mkdir -p "$LOCAL/slice-run"
 for one in "$FIRST:$first_head:$first_merge" "$SECOND:$second_head:$second_merge"; do

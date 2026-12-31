@@ -141,12 +141,12 @@ while :; do
   act=0
   # Only the owner's own words are printed; the rest is read with read-talk, which gives it to a reader with no tools.
   # A resolve moves a GitLab note's time without changing its text, so the session's own resolved reply is not news.
-  talk="$(j -L "$here" --arg since "$since" --arg cr "$target" 'include "talk-entry";
+  talk="$(j -L "$here/../reader" --arg since "$since" --arg cr "$target" 'include "talk-entry";
     .viewer as $me | .talk[] | select(.at > $since and not_own($me) and (.who != $me or .resolve_only != true))
     | if .written_by == "owner" then
         "\(.kind) from \(.who): \(.body) \(.url)" + (if .thread then " (thread \(.thread))" else "" end)
       else
-        "\(.kind | safe_kind) from \(.who | safe_who): read it with kit-bin/host/read-talk \($cr) --since \($since) \(.url | safe_url)"
+        "\(.kind | safe_kind) from \(.who | safe_who): read it with kit-bin/reader/read-talk \($cr) --since \($since) \(.url | safe_url)"
         + (if (.thread | safe_thread) then " (thread \(.thread))" else "" end)
       end')"
   if [ -n "$talk" ]; then printf '%s\n' "$talk"; act=1; fi

@@ -367,8 +367,8 @@ run --help; check "--help" 0 "$rc"; contains "--help names the tool" "may-merge"
 # --- a prerequisite in another repository ------------------------------------------------------------------------------------
 # An id that planning-handoff.md lists under `## Prerequisites in other repositories` is looked up only there. Where the case
 # must hold, the same id has landed in this repository, so that a lookup here would let it through.
-# shellcheck source=../lib/two-repos-lib.sh
-source "$src/tests/lib/two-repos-lib.sh"
+# shellcheck source=../prerequisites/two-repos-lib.sh
+source "$src/tests/prerequisites/two-repos-lib.sh"
 readonly R_API="adds the endpoint"
 app=""; api=""; world=0
 # pair: a fresh feature repository `app` with item ME, and `api` beside it; ME waits for A, a prerequisite in api.

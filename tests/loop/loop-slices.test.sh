@@ -2,9 +2,9 @@
 # kit/bin/stages/loop on an item with two or more slices: briefs session, then `slice-run`, then finish session, then playtest; one
 # critic for all stopped slices, resolve, answers, halt on TERM, a stop from Lanify, --dry-run and the T3 flags. The loop's own
 # sessions are a stub (AGENT_KIT_LOOP_CLAUDE, AGENT_KIT_LOOP_CODEX); the slice workers and `t3` are the stubs of
-# tests/lib/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
+# tests/slices/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/lib/slice-run-lib.sh"
+source "$src/tests/slices/slice-run-lib.sh"
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
@@ -147,7 +147,7 @@ briefs_done() {   # the files the briefs session leaves
   done
   printf 'Integration branch: %s\nWorktree: %s\n' "$PARENT" "$pwt" >"$H/$SLICE_BRIEFS_FILE"
 }
-need_sr() { S="${S:-$tmp/${FUNCNAME[1]#scene_}}"; [ -x "$SR" ] && return 0; say "missing: kit/bin/stages/slice-run"; return 1; }
+need_sr() { S="${S:-$tmp/${FUNCNAME[1]#scene_}}"; [ -x "$SR" ] && return 0; say "missing: kit/bin/slices/slice-run"; return 1; }
 # lstart ARGS...: the loop from the main folder, in the background, ended by an alarm so that no scene hangs.
 lstart() {
   (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$RUN_LIMIT" "$LOOP" "$@" </dev/null >"$S/out" 2>&1) &

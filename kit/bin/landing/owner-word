@@ -5,7 +5,7 @@
 #     merge-word), or the owner's latest
 #     message in this Codex, Grok or Antigravity session approves this landing and, where it is one merge-word knows, the commit
 #     it lands is the one they were shown (kit-bin/gates/reviewed).
-#   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1, or a branch stages/loop-branch marked), a session nothing proves the owner typed in, no
+#   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1, or a branch slices/loop-branch marked), a session nothing proves the owner typed in, no
 #     approval, an approval of another item, or a commit the owner was not shown.
 # The guard hook (hooks/command-guard) makes the same check before the command starts. This one holds where that hook does
 # not run. A landing tool that starts another (auto-land the merge, catch-up the project's land command) does not vouch for it:

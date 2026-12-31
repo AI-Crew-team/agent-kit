@@ -47,7 +47,7 @@
 # ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
 # for which no loop starts). With no Run next section, `not ready` counts only on a
 # `Verdict:` line (bold or not).
-# The parent's command (kit/bin/stages/parent-command) adds two rules. Under Run next, a `/build <N> slice:X` line, and a
+# The parent's command (kit/bin/slices/parent-command) adds two rules. Under Run next, a `/build <N> slice:X` line, and a
 # `/planning <N>` beside a ship command of the same item, ask for no thread. A planning done heading with no Run next, whose
 # parent-command lines ship that item, is sent back to print those lines instead of opening a thread; when parent-command
 # fails or prints something else (an XL, one slice), the rule above holds.
@@ -86,7 +86,7 @@ readonly THREAD_HANDOFF=stages/thread-handoff
 readonly AUTOLOOP_ON=stages/autoloop-on
 readonly HANDOFF_PHRASE="the stage ended and no thread was opened"
 readonly PARENT_PHRASE="the stage ended without the parent's command"
-readonly PARENT_COMMAND=stages/parent-command
+readonly PARENT_COMMAND=slices/parent-command
 readonly LAUNCH_TOOLS='(t3_thread_launch|create_threads)$'
 readonly SLIM_PREFIX=next-step-slim
 readonly FENCE_LINE='^\s*```'
@@ -225,7 +225,7 @@ handoff_problem() {
     # Only lines that ship this item count: an XL names its children, and keeps the thread rule.
     case "$lines" in
       *"approve-ship $hid\`"*)
-        printf '%s. Run kit-bin/stages/parent-command %s --in-t3 and print its lines word for word under Run next, after the /clear line. Open no thread: the owner types the ship command.' \
+        printf '%s. Run kit-bin/slices/parent-command %s --in-t3 and print its lines word for word under Run next, after the /clear line. Open no thread: the owner types the ship command.' \
           "$PARENT_PHRASE" "$hid"
         return 0 ;;
     esac

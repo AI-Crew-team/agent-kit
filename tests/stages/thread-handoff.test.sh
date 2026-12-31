@@ -142,8 +142,8 @@ check "-h" 0 "$rc"; contains "-h prints the header" "$TOOL_NAME" "$out"
 out="$(cd "$plain" && env AGENT_KIT_SETTINGS="$settings" "$th" --help 2>"$tmp/err")"; rc=$?
 check "--help, no thread" 0 "$rc"; contains "--help prints the header" "$TOOL_NAME" "$out"
 
-# --- a marked branch (stages/loop-branch) is the loop: exit 1 and silent, decided or not ----------------------------------------
-lb="$src/kit/bin/stages/loop-branch"
+# --- a marked branch (slices/loop-branch) is the loop: exit 1 and silent, decided or not ----------------------------------------
+lb="$src/kit/bin/slices/loop-branch"
 if [ -x "$lb" ]; then
   marked="$tmp/marked"; git init -q -b main "$marked"
   git -C "$marked" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one
@@ -155,7 +155,7 @@ if [ -x "$lb" ]; then
     check "marked branch [$body]" "$EXIT_NO" "$rc"; silent "marked branch [$body]"
   done
 else
-  echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails+1))
+  echo "  marked branch: kit/bin/slices/loop-branch is missing"; fails=$((fails+1))
 fi
 
 [ "$fails" = 0 ] && echo "thread-handoff: all tests pass"
