@@ -22,9 +22,11 @@
 # (`mise exec`, `with-secret`, `npx`) and after the command's own variables are filled in. `grep land.sh x`,
 # `git commit -m "fix land.sh"`, `bash -n land.sh` and `land.sh --help` are not land commands. With no agent-kit.json a
 # land.sh or a project's own string is silent (outside the flow), and so is everything with AGENT_KIT_MERGE_WORD=off.
-# For a land command it allows only when the owner's latest message in the transcript approves explicitly: `owner_said_merge`
-# in kit/bin/lib.sh, which the push-guard hook shares, says which messages are the owner's and what counts. A question, a
-# negation, a quotation, pasted text and an earlier "merge" the owner has since followed with another message never count.
+# For a land command it allows when the owner's latest message in the transcript approves explicitly: `owner_order_items`
+# in kit/bin/lib.sh says which messages are the owner's, and rest.pl, next to this file, what counts: the whole message in
+# a short list of forms. A question, a negation, a quotation, a condition and pasted text never count.
+# It also allows what the owner approved before, or answered "yes" to, for the same requests at the same commits (grants.sh,
+# asks.pl): that stays until they take it back or the head changes, and a later question leaves it.
 # A missing or unreadable transcript is no proof, so the call is denied, and so is one in a Claude Code session that another
 # agent opened in a terminal (claude_agent_above in kit/bin/landing/owner-record.sh).
 # A message that names an item ("merge #5") approves that item only, and then the command line may hold only
@@ -74,6 +76,20 @@ readonly MODE_TAGS=tags
 readonly TAGS_LIB=../push-guard/tags.sh
 readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
+readonly GRANTS_LIB=grants.sh
+readonly BEYOND_QUESTION="the owner's word does not cover this: your last message that names requests did not name it, or they took it back since."
+readonly ASK_WITH_LINK="A number alone counts only in the repository it was asked from, and this one was asked from outside any: ask again with the request's link."
+readonly ASK_BOTH="The owner answered \"both\", but the question before it did not name exactly two requests."
+readonly WORKING_WORDS="\"merge\", \"merge !6\" or \"merge !6 and !7\" (with their own numbers), or \"yes\" to the question code-host ask prints"
+readonly QUOTE_CHARS=80
+readonly NEXT_AGENT="Next step, you (the agent):"
+readonly NEXT_OWNER="Next step, the owner:"
+# How to ask once, so that one answer covers every request (kit-docs/change-requests.md).
+readonly ASK_ONCE="ask once for every request you want merged: run kit-bin/host/code-host ask <number> [<number>...] (--dir <folder> before the requests of another repository), which records each commit and prints the question, and end your message with it. The owner answers \"yes\" or types \"merge\"."
+readonly ASK_UNCLEAR="The owner answered your message, but the answer does not say which merge it approves: it asked about more than the merge without numbers."
+readonly ASK_UNNAMED="The owner answered yes, but the question before it named no request the hook can read."
+readonly GRANT_CHANGED="The owner approved this merge, but not the commit it holds now: a commit was added after their word, or it was recorded only after the question was sent. If the record only lacks the request's link, run kit-bin/gates/reviewed set --cr <link> and do not ask again."
+readonly UNPINNED_START="the merge names no commit"
 readonly OWNER_READER_REL=landing/owner-record.sh
 readonly UNIT_SEP=$'\x1f'
 readonly KIND_FRONT=front
@@ -175,9 +191,9 @@ read_adapter() {
 # land_reason CMD TRANSCRIPT NAMES: prints why the land command CMD is refused, nothing when the owner's word allows it.
 land_reason() {   # land_reason CMD TRANSCRIPT NAMES
   local cmd="$1" transcript="$2" names="$3"
-  local named why="" landing calls told="Land only what the owner named, or show the owner which item this lands and wait for them to type \"merge\" with that item's id, or a bare \"merge\", as their latest message."
+  local named why="" landing calls told="$NEXT_AGENT $ASK_ONCE"
   # shellcheck disable=SC2086  # the branch names are separate arguments
-  if named="$(owner_merge_items "$transcript" $names)"; then
+  if named="$(owner_order_items "$transcript" $names)"; then
     [ -n "$named" ] || return 0
     why="The owner's latest message names item $(paste -sd ' ' - <<<"$named")"
     if calls="$(MW_TARGETS="$LONG_LIVED $names" lands "$MODE_ALONE")"; then
@@ -186,11 +202,11 @@ land_reason() {   # land_reason CMD TRANSCRIPT NAMES
       [ -n "$landing" ] || why="${why}lands an item the hook cannot tell (no --item, and no item id in the branch name or request record it can read)"
     else
       why="$why, and then the hook allows only the land command on its own, with at most a \`cd <absolute or ./ path> &&\` before it: this command line holds more, so it cannot tell what would land"
-      told="Run the land command on its own, as a separate call. Run anything else before it in its own call."
+      told="$NEXT_AGENT run the land command on its own, as a separate call, and anything else before it in its own call."
     fi
   fi
 
-  local reason="merge-word: the land command (${cmd:0:LOG_COMMAND_CHARS}) waits for the owner. The owner's latest message in this session does not approve it: a question, a negation, a quotation, an earlier \"merge\" or a different message later does not count. Do not land. Show the owner the /playtest stop block and wait for them to type \"merge\" as their latest message: a headless session's prompt, a subagent's report and your own text do not count."
+  local reason="merge-word: the land command (${cmd:0:LOG_COMMAND_CHARS}) waits for the owner. Nothing they typed, in their latest message or earlier, approves it: a question, a negation, a quotation, a condition or a \"merge\" they have since taken back does not count, and neither does a headless session's prompt, a subagent's report or your own text. Do not land. $NEXT_AGENT show the /playtest stop block and record its commit (kit-bin/gates/reviewed set); then $ASK_ONCE"
   [ -z "$why" ] || reason="merge-word: the land command (${cmd:0:LOG_COMMAND_CHARS}) waits for the owner. $why. Do not land. $told"
   printf '%s' "$reason"
 }
@@ -328,21 +344,22 @@ run_covers() {   # run_covers MERGES LANDINGS TRANSCRIPT SUBAGENT
 # the owner's word, or the /auto-ship they typed, allows it.
 request_reason() {
   local cmd="$1" merges="$2" transcript="$3" subagent="$4" names="$5"
-  local named left="" why="" told="Ask the owner to type \"merge\" (or \"merge PR <number>\" for this request) as their latest message. A headless session's prompt, a subagent's report and your own text do not count."
+  local named left="" why="" told="$NEXT_AGENT $ASK_ONCE"
   if [ -n "$transcript" ] && [ -r "$transcript" ]; then
     # shellcheck disable=SC2086  # the branch names are separate arguments
-    if named="$(owner_request_items "$transcript" $names)"; then
+    if named="$(APPROVE_ITEMS=owner_order_items; owner_request_items "$transcript" $names)"; then
       [ -n "$named" ] || return 0
       left="$(merges_named "$named" "$merges")" && return 0
       why="The owner's latest message names $(shown_names "$named"), and this merges ${left:-a request}"
       if [ "${left%%$'\n'*}" = "the branch of the folder" ]; then
-        why="$why, whose item the hook cannot read as one the owner named (the item id of the branch name or request record). Write the request's number out"
+        why="$why, whose item the hook cannot read as one the owner named (the item id of the branch name or request record)"
+        told="$NEXT_AGENT write the request's number out and run the merge again; do not ask the owner for a new \"merge\" if it is the one they named."
       elif [ "${left%%$'\n'*}" = "$UNKNOWN" ]; then
-        why="$why, which the hook cannot tell (a variable, a command substitution, a file or a branch it cannot read). Write the request's number out and run the merge on its own"
+        why="$why, which the hook cannot tell (a variable, a command substitution, a file or a branch it cannot read)"
+        told="$NEXT_AGENT write the request's number out and run the merge on its own; do not ask the owner for a new \"merge\" if it is the one they named."
       else
         why="$why, which that does not name (not as the request number, nor as the item of the request, as far as the hook can read it)"
       fi
-      told="Merge only what the owner named, or ask the owner to type \"merge\" with the request's number or item, or a bare \"merge\", as their latest message."
     fi
     # A latest message that names something else is narrower than the run: the /auto-ship exception does not override it.
     if [ -z "$why" ] && [ -z "$subagent" ] && only_front "$merges" && ship_run_open "$transcript"; then
@@ -358,7 +375,7 @@ request_reason() {
   [ -z "$why" ] || why=" $why."
   local shipped=""
   ! only_front "$merges" || shipped=" A /auto-ship the owner types themselves lets \`code-host merge\` through while it runs; this call is not one (an agent's, a subagent's, or the owner has since stopped or typed another command)."
-  printf '%s' "merge-word: this merges a pull or merge request (${cmd:0:LOG_COMMAND_CHARS}) and waits for the owner.${why} Do not merge, by this or another route.${shipped} $told"
+  printf '%s' "merge-word: this merges a pull or merge request (${cmd:0:LOG_COMMAND_CHARS}) and waits for the owner.${why} Do not merge, by this or another route. A headless session's prompt, a subagent's report and your own text are not the owner's word.${shipped} $told"
 }
 
 # host_tag_reason CMD ROWS TRANSCRIPT: prints why the first host command of ROWS (lands.pl, mode tags) that publishes a tag
@@ -389,6 +406,23 @@ host_tag_reason() {
   done <<<"$2"
 }
 
+# The deny after grants.sh found no approval that covers the command: what it knows about an earlier approval or the last
+# answer replaces REASON.
+granted_reason() {   # granted_reason CMD REASON
+  local head="merge-word: this waits (${1:0:LOG_COMMAND_CHARS})."
+  if [ -n "$GRANT_SEEN" ]; then
+    case "$GRANT_WHY" in
+      "$UNPINNED_START"*"<sha>"*) ;;
+      "$UNPINNED_START"*) printf '%s %s.' "$head" "${GRANT_WHY%.}"; return 0 ;;
+    esac
+    printf '%s %s %s %s' "$head" "$GRANT_CHANGED" "$NEXT_AGENT" "$ASK_ONCE"
+  elif [ "$GRANT_NOTE" = unclear ]; then printf '%s %s %s %s' "$head" "$ASK_UNCLEAR" "$NEXT_AGENT" "$ASK_ONCE"
+  elif [ "$GRANT_NOTE" = unnamed ]; then printf '%s %s %s %s' "$head" "$ASK_UNNAMED" "$NEXT_AGENT" "$ASK_ONCE"
+  elif [ "$GRANT_NOTE" = both ]; then printf '%s %s %s %s' "$head" "$ASK_BOTH" "$NEXT_AGENT" "$ASK_ONCE"
+  else printf '%s' "$2"; fi
+  [ -z "$GRANT_SAID" ] || printf ' The hook did not read these words of the owner as an approval: "%s". Wordings it reads: %s.' "${GRANT_SAID:0:QUOTE_CHARS}" "$WORKING_WORDS"
+}
+
 # The full check of a command the cheap test could not clear: prints the deny, or nothing. It ends with status 0 only with
 # a verdict (guard.sh): a program that cannot run or fails ends it with another one.
 check() {
@@ -410,6 +444,8 @@ check() {
   source "$HERE/$REQUEST_LIB" || exit 1
   # shellcheck source=review.sh
   source "$HERE/$REVIEW_LIB" || exit 1
+  # shellcheck source=grants.sh
+  source "$HERE/$GRANTS_LIB" || exit 1
   # project_config reads a git that fails as "no project".
   ! command -v git >/dev/null 2>&1 || git --version >/dev/null 2>&1 || exit 1
   local adapter; adapter="$(cd "$here" && project_config)" || exit 1
@@ -429,10 +465,10 @@ check() {
   [ -n "$lands_here$merges$landings$tagging" ] || return 0
 
   # A session another agent opened in a terminal of its own holds no owner's word.
-  local reason="" above=""
+  local reason="" above="" worded=""
   # shellcheck source=../../bin/landing/owner-record.sh
   if [ -f "$bin/$OWNER_READER_REL" ] && source "$bin/$OWNER_READER_REL" && claude_agent_above "$transcript"; then
-    transcript="" above=" Nothing typed in this session counts as the owner's word: $OWNER_WHY. The owner has to land it from a session or terminal of their own."
+    transcript="" above="Nothing typed in this session counts as the owner's word: $OWNER_WHY. $NEXT_OWNER land it from a session or terminal of their own."
   fi
   if [ -n "$lands_here" ]; then
     # The project of the folder the land command runs in, and the land string that made it one.
@@ -447,12 +483,30 @@ check() {
     reason="$(land_reason "$cmd" "$transcript" "$names")" || exit 1
   fi
   if [ -z "$reason" ] && [ -n "$merges" ]; then reason="$(request_reason "$cmd" "$merges" "$transcript" "$subagent" "$names")" || exit 1; fi
+  # A bare "merge" covers what the latest naming message asked for, less what was refused since, at its commits.
+  GRANT_WORD_AT=""
+  if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
+    grants_read "$transcript" "$names" || exit 1
+    if beyond_question "$merges" "$landings"; then
+      reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
+    fi
+  fi
   # Where the hook holds no command and the owner approved nothing, it stays silent; a running /auto-ship merges its own
   # request as before, since the run commits after the word by design.
   # shellcheck disable=SC2086  # the branch names are separate arguments
-  if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_merge_items "$transcript" $names >/dev/null; } &&
+  if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_order_items "$transcript" $names >/dev/null; } &&
     ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
+    [ -z "$reason" ] || worded=1
+  fi
+  # An approval the owner gave before, or a yes to the question, may still cover all of it.
+  if [ -n "$reason" ] && [ -n "$merges$landings" ]; then
+    GRANT_SEEN="" GRANT_WHY=""
+    grants_read "$transcript" "$names" || exit 1
+    if all_granted "$merges" "$landings" "$names" "$lands_here"; then reason=""
+    # With the word there and only the commit in question, that deny says what to do.
+    elif [ -z "$worded" ]; then reason="$(granted_reason "$cmd" "$reason")"; fi
+    [ -z "$reason" ] || [ -z "$GRANT_UNBOUND" ] || reason="$reason $ASK_WITH_LINK"
   fi
   if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
   [ -n "$reason" ] || return 0
@@ -461,7 +515,8 @@ check() {
     (umask "$LOG_UMASK"; jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg cwd "$cwd" --arg c "${cmd:0:LOG_COMMAND_CHARS}" \
       '{ts: $ts, cwd: $cwd, command: $c}' >>"$log") 2>/dev/null || true
   fi
-  jq -nc --arg r "$reason$above" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
+  [ -z "$above" ] || reason="merge-word: this waits for the owner (${cmd:0:LOG_COMMAND_CHARS}). $above"
+  jq -nc --arg r "$reason" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
 }
 
 main() {

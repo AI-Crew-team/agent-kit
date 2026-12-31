@@ -15,7 +15,18 @@ When a command is refused, the agent sees the reason and what to do instead. You
 
 An agent can't merge a pull or merge request, or push to the development branch, before you say so. The one exception for pushes is a repository you [opened yourself](commands.md#let-agents-push-in-one-repository). This covers the kit's own merge command, `gh pr merge`, `glab mr merge` and the same request sent to GitHub or GitLab another way.
 
-Type "merge" as your latest message. "merge #6" or "merge PR 12" allows only that one. A question does not count, and a later message takes your word back. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
+Type "merge". "merge #6" or "merge PR 12" allows only that one. The whole message has to be an approval: yes or "merge", with thanks, "all green" and at most one short everyday order ("Merge and run the tests"). Anything else in it, such as a condition ("merge when CI is green") or a second remark ("yes. Also close 9"), and it approves nothing.
+
+In Claude Code, also inside T3 Code, you approve once. When the agent asks "Can I merge these?" with links, "yes" or numbered answers approve those requests at the commits shown. The approval stays until the requests are merged, and a new commit needs a new one. Four rules:
+
+1. A stop word anywhere in a later message cancels every approval, also "stop the dev server" or "why did it stop?": stop, wait, hold, pause, halt, hang on, cancel, abort, revert, undo, roll back, withdraw, revoke, retract, rescind, withhold, suspend, freeze, never mind, not yet, not now, not today, hang tight, skip the merge, scratch that, forget it, call it off, take it back, second thoughts, changed my mind. A "no", "don't merge" or "merge later" cancels too. **"stop" is the sure way.**
+2. "only", "just", "except", "but not" or "alone" beside a request number or link cancels every approval.
+3. An approval counts only when the whole message is one.
+4. "merge" after a stop approves the requests the agent named last, and lasts like any other approval.
+
+A bare "merge" never covers more than the requests the agent named last, at the commits they had then, and leaves out what you refused since. A number without a link counts in the repository the agent asked from; from outside one, it has to give the link.
+
+A message that only names a request takes that one back ("close #9"). Other messages keep the approval: after "tests are red" the hook does not stop the merge, the agent has to. In Codex, Grok and Antigravity only your latest message counts, and it has to say "merge". Tags, releases and pushes to long-lived branches need the word in your latest message in every tool. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
 
 In Antigravity, Codex and Grok the session must also prove that you typed the word:
 
@@ -63,7 +74,7 @@ The lists are made from the kit's own files.
 
 | Name | What it does | Turn it off |
 | --- | --- | --- |
-| `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
+| `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until you approve it, and then only the commit you were shown. A question or a condition approves nothing. | `AGENT_KIT_MERGE_WORD=off` |
 | `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. A new tag needs your word too. | `AGENT_KIT_PUSH_GUARD=off` |
 | `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
 | `temp-rm` | A recursive `rm`, however its options are written. For temporary files or a finished worktree the refusal names the command that removes them. | `AGENT_KIT_TEMP_RM=off` |

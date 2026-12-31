@@ -19,6 +19,8 @@
 # Loaded with `source`. Also which repository a request is in (other_repo), which merge-word and the tag rules
 # (../push-guard/tags.sh) share.
 
+# Which reading of the owner's message named_requests uses; merge-word's own calls set owner_order_items around theirs.
+APPROVE_ITEMS=owner_merge_items
 readonly SHIP_COMMAND=auto-ship
 readonly REVIEWED_RECORDS='*.jsonl'
 readonly HARMLESS_COMMANDS="compact context cost usage status help model effort fast config"
@@ -83,7 +85,7 @@ approves() {
   local text="$1" file rc; shift
   file="$(mktemp "${TMPDIR:-/tmp}/merge-word.XXXXXX")" || return 1
   printf '%s' "$text" | jq -Rsc '{type: "user", origin: {kind: "human"}, message: {role: "user", content: .}}' >"$file"
-  owner_merge_items "$file" "$@"; rc=$?
+  "$APPROVE_ITEMS" "$file" "$@"; rc=$?
   rm -f "$file"
   return "$rc"
 }

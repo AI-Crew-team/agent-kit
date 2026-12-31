@@ -108,6 +108,7 @@ These parts work in some tools only:
 | Part | Works in | In the others |
 |---|---|---|
 | Merging and releasing after your "merge" | Claude Code, Codex and Grok | Antigravity: ready, not yet tested by us in a real Antigravity session. [What counts as your word](refusals.md#merging) |
+| Approving once: "yes" to the agent's question, and an approval that stays after a later message | Claude Code, also inside T3 Code | Codex, Grok and Antigravity: only your latest message counts. Their records hold your messages, not the question before them |
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
 | `temp-rm`: a recursive `rm` is refused however its options are written, and for temporary files the refusal names the command that removes them | All four, for Bash commands. In Codex and Grok only with [the check turned on](#turn-the-check-on) | A PowerShell command on Windows is refused by the list of blocked commands, without the hint |

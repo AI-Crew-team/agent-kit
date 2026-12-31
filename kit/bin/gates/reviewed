@@ -4,9 +4,9 @@
 #   reviewed set [--branch B] [--rev REV] [--item N] [--cr LINK] [--base REF]
 #       Records that the owner was shown REV (default: the tip of B; B defaults to the current branch). Item, link and base
 #       default to what is known here. The same head again adds nothing, but fills in a link that was missing.
-#   reviewed show [--branch B | --item N | --cr REF] [--word TIME] [--head]
+#   reviewed show [--branch B | --item N | --cr REF] [--word TIME [--strict]] [--head]
 #       The entry in force; --head prints only its full commit. Exit 1 with none.
-#   reviewed check --rev SHA (--branch B | --item N | --cr REF | --any) [--base REF] [--word TIME]
+#   reviewed check --rev SHA (--branch B | --item N | --cr REF | --any) [--base REF] [--word TIME [--strict]]
 #       Exit 0 when SHA is covered, else exit 1 and one line that says why and what to do. --any: any recorded branch.
 #   reviewed forget --branch B      after a landing.
 #   reviewed made-before --rev SHA [--word TIME]     exit 0 when SHA was committed no later than TIME (the rule a
@@ -17,6 +17,8 @@
 # In force, for the time TIME the owner typed the word: the last entry recorded no later than TIME; with none, the first one
 # after it whose commit was made no later than TIME (so a late record needs no second word, and a late commit does).
 # Without a time: the last entry.
+# --strict: only an entry recorded no later than TIME is in force, never a later record. merge-word asks so for a "yes" to a
+# question: the commit was on record before the question was sent.
 # Covered: the recorded commit itself, or clean merges of the base on top of it: each commit on the first-parent path down to
 # it has two parents, the second is in the base (local or origin's), and its tree is what git itself merges. A branch is no
 # base of its own: where the base would be the branch itself, only the recorded commit is covered.
@@ -59,10 +61,11 @@ epoch_of() { utc_jq -rn --arg t "$1" "$JQ_EPOCH"'$t | epoch // empty | floor' 2>
 
 cmd="${1:-}"; shift || true
 case "$cmd" in "$CMD_SET"|"$CMD_SHOW"|"$CMD_CHECK"|"$CMD_FORGET"|"$CMD_MADE_BEFORE") ;; *) usage "no command \"$cmd\"" ;; esac
-branch="" rev="" item="" cr="" base="" word="" head_only=0 selector=""
+branch="" rev="" item="" cr="" base="" word="" head_only=0 selector="" strict=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --head) head_only=1; shift; continue ;;
+    --strict) strict=1; shift; continue ;;
     --any) selector="$SELECT_ANY"; shift; continue ;;
     --branch|--rev|--item|--cr|--base|--word) [ $# -ge "$OPT_AND_VALUE" ] || usage "$1 needs a value" ;;
     *) usage "no option $1" ;;
@@ -106,11 +109,12 @@ entries() {   # entries BRANCH: its record lines that name a commit, as a JSON a
 # in_force BRANCH: the entry in force for $word as one JSON line, or nothing.
 in_force() {
   local found line head when w
-  found="$(entries "$1" | utc_jq -r --arg word "$word" --arg after "$AFTER_WORD" "$JQ_EPOCH"'
+  found="$(entries "$1" | utc_jq -r --arg word "$word" --arg after "$AFTER_WORD" --arg strict "$strict" "$JQ_EPOCH"'
     . as $e | ($word | epoch) as $w
-    | if $w == null then ($e[-1] // empty | ["", tojson] | join("\t"))
+    | if $w == null then (if $strict == "" then $e[-1] // empty | ["", tojson] | join("\t") else empty end)
       else ([$e[] | select((.at // "" | epoch) as $a | $a != null and $a <= $w)] | last) as $before
         | if $before != null then ["", ($before | tojson)] | join("\t")
+          elif $strict != "" then empty
           else $e[] | select((.at // "" | epoch) as $a | $a != null and $a > $w) | [$after, tojson] | join("\t") end
       end' 2>/dev/null)"
   [ -n "$found" ] || return 1
@@ -272,28 +276,30 @@ check_record() {
   record="$TOOL_HINT set --branch <branch> --rev $sha"
   [ "$selector" != "$SELECT_CR" ] || record="$record --cr $cr"
   [ "$selector" != "$SELECT_ITEM" ] || record="$record --item $item"
-  say_no "${first_why:-no reviewed commit is recorded for $(what), which would land $(short "$sha"): show the owner that commit and record it with: $record}"
+  say_no "${first_why:-no reviewed commit is recorded for $(what), which would land $(short "$sha"). Next step, you (the agent): record it with: $record$(after_record "$sha")}"
 }
 differs() {   # differs BRANCH HEAD SHA: the reason, one line
-  printf 'the reviewed commit of %s is %s, but it holds %s: %s. Show the owner %s, record it with: %s set --branch %s --rev %s , and ask them to type "merge" again' \
+  printf 'the reviewed commit of %s is %s, but it holds %s: %s. Next step, you (the agent): show the owner %s, record it with: %s set --branch %s --rev %s , and ask them to type "merge" again' \
     "$1" "$(short "$2")" "$(short "$3")" "$NOT_WHY" "$(short "$3")" "$TOOL_HINT" "$1" "$3"
 }
-# missing BRANCH SHA: nothing is in force. A record that came after the word for a commit made after it says so; else the
-# same word still holds once the commit is recorded, when the commit is older than it.
+# after_record SHA: what follows the record. The same word holds when the commit is older than it.
+after_record() {
+  local made w
+  [ -n "$word" ] && w="$(epoch_of "$word")" && [ -n "$w" ] || return 0
+  made="$(git log -1 --format=%ct "$1" 2>/dev/null)"
+  if [ -n "$made" ] && [ "$made" -le "$w" ]; then printf ' and run the same command again. Do not ask the owner: the same "merge" still holds'
+  else printf ', then ask them to type "merge" again: %s was made after their word' "$(short "$1")"; fi
+}
+# missing BRANCH SHA: nothing is in force. A record that came after the word for a commit made after it says so.
 missing() {
-  local record="$TOOL_HINT set --branch $1 --rev $2" next="" made w
+  local record="$TOOL_HINT set --branch $1 --rev $2"
   case "$selector" in "$SELECT_CR") record="$record --cr $cr" ;; "$SELECT_ITEM") record="$record --item $item" ;; esac
-  if [ -n "$word" ] && w="$(epoch_of "$word")" && [ -n "$w" ]; then
-    made="$(git log -1 --format=%ct "$2" 2>/dev/null)"
-    if [ -n "$made" ] && [ "$made" -le "$w" ]; then next=" (the same \"merge\" still holds after that)"
-    else next=", and ask them to type \"merge\" again: $(short "$2") was made after their word"; fi
-  fi
   if [ "$(entries "$1" | jq length)" != 0 ]; then
-    printf 'the record of %s holds no commit the owner saw before their word, and it holds %s: show them %s, record it with: %s%s' \
-      "$1" "$(short "$2")" "$(short "$2")" "$record" "$next"
+    printf 'the record of %s holds no commit the owner saw before their word, and it holds %s. Next step, you (the agent): record it with: %s%s' \
+      "$1" "$(short "$2")" "$record" "$(after_record "$2")"
   else
-    printf 'no reviewed commit is recorded for %s, which holds %s: show the owner %s and record it with: %s%s' \
-      "$1" "$(short "$2")" "$(short "$2")" "$record" "$next"
+    printf 'no reviewed commit is recorded for %s, which holds %s. Next step, you (the agent): record it with: %s%s' \
+      "$1" "$(short "$2")" "$record" "$(after_record "$2")"
   fi
 }
 

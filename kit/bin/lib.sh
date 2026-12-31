@@ -277,6 +277,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_INPUT_MISSING=missing
   readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
+  # A request from one of these branches (or release/*) is a release: only a typed "merge" in the latest message covers it.
+  # shellcheck disable=SC2034  # grants.sh and code-host read it
+  readonly LIB_RELEASE_SOURCES="main master develop dev staging prod production release"
   readonly LIB_OSM_DENIED_WORDS=2
   readonly LIB_LEDGER_PASS=pass
   readonly LIB_LEDGER_FAIL=fail
@@ -688,7 +691,7 @@ readonly LIB_OWNER_JQ='
        else empty end) | text_of
     | select((injected or startswith("[T3 Code: the agent in T3 thread ")) | not);
   def plain_text:
-    select(.type == "user" and .isCompactSummary != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
+    select(.type == "user" and .isCompactSummary != true and .isSidechain != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
     | select(if .origin then .origin.kind == "human"
              else (.isMeta != true) and ((.message.content | type) == "string") and (.message.content | injected | not)
              end)
@@ -859,6 +862,7 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
   owner_merge_items "$@" >/dev/null
 }
 
+# owner_merge_items reads the strict shapes above: push-guard, the tag rules and /auto-ship ask it.
 owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
   [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
   local f="$1"; shift
@@ -982,6 +986,15 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     exit 1 unless $ok && !$blocked && !(%forbidden && (!%$out || grep { $out_plain{$plain->($_)} } keys %forbidden));
     print "$_\n" for sort keys %$out;
     exit 0'
+}
+
+# The reading for the merge of a request and a land command (merge-word, owner-word): the whole message in a short list of
+# forms, which hooks/merge-word/rest.pl holds. Same output and exit code as owner_merge_items.
+owner_order_items() {   # owner_order_items FILE [BRANCH...]
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  owner_last_message "$1" | perl "$here/../hooks/merge-word/rest.pl"
 }
 
 # items_cover NAMED ID...: exit 0 when there is at least one ID and every ID is in NAMED, the lines owner_merge_items

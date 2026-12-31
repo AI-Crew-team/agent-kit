@@ -158,7 +158,7 @@
   "hooks": {
     "merge-word": {
       "kind": "refuses",
-      "summary": "Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier \"merge\" does not count.",
+      "summary": "Merging a pull or merge request, with the code host's own tools or the kit's merge command, until you approve it, and then only the commit you were shown. A question or a condition approves nothing.",
       "off": "AGENT_KIT_MERGE_WORD"
     },
     "push-guard": {
