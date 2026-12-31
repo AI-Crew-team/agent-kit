@@ -11,6 +11,7 @@ readonly EXIT_USAGE=2
 readonly MIN_ALLOW_ENTRIES=3
 readonly ROOT_CHILD_PREFIX=/tmp/scratch-clean-test-child-
 readonly IN_TEMP_LABEL_ARGS=2
+readonly NO_COMMAND=127
 sc="$src/kit/bin/stages/scratch-clean"
 base="$(mktemp -d)"; base="$(cd "$base" && pwd -P)"
 hroot="$(mktemp -d)"; hroot="$(cd "$hroot" && pwd -P)"
@@ -220,6 +221,54 @@ git_ init -q "$base/work/st"; git_ -C "$base/work/st" commit -q --allow-empty -m
 out="$(run "$base/work/bares" "$base/work/st")"; rc=$?; check "a bare repository and a stash, no remote" 0 "$rc"
 held_find "$base/work/bares" >/dev/null || { echo "  a bare repository with commits was deleted"; fails=$((fails+1)); }
 held_find "$base/work/st" >/dev/null || { echo "  a stash of a repository with no remote was deleted"; fails=$((fails+1)); }
+# When git fails, the answer is not "all is pushed": the repository is held. Each row makes one in $1 with a commit no remote has.
+lone_bare() { mkdir -p "$1"; git_ clone -q --bare "$base/work/seed" "$1/b.git"; git_ -C "$1/b.git" remote remove origin; }
+keeps() { held_find "$2" >/dev/null || { echo "  $1: the only copy was deleted"; fails=$((fails+1)); }; }
+lone_bare "$base/work/f-config"; echo '[broken' >"$base/work/f-config/b.git/config"
+lone_bare "$base/work/f-line/in
+ner"
+git_ clone -q "$base/work/seed" "$base/work/f-ref"; git_ -C "$base/work/f-ref" checkout -q -b work; git_ -C "$base/work/f-ref" commit -q --allow-empty -m "chore: work"
+git_ -C "$base/work/f-ref" checkout -q --detach origin/HEAD; tr '0-9a-f' 1 <"$base/work/f-ref/.git/refs/heads/work" >"$base/work/f-ref/.git/refs/heads/gone"
+git_ clone -q "$base/work/seed" "$base/work/f-zero"; : >"$base/work/f-zero/.git/refs/heads/empty"
+git_ clone -q "$base/work/seed" "$base/work/f-nested"; echo inner >"$base/work/f-nested/.git/info/exclude"
+git_ clone -q "$base/work/seed" "$base/work/f-nested/inner"; git_ -C "$base/work/f-nested/inner" commit -q --allow-empty -m "chore: inner"; rm "$base/work/f-nested/inner/.git/HEAD"
+run "$base/work/f-config" "$base/work/f-line" "$base/work/f-ref" "$base/work/f-zero" "$base/work/f-nested" >/dev/null; check "repositories git fails on" 0 "$?"
+keeps "a broken config" "$base/work/f-config"; keeps "a missing object" "$base/work/f-ref"; keeps "an empty ref" "$base/work/f-zero"; keeps "an inner repository without HEAD" "$base/work/f-nested"
+keeps "a line break in a name" "$base/work/f-line"
+lone_bare "$base/work/f-safe"; lone_bare "$base/work/f-owner"
+GIT_CONFIG_GLOBAL="$base/work/bare-config" git config --global safe.bareRepository explicit
+GIT_CONFIG_GLOBAL="$base/work/bare-config" run "$base/work/f-safe" >/dev/null; keeps "safe.bareRepository" "$base/work/f-safe"
+GIT_TEST_ASSUME_DIFFERENT_OWNER=1 run "$base/work/f-owner" >/dev/null; keeps "another owner" "$base/work/f-owner"
+lone_bare "$base/work/f-nogit"; mkdir -p "$base/nogit"; printf '#!/bin/sh\nexit %s\n' "$NO_COMMAND" >"$base/nogit/git"; chmod +x "$base/nogit/git"
+PATH="$base/nogit:$PATH" run "$base/work/f-nogit" >/dev/null; keeps "no git" "$base/work/f-nogit"
+# A git hook hands its repository down in GIT_DIR; the answer must be about the folder that goes.
+git_ clone -q "$base/work/seed" "$base/work/hooked"; git_ clone -q "$base/work/seed" "$base/work/g-clone"; git_ -C "$base/work/g-clone" commit -q --allow-empty -m "chore: work"; echo u >"$base/work/g-clone/u"
+lone_bare "$base/work/g-bare"
+GIT_DIR="$base/work/hooked/.git" GIT_WORK_TREE="$base/work/hooked" run "$base/work/g-clone" "$base/work/g-bare" >/dev/null
+keeps "a clone under GIT_DIR" "$base/work/g-clone"; keeps "a bare repository under GIT_DIR" "$base/work/g-bare"
+# A submodule that was taken out keeps its commits only in the repository's own .git folder.
+git_ clone -q "$base/work/seed" "$base/work/super"; git_ -C "$base/work/super" -c protocol.file.allow=always submodule --quiet add "$base/work/seed" sub; git_ -C "$base/work/super" commit -q -m "chore: sub"
+git_ -C "$base/work/super" push -q origin HEAD:refs/heads/super; git_ -C "$base/work/super/sub" commit -q --allow-empty -m "chore: lone"; git_ -C "$base/work/super" submodule --quiet deinit -f sub
+same_ "the taken out submodule leaves a clean status" "" "$(git_ -C "$base/work/super" status --porcelain)"
+run "$base/work/super" >/dev/null; keeps "a taken out submodule" "$base/work/super"
+# A checked out submodule, where `.git` is a file: all pushed it goes, with a commit on a side branch that no remote has it is held.
+for state in pushed lone; do git_ -c protocol.file.allow=always clone -q --recurse-submodules --branch super "$base/work/seed" "$base/work/sub-$state" 2>/dev/null; done
+git_ -C "$base/work/sub-lone/sub" checkout -q -b side; git_ -C "$base/work/sub-lone/sub" commit -q --allow-empty -m "chore: side"; git_ -C "$base/work/sub-lone/sub" checkout -q --detach origin/HEAD
+for state in pushed lone; do
+  [ -f "$base/work/sub-$state/sub/.git" ] || { echo "  $state: the submodule is not checked out"; fails=$((fails+1)); }
+  same_ "$state: clean status" "" "$(git_ -C "$base/work/sub-$state" status --porcelain)"
+done
+held_before="$(held_count)"; run "$base/work/sub-pushed" >/dev/null; same_ "a pushed submodule holds nothing" "$held_before" "$(held_count)"
+[ ! -e "$base/work/sub-pushed" ] || { echo "  a clone with a pushed submodule is still there"; fails=$((fails+1)); }
+run "$base/work/sub-lone" >/dev/null; keeps "a submodule with an unpushed branch" "$base/work/sub-lone"
+# A clone with everything pushed still goes without a hold.
+held_before="$(held_count)"; git_ clone -q "$base/work/seed" "$base/work/pushed"; run "$base/work/pushed" >/dev/null; same_ "a pushed clone holds nothing" "$held_before" "$(held_count)"
+[ ! -e "$base/work/pushed" ] || { echo "  a pushed clone is still there"; fails=$((fails+1)); }
+# A scratchpad that is a repository itself is held whole, and an empty scratchpad stays.
+pad="$base/claude-pad/p/s/scratchpad"; mkdir -p "$(dirname "$pad")"; git_ clone -q "$base/work/seed" "$pad"; echo u >"$pad/u"; echo i >"$pad/i"; git_ -C "$pad" add i
+out="$(run --dry-run "$pad")"; [ -f "$pad/u" ] || { echo "  a dry run emptied a scratchpad"; fails=$((fails+1)); }
+out="$(run "$pad")"; rc=$?; check "a scratchpad that is a repository" 0 "$rc"; held_has "its untracked file" "$pad/u" u; held_has "its staged file" "$pad/i" i
+[ -d "$pad" ] && [ -z "$(/bin/ls -A "$pad")" ] || { echo "  the scratchpad is not an empty folder"; fails=$((fails+1)); }
 # A link named with a slash at its end is still the link: it goes, and what it points to stays.
 mkfile "$base/work/lnk-target/f"; ln -s "$base/work/lnk-target" "$base/work/lnk"
 out="$(run "$base/work/lnk/")"; rc=$?; check "a link with a slash" 0 "$rc"
