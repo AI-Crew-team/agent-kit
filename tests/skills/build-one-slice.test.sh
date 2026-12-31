@@ -31,6 +31,13 @@ needs "build: the claim's flags" "$(grep -F -- '--claim' "$BUILD")" '--mode buil
 matches "build: the merge replaces git merge" "$skill" 'slice-run <N> --merge'
 matches "build: what could start" "$skill" 'slice-run <N> --ready'
 needs "build: taking a claim over" "$skill" '--take-over'
+low="$(grep -F '**Context runs low** inside a slice' "$BUILD")"
+needs "build: a slice out of context is given back" "$low" 'slice-run <N> --release <id>' '/build <N> slice:<id>'
+matches "build: commit what is green before the release" "$low" 'commit.*--release'
+# loop.stall is the wait only for a session that died without releasing its claim
+stalls="$(awk '{ gsub(/\. /, ".\n"); print }' <<<"$low" | grep -F 'loop.stall')"
+[ -z "$stalls" ] || ! grep -qviE -- 'die|without releas' <<<"$stalls" ||
+  { echo "  build: waiting for loop.stall is still said of a session that released: $stalls"; fails=$((fails+1)); }
 matches "build: the last merge prints finish" "$skill" '`finish`'
 matches "build: a failed merge is repaired and merged again" "$skill" '--merge.*again'
 needs "build: an item started the old way" "$skill" 'slice-run/run.json' 'build-progress.md'

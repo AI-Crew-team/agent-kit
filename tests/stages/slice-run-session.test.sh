@@ -14,6 +14,7 @@ readonly CLAUDE_ONE=claude-session-one CLAUDE_TWO=claude-session-two CLAUDE_THRE
 readonly CODEX_ONE=codex-thread-one CODEX_TWO=codex-thread-two
 readonly FINISH_LINE=finish FINISH_FILE=finish.json HANDOFF_FILE=playtest-handoff.md
 readonly FLAG_TAKE_OVER=--take-over
+readonly STATE_CHECKING=checking STATE_STOPPED=stopped RELEASED_KEY=released UNCOMMITTED_FILE=half.txt
 
 # item NAME [ID:BLOCKERS]...: a scene whose order is a build order in planning-handoff.md, with no brief.md yet (the
 # session writes it after the claim). The T3 threads of the scene exist, all but T3_GONE.
@@ -49,6 +50,17 @@ three() { who "$T3_THREE" "$CLAUDE_THREE" -; }
 claim() { sr "$ITEM" --claim "$@" --mode build --parent "$PARENT" --worktree "$pwt"; }   # claim [ID] [--take-over]
 merge() { sr "$ITEM" --merge "$1"; }
 ready() { sr "$ITEM" --ready; }
+give_back() { sr "$ITEM" --release "$1"; }   # (release is the stub workers' signal in slice-run-lib.sh)
+one_line() { [ "$(printf '%s\n%s\n' "$out" "$err" | grep -c .)" = 1 ] || say "want one line, got: $(printf '%s | %s' "$out" "$err" | tr '\n' ';')"; }
+# release_refused ID: exit 1 with one line, and the record is as it was.
+release_refused() {
+  local before after
+  before="$(cat "$H/slice-run/$1.json" 2>/dev/null)"
+  give_back "$1"; want_rc "$EXIT_FAIL"; one_line
+  after="$(cat "$H/slice-run/$1.json" 2>/dev/null)"
+  [ "$before" = "$after" ] || say "a refused --release changed the record of $1"
+}
+set_state() { jq -c --arg s "$2" '.state = $s' "$H/slice-run/$1.json" >"$S/rec" && cp "$S/rec" "$H/slice-run/$1.json"; }   # set_state ID STATE
 said() { jq -r ".$1 // empty" <<<"$out" 2>/dev/null; }   # said KEY: a key of the JSON the call printed
 has_value() { jq -e --arg v "$2" '[.. | strings] | index($v) != null' "$1" >/dev/null 2>&1; }   # has_value FILE VALUE
 want_value() { has_value "$1" "$2" || say "${1##*/} does not hold '$2': $(tr '\n' ' ' <"$1" 2>/dev/null)"; }
@@ -176,6 +188,74 @@ scene_take_over() {
   no_launch
 }
 
+# --- --release: the session that holds a claim gives it back ---------------------------------------------------------------
+scene_release() {
+  item released ${SL_A}:- ${SL_B}:-
+  one; take ${SL_A}
+  local claimed wt base made
+  claimed="$(jq -S . <<<"$out" 2>/dev/null)" wt="$CWT" base="$(rec ${SL_A} base)"
+  commit_in ${SL_A} a.txt work; made="$(git -C "$CWT" rev-parse HEAD)"
+  give_back ${SL_A}; want_rc "$EXIT_OK"
+  [ "$out" = "released ${SL_A}" ] || say "want 'released ${SL_A}', got: $out$err"
+  want_state ${SL_A} ready
+  [ "$(rec ${SL_A} branch)" = "$PARENT--${SL_A}" ] && [ "$(rec ${SL_A} base)" = "$base" ] || say "the record lost its branch or base"
+  jq -e --arg k "$RELEASED_KEY" 'to_entries | any((.key | contains($k)) and (.value | tostring) != "")' "$H/slice-run/${SL_A}.json" >/dev/null 2>&1 ||
+    say "the record has no released mark"
+  want_no_value "$H/slice-run/${SL_A}.json" "$T3_ONE"; want_no_value "$H/slice-run/${SL_A}.json" "$CLAUDE_ONE"
+  [ -d "$wt" ] && [ "$(git -C "$wt" rev-parse HEAD)" = "$made" ] || say "the worktree or its commit is gone"
+  ready; want_line "$(ready_line ${SL_A})"
+  two
+  claim ${SL_A}; want_rc "$EXIT_OK"
+  [ "$(jq -S . <<<"$out" 2>/dev/null)" = "$claimed" ] || say "the next claim prints '$out', want the same as the first: $claimed"
+  [ "$(git -C "$repo" rev-parse --verify --quiet "$PARENT--${SL_A}")" = "$made" ] || say "the branch lost the commit"
+  want_state ${SL_A} running
+  want_value "$H/slice-run/${SL_A}.json" "$T3_TWO"; want_value "$H/slice-run/${SL_A}.json" "$CLAUDE_TWO"
+  one
+  claim ${SL_A}; want_rc "$EXIT_FAIL"
+  no_launch
+}
+scene_release_frees() {   # a released slice is ready: it frees its place among the three, and a --claim without an id takes it
+  item frees ${SL_A}:- ${SL_B}:- ${SL_C}:- ${SL_D}:-
+  one; take ${SL_A}
+  two; take ${SL_B}; take ${SL_C}
+  claim ${SL_D}; want_rc "$EXIT_FAIL"
+  one; give_back ${SL_A}; want_rc "$EXIT_OK"
+  two; claim ${SL_D}; want_rc "$EXIT_OK"
+  give_back ${SL_D}; want_rc "$EXIT_OK"
+  three; claim; want_rc "$EXIT_OK"
+  [ "$(said slice)" = ${SL_A} ] || say "--claim took '$(said slice)', want the released ${SL_A}"
+}
+scene_release_refused() {
+  item norelease ${SL_A}:- ${SL_B}:${SL_A} ${SL_C}:-
+  one; built ${SL_A}
+  two
+  release_refused ${SL_A}                                   # another session holds it
+  one
+  release_refused ${SL_C}                                   # not claimed
+  release_refused ${SL_B}                                   # not claimed, and waiting
+  set_state ${SL_A} "$STATE_CHECKING"; release_refused ${SL_A}
+  set_state ${SL_A} "$STATE_STOPPED"; release_refused ${SL_A}
+  set_state ${SL_A} running
+  merge ${SL_A}; want_rc "$EXIT_OK"
+  release_refused ${SL_A}                                   # merged
+  take ${SL_C}; give_back ${SL_C}; want_rc "$EXIT_OK"
+  release_refused ${SL_C}                                   # released already
+}
+scene_release_uncommitted() {
+  item uncommitted
+  one; take ${SL_A}; commit_in ${SL_A} a.txt work
+  sr_own "$CWT"
+  echo more >>"$CWT/a.txt"
+  release_refused ${SL_A}; want_in "a changed file" "$CWT" "$out$err"
+  git -C "$CWT" checkout -q -- a.txt
+  echo half >"$CWT/$UNCOMMITTED_FILE"
+  release_refused ${SL_A}; want_in "a new file" "$CWT" "$out$err"
+  [ -f "$CWT/$UNCOMMITTED_FILE" ] || say "a refused --release removed the file"
+  rm -f "${CWT:?}/$UNCOMMITTED_FILE"
+  give_back ${SL_A}; want_rc "$EXIT_OK"
+  want_state ${SL_A} ready
+}
+
 # --- --merge -----------------------------------------------------------------------------------------------------------------
 scene_merge() {
   item merge ${SL_A}:- ${SL_B}:-
@@ -261,7 +341,7 @@ scene_finish_by_claim() {   # every slice merged and nobody holds the finish (th
 }
 
 scenes ready first_claim refused same_claude same_t3 same_codex same_terminal other_terminal other_both other_codex \
-  other_field take_over merge merge_refused_review merge_failed_check merge_conflict finish_by_merge finish_by_claim
+  other_field take_over release release_frees release_refused release_uncommitted merge merge_refused_review merge_failed_check merge_conflict finish_by_merge finish_by_claim
 
 [ "$fails" = 0 ] && echo "slice-run-session: all tests pass"
 [ "$fails" -eq 0 ] || exit 1
