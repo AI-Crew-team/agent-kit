@@ -14,6 +14,7 @@
 #     each call started before the start budget (4 s; AGENT_KIT_NEXT_STEP_START_BUDGET_S sets another, a positive whole number). The block asks the agent to name the right command in plain text.
 #   In prose, suppress a refusal that asks for the stage command the owner already started.
 #   A chain under another heading is read as prose, so only each item's earliest stage is checked.
+#   A ship command (/approve-ship, /auto-ship) is no stage command, so it is never part of a chain.
 # When the last stage command typed in the transcript is `/build <N>`, kit/bin/gates/build-ended N must exit 0.
 # A build that finished slice review still needs a handoff. A later /playtest or /release command ends the build
 # check because the item may have landed and its branch may have been deleted.
@@ -44,6 +45,10 @@
 # ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
 # for which no loop starts). With no Run next section, `not ready` counts only on a
 # `Verdict:` line (bold or not).
+# The parent's command (kit/bin/stages/parent-command) adds two rules. Under Run next, a `/build <N> slice:X` line, and a
+# `/planning <N>` beside a ship command of the same item, ask for no thread. A planning done heading with no Run next, whose
+# parent-command lines ship that item, is sent back to print those lines instead of opening a thread; when parent-command
+# fails or prints something else (an XL, one slice), the rule above holds.
 # Misses: a command without its slash ("playtest 8"), one only further up the message, and other projects than cwd's. For the
 # handoff: prose with neither a Run next stage command nor a done heading, a heading without an id that has a digit, and a
 # transcript the hook cannot read.
@@ -78,6 +83,8 @@ readonly EXIT_REFUSED=1
 readonly THREAD_HANDOFF=stages/thread-handoff
 readonly AUTOLOOP_ON=stages/autoloop-on
 readonly HANDOFF_PHRASE="the stage ended and no thread was opened"
+readonly PARENT_PHRASE="the stage ended without the parent's command"
+readonly PARENT_COMMAND=stages/parent-command
 readonly LAUNCH_TOOLS='(t3_thread_launch|create_threads)$'
 readonly SLIM_PREFIX=next-step-slim
 readonly FENCE_LINE='^\s*```'
@@ -119,7 +126,7 @@ readonly HANDOFF_SEEN_JQ='
   | if ([$launches[] | . as $l | select($l.k >= $turn or (([$results[] | select(.id == $l.id and (.err | not))] | length > 0) and $l.k > $typed))] | length > 0)
        or ([$e[] | select(.key > $turn and .value.type == "user" and .value.isMeta == true)
             | .value.message.content | (if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end)
-            | select(contains($phrase))] | length > 0)
+            | select(contains($phrase) or contains($parent))] | length > 0)
     then "skip" else empty end'
 readonly ALIAS_LINE_TO_PAIR='s|^.*/skills/\([^/]*\)/SKILL\.md:<!-- agent-kit alias-of: \([a-z-]*\) -->$|\1=\2|p'
 
@@ -171,7 +178,15 @@ handoff_target() {
   if [ "$runnext" = true ]; then
     [ "$(printf '%s\n' "$cmds" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] || return 0
     printf '%s\n' "$tail" | grep -qi 'in this session' && return 0
-    printf '%s\n' "$cmds" | awk '$2 != "" && $1 != "release" { print $1, $2 }'
+    local cstage cid
+    read -r cstage cid <<<"$(printf '%s\n' "$cmds" | awk '$2 != "" && $1 != "release" { print $1, $2 }')"
+    [ -n "$cid" ] || return 0
+    # The parent's second line is no stage that ended: the owner picks between it and the ship command.
+    case "$cstage" in
+      build) ! printf '%s\n' "$tail" | grep -Eq "/build\`?[[:space:]]+#?$cid\`?[[:space:]]+slice:" || return 0 ;;
+      planning) ! printf '%s\n' "$tail" | grep -Eq "[/\$](approve|auto)-ship\`?[[:space:]]+#?$cid($|[^A-Za-z0-9_-])" || return 0 ;;
+    esac
+    echo "$cstage $cid"
     return 0
   fi
   case "$hstage" in
@@ -192,11 +207,23 @@ handoff_problem() {
   read -r hstage hid hnr <<<"$(printf '%s\n' "$text" | done_heading)"
   read -r stage n <<<"$(handoff_target)"
   [ -n "$n" ] || return 0
-  skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
+  skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg parent "$PARENT_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
   [ -z "$skip" ] || return 0
   if [ "$hstage" = planning ] && [ "$stage" != planning ]; then   # an XL names its first child's /planning and starts no loop
     [ $((SECONDS - started)) -lt "$budget" ] || return 0
     (cd "$cwd" && "$bin/$AUTOLOOP_ON" "$hid" >/dev/null 2>&1) && return 0
+  fi
+  if [ "$hstage" = planning ] && [ "$runnext" = false ] && [ -x "$bin/$PARENT_COMMAND" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || return 0
+    local lines
+    lines="$(cd "$cwd" && "$bin/$PARENT_COMMAND" "$hid" 2>/dev/null)" || lines=""
+    # Only lines that ship this item count: an XL names its children, and keeps the thread rule.
+    case "$lines" in
+      *"approve-ship $hid\`"*)
+        printf '%s. Run kit-bin/stages/parent-command %s --in-t3 and print its lines word for word under Run next, after the /clear line. Open no thread: the owner types the ship command.' \
+          "$PARENT_PHRASE" "$hid"
+        return 0 ;;
+    esac
   fi
   case "$passed" in
     *"$stage $n"$'\n'*) ;;

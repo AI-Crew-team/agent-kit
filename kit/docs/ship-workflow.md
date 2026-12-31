@@ -169,6 +169,8 @@ Decide everything else yourself, and list those calls in the report.
 
 Last message, in this order: the CR link and the driver (`kit-bin/host/code-host driver`); the item id and its path, with each Done when line and its proof; the head commit (and the merge commit after a merge); the proof lines; the models that ran each role, and a missing Sol or skipped test agent; the review outcome (rounds, findings fixed, findings declined with the reason); the door; each call you made without asking; and `Tracker:` lines the write mode left to the owner. In a flow project, tracker moments in mode `ask` become `Tracker:` lines here; the fast track asks no question about them.
 
+A run that landed, or left ready, an item with a `Parent: <id>` line in its planning handoff ends the report with the lines of `kit-bin/stages/parent-command <parent>`, word for word (`--tool codex` in Codex, `--in-t3` in T3 Code).
+
 ## Where a client differs
 
 | Client | What is missing or different |
