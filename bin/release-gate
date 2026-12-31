@@ -7,7 +7,10 @@
 # It then runs the full kit/bin/doctor (no options) in that worktree, once, after the suites, and refuses the push when it fails;
 # a tag commit without kit/bin/doctor skips it. A doctor that passed is recorded in the ledger for the tree (identity
 # release-doctor) and not run again on the same tree; a failing one is never recorded, and without a ledger, or one that
-# cannot answer, doctor runs. A suite is read from the second field of a `pass <suite> <N>s` line.
+# cannot answer, doctor runs. A suite is read from the second field of its result line.
+# Every suite asked for needs one result line (tests/run.sh says what the words mean): a missing, doubled, unknown or malformed
+# line, a SKIP or a FAIL refuses the push, whatever the runner's exit code. A suite that can lack a tool, and tests/live/, run at
+# every release: their pass in the ledger is not used. On a Mac the tests/linux-* suites are named as pending for Linux.
 # It also runs bin/lint-shell over every shell file there, since a commit lints only its staged files.
 # A push without a tag runs nothing here. Commits run no suite; bin/tests-affected runs the affected ones while working.
 # Reads git's pre-push lines on stdin: <local ref> <local sha> <remote ref> <remote sha>.
@@ -21,12 +24,109 @@ readonly RUN_OUT=run.out
 readonly WORKTREE_DIR=wt
 readonly LEDGER_MISSING=missing
 readonly LEDGER_RECORD=record
-readonly PASS_LINE='^pass '
+readonly RESULT_PASS=pass RESULT_FAIL=fail
 readonly SUITE_FIELD=2
 readonly FAIL_LINE='^FAIL '
 readonly LINT_PATH=bin/lint-shell
 readonly DOCTOR_PATH=kit/bin/doctor
 readonly DOCTOR_IDENTITY=release-doctor
+readonly PROTOCOL_LINE='^readonly RESULT_PROTOCOL=2$'   # in the tag's tests/run.sh: it prints pass, FAIL, SKIP or PENDING per suite
+readonly LIVE_PATTERN='^tests/live/'
+readonly INCOMPLETE_CALL='(^|[^A-Za-z0-9_-])incomplete "'
+readonly LINUX_PATTERN='^tests/linux-[^/]*[.]test[.]sh$'
+readonly LINUX_SYSTEM=Linux
+readonly GREP_ERROR=2 COMM_ONLY_FIRST=-23
+
+# always_run: the suites of $suites whose pass in the ledger proves too little, one per line. A live suite asks a service that
+# changes, and a suite that calls incomplete needs tools that its key does not hold. Exit 1 when the suites cannot be read.
+always_run() {
+  local found rc
+  command -p grep "$LIVE_PATTERN" <<<"$suites"
+  # shellcheck disable=SC2086
+  found="$(cd "$wt" && command -p grep -lE "$INCOMPLETE_CALL" $suites)"; rc=$?
+  [ "$rc" -lt "$GREP_ERROR" ] || return 1
+  [ -z "$found" ] || echo "$found"
+}
+# results_problem FILE: what is wrong with the result lines in FILE, one line each: every suite of $run_list has exactly one
+# well-formed line, and no other suite has one. Prints nothing when all is well.
+results_problem() {
+  # the list comes on stdin: the awk of macOS refuses a line break in a -v value
+  awk '
+    FNR == NR { w[++n] = $0; want[$0] = 1; next }
+    /^(pass|FAIL|SKIP|PENDING)([ \t]|$)/ {
+      if ($0 !~ /^(pass|FAIL|SKIP|PENDING) [^ ]+ [0-9]+s$/) { print "malformed result line: " $0; next }
+      if (!($2 in want)) print "a result for a suite that was not asked for: " $2
+      else if (seen[$2]++) print "two results for " $2
+    }
+    END { for (i = 1; i <= n; i++) if (!(w[i] in seen)) print "no result for " w[i] }' - "$1" <<<"$run_list"
+}
+# suites_with WORD FILE: the suites whose result line in FILE starts with WORD
+suites_with() { awk -v word="$1" -v n="$SUITE_FIELD" '$1 == word && /^[^ \t]/ { print $n }' "$2"; }
+# record_results RESULT SUITES: one ledger call for all of them, as the keys share one cache; never with an empty list
+record_results() {
+  [ "$use_ledger" -eq 1 ] && [ -n "$2" ] || return 0
+  # shellcheck disable=SC2086
+  (cd "$wt" && "$ledger" "$LEDGER_RECORD" --result "$1" $2 >/dev/null 2>&1) || true
+}
+# run_suites: run what the ledger does not answer for on $wt, the tag's commit, and record it. Exit 1 when the suites do not
+# prove the commit. Uses $ledger, the ledger of $wt.
+run_suites() {
+  local suites run_list reusable always="" use_ledger=0 checked=0 out="$wt/../$RUN_OUT"
+  local miss rc tee_rc problem pending skipped short
+  local -a codes
+  short="$(git rev-parse --short "$commit")"
+  # every suite by name, tests/live/ included: run.sh with no names leaves live/ out
+  suites="$(git -C "$wt" ls-files "$SUITES_GLOB")" || { echo "release-gate: cannot list the suites of $tag" >&2; return 1; }
+  [ -n "$suites" ] || { echo "release-gate: $tag has no suite" >&2; return 1; }
+  run_list="$suites"; reusable="$suites"
+  # an older tag's runner prints no such results: its lines are read as they were
+  ! command -p grep -q "$PROTOCOL_LINE" "$wt/$RUNNER" || checked=1
+  if [ -x "$ledger" ]; then
+    use_ledger=1
+    if [ "$checked" -eq 1 ]; then
+      if always="$(always_run | sort -u)"; then
+        reusable="$(sort <<<"$suites" | comm "$COMM_ONLY_FIRST" - <(sort <<<"$always"))"
+      else reusable=""; always="$suites"; fi
+    fi
+    miss=""
+    if [ -n "$reusable" ]; then
+      # shellcheck disable=SC2086
+      miss="$(cd "$wt" && "$ledger" "$LEDGER_MISSING" $reusable 2>/dev/null)" || { use_ledger=0; always=""; miss="$suites"; }
+    fi
+    run_list="$(printf '%s\n%s\n' "$always" "$miss" | sed '/^$/d' | sort -u)"
+  fi
+  if [ -z "$run_list" ]; then
+    echo "release-gate: every suite has a pass in the ledger for $tag ($short); nothing to run"
+    return 0
+  fi
+  if [ "$use_ledger" -eq 1 ]; then echo "release-gate: running the suites with no pass in the ledger on $tag ($short)"
+  else echo "release-gate: running every suite on $tag ($short)"; fi
+  # shellcheck disable=SC2086
+  "$wt/$RUNNER" $run_list 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}"); rc="${codes[0]}"; tee_rc="${codes[1]}"
+  if [ "$checked" -eq 0 ]; then
+    record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
+    [ "$rc" -eq 0 ] && ! command -p grep -q "$FAIL_LINE" "$out"
+    return
+  fi
+  [ "$tee_rc" -eq 0 ] || { echo "release-gate: the results could not be saved" >&2; return 1; }
+  problem="$(results_problem "$out")" || problem="the results could not be read"
+  if [ -n "$problem" ]; then sed 's/^/release-gate: /' <<<"$problem" >&2; return 1; fi
+  skipped="$(suites_with SKIP "$out")"; pending="$(suites_with PENDING "$out")"
+  if [ "$rc" -ne 0 ] && [ -z "$skipped" ] && ! command -p grep -q "$FAIL_LINE" "$out"; then
+    echo "release-gate: the runner failed (exit $rc) and names no suite for it" >&2; return 1
+  fi
+  record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
+  record_results "$RESULT_FAIL" "$(printf '%s\n%s\n' "$(suites_with FAIL "$out")" "$skipped" | sed '/^$/d')"
+  if [ -n "$pending" ]; then
+    if [ "$(uname -s)" = "$LINUX_SYSTEM" ] || [ -n "$(command -p grep -v "$LINUX_PATTERN" <<<"$pending")" ]; then
+      echo "release-gate: a suite is pending that belongs here: $(tr '\n' ' ' <<<"$pending")" >&2; return 1
+    fi
+    echo "release-gate: these suites count on Linux only and have no result yet. Run them there on $commit before the Linux packages are published:"
+    sed 's/^/  /' <<<"$pending"
+  fi
+  [ -z "$skipped" ] || echo "release-gate: a suite lacks a tool here (see its SKIP line)" >&2
+  [ "$rc" -eq 0 ] && [ -z "$skipped" ] && ! command -p grep -q "$FAIL_LINE" "$out"
+}
 top="$(git rev-parse --show-toplevel)" || exit 1
 # a push from a linked worktree sets GIT_DIR: left in place, the ledger is read for that worktree's commit, not the tag's
 # shellcheck disable=SC2046  # one word per variable
@@ -41,31 +141,10 @@ while read -r lref lsha _rref _rsha; do
   hold="$(mktemp -d)" && hold="$(cd "$hold" && pwd -P)" || { echo "release-gate: no temporary folder for $tag" >&2; status=1; continue; }
   wt="$hold/$WORKTREE_DIR"
   git -C "$top" worktree add -q --detach "$wt" "$commit" || { echo "release-gate: no worktree for $tag" >&2; status=1; continue; }
-  ledger="$wt/$LEDGER_PATH"; use_ledger=0
-  # every suite by name, tests/live/ included: run.sh with no names leaves live/ out
-  suites="$(git -C "$wt" ls-files "$SUITES_GLOB")"; run_list="$suites"
-  if [ -x "$ledger" ]; then
-    # shellcheck disable=SC2086
-    if miss="$(cd "$wt" && "$ledger" "$LEDGER_MISSING" $suites 2>/dev/null)"; then use_ledger=1; run_list="$miss"; fi
-  fi
-  if [ "$use_ledger" -eq 1 ] && [ -z "$run_list" ]; then
-    echo "release-gate: every suite has a pass in the ledger for $tag ($(git rev-parse --short "$commit")); nothing to run"
-  else
-    if [ "$use_ledger" -eq 1 ]; then echo "release-gate: running the suites with no pass in the ledger on $tag ($(git rev-parse --short "$commit"))"
-    else echo "release-gate: running every suite on $tag ($(git rev-parse --short "$commit"))"; fi
-    out="$wt/../$RUN_OUT"
-    # shellcheck disable=SC2086
-    "$wt/$RUNNER" $run_list 2>&1 | tee "$out"; rc="${PIPESTATUS[0]}"
-    if [ "$use_ledger" -eq 1 ]; then
-      # one record call for every passed suite: the keys share one cache
-      passed="$(command -p grep "$PASS_LINE" "$out" | awk -v n="$SUITE_FIELD" '{print $n}')"
-      # shellcheck disable=SC2086
-      [ -z "$passed" ] || (cd "$wt" && "$ledger" "$LEDGER_RECORD" $passed >/dev/null 2>&1) || true
-    fi
-    if [ "$rc" -ne 0 ] || grep -q "$FAIL_LINE" "$out"; then
-      echo "release-gate: suites fail on $tag; push refused" >&2
-      status=1
-    fi
+  ledger="$wt/$LEDGER_PATH"
+  if ! run_suites; then
+    echo "release-gate: suites fail on $tag; push refused" >&2
+    status=1
   fi
   # commits lint only their staged files (lefthook.yml); a tag lints every shell file on its commit
   if [ -x "$wt/$LINT_PATH" ] && ! (cd "$wt" && "$LINT_PATH"); then

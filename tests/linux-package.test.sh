@@ -418,8 +418,7 @@ for i in "${!ARCHIVES[@]}"; do
 done
 if [ -n "$missing" ]; then
   [ -z "$asked_tools" ] || fail "AGENT_KIT_TEST_LINUX_TOOLS=$asked_tools lacks:$missing"
-  echo "  SKIP the packages: contents, dependencies, repository files, signing, a complete download and a start from"
-  echo "  the unpacked package. No pinned archives in $tools (run packaging/fetch-linux-tools)."
+  incomplete "the packages (contents, dependencies, repository files, signing, a complete download, a start from the unpacked package): no pinned archives in $tools; run packaging/fetch-linux-tools"
   finish
 fi
 
@@ -769,15 +768,15 @@ if command -v gpg >/dev/null 2>&1 && command -v gpgv >/dev/null 2>&1; then
     fail "a wrong passphrase passes"
   [ -z "$(files_in "$tmp/out-sign")" ] || fail "a failed signing leaves: $(files_in "$tmp/out-sign")"
 else
-  echo "  SKIP signing: no gpg and gpgv"
+  incomplete "signing: no gpg and gpgv"
 fi
 
 # --- a start from the unpacked package --------------------------------------------------------------------------------
-if [ "$(uname -s)" != Linux ]; then echo "  SKIP the start from the unpacked package: Linux only"; finish; fi
+if [ "$(uname -s)" != Linux ]; then incomplete "the start from the unpacked package: Linux only"; finish; fi
 case "$(uname -m)" in
   x86_64) host_arch=amd64 ;;
   aarch64|arm64) host_arch=arm64 ;;
-  *) echo "  SKIP the start from the unpacked package: no package for $(uname -m)"; finish ;;
+  *) incomplete "the start from the unpacked package: no package for $(uname -m)"; finish ;;
 esac
 file="$tmp/out/agent-kit_$PLAIN-1_$host_arch.deb"
 [ -f "$file" ] || { fail "no package to start from"; finish; }

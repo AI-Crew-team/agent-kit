@@ -21,8 +21,8 @@ refused() {   # refused LABEL REGEX: exit 1, the reason, no workflow, no tag, no
   is "$1: no workflow started" 0 "$(calls "$DISPATCH")"
   is "$1: no tag made" "" "$(local_tag "${3:-$VERSION}")"
 }
-refused_cheaply() {   # refused_cheaply LABEL REGEX: refused, before the Windows build and the gate
-  refused "$1" "$2"
+refused_cheaply() {   # refused_cheaply LABEL REGEX [VERSION]: refused, before the Windows build and the gate
+  refused "$1" "$2" "${3:-$VERSION}"
   is "$1: no Windows build" 0 "$(calls '^build-windows-package')"
   is "$1: no gate" 0 "$(calls '^release-gate')"
 }
@@ -102,7 +102,7 @@ release check "$VERSION"
 is "variable not readable: goes on" "$RC_DONE" "$rc"
 says "variable not readable: says so" 'LINUX_PACKAGES'
 
-# --- the node_modules of the code checks, without which their suites skip and count as passed
+# --- the node_modules of the code checks, without which the gate refuses
 new_case no-modules; NODE_MODULES=""
 refused_cheaply "AGENT_KIT_TEST_NODE_MODULES unset" 'AGENT_KIT_TEST_NODE_MODULES'
 for missing in oxlint vue; do
@@ -220,16 +220,16 @@ is "gh keeps failing: exit code" "$RC_STOP" "$rc"
 is "gh keeps failing: no tag" "" "$(local_tag "$VERSION")"
 
 # --- a rehearsal
-new_case rehearsal; export FAKE_UNAME=Linux; NODE_MODULES=""
+new_case rehearsal-no-modules; NODE_MODULES=""
+refused_cheaply "rehearsal without node_modules" 'AGENT_KIT_TEST_NODE_MODULES' "$REHEARSAL"
+NODE_MODULES="$work/node_modules"
+new_case rehearsal; export FAKE_UNAME=Linux
 changelog "$repo" "## Unreleased" "" "- soon"; commit_main "docs: x" push
 release check "$REHEARSAL"
 is "rehearsal on Linux: exit code" "$RC_DONE" "$rc"
 says "rehearsal on Linux: the bash of a Mac is unproved" "$MAC_BASH"
-is "rehearsal without node_modules: their suites are unproved" yes \
-  "$(grep -i unproved <<<"$out" | grep -qiE 'oxlint|vue|AGENT_KIT_TEST_NODE_MODULES' && echo yes)"
 is "rehearsal: the tag" "$(g rev-parse HEAD)" "$(local_tag "$REHEARSAL")"
 is "rehearsal: no published run for itself" 0 "$(calls "^dispatched published $REHEARSAL")"
 unset FAKE_UNAME
-NODE_MODULES="$work/node_modules"
 
 exit "$fails"

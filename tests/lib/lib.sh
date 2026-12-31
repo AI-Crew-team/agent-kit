@@ -5,6 +5,8 @@ set -uo pipefail   # no -e: tests check exit codes
 # git call would act on the real repo. Every suite sources this file, so clear them here, before any git call.
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/results/incomplete.sh
+source "$src/tests/results/incomplete.sh"
 # playtest-verdict asks for a `## Only you can check` section only when the Head commit is dated 1 January 2027 or later. Fixtures commit
 # with today's clock, so the suites that do not test that rule pin the day to the far future; the one that does sets its own.
 export AGENT_KIT_OWNER_SECTION_FROM=9999999999

@@ -28,7 +28,7 @@ if [ -n "${AGENT_KIT_TEST_NODE_MODULES:-}" ] && [ -x "$oxlint" ]; then
   out="$(cd "$tmp/oxlint" && "$oxlint" --deny-warnings . 2>&1)"; rc=$?
   exits "oxlint has no finding in the copied folders" "$EXIT_DONE"
 else
-  echo "  skipped: no oxlint; set AGENT_KIT_TEST_NODE_MODULES to run it on the copied folders"
+  incomplete "no oxlint; set AGENT_KIT_TEST_NODE_MODULES to run it on the copied folders"
 fi
 
 # --- a runner that takes every test file under the root ----------------------------------------------------------------------
@@ -120,4 +120,4 @@ answers new-formatted "$newfmt"
 built "a new project with oxfmt"
 ignored "a new project with oxfmt"
 matches "a new project with oxfmt: the hand-over says so" "$PLAN_WORD" "$out"
-exit "$fails"
+end_suite "$fails"

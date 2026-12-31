@@ -10,9 +10,9 @@
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 
-[ "$(uname -s)" = Linux ] || { echo "skip: the packages are published from Linux only"; exit 0; }
+[ "$(uname -s)" = Linux ] || { incomplete "the packages are published from Linux only"; finish; }
 for need in dpkg-deb gpg gpgv python3 openssl jq; do
-  command -v "$need" >/dev/null 2>&1 || { echo "skip: no $need on this computer"; exit 0; }
+  command -v "$need" >/dev/null 2>&1 || { incomplete "no $need on this computer"; finish; }
 done
 
 readonly PUBLISHER=packaging/publish-linux WORKFLOW="$src/.github/workflows/linux.yml"
@@ -164,7 +164,7 @@ nfpm_archive="$TOOLS_DIR/nfpm_${NFPM_VERSION}_Linux_${nfpm_arch}.tar.gz"
 if [ -f "$nfpm_archive" ] && mkdir -p "$tmp/nfpm" && tar -xzf "$nfpm_archive" -C "$tmp/nfpm" nfpm; then
   nfpm="$tmp/nfpm/nfpm"
 else
-  echo "note: no nFPM $NFPM_VERSION in $TOOLS_DIR, so the rpms are written by hand and nFPM's signing is not tried"
+  incomplete "no nFPM $NFPM_VERSION in $TOOLS_DIR (packaging/fetch-linux-tools gets it), so the rpms are written by hand and nFPM's signing is not tried"
 fi
 
 # The stand-in builder says in $logs/builder what it was given, and refuses a sign key that nFPM 2.49.2 could not use.

@@ -172,7 +172,7 @@ done
 # =====================================================================================================================
 # The package's command
 # =====================================================================================================================
-if [ "$(uname -s)" != Linux ]; then echo "  SKIP the package's command: Linux only"; finish; fi
+if [ "$(uname -s)" != Linux ]; then incomplete "the package's command: Linux only"; finish; fi
 wrapper="$src/packaging/linux/agent-kit.sh"
 [ -f "$wrapper" ] || { fail "there is no packaging/linux/agent-kit.sh"; finish; }
 command_path="$tmp/usrbin/agent-kit"
