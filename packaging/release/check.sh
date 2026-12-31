@@ -9,6 +9,7 @@ readonly VARIABLE_FORBIDDEN='Resource not accessible'
 readonly GATE=bin/release-gate
 # where the suites of the code checks look for oxlint and vue
 readonly OXLINT_PATH=.bin/oxlint VUE_PATH=vue
+readonly FORMULA_CHECK=bin/check-formula
 readonly ZERO_SHA=0000000000000000000000000000000000000000
 
 HEAD_SHA=""
@@ -125,6 +126,13 @@ check_node_modules() {
   step_done "$missing: the suites that need oxlint or vue stay unproved"
 }
 
+check_formula() {
+  local said
+  step "the Homebrew formula"
+  said="$("$FORMULA_CHECK" "$HEAD_SHA" 2>&1)" || fail "$said"
+  step_done
+}
+
 run_check() {
   local newest linux windows published id
   check_machine
@@ -133,6 +141,7 @@ run_check() {
   check_version_and_changelog
   check_variable
   check_node_modules
+  check_formula
 
   step "the runs on $BRANCH_MAIN for $HEAD_SHA"
   gh_read release view -R "$REPOSITORY" --json tagName --jq "\"$ANSWER_MARK\", .tagName"

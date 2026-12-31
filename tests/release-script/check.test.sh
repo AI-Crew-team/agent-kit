@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bin/release check vX: every refusal of its early checks (the Homebrew formula among them), with no workflow started and no tag made; the order of the
-# steps; runs that are used again; a failed run, a failed gate and a main that moved leave no tag; success makes the tag on
+# bin/release check vX: every refusal of its early checks (the Homebrew formula among them), with no workflow started and
+# no tag made; the order of the steps; runs that are used again; a failed run, a failed gate and a main that moved leave no tag; success makes the tag on
 # the commit and pushes nothing. Stand-ins: stubs.sh and fake-gh.sh beside it.
 source "$(dirname "$0")/stubs.sh"
 readonly DISPATCH='^dispatched '

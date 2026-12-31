@@ -45,7 +45,7 @@ brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
 brew install AI-Crew-team/agent-kit/agent-kit
 ```
 
-Then type `agent-kit`, which downloads the kit on the first start.
+Then type `agent-kit`, which downloads the newest release of the kit on the first start.
 
 Without Homebrew, use the [install script](#other-linux-the-install-script), from its step 2. On a Mac it needs only `git` and `jq`.
 
