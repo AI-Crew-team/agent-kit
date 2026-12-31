@@ -128,7 +128,7 @@ for l in kit-bin kit-docs; do
   [ -L "$claude/$l" ] || fail "claude: $l is not a link"
   grep -qF "$(winback "$claude/$l")"$'\t' "$MKLINK_LOG" || fail "claude: $l was not made with mklink /J"
 done
-links="$(find "$claude/skills" -mindepth 1 -maxdepth 1 -type l | wc -l)"
+links="$(find "$claude/skills" -mindepth 1 -maxdepth 1 -type l | wc -l | tr -d ' ')"
 [ "$links" -gt 0 ] && [ "$(grep -cF "$(winback "$claude/skills")\\" "$MKLINK_LOG")" = "$links" ] || fail "claude: the $links skill links were not all made with mklink /J"
 
 # The ## Windows section, with the command that runs a kit-bin tool from PowerShell.
