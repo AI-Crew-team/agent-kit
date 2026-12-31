@@ -20,11 +20,7 @@ readonly EXIT_REFUSED=1 EXIT_USAGE=2 EXIT_NO_SIZE=3 EXIT_AGENT=4
 readonly HELP_LINES='2,13p'
 readonly TOOL=item-size
 readonly ITEM_FILE=item.md PLAN_FILE=planning-handoff.md
-readonly SIZE_LABEL=Size: ESTIMATE_LABEL='Size estimate:'
-readonly SIZE_KEY=.tracker.size
-readonly TRACKER_TIMEOUT_S=10
-readonly ITEM_PLACEHOLDER='<N>'
-readonly SIZE_PATTERN='^(XS|S|M|L|XL)$'
+readonly ESTIMATE_LABEL='Size estimate:'
 readonly NONE_WORD=none
 readonly SIZE_XS=XS SIZE_S=S SIZE_XL=XL
 readonly SOURCE_ITEM=item SOURCE_TRACKER=tracker SOURCE_ESTIMATE=estimate
@@ -35,7 +31,6 @@ usage() {
   exit "$EXIT_USAGE"
 }
 die() { echo "$TOOL: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
-is_size() { [[ $1 =~ $SIZE_PATTERN ]]; }
 
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -ge 1 ] || usage
@@ -87,32 +82,26 @@ fi
 item_word() {
   local word
   [ -n "$dir" ] && [ -f "$dir/$ITEM_FILE" ] || return 1
-  word="$(awk -v label="$1" 'index($0, label) == 1 { $0 = substr($0, length(label) + 1); print $1; exit }' "$dir/$ITEM_FILE" | tr -d '[:space:]')"
+  word="$(size_word "$dir/$ITEM_FILE" "$1")"
   is_size "$word" && printf '%s\n' "$word"
 }
 
 size="" from=""
-if size="$(item_word "$SIZE_LABEL")"; then
+if size="$(item_word "$LIB_SIZE_LABEL")"; then
   from="$SOURCE_ITEM"
 else
   size=""
   if [ -n "$tracker_given" ]; then
     [ "$tracker_value" = "$NONE_WORD" ] || size="$tracker_value"
   else
-    cmd="$(project_key "$SIZE_KEY")"
-    cmd="${cmd//"$ITEM_PLACEHOLDER"/$n}"
+    cmd="$(size_command "$n")"
     case "$cmd" in
       '') ;;
       "$LIB_AGENT_PREFIX"*)
         instruction="${cmd#"$LIB_AGENT_PREFIX"}"
         printf 'agent\t%s\n' "${instruction# }"
         exit "$EXIT_AGENT" ;;
-      *)
-        if size="$(cd "$(git rev-parse --show-toplevel)" && with_timeout "$TRACKER_TIMEOUT_S" sh -c "$cmd" 2>/dev/null </dev/null)"; then
-          size="$(printf '%s' "$size" | tr -d '[:space:]')"
-        else
-          size=""
-        fi ;;
+      *) size="$(tracker_size "$cmd")" ;;
     esac
   fi
   if is_size "$size"; then from="$SOURCE_TRACKER"

@@ -1,9 +1,12 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # the scripts that source this file use these names
-# Sourced by loop, tracker-moment, item-size, gates/next-step and project-checks/tracker-mcp.sh, never run: what the tracker scripts read from a handoff and from agent-kit.json.
+# Sourced by loop, tracker-moment, item-size, gates/next-step, parent-command and project-checks/tracker-mcp.sh, never run: what the tracker scripts read from a handoff and from agent-kit.json.
 readonly LIB_SLICES_KEY="Slices:"
 readonly LIB_SLICES_NONE=none
 readonly LIB_AGENT_PREFIX=agent:
+readonly LIB_SIZE_LABEL=Size: LIB_SIZE_KEY=.tracker.size
+readonly LIB_SIZE_PATTERN='^(XS|S|M|L|XL)$'
+readonly LIB_ITEM_PLACEHOLDER='<N>' LIB_TRACKER_TIMEOUT_S=10
 readonly LIB_WRITES_AUTO=auto
 readonly LIB_MCP_NONE=none   # tracker.mcp_server: the agent: lines need no MCP server
 readonly LIB_EXIT_FORK_FAILED=125 LIB_EXIT_EXEC_FAILED=127 LIB_EXIT_TIMED_OUT=124 LIB_WAIT_STATUS_SHIFT=8
@@ -31,4 +34,25 @@ with_timeout() {
     if (!$p) { setpgrp(0, 0); exec @ARGV or exit $exec_failed }
     local $SIG{ALRM} = sub { kill "KILL", -$p; waitpid $p, 0; exit $timed_out };
     alarm $t; waitpid $p, 0; exit($? >> $status_shift)' "$LIB_EXIT_FORK_FAILED" "$LIB_EXIT_EXEC_FAILED" "$LIB_EXIT_TIMED_OUT" "$LIB_WAIT_STATUS_SHIFT" "$@"
+}
+
+is_size() { [[ $1 =~ $LIB_SIZE_PATTERN ]]; }
+
+# size_word FILE LABEL: the first word after LABEL on its first line in FILE.
+size_word() {
+  awk -v label="$2" 'index($0, label) == 1 { $0 = substr($0, length(label) + 1); print $1; exit }' "$1" | tr -d '[:space:]'
+}
+
+# size_command ID: the tracker.size of the project (lib.sh) for that item, or nothing.
+size_command() {
+  local cmd
+  cmd="$(project_key "$LIB_SIZE_KEY")"
+  printf '%s' "${cmd//"$LIB_ITEM_PLACEHOLDER"/$1}"
+}
+
+# tracker_size CMD: what CMD prints, run from the checkout's top, spaces dropped; nothing when it fails or times out.
+tracker_size() {
+  local out
+  out="$(cd "$(git rev-parse --show-toplevel)" && with_timeout "$LIB_TRACKER_TIMEOUT_S" sh -c "$1" 2>/dev/null </dev/null)" || return 0
+  printf '%s' "$out" | tr -d '[:space:]'
 }
