@@ -185,6 +185,21 @@ for tool in $TOOLS; do
   done
 done
 
+# --- a marked branch (stages/loop-branch) in the call's folder is the loop --------------------------------------------------
+lb="$kit/bin/stages/loop-branch"
+if [ -x "$lb" ]; then
+  connector off; forget
+  git -C "$proj" switch -q -c loop-work
+  (cd "$proj" && "$lb" add loop-work >/dev/null 2>&1) || fail "loop-branch add failed"
+  for tool in $TOOLS; do silent "$tool, a marked branch" "$tool"; done
+  git -C "$proj" switch -q main
+  run "after the marked branch" claude
+  has "on an unmarked branch the line is back" "$ON_COMMAND" "$(line_of claude)"
+  git -C "$proj" branch -q -D loop-work
+else
+  fail "marked branch: kit/bin/stages/loop-branch is missing"
+fi
+
 [ ! -e "$tmp/curl.log" ] || fail "the hook ran curl"
 clean "$proj" "at the end"
 [ "$fails" = 0 ] && echo "lanify-reminder: all tests pass"
