@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `doctor` no longer reports the test of the Lanify reminder as failed when the kit lies behind a symbolic link, such as in a Mac's temporary folder.
+
 ## v0.0.7
 
 - **A reminder when a folder is not linked to Lanify.** In a project whose tracker is Lanify, the start of a session in Claude Code, Codex, Grok or Antigravity says in one line how to link the folder, at most once a week, until it is linked or you say no. `AGENT_KIT_LANIFY_REMINDER=off` turns it off. By hand in Codex: after the update, run `/hooks` and trust the new `lanify-reminder` entry.
