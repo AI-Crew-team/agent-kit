@@ -150,6 +150,15 @@ destroys "alter column type" migrations/0001.sql 'ALTER TABLE users ALTER COLUMN
 destroys "set data type" migrations/0001.sql 'ALTER TABLE users ALTER COLUMN age SET DATA TYPE text;'
 destroys "rename column" migrations/0001.sql 'ALTER TABLE users RENAME COLUMN name TO full_name;'
 destroys "rename table" migrations/0001.sql 'RENAME TABLE users TO accounts;'
+destroys "alter table rename to" migrations/0001.sql 'ALTER TABLE a RENAME TO b;'
+destroys "drop without COLUMN" migrations/0001.sql 'ALTER TABLE a DROP col;'
+destroys "drop schema" migrations/0001.sql 'DROP SCHEMA reports;'
+destroys "drop database" migrations/0001.sql 'DROP DATABASE reports;'
+destroys "lower case over two lines" migrations/0001.sql 'alter table a rename\n  to b;'
+destroys "renameTable" migrations/0001.js "exports.up = (db) => db.renameTable('users', 'accounts');"
+destroys "rename_table" db/migrate/0001_change.rb "class Change < Migration\n  def up\n    rename_table :users, :accounts\n  end\nend"
+# one function serves as both parts
+destroys "up and down cannot be told apart" migrations/0001.js "exports.down = exports.up = (db) => db.dropTable('notes');"
 for call in dropColumn dropTable renameColumn removeColumn changeColumn; do
   destroys "$call" migrations/0001.js "exports.up = (db) => db.$call('users', 'name');"
 done
@@ -183,6 +192,7 @@ harmless() {   # harmless LABEL FILE CONTENT
 harmless "a new nullable column" migrations/0001.sql 'ALTER TABLE users ADD COLUMN nickname text NULL;'
 harmless "a new table with a cascade rule" migrations/0001.sql 'CREATE TABLE notes (id int, user_id int REFERENCES users(id) ON DELETE CASCADE, updated_at timestamp);'
 harmless "a column made required" migrations/0001.sql 'ALTER TABLE users ALTER COLUMN age SET NOT NULL;'
+harmless "a dropped constraint" migrations/0001.sql 'ALTER TABLE a DROP CONSTRAINT c;'
 harmless "a drop only in a goose down section" migrations/0001.sql '-- +goose Up\nALTER TABLE users ADD COLUMN nickname text;\n-- +goose Down\nALTER TABLE users DROP COLUMN nickname;'
 harmless "a drop only in a sql-migrate down section" migrations/0001.sql '-- +migrate Up\nCREATE TABLE notes (id int);\n-- +migrate Down\nDROP TABLE notes;'
 harmless "a drop only in a dbmate down section" db/migrations/0001.sql '-- migrate:up\nCREATE TABLE notes (id int);\n-- migrate:down\nDROP TABLE notes;'
