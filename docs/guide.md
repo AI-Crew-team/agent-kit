@@ -175,7 +175,7 @@ For a project that is already set up, ask the agent to switch feature docs with 
 
 ## One change, four steps
 
-You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`.
+You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`. It files the task with a size from XS to XL.
 
 Type each command in a new session. Sessions leave files for each other in the project's `private/` folder, so nothing depends on an old chat. In a [shared project](#work-on-one-item-with-a-team) a teammate's session can start from the approved plan.
 
@@ -252,6 +252,8 @@ Not every change needs four steps.
 | A script you use once | Ask in plain words, without the kit's steps |
 
 If a change turns out to be hard to undo, `/auto-ship` stops and asks before it merges.
+
+In a project that is set up, both commands check the task's size first. A task of size M or larger needs `/planning`, so they stop and say so.
 
 Both commands also start from a plan file. Plan the change in one session and ask for a ship plan. The agent saves it and prints its path. Then open a new session and type one of these with that path:
 

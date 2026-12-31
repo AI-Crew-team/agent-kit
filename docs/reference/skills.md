@@ -36,7 +36,7 @@ The lists below are made from the kit's own files.
 | --- | --- | --- |
 | `/approve-ship` | Takes one change, from a saved plan, a task or a few words, to a pull request that is checked, reviewed and waits for you to merge. Never merges. | No |
 | `/auto-ship` | The same, and it also merges the pull request once every check passes. Typing it is your yes to that merge. | No |
-| `/idea` | Adds one idea to the project's task list and goes back to work. | Yes |
+| `/idea` | Adds one idea to the project's task list with a size, and goes back to work. | Yes |
 
 ### Before there is a project
 
