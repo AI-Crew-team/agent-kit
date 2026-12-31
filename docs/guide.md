@@ -225,7 +225,7 @@ With the autoloop on, the agents go from planning to the playtest on their own. 
 
 An agent opens the running app and uses it like a customer. Each point of the goal gets its proof, such as a screenshot. A point it could not prove is named, and then the change is not ready.
 
-The merge waits for your word. A question, or a "merge" from earlier in the chat, does not count.
+The merge waits for your word. A question does not count, and an earlier "merge" covers only what it was about.
 
 **In Antigravity, Codex and Grok** the agent merges only when the session proves that you typed the word. If it can't, it says why and gives you the exact command, which you run in your own terminal. [Refusals](reference/refusals.md#merging) explains what counts. In Antigravity this is ready, but we have not tested it in a real session yet.
 

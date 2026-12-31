@@ -214,7 +214,7 @@ Your brain and your tools' settings folders stay.
 
 - In Antigravity, Codex and Grok the session must prove that you typed it, see [what counts](refusals.md#merging). If it can't, run the command the agent gives you in your own terminal.
 - If the message says that "the owner must land outside Codex", the project may have an older copy of the kit's merge scripts. Ask the agent to take `land.sh` and the scripts for GitHub or GitLab from the kit again.
-- Type "merge" as your last message, without a question. With several finished items, name one: `merge #12` or `merge PR 12`.
+- Type "merge" as your last message, without a question or a condition. With several finished items, name one: `merge #12` or `merge PR 12`. A "yes" counts only in Claude Code, to a question that links the requests.
 - Type it yourself in the same session. Words in a pasted text or from another agent don't count.
 - If the agent says the change is not ready, it names the point of the goal that has no proof. Fix it with `/build 12`, or say that you accept the change without that proof.
 - If it says that the change waits for another item, merge that one first. When the order no longer matters, ask the agent to take out the `After:` line.

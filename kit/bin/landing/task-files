@@ -52,7 +52,6 @@ readonly ARGS_FOR_ITEM=2
 readonly ACTION_CLEAN=clean ACTION_ARCHIVE=archive ACTION_RETIRE=retire ACTION_KEEP=keep
 readonly IGNORED_NAME=.DS_Store
 readonly OUTSIDE_REASON="it is behind a link that leads out of the project"
-readonly REFS_TRAILER='%(trailers:key=Refs,valueonly,separator=%x2C)'
 # The newest Verdict: line counts.
 readonly VERDICT_PROGRAM='/^Verdict:/ { v = $0; sub(/^Verdict:[ \t]*/, "", v); gsub(/[ \t\r]+$/, "", v) } END { print v }'
 # shellcheck disable=SC2016 # perl program text
@@ -191,16 +190,11 @@ run_restore() {
     return 0
   fi
 
-  if [ "$brought" -eq 0 ] && [ "$was" != "$TF_LANDED" ] && ! "$(kit_tool "$TF_LANDED_REFS")" "$n" >/dev/null 2>&1; then return 0; fi
+  if [ "$brought" -eq 0 ] && [ "$was" != "$TF_LANDED" ] && ! "$(kit_tool "$TF_LANDED_REFS")" "$TF_BY_SUBJECT" "$n" >/dev/null 2>&1; then return 0; fi
   mark_reopened "$target"
 }
 
 # ---- sweep -----------------------------------------------------------------------------------------------------------
-# trailer_ids ARGS...: the ids in the Refs trailers of `git log ARGS`, as one text with a space around each.
-trailer_ids() {
-  git log --format="$REFS_TRAILER" "$@" 2>/dev/null |
-    awk '{ k = split($0, a, ","); for (i = 1; i <= k; i++) { v = a[i]; gsub(/[[:space:]#]/, "", v); if (v != "" && !seen[v]++) printf "%s ", v } }'
-}
 has_id() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 # id_of NAME: sets ID to the item id a folder name starts with, without a fork.
 id_of() { tf_id_of "$1" || { ID=""; return 1; }; ID="$TF_ID"; }
@@ -209,11 +203,11 @@ id_of() { tf_id_of "$1" || { ID=""; return 1; }; ID="$TF_ID"; }
 landed_ids="" landed_read=0 prod_ids="" prod_read=0 recent_ids="" recent_read=0 tracked="" tracked_read=0 busy="" busy_read=0
 need_landed() {
   [ "$landed_read" = 0 ] || return 0; landed_read=1
-  [ ${#TF_REFS[@]} -eq 0 ] || landed_ids="$(trailer_ids "${TF_REFS[@]}")"
+  [ ${#TF_REFS[@]} -eq 0 ] || landed_ids="$(tf_ids "${TF_REFS[@]}")"
 }
 need_prod() {
   [ "$prod_read" = 0 ] || return 0; prod_read=1
-  [ ${#TF_PROD_REFS[@]} -eq 0 ] || prod_ids="$(trailer_ids "${TF_PROD_REFS[@]}")"
+  [ ${#TF_PROD_REFS[@]} -eq 0 ] || prod_ids="$(tf_ids "${TF_PROD_REFS[@]}")"
 }
 # The ids that reached production within the last 30 days: their records are not due.
 need_recent() {
@@ -222,8 +216,8 @@ need_recent() {
   since=$((now - RECORD_SECONDS))
   for ref in ${TF_PROD_REFS[@]+"${TF_PROD_REFS[@]}"}; do
     before="$(git rev-list -n 1 --first-parent --min-age="$since" "$ref")"
-    if [ -n "$before" ]; then recent_ids="$recent_ids $(trailer_ids "$ref" "^$before")"
-    else recent_ids="$recent_ids $(trailer_ids "$ref")"; fi
+    if [ -n "$before" ]; then recent_ids="$recent_ids $(tf_ids "$ref" "^$before")"
+    else recent_ids="$recent_ids $(tf_ids "$ref")"; fi
   done
 }
 need_tracked() {

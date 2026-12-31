@@ -241,11 +241,10 @@ denies "$land" "$(transcript "$(headless 'merge')" "$(human 'looks good')")" './
 allows "$land" "$(transcript "$(headless 'start the build')" "$(human 'merge')")" './land.sh'
 allows "$land" "$(transcript "$(headless 'merge')" "$(human 'merge')")" './land.sh'
 
-# --- An explicit delivery counts as the word: a delivery verb, then to/into/up to/onto/on and a dev or production branch,
-# in one sentence the owner typed. A negated sentence does not count; the agent's text, a peer and a headless prompt never do. ---
+# --- A delivery sentence is no approval of a land, whatever branch it names: the owner types "merge". ---
 for w in 'ship it to develop' 'Deliver this up to production.' 'please push it into main' 'land it on dev' 'bring the change to `develop`' \
   'take it to prod' 'release it onto master' "Don't wait. Ship it to develop." 'deliver the fix to the develop branch' 'Shipping to production now'; do
-  allows "$land" "$(transcript "$(human "$w")")" './land.sh'
+  denies "$land" "$(transcript "$(human "$w")")" './land.sh'
 done
 for w in "don't ship it to develop" 'do not deliver to production' 'never push to main' 'ship it without going to develop' \
   'not yet: deliver to develop later' 'ship it to staging' 'deliver the docs' 'go to develop and look' 'the develop branch is red' \
@@ -258,8 +257,8 @@ denies "$land" "$(transcript "$(headless 'ship it to develop')")" './land.sh'
 denies "$land" "$(transcript "$(headless 'deliver to production')")" 'kit-bin/landing/catch-up main'
 # The adapter's own dev and production branch names count too.
 echo '{"environments": {"dev": {"branch": "integ"}, "prod": {"branch": "live"}}}' >"$tmp/bareproj/agent-kit.json"
-allows "$tmp/bareproj" "$(transcript "$(human 'ship it to integ')")" './land.sh'
-allows "$tmp/bareproj" "$(transcript "$(human 'deliver up to live')")" './land.sh'
+denies "$tmp/bareproj" "$(transcript "$(human 'ship it to integ')")" './land.sh'
+denies "$tmp/bareproj" "$(transcript "$(human 'deliver up to live')")" './land.sh'
 denies "$land" "$(transcript "$(human 'ship it to integ')")" './land.sh'
 echo '{}' >"$tmp/bareproj/agent-kit.json"
 # A negated "merge" is no approval, and neither is any sentence that is not an instruction to merge.
@@ -485,14 +484,15 @@ for w in "merge !${NAMED}" "merge. #${NAMED}" "merge${nl}#${NAMED}" "merge \"#${
   denies "$w6" "$(says_to "$w")" './land.sh'
 done
 allows "$w6" "$(says_to "merge. #${LANDING}")" './land.sh'
-# Several items: each sentence that names one adds it; a list in one sentence stays no approval.
+# Several items: each sentence that names one adds it, and so does a list in one sentence.
 allows "$w6" "$(says_to "merge #${NAMED}. merge #${LANDING}")" './land.sh'
 allows "$w6" "$(says_to "merge #${LANDING}. Merge it.")" './land.sh'
 denies "$w6" "$(says_to "merge #${NAMED}. Merge it.")" './land.sh'
-denies "$w6" "$(says_to "merge #${NAMED} and #${LANDING}")" './land.sh'
+allows "$w6" "$(says_to "merge #${NAMED} and #${LANDING}")" './land.sh'
+denies "$w6" "$(says_to "merge #${NAMED} and #${OTHER_LONG}")" './land.sh'
 # A delivery phrase names items too.
 denies "$w6" "$(says_to "ship #${NAMED} to develop")" './land.sh'
-allows "$w6" "$(says_to "ship #${LANDING} to develop")" './land.sh'
+denies "$w6" "$(says_to "ship #${LANDING} to develop")" './land.sh'
 denies "$w6" "$(says_to "ship it to develop, item ${NAMED}")" './land.sh'
 denies "$w6" "$(says_to "ship feat/${NAMED}-x to develop")" './land.sh'
 denies "$w6" "$(says_to "deliver ENG-${KEY_NO} to production")" './land.sh'
@@ -1215,9 +1215,14 @@ for w in "merge #${LANDING}. Do not merge #${LANDING}." "merge #${LANDING}. Don'
   "merge #${LANDING}. Hold the release, no merging today"; do
   denies "$w6" "$(says_to "$w")" './land.sh'
 done
-for w in "merge #${LANDING}. Don't merge #${NAMED}" "merge, don't wait" "merge #${LANDING}. Don't wait." "merge #${LANDING}. Don't touch the other branch" \
-  "merge. There are no merge conflicts"; do
-  allows "$w6" "$(says_to "$w")" './land.sh'
+allows "$w6" "$(says_to "merge #${LANDING}. Don't merge #${NAMED}")" './land.sh'
+# "wait" is a stop word wherever it stands.
+for w in "merge, don't wait" "merge #${LANDING}. Don't wait."; do
+  denies "$w6" "$(says_to "$w")" './land.sh'
+done
+# A remark beside the order is not read, however harmless: the message approves nothing.
+for w in "merge #${LANDING}. Don't touch the other branch" "merge. There are no merge conflicts"; do
+  denies "$w6" "$(says_to "$w")" './land.sh'
 done
 
 # --- A harmless command starts no program: in a kit project, outside one, and in a linked worktree. ---
@@ -1307,9 +1312,12 @@ done
 for open in "'" '"' '‘' '“' '„' '«' '‹'; do
   denies "$tmp/outside" "$(says_to "${open}merge")" "$ask"
 done
-for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Tests don't fail any more${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
-  "merge, don't wait" "don't worry, merge" "let’s merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
+  "let’s merge" "yes - merge" "merge — thanks" "merge 👍"; do
   allows "$tmp/outside" "$(says_to "$w")" "$ask"
+done
+for w in "merge, don't wait" "don't worry, merge" "Tests don't fail any more${nl}merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$ask"
 done
 allows "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${NAMED}$P_GH"
 denies "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${LANDING}"
@@ -1596,6 +1604,105 @@ for c in 'gh release create v9.9.9' 'gh api -X POST repos/o/r/releases -f tag_na
   denies "$rel" "$word" "$c"
 done
 reason_holds "an API write of a tag names the plain way" "$rel" "$word" 'gh api repos/o/r/git/refs -f ref=refs/tags/v9.9.9 -f sha=abc' 'git push'
+# gh checks --verify-tag on an edit only when --tag names a tag too, so only the two together verify one.
+pub='gh release edit v1.2.3 --draft=false'; kept="$pub --tag v1.2.3"
+# --latest is a switch in gh, so the word after it is read for itself.
+for c in "$kept --latest --verify-tag" "$pub --tag=v1.2.3 --latest --verify-tag" "$pub --verify-tag --latest --tag v1.2.3" \
+  'gh release edit --latest --verify-tag v1.2.3 --tag v1.2.3 --draft=false' \
+  'gh release edit --latest v1.2.3 --tag v1.2.3 --draft=false --verify-tag' 'gh release edit v1.2.3 --latest --tag v1.2.3 --draft=false --verify-tag' \
+  "$kept --latest=true --verify-tag" "$kept --latest=false --verify-tag" \
+  'gh release edit -R o/r v1.2.3 --tag v1.2.3 --draft=false --latest --verify-tag' "$pub --tag \"\" --tag v1.2.3 --verify-tag"; do
+  allows "$rel" "$plain" "$c"
+done
+# Without a tag in --tag, gh publishes a draft whose tag is missing by making it on main: the owner's word decides.
+for c in "$pub --latest --verify-tag" "$pub --tag \"\" --latest --verify-tag" "$pub --tag= --latest --verify-tag" \
+  "$pub --target main --latest --verify-tag" "$kept --tag \"\" --verify-tag" "$pub --verify-tag -- --tag v1.2.3" \
+  "$pub --notes --tag v1.2.3 --verify-tag"; do
+  denies "$rel" "$plain" "$c"
+done
+allows "$rel" "$(says_to 'release v1.2.3')" "$pub --latest --verify-tag"
+denies "$rel" "$(says_to 'release v9.9.9')" "$pub --latest --verify-tag"
+# Joined short options: the last letter may take the next word, and letters behind one that takes a value are that value.
+for t in "$plain" "$word"; do
+  denies "$rel" "$t" 'gh release create -pn --verify-tag v1.2.3'
+  denies "$rel" "$t" 'gh release create v1.2.3 -dt --verify-tag'
+done
+allows "$rel" "$plain" 'gh release create -pn text v1.2.3 --verify-tag'
+allows "$rel" "$plain" 'gh release create v1.2.3 -nd --verify-tag'
+denies "$rel" "$word" 'glab release create -hT v1.2.3 v9.9.9'
+denies "$rel" "$plain" 'glab release create v1.2.3 --verify-tag'
+# --verify-tag: the last one counts, its =VALUE as gh reads a true one, and none counts after --.
+for v in 1 t T true TRUE True; do allows "$rel" "$plain" "$kept --verify-tag=$v"; done
+allows "$rel" "$plain" "$kept --verify-tag=false --verify-tag"
+for c in "$pub --latest" "$kept --latest --verify-tag=false" "$kept --verify-tag --verify-tag=false" "$kept --verify-tag --verify-tag=0" \
+  "$kept --verify-tag=0" "$kept --verify-tag=FALSE" "$kept --verify-tag=yes" "$kept --notes --verify-tag" "$kept -- --verify-tag" \
+  'gh release create v1.2.3 --latest' 'gh release create v1.2.3 -- --verify-tag' 'gh release create v1.2.3 -- --help' \
+  'glab release create v1.2.3 -- --help'; do
+  denies "$rel" "$plain" "$c"
+done
+# A later word that the shell still expands into an option can bring a --verify-tag=false, so the one before it is undone.
+new='gh release create v1.2.3 --verify-tag'
+for later in '$OPTS' '"$OPTS"' '${OPTS}' '$(cat opts)' '`cat opts`' '{--verify-tag=false,x}' '*' '?x' '[x]*' \
+  '--verify-tag{,=false}' '--ver$X' '-$X' '--title t $OPTS'; do
+  denies "$rel" "$plain" "$new $later"
+  denies "$rel" "$plain" "$kept --verify-tag $later"
+done
+# A value of an option, a file, a quoted pattern and a word before the last --verify-tag bring none.
+for c in "$new --title \"\$T\"" "$new --notes \"\$(cat notes)\"" "$new -t \$T" "$new -R \"\$REPO\"" "$new dist/*" "$new dist/\$V.zip" \
+  "$new '*.zip'" 'gh release create v1.2.3 "$OPTS" --verify-tag' 'gh release create v1.2.3 --ver$X --verify-tag' \
+  "$new \$OPTS --verify-tag" "$kept --verify-tag --title \"\$T\"" "$pub \$OPTS --tag v1.2.3 --verify-tag"; do
+  allows "$rel" "$plain" "$c"
+done
+# --help: the last one counts, and --help=false runs the command.
+for c in 'gh release create v9.9.9 --help --help=false' 'gh release create v9.9.9 --help=false' \
+  'glab release create v9.9.9 --help --help=false' 'gh release create v9.9.9 --notes --help'; do
+  denies "$rel" "$plain" "$c"
+done
+for c in 'gh release create v9.9.9 --help' 'gh release create v9.9.9 --help=true' 'gh release create v9.9.9 --help=false --help' \
+  'gh release create v1.2.3 --help --help=false --verify-tag' 'glab release create v9.9.9 --help=false --help'; do
+  allows "$rel" "$plain" "$c"
+done
+# glab's --ref joined to its letter or behind another one names a commit for the tag, whatever the owner said.
+for c in 'glab release create v1.2.3 -rmain' 'glab release create v1.2.3 -hr main' 'glab release create -rmain v1.2.3'; do
+  denies "$rel" "$(says_to 'release v1.2.3')" "$c"
+  reason_holds "glab, a joined --ref" "$rel" "$word" "$c" '--ref'
+done
+# Behind a letter that takes a value, r is part of that value.
+allows "$rel" "$(says_to 'release v1.2.3')" 'glab release create v1.2.3 -nrmain'
+# The tag that is released is the one the host's command reads: the owner naming another one opens nothing.
+named="$(says_to 'release v1.2.3')"
+for c in 'gh release edit --latest v9.9.9 --draft=false' 'gh release edit --latest v9.9.9 v1.2.3 --draft=false' \
+  'glab release create -T v1.2.3 v9.9.9' 'glab release create --tag-message v1.2.3 v9.9.9' 'glab release create --package-name v1.2.3 v9.9.9' \
+  'glab release create --experimental-notes-text-or-file v1.2.3 v9.9.9'; do
+  denies "$rel" "$named" "$c"
+done
+for o in -T --tag-message --package-name --experimental-notes-text-or-file; do
+  allows "$rel" "$named" "glab release create v1.2.3 $o text"
+  allows "$rel" "$named" "glab release create $o text v1.2.3"
+done
+# A refused edit names the way on: with --tag and --verify-tag it publishes no tag, when the tag is on the host already.
+way_on=('--tag v1.2.3 --verify-tag' 'on the host')
+reason_holds "edit without the word" "$rel" "$plain" "$pub" "${way_on[@]}"
+reason_holds "edit of a tag that is not here" "$rel" "$word" 'gh release edit v9.9.9 --draft=false' '--tag v9.9.9 --verify-tag' 'on the host'
+reason_holds "edit with --verify-tag alone" "$rel" "$plain" "$pub --verify-tag" "${way_on[@]}"
+# glab has no --verify-tag, so no refusal of a glab release names it.
+reason_lacks() {   # reason_lacks LABEL DIR TRANSCRIPT COMMAND TEXT: a deny whose reason does not hold TEXT
+  local label="$1" dir="$2" t="$3" c="$4" part="$5" why
+  why="$(jq -nc --arg d "$dir" --arg t "$t" --arg c "$c" '{tool_name: "Bash", cwd: $d, transcript_path: $t, tool_input: {command: $c}}' | bash "$hook" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  [ -n "$why" ] || { echo "  $label: not denied: $c"; fails=$((fails + 1)); return; }
+  [[ "$why" != *"$part"* ]] || { echo "  $label: the reason holds '$part': $why"; fails=$((fails + 1)); }
+}
+reason_lacks "glab without the word" "$rel" "$plain" 'glab release create v1.2.3' '--verify-tag'
+reason_lacks "glab, a tag that is not here" "$rel" "$word" 'glab release create v9.9.9' '--verify-tag'
+reason_lacks "glab --ref" "$rel" "$word" 'glab release create v1.2.3 --ref main' '--verify-tag'
+# The production branch has moved one commit past the tag: the word opens no edit that could publish it.
+mk_shown tag_passed; past="$shown"; git -C "$past" checkout -q -B main; git -C "$past" tag v1.2.3
+git -C "$past" commit -q --allow-empty -m later; git -C "$past" update-ref refs/remotes/origin/main HEAD
+denies "$past" "$word" "$pub --latest"
+reason_holds "edit after main moved" "$past" "$word" "$pub --latest" "${way_on[@]}"
+reason_lacks "glab after main moved" "$past" "$word" 'glab release create v1.2.3' '--verify-tag'
+denies "$past" "$word" "$pub --latest --verify-tag"
+for t in "$plain" "$word"; do allows "$past" "$t" "$pub --tag v1.2.3 --latest --verify-tag"; done
 
 
 # --- the dev branch is no base of its own. A feature merged into it after the review is new work. ---
@@ -1631,12 +1738,12 @@ allows "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh13"
 denies "$tmp/outside" "$(says_to "#12 no${nl}merge #13")" "$gh12"
 for w in "don't${nl}${nl}merge" "please do not${nl}merge" "not${nl}merge"; do denies "$tmp/outside" "$(says_to "$w")" "$gh12"; done
 
-# --- what follows the merge is no condition on it. ---
-for w in "merge. After the merge, run /release." "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
-  "merge. Once you have merged, tell me."; do
-  allows "$tmp/outside" "$(says_to "$w")" "$gh12"
+# --- beside the order no time or condition is read, except "After the merge" before an everyday order. ---
+allows "$tmp/outside" "$(says_to "merge. After the merge, run /release.")" "$gh12"
+for w in "merge #$REQ_NO. When the merge is done, tell me." "merge. If the merge fails, tell me." \
+  "merge. Once you have merged, tell me." "merge #$REQ_NO. After the merge, start #13."; do
+  denies "$tmp/outside" "$(says_to "$w")" "$gh12"
 done
-allows "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh12"
 denies "$tmp/outside" "$(says_to "merge #$REQ_NO. After the merge, start #13.")" "$gh13"
 for w in "merge. After the merge freeze ends." "merge. If the merge looks risky, wait." "merge. Only after I approve." \
   "merge. If CI is red, don't merge." "merge. Before the merge, ask me."; do

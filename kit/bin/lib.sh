@@ -331,6 +331,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_INPUT_MISSING=missing
   readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
+  # A request from one of these branches (or release/*) is a release: only a typed "merge" in the latest message covers it.
+  # shellcheck disable=SC2034  # grants.sh and code-host read it
+  readonly LIB_RELEASE_SOURCES="main master develop dev staging prod production release"
   readonly LIB_OSM_DENIED_WORDS=2
   readonly LIB_LEDGER_PASS=pass
   readonly LIB_LEDGER_FAIL=fail
@@ -742,7 +745,7 @@ readonly LIB_OWNER_JQ='
        else empty end) | text_of
     | select((injected or startswith("[T3 Code: the agent in T3 thread ")) | not);
   def plain_text:
-    select(.type == "user" and .isCompactSummary != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
+    select(.type == "user" and .isCompactSummary != true and .isSidechain != true and .entrypoint != "sdk-cli" and .turnOrigin != "sdk")
     | select(if .origin then .origin.kind == "human"
              else (.isMeta != true) and ((.message.content | type) == "string") and (.message.content | injected | not)
              end)
@@ -913,6 +916,7 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
   owner_merge_items "$@" >/dev/null
 }
 
+# owner_merge_items reads the strict shapes above: push-guard, the tag rules and /auto-ship ask it.
 owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
   [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
   local f="$1"; shift
@@ -1036,6 +1040,15 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     exit 1 unless $ok && !$blocked && !(%forbidden && (!%$out || grep { $out_plain{$plain->($_)} } keys %forbidden));
     print "$_\n" for sort keys %$out;
     exit 0'
+}
+
+# The reading for the merge of a request and a land command (merge-word, owner-word): the whole message in a short list of
+# forms, which hooks/merge-word/rest.pl holds. Same output and exit code as owner_merge_items.
+owner_order_items() {   # owner_order_items FILE [BRANCH...]
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  owner_last_message "$1" | perl "$here/../hooks/merge-word/rest.pl"
 }
 
 # items_cover NAMED ID...: exit 0 when there is at least one ID and every ID is in NAMED, the lines owner_merge_items
@@ -1846,10 +1859,13 @@ request_flow_sign() {
 # (parents P1, S) is a squash landing only when all hold: M has two parents and S has one; S is the only commit M brought in (S's
 # parent is an ancestor of P1); S has a `Refs:` trailer; and S's subject ends with the task id suffix of the landing rule for one
 # of the trailer's ids (` (#12)` for digits, ` (ENG-42)` otherwise; a slice `12.1` carries its parent's id). A plan-only branch
-# without the suffix is no landing. Git processes: one for the line, one for the candidates, one `git merge-base` for each
+# without the suffix is no landing. With LIB_LANDING_BY_SUBJECT=1 a commit S with no `Refs:` trailer counts too when its subject
+# ends with a keyed id (` (ENG-42)`): a host that squashes drops the trailer and keeps the title. Git processes: one for the line, one for the candidates, one `git merge-base` for each
 # candidate whose parent is neither P1 nor on the line.
 LIB_LANDING_LINE_FORMAT='%H %P%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)'
 LIB_LANDING_CHECK_MARK='?'
+# The keyed id at the end of a subject. A bare number there (` (#12)`) is a request number on GitHub, so it is no id.
+LIB_LANDING_KEYED_RE=' [(][A-Z][A-Z0-9]*-[0-9]+[)]$'
 LIB_LANDING_MERGE_FIELDS=3   # sha and two parents on the line of a merge
 LIB_LANDING_TWO_PARENTS=2
 landing_line() {
@@ -1860,8 +1876,9 @@ landing_line() {
   if [ -z "$seconds" ]; then awk '{ print $1 }' <<<"$lines"; return 0; fi
   meta="$(git log --no-walk=unsorted --stdin --format="$LIB_LANDING_LINE_FORMAT" <<<"$seconds" 2>/dev/null)"
   # Awk marks a squash it cannot place by the line alone with a leading mark; the loop below asks git about those.
-  LIB_LL_MARK="$LIB_LANDING_CHECK_MARK" awk -F'\t' -v two="$LIB_LANDING_TWO_PARENTS" '
+  LIB_LL_MARK="$LIB_LANDING_CHECK_MARK" LIB_LL_KEYED="${LIB_LANDING_BY_SUBJECT:+$LIB_LANDING_KEYED_RE}" awk -F'\t' -v two="$LIB_LANDING_TWO_PARENTS" '
     function suffixed(subj, ids,   n, a, i, id, key) {
+      if (ids == "") return ENVIRON["LIB_LL_KEYED"] != "" && subj ~ ENVIRON["LIB_LL_KEYED"]
       n = split(ids, a, ",")
       for (i = 1; i <= n; i++) {
         id = a[i]; gsub(/^[ \t]+|[ \t\r]+$/, "", id); sub(/^#/, "", id)

@@ -130,13 +130,15 @@ run_it="$(sed -n 2p <<<"$(told "rm -rf \"$t/o'n e\"")")"
 [ -n "$run_it" ] && bash -c "$run_it" >/dev/null 2>&1 && [ ! -e "$t/o'n e" ] || fail "the quoted command did not remove the folder: $run_it"
 
 # --- Every spelling of the options, on each kind of target. ---
+# Numbers inside the judged commands: a timeout, a count of parallel runs or tries, a number of lines, a time stamp.
+readonly WRAP_TIMEOUT_S=5 WRAP_PARALLEL=4 WRAP_TRIES=3 WRAP_FUNCTION_TIMEOUT_S=30 WRAP_LINES=5 WRAP_EPOCH_S=5
 readonly TEMP_TARGET="$t/a" REAL_TARGET="$proj/src"
 readonly -a SPELLINGS=(
   'rm -r TARGET' 'rm -R TARGET' 'rm -rf TARGET' 'rm -fr TARGET' 'rm -Rf TARGET' 'rm -fR TARGET' 'rm -vrf TARGET' 'rm -vfR TARGET' 'rm -dr TARGET' 'rm -Ivr TARGET'
   'rm -f -r TARGET' 'rm -v -f -R TARGET' 'rm --recursive TARGET' 'rm --force --recursive TARGET' 'rm --recursive --force TARGET' 'rm --rec TARGET'
   'rm --r TARGET' 'rm -f --recurs TARGET' 'rm TARGET -rf' 'rm TARGET -r' 'rm -f TARGET -R' 'rm TARGET --recursive' 'rm -rf -- TARGET' 'rm -r -f -- TARGET'
   '\rm -rf TARGET' '"rm" -vrf TARGET' "r''m -fR TARGET" "\$'rm' TARGET -rf" '/bin/rm -fR TARGET' '/usr/bin/rm TARGET -r' 'grm -vrf TARGET' 'RM -rf TARGET'
-  'command rm -vrf TARGET' 'env rm -fR TARGET' 'env X=1 rm TARGET -rf' 'env - rm -vrf TARGET' 'X=1 rm -vrf TARGET' 'exec rm -vrf TARGET' 'nohup rm TARGET -r' 'busybox rm -vrf TARGET' 'timeout 5 rm -vrf TARGET'
+  'command rm -vrf TARGET' 'env rm -fR TARGET' 'env X=1 rm TARGET -rf' 'env - rm -vrf TARGET' 'X=1 rm -vrf TARGET' 'exec rm -vrf TARGET' 'nohup rm TARGET -r' 'busybox rm -vrf TARGET' "timeout $WRAP_TIMEOUT_S rm -vrf TARGET"
   'cd / && rm -vrf TARGET' 'true; rm TARGET -rf' 'false || rm --rec TARGET' '(rm -vrf TARGET)' '{ rm -vrf TARGET; }' 'if true; then rm -vrf TARGET; fi'
   'function f { rm -vrf TARGET; }; f' 'f() { rm TARGET -rf; }; f' '! rm -vrf TARGET' 'true | rm -vrf TARGET' 'x=$(rm -vrf TARGET)' 'echo `rm -vrf TARGET`'
   "bash -c 'rm -vrf TARGET'" "bash -lc 'rm TARGET -rf'" "bash -euo pipefail -c 'rm -vrf TARGET'" "bash -O extglob -c 'rm -vrf TARGET'" "sh -c -e 'rm -vrf TARGET'"
@@ -147,7 +149,7 @@ readonly -a SPELLINGS=(
 # A spelling where the hook knows the rm and not its targets, or an rm that another program runs: no exact command.
 readonly -a UNCERTAIN_SPELLINGS=(
   'sudo rm -vrf TARGET' 'sudo -nu root rm -vrf TARGET' 'doas rm TARGET -rf' "sudo bash -c 'rm -vrf TARGET'" 'echo TARGET | xargs rm -r' 'echo TARGET | xargs -0 rm -vrf'
-  'echo TARGET | xargs -0I {} rm -rf {}' 'echo TARGET | xargs -i rm -rf {}' 'echo TARGET | xargs --max-args 1 rm -rf' 'echo TARGET | xargs -n1 -P 4 rm -fR'
+  'echo TARGET | xargs -0I {} rm -rf {}' 'echo TARGET | xargs -i rm -rf {}' 'echo TARGET | xargs --max-args 1 rm -rf' "echo TARGET | xargs -n1 -P $WRAP_PARALLEL rm -fR"
   "echo TARGET | xargs -I{} sh -c 'rm -vrf {}'" "echo TARGET | xargs sh -c 'rm -vrf \"\$@\"' _"
   'echo "rm -vrf TARGET" | bash' "printf 'cd /\\nrm -vrf %s' TARGET | sh" $'cat <<\'END\' | bash\nrm -vrf TARGET\nEND'
   "parallel rm -vrf ::: TARGET" "parallel -j 4 'rm -vrf {}' ::: TARGET" "su root -c 'rm -vrf TARGET'" "su -c 'rm -vrf TARGET'"
@@ -157,7 +159,7 @@ readonly -a UNCERTAIN_SPELLINGS=(
   "runuser -l foo -c 'rm -vrf TARGET'" "su -l foo --command='rm -vrf TARGET'"
   'SUDO=`which sudo`; $SUDO rm -vrf TARGET' '`which rm` -vrf TARGET' 'export SUDO=; $SUDO rm -vrf TARGET' 'rm ${F:--rf} TARGET'
   'C=(rm -vrf TARGET); "${C[@]}"' 'function run { "$@"; }; run rm -vrf TARGET' 'run() { if ! "$@"; then exit 1; fi; }; run rm -vrf TARGET'
-  'run() { timeout 30 "$@"; }; run rm TARGET -rf' 'retry() { n=$1; shift; "$@"; }; retry 3 rm -vrf TARGET' 'run() { eval "$*"; }; run "rm -vrf TARGET"'
+  'run() { timeout '"$WRAP_FUNCTION_TIMEOUT_S"' "$@"; }; run rm TARGET -rf' 'retry() { n=$1; shift; "$@"; }; retry '"$WRAP_TRIES"' rm -vrf TARGET' 'run() { eval "$*"; }; run "rm -vrf TARGET"'
   $'s="$(cat <<\'END\'\nrm -vrf TARGET\nEND\n)"; bash -c "$s"' 'runuser -u foo -- rm -vrf TARGET' 'gosu foo rm -vrf TARGET'
   '${SUDO:-} rm TARGET -rf' 'SUDO=; $SUDO rm -vrf TARGET'
   'S=$(command -v sudo); $S rm -vrf TARGET' "su - foo -c 'rm -vrf TARGET'" "sudo su - foo -lc 'rm -vrf TARGET'"
@@ -219,7 +221,7 @@ readonly -a HARMLESS=(
   "git commit -m 'rm -rf build'" 'git commit -m "fix: refuse rm -vrf x; rm x -rf"' $'git commit -F - <<\'END\'\nrm -rf x\nEND'
   $'git commit -m "$(cat <<\'END\'\nfix: stop rm -rf x\n\nrm x -rf got through\nEND\n)"' $'cat >x.sh <<\'END\'\nrm -rf "$tmp"\nEND' $'cat <<END\nrm -vrf x\nEND'
   "grep -rn 'rm -rf' ." 'grep -rE "rm -r|rm x -rf" .' "rg 'rm\\s+-rf'" "sed -n '/rm -rf/p' x" "awk '/rm -r/ {print}' x" "echo 'rm -rf x'" 'echo rm -rf x' "printf 'rm -rf x'"
-  'rm -f $(grep -rl TODO tmp)' 'rm $(ls -tr | head -n 5)' 'rm -f $(find . -name "*.orig" -print)' 'rm -f "/tmp/x-$(date -r 5).log"' 'rm -f `ls -tr`'
+  'rm -f $(grep -rl TODO tmp)' 'rm $(ls -tr | head -n '"$WRAP_LINES"')' 'rm -f $(find . -name "*.orig" -print)' 'rm -f "/tmp/x-$(date -r '"$WRAP_EPOCH_S"').log"' 'rm -f `ls -tr`'
   'f="Report -r.pdf"; rm "$f"' 'name="x -redux"; rm -f "/tmp/$name.txt"' 'o="-tr"; rm -f $(ls $o)' 'f=$(ls -tr); rm -f $f'
   '$(which docker) rm -rf x' 'D=$(command -v docker); $D rm -rf x' '${DOCKER:-docker} rm -rf x' 'run() { "$@"; }; run git rm -r x' 'log() { echo "$@"; }; log rm -rf x'
   "tmp=\$(mktemp -d); trap 'rm -rf \"\$tmp\"' EXIT; ls" 'tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; ls' "tmp=\$(mktemp -d); trap \"rm -rf '\$tmp'\" EXIT; ls"

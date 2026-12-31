@@ -34,6 +34,9 @@ readonly TF_LOCK_STALE_SECONDS=600
 readonly TF_LOCK_POLL_SECONDS=1
 readonly TF_HELD=held
 readonly TF_LANDED_REFS=landed-refs
+readonly TF_BY_SUBJECT=--by-subject
+readonly TF_IDS_FORMAT='%(trailers:key=Refs,valueonly,separator=%x2C)%x09%s'
+readonly TF_REVERT_SUBJECT='^revert(\([^)]*\))?!?: '
 readonly TF_RESTORE_COMMAND="kit-bin/landing/task-files restore"
 readonly TF_PARENT_LINE='^Parent:'
 readonly TF_RECORDED_LINE='^Recorded:'
@@ -357,9 +360,10 @@ tf_reverted() {
   return 1
 }
 
-# tf_is_revert SHA: the commit is itself a revert: it has a `Reverts:` trailer or a `This reverts commit` line.
+# tf_is_revert SHA: the commit is itself a revert: a `Reverts:` trailer, a `This reverts commit` line or a `revert:` subject.
 tf_is_revert() {
   local text
+  ! git show -s --format=%s "$1" | grep -qE "$TF_REVERT_SUBJECT" || return 0
   # The first line is the trailer's values, empty without one; the message follows.
   text="$(git show -s --format='%(trailers:key=Reverts,valueonly,separator=%x2C)%n%B' "$1")"
   case "$text" in $'\n'*) ;; *) return 0 ;; esac
@@ -372,12 +376,21 @@ tf_more_than_markdown() {
   grep -qvE "$TF_MARKDOWN_NAME" < <(git diff --name-only "$1^" "$1" 2>/dev/null || git show --name-only --format= "$1")
 }
 
+# tf_ids ARGS...: the ids that the commits of `git log ARGS` land, as one text with a space around each: the `Refs:` trailers,
+# and for a commit without one the keyed id at the end of its subject. A quick first look; tf_landing decides.
+tf_ids() {
+  git log --format="$TF_IDS_FORMAT" "$@" 2>/dev/null |
+    KEYED="$LIB_LANDING_KEYED_RE" awk -F'\t' '
+      $1 == "" && match($2, ENVIRON["KEYED"]) { v = substr($2, RSTART); gsub(/[ ()]/, "", v); $1 = v }
+      { k = split($1, a, ","); for (i = 1; i <= k; i++) { v = a[i]; gsub(/[[:space:]#]/, "", v); if (v != "" && !seen[v]++) printf "%s ", v } }'
+}
+
 # tf_landing ID: the newest landing of ID. Sets TF_SHA and TF_CT; fails with TF_WHY when there is none, it was reverted or
 # it is itself a revert.
 tf_landing() {
   local line
   TF_WHY="not landed"
-  line="$("$(kit_tool "$TF_LANDED_REFS")" "$1" 2>/dev/null)" || return 1
+  line="$("$(kit_tool "$TF_LANDED_REFS")" "$TF_BY_SUBJECT" "$1" 2>/dev/null)" || return 1
   TF_SHA="$(git rev-parse --verify --quiet "${line%% *}^{commit}")" || return 1
   if tf_is_revert "$TF_SHA" || tf_reverted "$TF_SHA" "$1"; then TF_WHY="the landing was reverted"; return 1; fi
   TF_CT="$(git show -s --format=%ct "$TF_SHA")"

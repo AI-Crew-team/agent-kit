@@ -4,6 +4,14 @@
 #   Runs COMMAND through the driver for this repository. The commands and their output are the driver contract in
 #   kit-docs/code-host-driver.md: info, item, find, list, open, snapshot, merge, hold, draft, reply, resolve, log, rerun, label, pipeline, branch, merged.
 #   `driver` prints the driver it would use and why, and runs nothing.
+# Ask once for several merges
+#   `ask [--dir FOLDER] CR [--outcome TEXT] [[--dir FOLDER] CR [--outcome TEXT]...]`: before you ask the owner to merge. Each
+#   request is read with `snapshot` in FOLDER (the folder the command runs in until a --dir; a --dir holds for the requests
+#   after it, so several repositories go in one question). It must be open, no draft, mergeable, and its head must hold every
+#   commit of the local branch. Only when all of them are, each head is recorded (kit-bin/gates/reviewed) and the question is
+#   printed: one line per request (link, short commit, TEXT or the title), then "Can I merge <link>, <link> and <link>?".
+#   End your message with it, nothing after. One "yes" or "merge" of the owner then covers every one of them until its head
+#   changes (the merge-word hook). Exit 1 with one line per request that cannot be asked about, and nothing is recorded.
 # Merge needs a proof of done, or a request made outside the delivery flow
 #   `merge CR --method M [--message TEXT] --record PLAYTEST.md`: the record is the item's playtest.md (kit-docs/stages.md,
 #   "What done means"). The front door reads the change request's head from `snapshot CR`, runs
@@ -59,6 +67,14 @@ readonly CMD_OPEN=open
 readonly CMD_FIND=find
 readonly CR_RECORD=cr-record
 readonly REVIEWED_TOOL=reviewed
+readonly CMD_ASK=ask
+readonly OPT_DIR=--dir
+readonly OPT_OUTCOME=--outcome
+readonly STATE_OPEN=open
+readonly MERGEABLE=" clean unstable "
+readonly OUTCOME_CHARS=100
+# Field separator of the list `ask` gathers before it records anything.
+readonly ASK_SEP=$'\x1f'
 readonly ORIGIN_OTHER=other
 readonly LINK_RE='^https?://'
 readonly VERDICT_TOOL=playtest-verdict
@@ -79,8 +95,8 @@ source "$here/../lib.sh"
 # head_changed EXPECTED PRESENT: the request no longer holds the commit the caller pinned.
 head_changed() {
   local present="${2:0:$LIB_SHORT_SHA}"
-  printf 'code-host: merge: the reviewed head changed: expected %s, the request now holds %s. Show the owner %s, record it with: kit-bin/gates/reviewed set, then ask for "merge" again\n' \
-    "${1:0:$LIB_SHORT_SHA}" "${present:-nothing}" "${present:-the new commit}" >&2
+  printf 'code-host: merge: the reviewed head changed: expected %s, the request now holds %s. Next step, you (the agent): run kit-bin/host/code-host ask on this request, which records its new head as kit-bin/gates/reviewed set does, and ask the owner once more for "merge" or a yes\n' \
+    "${1:0:$LIB_SHORT_SHA}" "${present:-nothing}" >&2
   exit "$EXIT_REFUSED"
 }
 
@@ -111,7 +127,77 @@ choose() {   # sets NAME (a built-in) or CMD (the project's command), and WHY
   WHY="${WHY}origin host ${host:-(none)}"
 }
 
+# ask_problem DIR CR SNAPSHOT: why the request of SNAPSHOT cannot be asked about yet, one line; nothing when it can.
+ask_problem() {
+  local dir="$1" cr="$2" snap="$3" head branch merge state local_head
+  state="$(jq -r '.state // empty' <<<"$snap")"; merge="$(jq -r '.merge // empty' <<<"$snap")"
+  head="$(jq -r "$KEY_HEAD // empty" <<<"$snap")"; branch="$(jq -r "$KEY_BRANCH // empty" <<<"$snap")"
+  [ "$state" = "$STATE_OPEN" ] || { echo "$cr is ${state:-not found}, so there is nothing to merge. Next step, you: leave it out"; return 0; }
+  [ "$(jq -r '.draft // false' <<<"$snap")" != true ] || { echo "$cr is a draft. Next step, you: mark it ready with code-host draft $cr off"; return 0; }
+  [[ "$MERGEABLE" == *" $merge "* ]] || { echo "$cr cannot be merged now (the host says: $merge). Next step, you: fix that, or run ask again when the host has worked it out"; return 0; }
+  [[ "$head" =~ $FULL_COMMIT_SHA ]] && [ -n "$branch" ] || { echo "$cr: the host gives no head commit or branch. Next step, you: run snapshot $cr and read what it says"; return 0; }
+  # A release: the hook takes a typed "merge" for it, never a "yes".
+  local named; named="$(cd "$dir" && project_key '[.environments | objects | .[] | objects | .branch | strings] | join(" ")')"
+  if [[ " $LIB_RELEASE_SOURCES $named " == *" $branch "* || "$branch" == release/* ]]; then
+    echo "$cr is a release (it merges $branch), and a \"yes\" does not cover one. Next step, you: ask for it on its own, for a typed \"merge\""; return 0
+  fi
+  git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$dir" fetch -q "$LIB_ORIGIN" 2>/dev/null || true
+  git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || { echo "$cr: its head ${head:0:$LIB_SHORT_SHA} is not in $dir. Next step, you: fetch it there, then run ask again"; return 0; }
+  local_head="$(git -C "$dir" rev-parse --verify --quiet "$LIB_HEADS_PREFIX$branch")" || return 0
+  git -C "$dir" merge-base --is-ancestor "$local_head" "$head" 2>/dev/null ||
+    echo "$cr: the branch $branch holds commits here that the request does not. Next step, you: push them, then run ask again"
+}
+
+# ask ARGS...: see the header. Every request is checked before any is recorded.
+ask() {
+  local dir=. cr outcome snap problem="" problems="" list="" link head branch base links=() i n joined=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      "$OPT_DIR") [ $# -ge "$OPT_AND_VALUE" ] && [ -d "$2" ] || die "ask: $OPT_DIR needs a folder"; dir="$2"; shift "$OPT_AND_VALUE"; continue ;;
+      -*) die "ask: unknown option $1" ;;
+    esac
+    cr="$1"; shift; outcome=""
+    if [ "${1:-}" = "$OPT_OUTCOME" ]; then [ $# -ge "$OPT_AND_VALUE" ] || die "ask: $OPT_OUTCOME needs text"; outcome="$2"; shift "$OPT_AND_VALUE"; fi
+    if ! snap="$(cd "$dir" && "$here/code-host" "$CMD_SNAPSHOT" "$cr")"; then
+      problems+="$cr: it cannot be read in $dir. Next step, you: check the number and the folder"$'\n'; continue
+    fi
+    problem="$(ask_problem "$dir" "$cr" "$snap")"
+    [ -z "$problem" ] || { problems+="$problem"$'\n'; continue; }
+    [ -n "$outcome" ] || outcome="$(jq -r '.title // empty' <<<"$snap")"
+    # The text is part of the question the hook reads: no markup and no second question may come from a title.
+    outcome="$(tr '\n' ' ' <<<"$outcome" | tr -d '<>[]`?~*|"' | cut -c "1-$OUTCOME_CHARS")"
+    outcome="${outcome%"${outcome##*[![:space:]]}"}"
+    list+="$dir$ASK_SEP$(jq -r "$KEY_BRANCH" <<<"$snap")$ASK_SEP$(jq -r "$KEY_HEAD" <<<"$snap")$ASK_SEP$(jq -r "$KEY_BASE // empty" <<<"$snap")$ASK_SEP$(jq -r '.url // empty' <<<"$snap")$ASK_SEP$outcome"$'\n'
+  done
+  [ -z "$problems" ] || { printf 'code-host: ask: %s' "${problems//$'\n'/$'\n'code-host: ask: }" | sed '$d' >&2; exit "$EXIT_REFUSED"; }
+  [ -n "$list" ] || die "usage: code-host ask [--dir FOLDER] CR [--outcome TEXT]..."
+  while IFS="$ASK_SEP" read -r dir branch head base link outcome; do
+    [ -n "$dir" ] || continue
+    [ -n "$link" ] || { echo "code-host: ask: the request of $branch has no link. Next step, you: check the driver's snapshot" >&2; exit "$EXIT_REFUSED"; }
+    set -- set --branch "$branch" --rev "$head" --cr "$link"
+    [ -z "$base" ] || set -- "$@" --base "$base"
+    (cd "$dir" && "$(kit_tool "$REVIEWED_TOOL")" "$@" >/dev/null) ||
+      { echo "code-host: ask: the head of $link could not be recorded. Next step, you: read the line above" >&2; exit "$EXIT_REFUSED"; }
+    links+=("$link")
+  done <<<"$list"
+  echo "Ready to merge:"
+  echo
+  while IFS="$ASK_SEP" read -r dir branch head base link outcome; do
+    [ -z "$dir" ] || printf -- '- %s at %s: %s\n' "$link" "${head:0:$LIB_SHORT_SHA}" "$outcome"
+  done <<<"$list"
+  echo
+  n="${#links[@]}"
+  for ((i = 0; i < n; i++)); do
+    if [ "$i" -gt 0 ]; then
+      if [ "$i" -eq $((n - 1)) ]; then joined+=" and "; else joined+=", "; fi
+    fi
+    joined+="${links[$i]}"
+  done
+  echo "Can I merge $joined?"
+}
+
 [ $# -ge 1 ] || die "usage: code-host COMMAND [ARGS...] | code-host driver"
+if [ "$1" = "$CMD_ASK" ]; then shift; ask "$@"; exit; fi
 [ "$1" != "$CMD_MERGE" ] || require_owner_landing code-host "$@"
 choose
 if [ "$1" = driver ]; then

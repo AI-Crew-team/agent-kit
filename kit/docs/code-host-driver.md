@@ -41,6 +41,8 @@ Text goes in and out as UTF-8. JSON goes to stdout as one object. Times are UTC,
 
 In an agent's session the front door also compares the head with the reviewed commit (`kit-bin/gates/reviewed`): `--outside-workflow --expected-head SHA` needs a record that covers SHA, and `open` records the head of each request it opens. In the owner's own terminal nothing is asked. The hook holds `--record` to a `Head:` commit made no later than the owner's word.
 
+`code-host ask [--dir FOLDER] CR [--outcome TEXT]...` is a front-door command, not a driver one: it reads each request's snapshot, records the head of each and prints the one question to put to the owner (`stages.md`, "Asking for a merge"). Exit 1 says why a request cannot be asked about, and then nothing is recorded.
+
 ### Merges and releases with the host's own tool
 
 The `merge-word` hook also holds these in an agent's session. After the owner's word, each has to name the commit the owner was shown:

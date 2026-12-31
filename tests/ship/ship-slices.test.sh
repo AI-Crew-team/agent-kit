@@ -63,7 +63,7 @@ has "tools.md: T3 may quote comments in the wake message" 'wake.{0,'"$GAP_WIDE"'
 missing=""
 [ -x "$SNAPSHOT_TOOL" ] || { bad "kit/bin/slices/children-snapshot is missing: the fixture run is skipped"; missing=1; }
 if [ -z "$missing" ]; then
-  # shellcheck source=../slices/slice-run-lib.sh
+  # shellcheck source=../slice-run/slice-run-lib.sh
   source "$src/tests/slice-run/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup

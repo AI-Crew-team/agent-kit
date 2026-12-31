@@ -48,7 +48,7 @@ trap 'rm -f "$record"' EXIT
 owner_record "$tool" "$id" "" "$record" || refuse "this $tool session does not prove what the owner typed ($OWNER_WHY)"
 names="$(project_key '[.environments | objects | (.dev, .prod) | objects | .branch | strings] | join(" ")')"
 # shellcheck disable=SC2086  # the branch names are separate arguments
-named="$(owner_merge_items "$record" $names)"; approved=$?
+named="$(owner_order_items "$record" $names)"; approved=$?
 bare=""; [ "$approved" -ne 0 ] || [ -n "$named" ] || bare=1
 # Outside a kit project there are no items, so a word that names one says nothing about what catch-up lands there.
 [ -z "$named" ] || [ "${1:-}" != "$CATCH_UP_NAME" ] || [ -n "$(project_config)" ] ||
