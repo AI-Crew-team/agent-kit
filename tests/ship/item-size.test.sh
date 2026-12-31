@@ -273,13 +273,13 @@ item "$CHILD" 'Size estimate: XL (guess, 2026-01-02)'
 child_reads "--parent: tracker.size wins over both estimates" S tracker
 tracker_silent "$CHILD"
 child_reads "--parent: the estimate of the parent's subfolder comes first" M estimate
-rm -rf "$pdir/$CHILD"
+rm -rf "${pdir:?}/$CHILD"
 child_reads "--parent: then the estimate of the item's own folder" XL estimate
 item "$CHILD" 'Size: L'; old="$(cat "$own")"
 run "$CHILD" --parent "$ITEM" --estimate S --reason 'small'; check "--parent --estimate beside an own folder" "$EXIT_OK" "$rc"
 grep -q '^Size estimate: S (small, ' "$f" 2>/dev/null || { echo "  --parent --estimate did not write to the parent's subfolder"; fails=$((fails+1)); }
 is "--parent --estimate leaves the own item.md as it was" "$old" "$(cat "$own")"
-rm -rf "$pdir/$CHILD" "$feat/$CHILD"-*
+rm -rf "${pdir:?}/$CHILD" "${feat:?}/$CHILD"-*
 adapter "$FAKE"; tracker_says "$CHILD" S
 run "$CHILD" --parent "$ITEM"; check "--parent: the tracker answers" "$EXIT_OK" "$rc"; is "--parent: the tracker answers" "S${TAB}tracker" "$out"
 run "$CHILD" --parent "$NO_FOLDER"; check "--parent without a handoff folder reads on" "$EXIT_OK" "$rc"; is "--parent without a handoff folder reads on" "S${TAB}tracker" "$out"
