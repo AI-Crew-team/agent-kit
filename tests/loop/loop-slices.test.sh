@@ -291,6 +291,17 @@ scene_driver_error() {   # slice-run cannot go on: the loop stops, and the finis
   want_rc "$EXIT_OWNER_STOP"; want_kinds "briefs critic"; want_status "$OWNER_STATE"
 }
 
+# A run that starts in the slices phase, before any session made the loop's worktree: the critic still needs it.
+scene_slices_first() {
+  need_sr || return
+  lscene slices_first
+  briefs_done; act ${SECOND} needsinput
+  [ ! -e "$S/repo.worktrees/loop-$ITEM" ] || say "the loop's worktree is there before the run"
+  lrun "$ITEM"
+  want_rc "$EXIT_OWNER_STOP"; want_kinds "critic"; want_state ${SECOND} stopped
+  want_status "$OWNER_STATE"; want_status "Question: $QUESTION"; want_count 1 "$QUESTION" "$S/notes"
+}
+
 # --- 6. TERM halts the workers; the next run goes on on the same branches -----------------------------------------------------
 scene_halt() {
   need_sr || return
@@ -527,7 +538,7 @@ scene_briefs_partial() { briefs_stop partial ${SECOND}; }
 scene_briefs_bad() { briefs_stop badbrief ${SECOND}; }
 
 export AGENT_KIT_LOOP_STAGE_TIMEOUT="$SESSION_LIMIT"
-scenes order three stopped resolve resolve_cap resume driver_error halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
+scenes order three stopped resolve resolve_cap resume driver_error slices_first halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
   briefs_nothing briefs_partial briefs_bad
 [ "$fails" = 0 ] && echo "loop-slices: all tests pass"
 exit "$((fails > 0))"
