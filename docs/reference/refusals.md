@@ -42,9 +42,7 @@ So keep the branch protection of GitHub or GitLab on.
 
 ## When a check can't finish
 
-`merge-word`, `push-guard`, `kill-guard` and `command-guard` refuse the command when they run out of time or a program they use fails. The agent then runs the command again by itself, as a separate call.
-
-`temp-rm` only adds to the refusal of a recursive `rm`. When it breaks, the plain refusal stays.
+`merge-word`, `push-guard`, `kill-guard`, `temp-rm` and `command-guard` refuse the command when they run out of time or a program they use fails. The agent then runs the command again by itself, as a separate call.
 
 What happens when a program is missing depends on the tool:
 
@@ -68,7 +66,7 @@ The lists are made from the kit's own files.
 | `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
 | `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. A new tag needs your word too. | `AGENT_KIT_PUSH_GUARD=off` |
 | `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
-| `temp-rm` | A recursive `rm` of temporary files or a finished worktree stays refused, and the refusal names the command that removes them. | `AGENT_KIT_TEMP_RM=off` |
+| `temp-rm` | A recursive `rm`, however its options are written. For temporary files or a finished worktree the refusal names the command that removes them. | `AGENT_KIT_TEMP_RM=off` |
 | `round-limit` | A third review of the same change without your yes, or a second one for a small change. | `AGENT_KIT_ROUND_LIMIT=off` |
 | `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job` and `temp-rm` and blocks the files and commands listed below. | - |
 | `bg-job` | Starting a command in the background in a way that never tells the agent when it ends. | `AGENT_KIT_BG_JOB=off` |
@@ -176,6 +174,63 @@ The coding tool itself blocks these, because the kit adds them to the account's 
 - `rm -Rf*`
 - `rm -f -r*`
 - `rm --recursive*`
+- `rm -fR*`
+- `rm -rv*`
+- `rm -Rv*`
+- `rm -vr*`
+- `rm -vR*`
+- `rm -rfv*`
+- `rm -Rfv*`
+- `rm -rvf*`
+- `rm -Rvf*`
+- `rm -frv*`
+- `rm -fRv*`
+- `rm -fvr*`
+- `rm -fvR*`
+- `rm -vrf*`
+- `rm -vRf*`
+- `rm -vfr*`
+- `rm -vfR*`
+- `rm -ri*`
+- `rm -Ri*`
+- `rm -ir*`
+- `rm -iR*`
+- `rm -dr*`
+- `rm -dR*`
+- `rm -r -f*`
+- `rm -R -f*`
+- `rm -f -R*`
+- `rm -v -r*`
+- `rm -v -R*`
+- `rm --r*`
+- `rm --rec*`
+- `rm --recursive --force*`
+- `rm --force -r*`
+- `rm --force -R*`
+- `rm --force -rf*`
+- `rm --force --r*`
+- `rm --force --recursive*`
+- `/bin/rm -r*`
+- `/bin/rm -R*`
+- `/bin/rm -rf*`
+- `/bin/rm -Rf*`
+- `/bin/rm -fr*`
+- `/bin/rm -fR*`
+- `/bin/rm --recursive*`
+- `/usr/bin/rm -r*`
+- `/usr/bin/rm -R*`
+- `/usr/bin/rm -rf*`
+- `/usr/bin/rm -Rf*`
+- `/usr/bin/rm -fr*`
+- `/usr/bin/rm -fR*`
+- `/usr/bin/rm --recursive*`
+- `sudo rm -r*`
+- `sudo rm -R*`
+- `sudo rm -rf*`
+- `sudo rm -Rf*`
+- `sudo rm -fr*`
+- `sudo rm -fR*`
+- `sudo rm --recursive*`
 - `pbcopy*`
 - `/usr/bin/pbcopy*`
 - `pbpaste*`

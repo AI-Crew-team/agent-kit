@@ -145,7 +145,7 @@ for f in "$st" "$k/docs/project-adapter.md" "$k/docs/new-machine.md" "$k/README.
   hasf "$f: names the machine setting" 'remove_finished_worktrees' "$(cat "$f")"
 done
 cleanrule="$(grep -E '^- When a piece of work ends' "$rules")"
-has "global rule: finished worktrees (merged, clean, unused) go" 'worktree[^.]*merged into the dev branch[^.]*no uncommitted files[^.]*nothing uses it' "$cleanrule"
+has "global rule: finished worktrees (merged, clean, unused) go" 'worktree[^.]*merged into dev,[^.]*no uncommitted files[^.]*nothing uses it' "$cleanrule"
 hasnt "global rule: others no longer only when the settings say so" 'only when my settings say so|others only' "$cleanrule"
 hasnt "global rule: no worktree of another session by default" 'whoever made it' "$cleanrule"
 hasnt "global rule: no removal command for the owner" 'end with one `!` command' "$cleanrule"
