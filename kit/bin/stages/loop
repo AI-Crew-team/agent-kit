@@ -48,7 +48,8 @@
 #   slice in one session. loop-status.md adds `Slices: <merged> of <all> merged; running <ids>`. Stopped slices get one critic,
 #   one question and one `Stopped slice: <id> <thread or ->` line each; after a resolve the loop answers each with
 #   `slice-run N --answer ID`, after an owner stop the planning session does, and the loop runs again. A rerun while one has no
-#   answer repeats the question and starts nothing. A signal or a crash runs `slice-run N --halt`.
+#   answer repeats the question and starts nothing. A signal or a crash runs `slice-run N --halt`, and so does a stop or
+#   failure of the loop after slice-run exited 1.
 #   Live in Lanify (Claude only): a stage is a headless Claude session, which the Lanify connector shows by itself, so the loop reports
 #   nothing. Before each Claude session (stage, critic, resolver) the loop writes a note with its role and the item under the session's id
 #   (claude --session-id; the connector writes <id>.stopped only for a session that has a note), and a child sees only its own tool's session
@@ -72,7 +73,7 @@ readonly EXIT_OWNER_STOP=5
 readonly EXIT_INTERRUPT=130 EXIT_TERMINATED=143
 readonly PROVIDER_ARGS=2
 readonly USAGE="usage: loop N [--provider claude|codex] [--t3-provider ID --t3-model ID] [--dry-run]"
-readonly HELP_LINES='2,65p'
+readonly HELP_LINES='2,66p'
 readonly DEFAULT_CLAUDE=claude
 readonly DEFAULT_TIER=strong
 # /build only orchestrates: its subagents and reviewers carry their own models.
@@ -172,7 +173,7 @@ readonly SLICES_OUT=slices.out SLICES_ERR=slices.err
 readonly WORKTREE_LABEL="Worktree: "
 readonly PHASE_BRIEFS=briefs PHASE_SLICES=slices PHASE_FINISH=finish
 readonly MIN_SLICES=2
-readonly SR_DONE=0 SR_AGAIN=3 SR_STOPPED=5
+readonly SR_DONE=0 SR_FAILED=1 SR_AGAIN=3 SR_STOPPED=5
 readonly SLICE_MERGED=merged SLICE_STOPPED=stopped SLICE_RUNNING=running SLICE_CHECKING=checking
 readonly RUNNER_T3=t3 RUNNER_CLAUDE=claude
 readonly STOPPED_SLICE_LABEL="Stopped slice: "
@@ -286,13 +287,14 @@ DENIED=('Bash(*agent-kit.json*)' 'Edit(**/agent-kit.json)' 'Write(**/agent-kit.j
 tmp="$(mktemp -d)"
 child=""; child_start=""; child_sid=""; lock=""; session_stopped=0; session_sid=""
 hold_signals=0; pending_exit=""
-slices_active=0; slice_pid=""; slice_start=""; SLICE_IDS=(); stopped_ids=()
+slices_active=0; slices_unwatched=0; slice_pid=""; slice_start=""; SLICE_IDS=(); stopped_ids=()
 stop_marker="$tmp/$STOP_MARKER_FILE"
 # Any exit with a session running (a signal, a refusal, a crash) ends it FAILED in its note first; the recorded processes are reached by PID and start time.
 cleanup() {
   hold_signals=1
   [ -z "$child" ] || { end_failed; kill_tree "$child" "$child_start"; }
   [ "$slices_active" -eq 0 ] || halt_slices
+  halt_unwatched
   [ -z "$lock" ] || rm -rf "$lock"; rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -319,7 +321,7 @@ moment() {   # a failure never stops the loop; its message is printed, since it 
   local said
   said="$(cd "$main" && "$here/$TOOL_TRACKER_MOMENT" "$1" "$n" 2>&1 >/dev/null)" || echo "loop: the tracker did not take $1 for #$n: $said"
 }
-fail_driver() { echo "loop: $*" >&2; write_status "$STATE_FAILED" >/dev/null 2>&1; exit "$EXIT_FAILED"; }
+fail_driver() { halt_unwatched; echo "loop: $*" >&2; write_status "$STATE_FAILED" >/dev/null 2>&1; exit "$EXIT_FAILED"; }
 
 # --- the Lanify connector. It shows each session by itself; the loop only asks whether a person stopped one, and tells it when the loop
 # ended one. Both are small files (stages/live-note); a missing connector, or a call that fails, changes nothing.
@@ -447,19 +449,26 @@ halt_slices() {
   slice_pid=""; slices_active=0
   (cd "$main" && "$sr" "$n" --halt)
 }
+# halt_unwatched: slice-run could not go on, so no later call watches its workers' limits.
+halt_unwatched() {
+  [ "$slices_unwatched" -eq 1 ] || return 0
+  halt_slices
+  slices_unwatched=0
+}
 # run_slices: slice-run until every slice is merged or nothing can go on. Sets reason ("" when all are merged) and
 # stopped_ids.
 run_slices() {
   local id
   reason=""; stopped_ids=()
   ensure_status_folder
-  slices_active=1
+  slices_active=1; slices_unwatched=0
   while :; do
     write_status "$STATE_RUNNING" "" "" "$(slices_line)" || fail_driver "cannot write $status"
     call_slice_run
     [ "$sr_rc" -eq "$SR_AGAIN" ] || break
   done
   slices_active=0
+  [ "$sr_rc" -ne "$SR_FAILED" ] || slices_unwatched=1
   write_status "$STATE_RUNNING" "" "" "$(slices_line)" || fail_driver "cannot write $status"
   case "$sr_rc" in
     "$SR_DONE") return ;;
@@ -613,6 +622,7 @@ run_session() {
   local foreign
   session_why=""; session_stopped=0; session_sid=""
   if [ -e "$stop_marker" ]; then session_stopped=1; return 0; fi
+  [ -d "$wt" ] || ensure_worktree   # a run that starts in the slices phase has none yet, and its stop needs a critic
   if [ "$provider" = codex ]; then
     argv=(exec --json --ignore-user-config --disable apps --disable hooks --disable skill_mcp_dependency_install
       -c 'approval_policy="never"' -c 'sandbox_workspace_write.network_access=false')
@@ -713,6 +723,7 @@ parse_stop() {
 started_stop() { local o; o="$(cd "$main" && "$here/$TOOL_STARTED" "$STARTED_STOP" --item "$n" 2>&1)"; [ -z "$o" ] || echo "$o"; }
 
 stop_for_owner() {   # stop_for_owner QUESTION [SEE EXTRA-LINES]
+  halt_unwatched
   write_status "$STATE_OWNER_STOP" "$1" "${2:-}" "${3:-}" || fail_driver "cannot write $status"
   moment "$MOMENT_STOPPED"
   notify "#$n: $1"
@@ -724,6 +735,7 @@ stop_for_owner() {   # stop_for_owner QUESTION [SEE EXTRA-LINES]
 stop_by_request() {
   local work
   hold_signals=1
+  halt_unwatched
   [ -z "$child" ] || { kill_tree "$child" "$child_start"; child=""; }
   started_stop
   if [ -n "${1:-}" ]; then work="$1"
