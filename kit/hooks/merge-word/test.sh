@@ -1604,6 +1604,105 @@ for c in 'gh release create v9.9.9' 'gh api -X POST repos/o/r/releases -f tag_na
   denies "$rel" "$word" "$c"
 done
 reason_holds "an API write of a tag names the plain way" "$rel" "$word" 'gh api repos/o/r/git/refs -f ref=refs/tags/v9.9.9 -f sha=abc' 'git push'
+# gh checks --verify-tag on an edit only when --tag names a tag too, so only the two together verify one.
+pub='gh release edit v1.2.3 --draft=false'; kept="$pub --tag v1.2.3"
+# --latest is a switch in gh, so the word after it is read for itself.
+for c in "$kept --latest --verify-tag" "$pub --tag=v1.2.3 --latest --verify-tag" "$pub --verify-tag --latest --tag v1.2.3" \
+  'gh release edit --latest --verify-tag v1.2.3 --tag v1.2.3 --draft=false' \
+  'gh release edit --latest v1.2.3 --tag v1.2.3 --draft=false --verify-tag' 'gh release edit v1.2.3 --latest --tag v1.2.3 --draft=false --verify-tag' \
+  "$kept --latest=true --verify-tag" "$kept --latest=false --verify-tag" \
+  'gh release edit -R o/r v1.2.3 --tag v1.2.3 --draft=false --latest --verify-tag' "$pub --tag \"\" --tag v1.2.3 --verify-tag"; do
+  allows "$rel" "$plain" "$c"
+done
+# Without a tag in --tag, gh publishes a draft whose tag is missing by making it on main: the owner's word decides.
+for c in "$pub --latest --verify-tag" "$pub --tag \"\" --latest --verify-tag" "$pub --tag= --latest --verify-tag" \
+  "$pub --target main --latest --verify-tag" "$kept --tag \"\" --verify-tag" "$pub --verify-tag -- --tag v1.2.3" \
+  "$pub --notes --tag v1.2.3 --verify-tag"; do
+  denies "$rel" "$plain" "$c"
+done
+allows "$rel" "$(says_to 'release v1.2.3')" "$pub --latest --verify-tag"
+denies "$rel" "$(says_to 'release v9.9.9')" "$pub --latest --verify-tag"
+# Joined short options: the last letter may take the next word, and letters behind one that takes a value are that value.
+for t in "$plain" "$word"; do
+  denies "$rel" "$t" 'gh release create -pn --verify-tag v1.2.3'
+  denies "$rel" "$t" 'gh release create v1.2.3 -dt --verify-tag'
+done
+allows "$rel" "$plain" 'gh release create -pn text v1.2.3 --verify-tag'
+allows "$rel" "$plain" 'gh release create v1.2.3 -nd --verify-tag'
+denies "$rel" "$word" 'glab release create -hT v1.2.3 v9.9.9'
+denies "$rel" "$plain" 'glab release create v1.2.3 --verify-tag'
+# --verify-tag: the last one counts, its =VALUE as gh reads a true one, and none counts after --.
+for v in 1 t T true TRUE True; do allows "$rel" "$plain" "$kept --verify-tag=$v"; done
+allows "$rel" "$plain" "$kept --verify-tag=false --verify-tag"
+for c in "$pub --latest" "$kept --latest --verify-tag=false" "$kept --verify-tag --verify-tag=false" "$kept --verify-tag --verify-tag=0" \
+  "$kept --verify-tag=0" "$kept --verify-tag=FALSE" "$kept --verify-tag=yes" "$kept --notes --verify-tag" "$kept -- --verify-tag" \
+  'gh release create v1.2.3 --latest' 'gh release create v1.2.3 -- --verify-tag' 'gh release create v1.2.3 -- --help' \
+  'glab release create v1.2.3 -- --help'; do
+  denies "$rel" "$plain" "$c"
+done
+# A later word that the shell still expands into an option can bring a --verify-tag=false, so the one before it is undone.
+new='gh release create v1.2.3 --verify-tag'
+for later in '$OPTS' '"$OPTS"' '${OPTS}' '$(cat opts)' '`cat opts`' '{--verify-tag=false,x}' '*' '?x' '[x]*' \
+  '--verify-tag{,=false}' '--ver$X' '-$X' '--title t $OPTS'; do
+  denies "$rel" "$plain" "$new $later"
+  denies "$rel" "$plain" "$kept --verify-tag $later"
+done
+# A value of an option, a file, a quoted pattern and a word before the last --verify-tag bring none.
+for c in "$new --title \"\$T\"" "$new --notes \"\$(cat notes)\"" "$new -t \$T" "$new -R \"\$REPO\"" "$new dist/*" "$new dist/\$V.zip" \
+  "$new '*.zip'" 'gh release create v1.2.3 "$OPTS" --verify-tag' 'gh release create v1.2.3 --ver$X --verify-tag' \
+  "$new \$OPTS --verify-tag" "$kept --verify-tag --title \"\$T\"" "$pub \$OPTS --tag v1.2.3 --verify-tag"; do
+  allows "$rel" "$plain" "$c"
+done
+# --help: the last one counts, and --help=false runs the command.
+for c in 'gh release create v9.9.9 --help --help=false' 'gh release create v9.9.9 --help=false' \
+  'glab release create v9.9.9 --help --help=false' 'gh release create v9.9.9 --notes --help'; do
+  denies "$rel" "$plain" "$c"
+done
+for c in 'gh release create v9.9.9 --help' 'gh release create v9.9.9 --help=true' 'gh release create v9.9.9 --help=false --help' \
+  'gh release create v1.2.3 --help --help=false --verify-tag' 'glab release create v9.9.9 --help=false --help'; do
+  allows "$rel" "$plain" "$c"
+done
+# glab's --ref joined to its letter or behind another one names a commit for the tag, whatever the owner said.
+for c in 'glab release create v1.2.3 -rmain' 'glab release create v1.2.3 -hr main' 'glab release create -rmain v1.2.3'; do
+  denies "$rel" "$(says_to 'release v1.2.3')" "$c"
+  reason_holds "glab, a joined --ref" "$rel" "$word" "$c" '--ref'
+done
+# Behind a letter that takes a value, r is part of that value.
+allows "$rel" "$(says_to 'release v1.2.3')" 'glab release create v1.2.3 -nrmain'
+# The tag that is released is the one the host's command reads: the owner naming another one opens nothing.
+named="$(says_to 'release v1.2.3')"
+for c in 'gh release edit --latest v9.9.9 --draft=false' 'gh release edit --latest v9.9.9 v1.2.3 --draft=false' \
+  'glab release create -T v1.2.3 v9.9.9' 'glab release create --tag-message v1.2.3 v9.9.9' 'glab release create --package-name v1.2.3 v9.9.9' \
+  'glab release create --experimental-notes-text-or-file v1.2.3 v9.9.9'; do
+  denies "$rel" "$named" "$c"
+done
+for o in -T --tag-message --package-name --experimental-notes-text-or-file; do
+  allows "$rel" "$named" "glab release create v1.2.3 $o text"
+  allows "$rel" "$named" "glab release create $o text v1.2.3"
+done
+# A refused edit names the way on: with --tag and --verify-tag it publishes no tag, when the tag is on the host already.
+way_on=('--tag v1.2.3 --verify-tag' 'on the host')
+reason_holds "edit without the word" "$rel" "$plain" "$pub" "${way_on[@]}"
+reason_holds "edit of a tag that is not here" "$rel" "$word" 'gh release edit v9.9.9 --draft=false' '--tag v9.9.9 --verify-tag' 'on the host'
+reason_holds "edit with --verify-tag alone" "$rel" "$plain" "$pub --verify-tag" "${way_on[@]}"
+# glab has no --verify-tag, so no refusal of a glab release names it.
+reason_lacks() {   # reason_lacks LABEL DIR TRANSCRIPT COMMAND TEXT: a deny whose reason does not hold TEXT
+  local label="$1" dir="$2" t="$3" c="$4" part="$5" why
+  why="$(jq -nc --arg d "$dir" --arg t "$t" --arg c "$c" '{tool_name: "Bash", cwd: $d, transcript_path: $t, tool_input: {command: $c}}' | bash "$hook" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  [ -n "$why" ] || { echo "  $label: not denied: $c"; fails=$((fails + 1)); return; }
+  [[ "$why" != *"$part"* ]] || { echo "  $label: the reason holds '$part': $why"; fails=$((fails + 1)); }
+}
+reason_lacks "glab without the word" "$rel" "$plain" 'glab release create v1.2.3' '--verify-tag'
+reason_lacks "glab, a tag that is not here" "$rel" "$word" 'glab release create v9.9.9' '--verify-tag'
+reason_lacks "glab --ref" "$rel" "$word" 'glab release create v1.2.3 --ref main' '--verify-tag'
+# The production branch has moved one commit past the tag: the word opens no edit that could publish it.
+mk_shown tag_passed; past="$shown"; git -C "$past" checkout -q -B main; git -C "$past" tag v1.2.3
+git -C "$past" commit -q --allow-empty -m later; git -C "$past" update-ref refs/remotes/origin/main HEAD
+denies "$past" "$word" "$pub --latest"
+reason_holds "edit after main moved" "$past" "$word" "$pub --latest" "${way_on[@]}"
+reason_lacks "glab after main moved" "$past" "$word" 'glab release create v1.2.3' '--verify-tag'
+denies "$past" "$word" "$pub --latest --verify-tag"
+for t in "$plain" "$word"; do allows "$past" "$t" "$pub --tag v1.2.3 --latest --verify-tag"; done
 
 
 # --- the dev branch is no base of its own. A feature merged into it after the review is new work. ---
