@@ -2,6 +2,8 @@
 # The release page of bin/release: read it, complete the draft, check every file by its digest, publish it once.
 readonly PAGE_NONE=none PAGE_DRAFT=draft PAGE_PUBLIC=published
 readonly PAGE_NOT_THERE='release not found'
+# more than the repository will ever have: gh lists 30 pages without a limit
+readonly RELEASE_LIST_LIMIT=1000
 readonly ARTIFACT_NAME=linux-release
 readonly SUM_SUFFIX=.sha256
 readonly DIGEST_PREFIX=sha256:
@@ -11,12 +13,27 @@ readonly WINDOWS_NOTES=packaging/release/windows-notes.md
 
 PAGE_STATE="" PAGE_URL="" PAGE_ASSETS="" EXPECTED=""
 
+# page_listed: true when gh's list of releases has a page of VERSION.
+page_listed() {
+  gh_read release list -R "$REPOSITORY" --limit "$RELEASE_LIST_LIMIT" --json tagName,isDraft \
+    --jq "\"$ANSWER_MARK\", (.[] | .tagName)"
+  marked
+  grep -qxF -- "$VERSION" <<<"$GH_OUT"
+}
+
 # read_page: the page of VERSION, draft or published. PAGE_ASSETS gets "name|digest" lines.
+# gh says "not found" also when one of its two lookups failed, so there is no page only when the list agrees.
 read_page() {
-  local first flag
+  local first flag unseen=0
   PAGE_ASSETS="" PAGE_URL="" PAGE_STATE="$PAGE_NONE"
-  gh_read -a "$PAGE_NOT_THERE" release view "$VERSION" -R "$REPOSITORY" --json isDraft,url,assets \
-    --jq "\"$ANSWER_MARK\", \"\(.isDraft)|\(.url)\", (.assets[] | \"\(.name)|\(.digest)\")" || return 0
+  until gh_read -a "$PAGE_NOT_THERE" release view "$VERSION" -R "$REPOSITORY" --json isDraft,url,assets \
+    --jq "\"$ANSWER_MARK\", \"\(.isDraft)|\(.url)\", (.assets[] | \"\(.name)|\(.digest)\")"; do
+    page_listed || return 0
+    unseen=$((unseen + 1))
+    [ "$unseen" -lt "$GH_ERROR_LIMIT" ] ||
+      fail "gh lists a release page of $VERSION but did not find it $unseen times in a row; look at $WEB/releases"
+    poll_wait
+  done
   marked
   first="${GH_OUT%%$'\n'*}"
   IFS='|' read -r flag PAGE_URL <<<"$first"
@@ -69,23 +86,24 @@ fetch_artifact() {
   done
 }
 
-# kept_windows: true when the page holds a zip and a .sha256 that agree with each other; EXPECTED then gets them.
-kept_windows() {
-  local zip sum zip_digest sum_digest written rest dir="$TMP/kept"
+# published_windows: stops unless the published page holds a zip and a .sha256 that agree; EXPECTED then gets them.
+published_windows() {
+  local zip sum zip_digest sum_digest written rest dir="$TMP/published"
+  local wrong="the published page lacks the Windows zip or its .sha256, or they disagree; it is never edited here: $PAGE_URL"
   zip="$(windows_zip_name)"
   sum="$zip$SUM_SUFFIX"
   zip_digest="$(page_digest "$zip")"
   sum_digest="$(page_digest "$sum")"
-  [ -n "$zip_digest" ] && [ -n "$sum_digest" ] || return 1
-  rm -rf "$dir"
+  [ -n "$zip_digest" ] && [ -n "$sum_digest" ] || fail "$wrong"
   gh_write release download "$VERSION" -R "$REPOSITORY" -p "$sum" -D "$dir"
   [ -f "$dir/$sum" ] || fail "could not download $sum"
   read -r written rest <"$dir/$sum"
-  [ "$DIGEST_PREFIX$written" = "$zip_digest" ] && [ "$(file_digest "$dir/$sum")" = "$sum_digest" ] || return 1
+  [ "$DIGEST_PREFIX$written" = "$zip_digest" ] && [ "$(file_digest "$dir/$sum")" = "$sum_digest" ] || fail "$wrong"
   EXPECTED="$EXPECTED$zip|$zip_digest"$'\n'"$sum|$sum_digest"$'\n'
 }
 
-# build_windows_pair SOURCE_DIR DIR: a new zip and its .sha256; EXPECTED gets them.
+# build_windows_pair SOURCE_DIR DIR: a new zip and its .sha256; EXPECTED gets them. A draft always gets a new pair:
+# one that is there may agree with itself and still come from another commit.
 build_windows_pair() {
   local zip sum
   zip="$(windows_zip_name)"
@@ -93,14 +111,6 @@ build_windows_pair() {
   build_windows "$1" "$2"
   printf '%s  %s\n' "$(sha256 "$2/$zip")" "$zip" >"$2/$sum" || fail "cannot write $sum"
   EXPECTED="$EXPECTED$zip|$(file_digest "$2/$zip")"$'\n'"$sum|$(file_digest "$2/$sum")"$'\n'
-}
-
-# expect_windows SOURCE_DIR OUT_DIR: EXPECTED gets the zip pair: the page's own when it agrees, else a new one.
-expect_windows() {
-  kept_windows && return 0
-  [ "$PAGE_STATE" != "$PAGE_PUBLIC" ] ||
-    fail "the published page lacks the Windows zip or its .sha256, or they disagree; it is never edited here: $PAGE_URL"
-  build_windows_pair "$1" "$2"
 }
 
 write_notes() {   # write_notes SOURCE_DIR FILE
@@ -147,17 +157,15 @@ make_draft() {
   fi
   fetch_artifact "$2" "$TMP/artifact"
   if [ "$PAGE_STATE" = "$PAGE_PUBLIC" ]; then
-    expect_windows "$1" "$TMP/windows"
+    published_windows
     page_matches
     step_done_before "it is published and its files are right"
     return 0
   fi
   write_notes "$1" "$notes"
+  build_windows_pair "$1" "$TMP/windows"
   # A stranger's file stops the run before anything on the page changes.
-  local linux="$EXPECTED"
-  EXPECTED="$EXPECTED$(windows_zip_name)|any"$'\n'"$(windows_zip_name)$SUM_SUFFIX|any"$'\n'
   no_strangers
-  EXPECTED="$linux"
   if [ "$PAGE_STATE" = "$PAGE_NONE" ]; then
     gh_write release create "$VERSION" -R "$REPOSITORY" --verify-tag --draft --title "$VERSION" --notes-file "$notes"
   else
@@ -166,7 +174,6 @@ make_draft() {
   read_page
   [ "$PAGE_STATE" = "$PAGE_DRAFT" ] || fail "the draft of $VERSION is not there after it was made"
   PUBLIC_PAGE="a draft, seen only by the team: $PAGE_URL"
-  expect_windows "$1" "$TMP/windows"
   upload_missing "$TMP/artifact" "$TMP/windows"
   read_page
   [ "$PAGE_STATE" = "$PAGE_DRAFT" ] || fail "the draft of $VERSION is gone or was published by someone else"
@@ -192,7 +199,7 @@ publish_page() {
   fi
   origin_tag_commit
   [ "$ORIGIN_COMMIT" = "$1" ] || fail "the tag $VERSION on origin is gone or on another commit now; nothing is published"
-  gh_write release edit "$VERSION" -R "$REPOSITORY" --draft=false --latest --verify-tag
+  gh_write release edit "$VERSION" -R "$REPOSITORY" --draft=false --latest --tag "$VERSION" --verify-tag
   url="$WEB/releases/tag/$VERSION"
   PUBLIC_PAGE="published: $url"
   read_page

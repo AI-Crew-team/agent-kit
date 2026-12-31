@@ -26,7 +26,7 @@ This repository releases with `bin/release`, not with the kit's `/release` skill
 2. `git push origin vX`, as a call of its own, so the push guard judges it by the owner's word. The pre-push hook runs the release gate.
 3. `bin/release finish vX`, in the background.
 
-Exit 3 from `finish` means the run waits for the approval: give the owner the link and the click it prints. After the click, run `finish vX` again (`--wait` polls until the click). After a failure, fix what it names and run the command it prints; it goes on from there. [CONTRIBUTING.md](CONTRIBUTING.md#release) has what each call does.
+Exit 3 from `finish` means the run waits for the approval. Give the owner the link and the click it prints at once, and in the same turn start `bin/release finish vX --wait` in the background: nothing else starts the release again after the click. After a failure, fix what it names and run the command it prints; it goes on from there. [CONTRIBUTING.md](CONTRIBUTING.md#release) has what each call does.
 
 ## Set up a clone
 

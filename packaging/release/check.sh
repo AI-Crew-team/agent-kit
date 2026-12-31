@@ -7,6 +7,8 @@ readonly PACKAGES_VARIABLE=LINUX_PACKAGES PACKAGES_ON=on
 readonly VARIABLE_NOT_THERE='variable .* was not found'
 readonly VARIABLE_FORBIDDEN='Resource not accessible'
 readonly GATE=bin/release-gate
+# where the suites of the code checks look for oxlint and vue
+readonly OXLINT_PATH=.bin/oxlint VUE_PATH=vue
 readonly ZERO_SHA=0000000000000000000000000000000000000000
 
 HEAD_SHA=""
@@ -107,6 +109,22 @@ check_variable() {
   fi
 }
 
+# Without oxlint or vue the suites of the code checks skip and count as passed. The gate runs them in another folder,
+# so a relative path finds nothing there.
+check_node_modules() {
+  local dir="${AGENT_KIT_TEST_NODE_MODULES:-}" missing=""
+  step "oxlint and vue for the suites of the code checks"
+  case "$dir" in
+    /*)
+      [ -x "$dir/$OXLINT_PATH" ] || missing="$dir has no oxlint"
+      [ -d "$dir/$VUE_PATH" ] || missing="${missing:-$dir has no vue}" ;;
+    *) missing="AGENT_KIT_TEST_NODE_MODULES is not set to the full path of a node_modules folder" ;;
+  esac
+  if [ -z "$missing" ]; then step_done; return 0; fi
+  [ "$REHEARSAL" -eq 1 ] || fail "$missing; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder with oxlint and vue"
+  step_done "$missing: the suites that need oxlint or vue stay unproved"
+}
+
 run_check() {
   local newest linux windows published id
   check_machine
@@ -114,6 +132,7 @@ run_check() {
   check_unused
   check_version_and_changelog
   check_variable
+  check_node_modules
 
   step "the runs on $BRANCH_MAIN for $HEAD_SHA"
   gh_read release view -R "$REPOSITORY" --json tagName --jq "\"$ANSWER_MARK\", .tagName"

@@ -48,7 +48,7 @@ finish_linux_run() {
       say "the run waits for the approval: open $RUN_URL, click Review deployments, tick linux-packages, Approve and deploy"
       if [ "$WAIT" -eq 0 ]; then
         public_now
-        say "after the click: bin/release $COMMAND_FINISH $VERSION (or add $WAIT_FLAG to wait for it)"
+        say "next, start this now, in the background; it waits for the click: bin/release $COMMAND_FINISH $VERSION $WAIT_FLAG"
         exit "$EXIT_APPROVAL"
       fi
     fi
