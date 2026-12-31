@@ -1,0 +1,115 @@
+# Installs what a release published and sets the kit up: the packages in containers of each distribution, and with
+# from=release the README's install script line and the Windows zip. bin/release starts it by hand and looks for its
+# run name. A push to a branch with published in its name tests the newest public release in both ways.
+name: published
+run-name: published ${{ inputs.version }} ${{ inputs.from }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release to test, such as v1.2.3
+        type: string
+        required: true
+      from:
+        description: Where the packages come from
+        type: choice
+        options: [repository, release]
+        required: true
+  push:
+    branches: ['**published**']
+permissions:
+  contents: read
+concurrency:
+  group: published-${{ github.ref }}-${{ inputs.version }}-${{ inputs.from }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      froms: ${{ steps.plan.outputs.froms }}
+    steps:
+      - name: The release and the ways to test it
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          FROM: ${{ inputs.from }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            VERSION="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+            froms='["repository","release"]'
+          else
+            case "$FROM" in repository | release) ;; *) echo "unknown from" >&2; exit 1 ;; esac
+            froms="[\"$FROM\"]"
+          fi
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release: $VERSION" >&2; exit 1; }
+          echo "version=$VERSION" >>"$GITHUB_OUTPUT"
+          echo "froms=$froms" >>"$GITHUB_OUTPUT"
+
+  install:
+    name: install ${{ matrix.image }} ${{ matrix.arch }} ${{ matrix.from }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:44', 'fedora:45', 'alpine:3.22',
+          'alpine:3.23', 'alpine:3.24', 'alpine:3.25', 'almalinux:10', 'rockylinux/rockylinux:10', 'opensuse/leap:16.0']
+        arch: [x86_64, aarch64]
+        from: ${{ fromJSON(needs.plan.outputs.froms) }}
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what is published and set the kit up
+        env:
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          FROM: ${{ matrix.from }}
+        run: docker run --rm --init -v "$PWD:/repo:ro" "$IMAGE" sh /repo/tests/linux/published.sh "$VERSION" "$FROM"
+
+  script:
+    name: the README's install script
+    needs: plan
+    if: ${{ inputs.from == 'release' || github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Run the line and set the kit up
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          AGENT_KIT_TOOLS: claude
+        run: |
+          mkdir -p "$RUNNER_TEMP/stub" "$RUNNER_TEMP/home"
+          printf '#!/bin/sh\necho stub\n' >"$RUNNER_TEMP/stub/claude"
+          chmod +x "$RUNNER_TEMP/stub/claude"
+          export HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/stub:$PATH"
+          curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
+          find "$HOME" -name manifest.json -exec cat {} + | grep -F '"release"' | grep -F "\"$VERSION\""
+
+  windows-zip:
+    name: the Windows zip and its checksum
+    needs: plan
+    if: ${{ inputs.from == 'release' || github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download both and check the sha256
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/agent-kit-$VERSION-windows.zip"
+          curl -fsSLO "$url"
+          curl -fsSLO "$url.sha256"
+          sha256sum -c "agent-kit-$VERSION-windows.zip.sha256"
