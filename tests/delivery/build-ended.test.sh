@@ -27,10 +27,14 @@ readonly SLICE_B=15
 readonly BIG_A=21
 readonly BIG_B=22
 readonly BIG_C=23
+readonly ITEM_RUN=60 ITEM_HELD=80 ITEM_HELD_CODEX=81
+readonly RUN_A=61 RUN_B=62 HELD_A=82 HELD_B=83
+readonly CALL_ALARM=30 FINISH_ARGS=3
+readonly FINISH_T3=thr-finisher FINISH_CLAUDE=claude-finisher FINISH_CODEX=codex-finisher OTHER_SESSION=some-other-session
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset AGENT_KIT_PROJECT
+unset AGENT_KIT_PROJECT AGENT_KIT_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID T3CODE_THREAD_ID AGENT_KIT_LOOP
 ie="$src/kit/bin/gates/build-ended"
 
 repo="$tmp/repo"
@@ -197,6 +201,95 @@ for pair in "$ITEM_CLEANED:ready" "$ITEM_CLEANED_BARE:"; do
   printf 'State: landed %s %s\n' "$(g rev-parse HEAD | cut -c1-"$SHORT_SHA")" "$(date +%s)" >"$c/cleanup.md"
   out="$(run "$id")"; rc=$?; check "a cleaned folder (verdict '${verdict:-none}')" 0 "$rc"
 done
+
+# An item whose slices sessions build one at a time (slice-run/run.json): slice-run's records say what is merged, not
+# the review files.
+slices_repo="$tmp/slices"
+sg() { git -C "$slices_repo" "$@"; }
+git init -q -b main "$slices_repo"
+sg config user.email t@example.com; sg config user.name t; sg config commit.gpgsign false
+printf 'private/\n' >"$slices_repo/.gitignore"
+printf '{"check": "true", "environments": {"dev": {"branch": "main"}}}\n' >"$slices_repo/agent-kit.json"
+sg add -A; sg commit -q -m first
+export AGENT_KIT_CHECK_LOCK_DIR="$tmp/lock" AGENT_KIT_CHECK_LOG="$tmp/checklog.jsonl"
+mkdir -p "$tmp/lock"
+printf '#!/usr/bin/env bash\necho "[]"\n' >"$tmp/t3"; chmod +x "$tmp/t3"
+export AGENT_KIT_SLICE_T3="$tmp/t3"
+srun="$src/kit/bin/stages/slice-run"
+
+# slices_item N A B: the handoff folder of item N with slices A and B and its parent branch in a worktree. Sets H, pb, pwt.
+slices_item() {
+  H="$slices_repo/private/features/$1-slices" pb="feature/$1-slices" pwt="$tmp/parent-$1"
+  mkdir -p "$H/slice-run"
+  printf 'Spec: approved\n\n## Build order\n- %s first\n- %s second\n' "$2" "$3" >"$H/planning-handoff.md"
+  sg worktree add -q -b "$pb" "$pwt" main
+}
+merged_record() {   # merged_record ID: a slice branch merged into pb as slice-run merges it, its record, then the branch gone
+  local head merge
+  sg branch "$pb--$1" "$pb"; sg worktree add -q "$tmp/slice-$1" "$pb--$1"
+  echo "$1" >"$tmp/slice-$1/$1.txt"; git -C "$tmp/slice-$1" add -A; git -C "$tmp/slice-$1" commit -q -m "slice $1"
+  head="$(git -C "$tmp/slice-$1" rev-parse HEAD)"
+  git -C "$pwt" merge -q --no-ff -m "merge: slice $1" -m "Slice: $1" "$head"
+  merge="$(git -C "$pwt" rev-parse HEAD)"
+  jq -n --arg s "$1" --arg b "$pb--$1" --arg h "$head" --arg m "$merge" --arg w "$(date +%s)" \
+    '{slice: $s, state: "merged", mode: "build", runner: "session", attempt: 1, branch: $b, head: $h, merge: $m, check: $w}' >"$H/slice-run/$1.json"
+  sg worktree remove --force "$tmp/slice-$1"; sg branch -q -D "$pb--$1"
+}
+in_slices() { DIR="$slices_repo" run "$@"; }
+
+slices_item "$ITEM_RUN" "$RUN_A" "$RUN_B"
+jq -n --arg p "$pb" --arg w "$pwt" '{parent: $p, worktree: $w, mode: "build", runner: "session"}' >"$H/slice-run/run.json"
+brief "$H/$RUN_A"; review "$H/$RUN_A" 1 merge; brief "$H/$RUN_B"; review "$H/$RUN_B" 1 merge
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: reviews say merge, no slice is merged by a record" 0 "$rc"
+merged_record "$RUN_A"
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: one of two slices merged, the other has no record" 0 "$rc"
+printf '{"slice": "%s", "state": "running", "runner": "session", "branch": "%s--%s"}\n' "$RUN_B" "$pb" "$RUN_B" >"$H/slice-run/$RUN_B.json"
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: one merged, one running" 0 "$rc"
+merged_record "$RUN_B"
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: every slice merged, no handoff" 1 "$rc"; oneline "every slice merged" "$out"
+contains "every slice merged names step 5" "step $PLAYTEST_STEP" "$out"
+rm -r "${H:?}/$RUN_A" "${H:?}/$RUN_B"
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: the records decide, with no brief and no review" 1 "$rc"
+printf 'Integration branch: %s\nManual check: none (docs)\nHead: %s\n' "$pb" "$(sg rev-parse "$pb")" >"$H/playtest-handoff.md"
+out="$(in_slices "$ITEM_RUN")"; rc=$?; check "run.json: every slice merged and a current handoff" 0 "$rc"
+
+# The finish claim: step 5 belongs to the session that holds it. slice-run writes finish.json, so these need it.
+# as VAR=VALUE... : build-ended of item `held` with these session ids.
+as() { ( cd "$slices_repo" && env "$@" "$ie" "$held" 2>&1 ); }
+# finished_by N A B VAR=VALUE...: claim, build and merge both slices with these session ids.
+finished_by() {
+  local n="$1" a="$2" b="$3" s wt json; shift "$FINISH_ARGS"
+  slices_item "$n" "$a" "$b"
+  for s in "$a" "$b"; do
+    json="$(cd "$slices_repo" && env "$@" perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$srun" "$n" --claim "$s" --mode build --parent "$pb" --worktree "$pwt" </dev/null 2>"$tmp/sr.err")" ||
+      { echo "  finish claim: --claim $s failed: $(cat "$tmp/sr.err")"; fails=$((fails+1)); return 1; }
+    wt="$(jq -r .worktree <<<"$json")"
+    echo "$s" >"$wt/$s.txt"; git -C "$wt" add -A; git -C "$wt" commit -q -m "slice $s"
+    brief "$H/$s"; review "$H/$s" 1 merge
+    printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(jq -r .attempt_id "$H/slice-run/$s.json")" "$(git -C "$wt" rev-parse HEAD)" >"$H/$s/result.md"
+    (cd "$slices_repo" && env "$@" perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$srun" "$n" --merge "$s" </dev/null >"$tmp/sr.out" 2>&1) ||
+      { echo "  finish claim: --merge $s failed: $(tr '\n' ' ' <"$tmp/sr.out")"; fails=$((fails+1)); return 1; }
+  done
+  held="$n"
+}
+if [ ! -x "$srun" ]; then
+  echo "  finish claim: kit/bin/stages/slice-run is missing"; fails=$((fails+1))
+else
+  if finished_by "$ITEM_HELD" "$HELD_A" "$HELD_B" T3CODE_THREAD_ID="$FINISH_T3" CLAUDE_CODE_SESSION_ID="$FINISH_CLAUDE"; then
+    out="$(as CLAUDE_CODE_SESSION_ID="$FINISH_CLAUDE")"; rc=$?; check "finish: the holder by its Claude session" 1 "$rc"
+    contains "finish holder names step 5" "step $PLAYTEST_STEP" "$out"
+    out="$(as T3CODE_THREAD_ID="$FINISH_T3" CLAUDE_CODE_SESSION_ID="$OTHER_SESSION")"; rc=$?; check "finish: the holder by its T3 thread" 1 "$rc"
+    out="$(as AGENT_KIT_SESSION_ID="$FINISH_CLAUDE")"; rc=$?; check "finish: the holder by the hook's session id" 1 "$rc"
+    out="$(as CLAUDE_CODE_SESSION_ID="$OTHER_SESSION")"; rc=$?; check "finish: another Claude session" 0 "$rc"
+    out="$(as AGENT_KIT_SESSION_ID="$OTHER_SESSION")"; rc=$?; check "finish: the hook of another session" 0 "$rc"
+    out="$(as T3CODE_THREAD_ID="$OTHER_SESSION" CODEX_THREAD_ID="$OTHER_SESSION")"; rc=$?; check "finish: another T3 thread" 0 "$rc"
+  fi
+  if finished_by "$ITEM_HELD_CODEX" "$HELD_A$ITEM_HELD_CODEX" "$HELD_B$ITEM_HELD_CODEX" CODEX_THREAD_ID="$FINISH_CODEX"; then
+    out="$(as CODEX_THREAD_ID="$FINISH_CODEX")"; rc=$?; check "finish: the holder by its Codex thread" 1 "$rc"
+    out="$(as AGENT_KIT_SESSION_ID="$FINISH_CODEX")"; rc=$?; check "finish: a Codex holder by the hook's session id" 1 "$rc"
+    out="$(as CODEX_THREAD_ID="$OTHER_SESSION")"; rc=$?; check "finish: another Codex thread" 0 "$rc"
+  fi
+fi
 
 # Bad input.
 out="$(run "$ITEM_MISSING")"; rc=$?; check "no folder" "$EXIT_USAGE" "$rc"

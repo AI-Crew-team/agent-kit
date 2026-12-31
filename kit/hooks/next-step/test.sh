@@ -414,7 +414,34 @@ if [ -x "$lb" ]; then
 else
   echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails + 1))
 fi
+unset TRANSCRIPT
+
+# --- one slice at a time (/build with the autoloop off) -----------------------------------------------------------------------
+# A slice that is not the last ends the turn with no thread, whatever stands under Run next. A build done heading with no
+# `slice <id>` keeps the rule above.
+readonly ITEM_SLICE=13 ITEM_NEXT_SLICE=25
+slice_done="## build done: #${ITEM_READY} slice ${ITEM_SLICE} Import screen"
+said "$tmp/tslice.jsonl" "planning ${ITEM_LONE}"
+export TRANSCRIPT="$tmp/tslice.jsonl"
+handoff on
+pass "a slice done, no Run next: no thread" "$slice_done"$'\nWhat I did\n- built it'
+pass "a slice done, Run next nothing" "$slice_done"$'\nWhat I did\n- built it\nRun next\nnothing\nThe session that merges the last slice finishes the item.'
+pass "a slice done, the next slice under Run next" "$slice_done"$'\nRun next\n1. /clear\n2. `/build '"$ITEM_READY"$' slice:'"$ITEM_NEXT_SLICE"$'`'
+block "a build done with no slice still asks for a thread" "$NO_THREAD_PHRASE" "$(done_msg build "$ITEM_READY")"
+block "a title that says slice is no slice heading" "$NO_THREAD_PHRASE" "## build done: #${ITEM_READY} Add the slice picker"
 unset AGENT_KIT_SETTINGS T3CODE_THREAD_ID TRANSCRIPT
+
+# The hook passes its own session id to build-ended, which needs it to know whose finish claim it is. A copy of the hook
+# and the kit's scripts, with a build-ended that records what it got.
+fake="$tmp/fake"; mkdir -p "$fake/hooks/next-step"
+cp "$here/run.sh" "$fake/hooks/next-step/run.sh"
+cp -R "$here/../../bin" "$fake/bin"
+printf '#!/usr/bin/env bash\nprintf "%%s" "${AGENT_KIT_SESSION_ID:-}" >"%s/session-seen"\n' "$tmp" >"$fake/bin/gates/build-ended"
+readonly HOOK_SESSION=hook-session-id
+jq -nc --arg c "$repo" --arg t "$tmp/t12.jsonl" --arg s "$HOOK_SESSION" \
+  '{hook_event_name: "Stop", cwd: $c, stop_hook_active: false, last_assistant_message: "done", transcript_path: $t, session_id: $s}' |
+  env -u AGENT_KIT_SESSION_ID bash "$fake/hooks/next-step/run.sh" >/dev/null 2>&1
+[ "$(cat "$tmp/session-seen" 2>/dev/null)" = "$HOOK_SESSION" ] || { echo "  build-ended did not get the hook's session id as AGENT_KIT_SESSION_ID"; fails=$((fails + 1)); }
 
 [ "$fails" = 0 ] && echo "next-step: all tests pass"
 exit "$fails"
