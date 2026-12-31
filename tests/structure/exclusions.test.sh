@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # What is source and what is left out: extensions and shebangs, git's modes, dependency folders and `layout.exclude`.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly MODE_EXEC=755

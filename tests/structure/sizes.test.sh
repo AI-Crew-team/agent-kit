@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The size rule: 12 source files directly in a folder pass, 13 fail; what counts, what is counted apart and what is left out.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly HALF=6 SEVEN=7 MANY=20 TESTS=10 HELPERS=3 LONG=200

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # structure-baseline.json: new, grown and stale cases; --update-baseline writes, stays the same, drops and refuses; nothing
 # else writes.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly FOURTEEN=14 FIFTEEN=15 TOO_HIGH=20

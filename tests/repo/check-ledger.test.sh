@@ -620,6 +620,15 @@ mutate kit/notes/deep/two.md; check "a file in the folder changed: the suite los
 mutate kit/notes-old/three.md; check "a file in another folder changed: the suite keeps its pass" 0 "$(has tests/folder.test.sh)"; undo
 put kit/notes/four.md 'four'; commit "a new file in the folder"; check "a file added to the folder: the suite loses its pass" 1 "$(has tests/folder.test.sh)"; undo
 
+# a suite whose helper builds the path of a program: `# reads:` in the suite makes the program an input, and the helper is one too
+put kit/templates/sample/check.mjs 'program v1'; put tests/shape/lib/project.sh 'readonly CHECK="$src/kit/templates/$KIND/check.mjs"'
+printf '# reads: kit/templates/sample\nsource "$(dirname "$0")/lib/project.sh"\n' >"$repo/tests/shape/one.test.sh"
+commit "suites with a helper of their own"; shape=tests/shape/one.test.sh
+check "record $shape" 0 "$(rec $shape)"
+mutate tests/shape/lib/project.sh; check "only the helper changed: the suite loses its pass" 1 "$(has $shape)"; undo
+mutate kit/templates/sample/check.mjs; check "the program its helper names changed: the suite loses its pass" 1 "$(has $shape)"; undo
+mutate kit/docs/zzz.md; check "an unrelated file changed: the suite keeps its pass" 0 "$(has $shape)"; undo
+
 # --- a tool's glob over every file under bin/ loads none of them; a suite's own glob and a name still do ------------------------------
 # A hook config or a layout scanner that says `bin/*` is a filter, not a load: a text file under bin/ that only such a tool reaches
 # does not move the suite's key. The suite's own `bin/*`, a name in the suite, and a script the tool names still do.

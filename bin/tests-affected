@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Run the suites the current change affects, and no others. The one way to test while working: a commit runs no suite, and
 # the full suite runs when a version is released (bin/release-gate, at a tag push).
-# Usage: bin/tests-affected [--list] [BASE]
+# Usage: bin/tests-affected [--list] [--hooks-only|--non-hooks] [BASE]
+#        bin/tests-affected --list-paths [--hooks-only|--non-hooks] BASE
 #   The change is every file that differs from the merge base of BASE and HEAD, committed or not, plus untracked files.
 #   BASE defaults to origin/main, or to main in a clone without it (a local main is often far behind, and then every file merged
-#   since would count); on main itself, to the last release tag. --list prints the suites and runs none.
-# Hook tests (kit/hooks/*/test.sh) count as suites.
-# A suite is affected when it changed or its text names a changed file: the path, the path without kit/ or tests/ (for a file
+#   since would count); on main itself, to the last release tag. --list prints the suites and runs none. --list-paths is for a
+#   program: it prints the paths alone, and nothing when there is none. --hooks-only and --non-hooks keep one of the two kinds.
+#   Exit 2: a bad call, a BASE that is not there, or a hook table that does not fit the hooks.
+# Hook tests (kit/hooks/*/test.sh) count as suites. Their text does not count: a hook's suite is affected when a file of its own
+# folder changed, or one that bin/hook-inputs.tsv gives it, now or at the merge base, or when its rows changed. Every hook has a row.
+# A suite of tests/ is affected when it changed, when it sources a changed helper (`source "$(dirname "$0")/X"`, `source "$src/tests/X"`,
+# also through another helper), or when its text names a changed file: the path, the path without kit/ or tests/ (for a file
 # right in kit/, kit/NAME or $k/NAME, never the bare name), or the skill or hook folder it is in, as skills/<name>. For a file at
 # the repo root the suite must also read the repo's own copy ($src/NAME, or cd "$src"): many suites only make a fixture of the same name. A change no suite names runs nothing.
 # A suite is affected too when it reads the file's own folder, or one above it of three or more parts: "$src/kit/docs",
@@ -17,10 +22,16 @@
 # not run them again on the same inputs.
 set -uo pipefail
 readonly LIST_FLAG=--list
+readonly PATHS_FLAG=--list-paths
+readonly HOOKS_FLAG=--hooks-only
+readonly NON_HOOKS_FLAG=--non-hooks
 readonly DEFAULT_BASE=main
 readonly REMOTE_BASE=origin/main
 readonly SUITES_GLOB='tests/*.test.sh'
-readonly HOOK_TESTS_GLOB='kit/hooks/*/test.sh'
+readonly TEST_SCRIPTS_GLOB='tests/*.sh'
+readonly HOOKS_DIR=kit/hooks/
+readonly HOOK_TEST=test.sh
+readonly HOOK_TABLE=bin/hook-inputs.tsv
 readonly RELEASE_TAGS='v*'
 readonly RUNNER=tests/run.sh
 readonly RECORD_FLAG=--record
@@ -28,24 +39,180 @@ readonly LIVE_DIR=tests/live/   # suites that call real services run only at a t
 readonly KIT_PREFIX=kit/
 readonly TESTS_PREFIX=tests/
 readonly WHOLE_FOLDERS='^(kit|bin|tests)$'   # a suite that reads one of these is left to the full run
+readonly HOOK_META=meta.yaml
+readonly TABLE_FIELDS=3
+readonly NOT_THERE='^a row for a hook that is not there: '   # no fault in the base's table
 readonly ITEM_FIELDS=1,2   # skills/<name> or hooks/<name>
 readonly EXIT_USAGE=2
-list_only=0; base=""
+usage() {
+  echo "usage: tests-affected [$LIST_FLAG] [$HOOKS_FLAG|$NON_HOOKS_FLAG] [BASE], or tests-affected $PATHS_FLAG [$HOOKS_FLAG|$NON_HOOKS_FLAG] BASE" >&2
+  exit "$EXIT_USAGE"
+}
+fail() { echo "tests-affected: $*" >&2; exit "$EXIT_USAGE"; }
+list_only=0; paths_only=0; want_hooks=1; want_others=1; base=""
 for a in "$@"; do
   case "$a" in
     "$LIST_FLAG") list_only=1 ;;
-    -*) echo "usage: tests-affected [$LIST_FLAG] [BASE]" >&2; exit "$EXIT_USAGE" ;;
-    *) base="$a" ;;
+    "$PATHS_FLAG") paths_only=1 ;;
+    "$HOOKS_FLAG") want_others=0 ;;
+    "$NON_HOOKS_FLAG") want_hooks=0 ;;
+    -*) usage ;;
+    *) [ -n "$a" ] && [ -z "$base" ] || usage; base="$a" ;;
   esac
 done
+[ $((want_hooks + want_others)) -gt 0 ] || usage
+[ "$paths_only" -eq 0 ] || [ -n "$base" ] || usage
 cd "$(git rev-parse --show-toplevel)" || exit 1
 if [ -z "$base" ]; then
   base="$REMOTE_BASE"
   git rev-parse -q --verify "$base^{commit}" >/dev/null || base="$DEFAULT_BASE"
   [ "$(git symbolic-ref -q --short HEAD)" != "$DEFAULT_BASE" ] || base="$(git describe --tags --abbrev=0 --match "$RELEASE_TAGS" 2>/dev/null || echo "$DEFAULT_BASE")"
 fi
-from="$(git merge-base "$base" HEAD 2>/dev/null)" || { echo "tests-affected: no merge base of $base and HEAD" >&2; exit "$EXIT_USAGE"; }
-changed="$( { git diff --name-only --no-renames "$from"; git ls-files --others --exclude-standard; } | sort -u)"
+from="$(git merge-base "$base" HEAD 2>/dev/null)" || fail "no merge base of $base and HEAD"
+# Each list has its own exit code: a git that fails must not look like a small change. -z keeps an odd name as it is.
+lines() { tr '\0' '\n'; }
+tracked="$(git ls-files -z | lines)" && untracked="$(git ls-files -z --others --exclude-standard | lines)" || fail "cannot list the files"
+differ="$(git diff -z --name-only --no-renames "$from" | lines)" || fail "cannot read the change since $from"
+changed="$(printf '%s\n%s\n' "$differ" "$untracked" | sed '/^$/d' | sort -u)"
+# files GLOB: the tracked and the new files that match and are there; * also matches a /
+files() {
+  local f
+  # shellcheck disable=SC2254  # the glob is meant
+  sort -u <<<"$tracked"$'\n'"$untracked" | while IFS= read -r f; do case "$f" in $1) [ ! -f "$f" ] || printf '%s\n' "$f" ;; esac; done
+}
+
+# --- the hook suites ---------------------------------------------------------------------------------------------------
+readonly OWN_TABLE=now BASE_TABLE=base   # the first field of a table's lines, below
+# table_problem HOOKS TABLE: what is wrong with the rows of TABLE for these hooks, one line each
+table_problem() {
+  { sed 's/^/hook /' <<<"$1"; sed 's/^/row /' <<<"$2"; } | awk -v fields="$TABLE_FIELDS" '
+    /^hook / { sub(/^hook /, ""); if ($0 != "") hook[$0] = 1; next }
+    { sub(/^row /, "") }
+    /^#/ { next }
+    {
+      n = split($0, f, "\t")
+      if (n != fields || f[1] == "" || f[n] == "" || $0 ~ /\r/) { print "malformed row: " $0; next }
+      name = f[1]; kind = f[fields - 1]; path = f[fields]
+      if (kind !~ /^(runtime|test|none)$/ || (kind == "none") != (path == "-")) { print "malformed row: " $0; next }
+      if (!(name in hook)) print "a row for a hook that is not there: " name
+      if (seen[name, path]++) print "the same input twice: " $0
+      if (kind == "none") none[name] = 1; else inputs[name] = 1
+      rows[name] = 1
+    }
+    END {
+      for (h in hook) if (!(h in rows)) print "no row for the hook " h
+      for (h in none) if (h in inputs) print "none and an input for the hook " h
+    }' | sort
+}
+# table_dangling TABLE: the inputs that are not there
+table_dangling() {
+  local name kind path
+  while IFS=$'\t' read -r name kind path; do
+    case "$name$kind" in "#"* | *none | "") continue ;; esac
+    case "$path" in */) [ -d "$path" ] ;; *) [ -f "$path" ] ;; esac || echo "an input that is not there: $path"
+  done <<<"$1" | sort -u
+}
+# hooks_affected HOOKS TABLE BASE-TABLE: the hooks whose own folder or whose inputs changed, or whose set of inputs did
+hooks_affected() {
+  { sed 's/^/hook /' <<<"$1"; sed 's/^/changed /' <<<"$changed"; sed "s/^/$OWN_TABLE /" <<<"$2"; sed "s/^/$BASE_TABLE /" <<<"$3"; } |
+    awk -v dir="$HOOKS_DIR" -v test="$HOOK_TEST" -v meta="$HOOK_META" -v own="$OWN_TABLE" -v old="$BASE_TABLE" -v fields="$TABLE_FIELDS" '
+    # reads INPUT PATH: PATH is INPUT, or a file in that folder that a program loads
+    function reads(input, path,   c, n) {
+      if (input !~ /\/$/) return path == input
+      if (index(path, input) != 1) return 0
+      n = split(path, c, "/")
+      return c[n] != test && c[n] != meta && c[n] !~ /\.md$/
+    }
+    # collect TABLE HOOK ROOT: the inputs of ROOT, those of the hooks whose whole folder it loads included
+    function collect(table, hook, root,   i, path, name) {
+      if (visited[table, root, hook]++) return
+      for (i = 1; i <= count[table, hook]; i++) {
+        if (kind[table, hook, i] == "none" || (kind[table, hook, i] == "test" && hook != root)) continue
+        path = input[table, hook, i]
+        if (!((table, root, path) in has)) { has[table, root, path] = 1; all[table, root, ++total[table, root]] = path }
+        if (index(path, dir) == 1) {
+          name = substr(path, length(dir) + 1)
+          if (name ~ /^[^\/]+\/$/) collect(table, substr(name, 1, length(name) - 1), root)
+        }
+      }
+    }
+    function affected(hook,   t, table, i, j) {
+      for (j = 1; j <= changes; j++) if (index(change[j], dir hook "/") == 1) return 1
+      for (t = 1; t <= tables; t++) {
+        table = names[t]; collect(table, hook, hook)
+        for (i = 1; i <= total[table, hook]; i++) for (j = 1; j <= changes; j++) if (reads(all[table, hook, i], change[j])) return 1
+      }
+      if (total[own, hook] + 0 != total[old, hook] + 0) return 1
+      for (i = 1; i <= total[own, hook]; i++) if (!((old, hook, all[own, hook, i]) in has)) return 1
+      return 0
+    }
+    BEGIN { names[++tables] = own; names[++tables] = old }
+    { word = $1; line = substr($0, length(word) + length(" ") + 1) }
+    line == "" { next }
+    word == "hook" { hooks[++nhooks] = line; next }
+    word == "changed" { change[++changes] = line; next }
+    line ~ /^#/ { next }
+    { split(line, f, "\t"); i = ++count[word, f[1]]; kind[word, f[1], i] = f[fields - 1]; input[word, f[1], i] = f[fields] }
+    END { for (h = 1; h <= nhooks; h++) if (affected(hooks[h])) print hooks[h] }'
+}
+# hook_suites: the affected hook suites, one per line. Exit 1, with the reason, when the table cannot answer.
+hook_suites() {
+  local found hooks table before problem hook picked
+  found="$(files "$HOOKS_DIR*/*")"
+  hooks="$(sed -n "s|^$HOOKS_DIR\([^/]*\)/.*|\1|p" <<<"$found" | sort -u)"
+  [ -r "$HOOK_TABLE" ] && table="$(cat "$HOOK_TABLE")" || { echo "tests-affected: cannot read $HOOK_TABLE" >&2; return 1; }
+  problem="$(
+    table_problem "$hooks" "$table"
+    table_dangling "$table"
+    while IFS= read -r hook; do [ -z "$hook" ] || [ -f "$HOOKS_DIR$hook/$HOOK_TEST" ] || echo "no $HOOK_TEST in $HOOKS_DIR$hook"; done <<<"$hooks"
+  )"
+  if [ -n "$problem" ]; then sed "s|^|tests-affected: $HOOK_TABLE: |" <<<"$problem" >&2; return 1; fi
+  [ -n "$changed" ] || return 0
+  # a base from before the table, or with one that cannot be read, gives no former consumers: every hook runs
+  if before="$(git show "$from:$HOOK_TABLE" 2>/dev/null)" && [ -n "$before" ] && ! table_problem "" "$before" | grep -qv "$NOT_THERE"; then
+    picked="$(hooks_affected "$hooks" "$table" "$before")" || { echo "tests-affected: cannot read the hook inputs" >&2; return 1; }
+  else picked="$hooks"; fi
+  [ -z "$picked" ] || sed "s|.*|$HOOKS_DIR&/$HOOK_TEST|" <<<"$picked"
+}
+
+# --- the suites of tests/ ----------------------------------------------------------------------------------------------
+# suites_sourcing: the suites that source a changed file, directly or through a helper: a literal `source` command, and a
+# path from the script's own folder or from "$src"
+suites_sourcing() {
+  local scripts f list=()
+  grep -q "^$TESTS_PREFIX.*[.]sh\$" <<<"$changed" || return 0
+  scripts="$(files "$TEST_SCRIPTS_GLOB")"
+  while IFS= read -r f; do [ -z "$f" ] || list+=("$f"); done <<<"$scripts"
+  [ "${#list[@]}" -gt 0 ] || return 0
+  awk '
+    FNR == NR { changed[$0] = 1; next }
+    # clean PATH: PATH without . and .. parts
+    function clean(path,   c, n, i, out, k, r) {
+      n = split(path, c, "/")
+      for (i = 1; i <= n; i++) { if (c[i] == "..") { if (k > 0) k--; continue } if (c[i] != "." && c[i] != "") out[++k] = c[i] }
+      for (i = 1; i <= k; i++) r = r (i > 1 ? "/" : "") out[i]
+      return r
+    }
+    function reaches(file,   i) {
+      if (file in changed) return 1
+      if (visited[file]++) return 0
+      for (i = 1; i <= edges[file]; i++) if (reaches(edge[file, i])) return 1
+      return 0
+    }
+    FNR == 1 { scripts[++n] = FILENAME }
+    # at the start of the line, or behind a command without quotes: in quotes it may be text that a suite writes
+    /^([^"#\047]*(\|\||&&|;|then|do)[ \t]+|[ \t]*)(source|\.)[ \t]+"?\$/ {
+      line = $0; sub(/^([^"#\047]*(\|\||&&|;|then|do)[ \t]+|[ \t]*)(source|\.)[ \t]+"?/, "", line)
+      if (sub(/^\$\(dirname "(\$0|\$\{BASH_SOURCE\[0\]\})"\)\//, "", line)) { from = FILENAME; sub(/[^\/]*$/, "", from) }
+      else if (sub(/^\$src\//, "", line)) from = ""
+      else next
+      if (match(line, /^[A-Za-z0-9_.\/-]+/) && substr(line, RLENGTH + 1, 1) !~ /[$*{]/) edge[FILENAME, ++edges[FILENAME]] = clean(from substr(line, 1, RLENGTH))
+    }
+    END { for (s = 1; s <= n; s++) if (scripts[s] ~ /[.]test[.]sh$/) { split("", visited); if (reaches(scripts[s])) print scripts[s] } }
+  ' - "${list[@]}" <<<"$changed"
+}
+# ere: each line of stdin as a pattern that matches it literally
+ere() { sed 's/[][(){}.*+?^$|\\]/\\&/g'; }
 root_keys="$(grep -v / <<<"$changed")"
 # bash 3.2 takes the ")" of a case pattern inside $( ) as the end of it, so the patterns below open with "(".
 # shellcheck disable=SC2094
@@ -66,15 +233,15 @@ reads_root() {
   local k
   while IFS= read -r k; do
     [ -n "$k" ] && grep -qF -- "$k" "$1" || continue
-    grep -qE -- "\\\$\{?src\}?\"?/${k//./\\.}|cd \"?\\\$src\"?([ ;|)]|\$)" "$1" && return 0
+    grep -qE -- "\\\$\{?src\}?\"?/$(ere <<<"$k")|cd \"?\\\$src\"?([ ;|)]|\$)" "$1" && return 0
   done <<<"$root_keys"
   return 1
 }
 folder_keys="$(while IFS= read -r p; do
   p="${p%/*}"; case "$p" in (*/*) echo "$p" ;; esac   # its own folder
   while p="${p%/*}"; case "$p" in (*/*/*) true ;; (*) false ;; esac; do echo "$p"; done
-done < <(grep / <<<"$changed") | sort -u | sed 's/[.]/\\./g' | paste -sd '|' -)"
-top_keys="$(grep / <<<"$changed" | cut -d/ -f1 | sort -u | grep -vE "$WHOLE_FOLDERS" | sed 's/[.]/\\./g' | paste -sd '|' -)"
+done < <(grep / <<<"$changed") | sort -u | ere | paste -sd '|' -)"
+top_keys="$(grep / <<<"$changed" | cut -d/ -f1 | sort -u | grep -vE "$WHOLE_FOLDERS" | ere | paste -sd '|' -)"
 readonly NAME_END="(/?\\.?)([[:space:]\"');]|\\\$|\$)"
 # reads_folder SUITE: the suite declares a folder above a changed file (# reads: DIR...), or a line of it that is no comment names one,
 # in the repo's own copy or, for a folder of two or more parts, as a bare path
@@ -86,19 +253,22 @@ reads_folder() {
   grep -vE '^[[:space:]]*#' "$1" | grep -E -- "(^|[[:space:]\"'=(]|\\\$\{?src\}?\"?/)($folder_keys)$NAME_END" >/dev/null
 }
 list=()
-if [ -n "$changed" ]; then
+if [ "$want_hooks" -eq 1 ]; then
+  picked="$(hook_suites)" || exit "$EXIT_USAGE"
+  while IFS= read -r t; do [ -z "$t" ] || list+=("$t"); done <<<"$picked"
+fi
+if [ "$want_others" -eq 1 ] && [ -n "$changed" ]; then
+  suites="$(files "$SUITES_GLOB")"
+  sourcing="$(suites_sourcing)" || fail "cannot read what the suites source"
   while IFS= read -r t; do
-    [ -f "$t" ] || continue
-    case "$t" in "$LIVE_DIR"*) continue ;; esac
-    # shellcheck disable=SC2254  # the glob is meant
-    case "$t" in $HOOK_TESTS_GLOB) if grep -q "^${t%/*}/" <<<"$changed"; then list+=("$t"); continue; fi ;; esac
-    if grep -qxF -- "$t" <<<"$changed" || { [ -n "$keys" ] && grep -qF -f <(printf '%s\n' "$keys") -- "$t"; } || reads_root "$t" || reads_folder "$t"; then list+=("$t"); fi
-  done < <({ git ls-files -- "$SUITES_GLOB" "$HOOK_TESTS_GLOB"; git ls-files --others --exclude-standard -- "$SUITES_GLOB" "$HOOK_TESTS_GLOB"; } | sort -u)
+    case "$t" in "$LIVE_DIR"* | "") continue ;; esac
+    if grep -qxF -- "$t" <<<"$changed"$'\n'"$sourcing" || { [ -n "$keys" ] && grep -qF -f <(printf '%s\n' "$keys") -- "$t"; } || reads_root "$t" || reads_folder "$t"; then list+=("$t"); fi
+  done <<<"$suites"
 fi
 if [ "${#list[@]}" -eq 0 ]; then
-  echo "tests-affected: the change affects no suite; nothing to run"
+  [ "$paths_only" -eq 1 ] || echo "tests-affected: the change affects no suite; nothing to run"
   exit 0
 fi
-if [ "$list_only" -eq 1 ]; then printf '%s\n' "${list[@]}"; exit 0; fi
+if [ "$list_only" -eq 1 ] || [ "$paths_only" -eq 1 ]; then printf '%s\n' "${list[@]}"; exit 0; fi
 echo "tests-affected: running ${#list[@]} affected suite(s)"
 exec "$RUNNER" "$RECORD_FLAG" "${list[@]}"

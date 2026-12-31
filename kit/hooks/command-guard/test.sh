@@ -20,7 +20,7 @@
 #    has its path checked. A folder that does not exist does not open the land and push guards. The settings files that hold
 #    hooks or permissions cannot be written. Each group of cases runs as its own process, so the run is short.
 #  - The whole run has one deadline: a check that is too slow or breaks off is a deny in the tool's own shape, and leaves
-#    no process behind. The guards' shared part is push-guard/guard.sh (named here so bin/tests-affected runs this suite).
+#    no process behind. The guards' shared part is push-guard/guard.sh.
 # shellcheck disable=SC2016
 set -uo pipefail
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done

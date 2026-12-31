@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # family-depth, module-layer and module-entry: strict modules (vue), loose modules (Go, Swift, js-service), two family levels.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly ROOTS=3 ROUTE_FINDINGS=2

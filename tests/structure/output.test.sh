@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What the command prints and reads: line format, order, summary, notes, warnings, --list, the staged snapshot, odd names,
 # the default folder, settings and baseline; and check-structure.sh, which projects call.
+# reads: kit/templates/project/structure
 # shellcheck source=lib/project.sh
 source "$(dirname "$0")/lib/project.sh"
 readonly LINE_SHAPE="^${FINDING_PREFIX}[a-z-]+ .+: .+; .+\. .+"
