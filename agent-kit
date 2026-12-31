@@ -462,6 +462,12 @@ tell_lanify() {
   [ "${#pairs[@]}" -eq 0 ] || kit_tool "$program" "${pairs[@]}" || true
 }
 
+# Offers each project of the hourly merge the new release's merge script. It never stops the kit's own work.
+refresh_projects() {
+  local program="$SOURCE/kit/bin/projects/refresh-merge-script"
+  [ ! -x "$program" ] || kit_tool "$program" || true
+}
+
 add() {
   local name="${1:-}" folder="" brain="" tool other
   [ -n "$name" ] || stop "give the account a name, such as: agent-kit add claude-work"
@@ -742,6 +748,7 @@ update() {
   newest
   for name in $(names); do account_row "$name"; install_into "$a_tool" "$a_folder" ""; say "$name: $version"; done
   tell_lanify
+  refresh_projects
   [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || say_package_updates
 }
 

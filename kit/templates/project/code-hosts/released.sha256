@@ -1,0 +1,7 @@
+# The sha256 of every version of these scripts, oldest first. A project's copy with one of these was never edited, so
+# kit-bin/projects/refresh-merge-script may replace it. A change of a script adds its new line here.
+e99d0b0b4f122db8d4065a2c34fb937320d308d4bf91df0c3437230541b44bfa  git.sh
+aaf7121e2f1a34c8ea880747ffdb29abbf2dbd94227cedd750abe39ddf26831f  github.sh
+b6feaa02886665751e9f108150c7fa8155ec4ecea3c2723d44d65164262ea4d1  gitlab.sh
+cee9ff032c3c837cef3acc9e2a9864ca3542be5a9c5ee920b1c5baec089a0c6a  github.sh
+354b9136eac38c6dd1cc1a3aa21924db368a03a509bc749188364e7d92d27c58  gitlab.sh
