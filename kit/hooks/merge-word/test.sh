@@ -861,6 +861,22 @@ forget; said user "$T1" "/auto-ship $REQ_NO"; said user "$T2" 'ok'
 t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")" "$(t3 "$T2" 'ok <t3_context version="1">')"
 forget; said user "$T1" "/auto-ship $REQ_NO"; said user "$T2" '/build '"$NAMED"
 t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")" "$(t3_cmd "$T2" build "$NAMED")"
+# T3 Code's composer writes a skill as $name: its database keeps that, and Claude Code records the same command as /name.
+forget; said user "$T1" "\$auto-ship $REQ_NO"
+t3_ship_ok "$(t3_cmd "$T1" auto-ship "$REQ_NO")"
+forget; said user "$T1" "\$auto-ship $REQ_NO"; said agent "$T2" 'child finished'
+t3_ship_ok "$(t3_cmd "$T1" auto-ship "$REQ_NO")" "$(t3 "$T2" 'child finished')"
+# Still not the owner's: an agent wrote it, the arguments differ, a later $command or stop, or only a mention of the skill.
+forget; said agent "$T1" "\$auto-ship $REQ_NO"
+t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")"
+forget; said user "$T1" "\$auto-ship $REQ_NEXT"
+t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")"
+forget; said user "$T1" "\$auto-ship $REQ_NO"; said user "$T2" "\$build $NAMED"
+t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")" "$(t3_cmd "$T2" build "$NAMED")"
+forget; said user "$T1" "\$auto-ship $REQ_NO"; said user "$T2" stop
+t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")" "$(t3 "$T2" stop)"
+forget; said user "$T1" "what does \$auto-ship $REQ_NO do?"
+t3_ship_no "$(t3_cmd "$T1" auto-ship "$REQ_NO")"
 unset T3CODE_HOME
 
 # --- The folder the command runs in decides the project, and the cwd's project counts too. ---
