@@ -2,14 +2,24 @@
 
 How a stage hands over to the next one in T3 Code: it opens the next stage's thread and sends it the command, instead of printing `/clear` and the command. This file is the one home of the rule. `stages.md` and the stage skills point here.
 
+## Decide it once
+
+`/planning`, `/build` and `/playtest` run `kit-bin/stages/thread-handoff` at intake, before any work. It prints a line on stderr when the session is in T3 Code, outside the autoloop, and the machine settings file (`new-machine.md`) holds neither `true` nor `false` for `thread_handoff`. Then:
+
+1. Ask the owner one question and wait: when a stage ends in T3 Code, shall it open the next stage's thread itself, or print the command to type? Say that the answer holds for every project on this machine and is asked once.
+2. Store the answer with `kit-bin/stages/thread-handoff --set true` or `--set false`. It keeps the file's other keys. Never run it without the owner's answer.
+3. When the line or `--set` says the file cannot be read or written, show the owner that line and wait until the file is right. Never replace the file.
+
+No line means there is nothing to decide: go on. An explicit `false` is a decision, and nobody asks again.
+
 ## When it applies
 
 Run `kit-bin/stages/thread-handoff` (no arguments) before you print the stop block's Run next.
 
 - Exit 0: the handoff applies. Follow the steps below.
-- Any other exit: print the stop block as it is, with Run next. Stop reading this file. A `thread-handoff:` line on stderr means the setting is malformed; put it under "Review before continuing".
+- Any other exit: print the stop block as it is, with Run next. Stop reading this file. A `thread-handoff:` line on stderr means the setting is still undecided or malformed; put that line under "Review before continuing".
 
-The script exits 0 when `"thread_handoff": true` is in the machine settings file (`new-machine.md`), `T3CODE_THREAD_ID` is set, and `AGENT_KIT_LOOP` is not 1. The setting is off by default.
+The script exits 0 when `"thread_handoff": true` is in the machine settings file (`new-machine.md`), `T3CODE_THREAD_ID` is set, and `AGENT_KIT_LOOP` is not 1. Until someone decides, the setting is off.
 
 Variants, with the setting on in T3 Code:
 
@@ -64,7 +74,7 @@ Never settle while the owner has a question to answer or a step to do by hand. A
 ## Gaps
 
 - The `next-step` hook, which sends a missed handoff back, is installed for Claude Code only. Codex, Grok and Antigravity threads follow this text alone.
-- It is unproven that Codex, Grok and Antigravity shells see `T3CODE_THREAD_ID`. Without it the script exits 1 and the normal stop block is printed.
+- It is unproven that Codex, Grok and Antigravity shells see `T3CODE_THREAD_ID`. Without it the script exits 1 without a line, so intake asks nothing and the normal stop block is printed.
 
 ## Notes
 

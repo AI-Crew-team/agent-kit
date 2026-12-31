@@ -34,7 +34,8 @@
 #              sqlite3 is missing where T3 Code's database is; and a warning when git is older than 2.40, which code_host.revert needs.
 #              Also once: when the machine settings file sets push_guard_off_in or update_notice_after_days, what each does
 #              here (the entries that open a repository, the days), with a warning for an entry that opens nothing, a bad
-#              value or a file that cannot be read. No file or neither key: silent. Never a failure.
+#              value or a file that cannot be read. No file or neither key: silent. On a machine with T3 Code (its folder is
+#              there), a warning while thread_handoff is neither true nor false. Never a failure.
 # --project:   AGENTS.md (and CLAUDE.md) bytes; every kit/project-checks script (a manual step from a release)
 #              passes or does not apply.
 # --live:      starts one headless Claude Code session (claude -p on the light tier, at most 2 turns and $0.05) in each
@@ -74,6 +75,7 @@ readonly BUDGETS_FILE=budgets.json TIERS_FILE=tiers.json MODELS_FILE=models.json
 readonly RULES_PATH=rules/AGENTS.global.md RULES_WHY_PATH=rules/AGENTS.global.why.md
 readonly BRAIN_INDEX=index.md BRAIN_RULES=rules.local.md BRAIN_RULES_WHY=rules.why.local.md
 readonly MACHINE_SETTINGS=machine-settings.sh OPEN_REPOS=bin/open-repos.pl
+readonly THREAD_HANDOFF=bin/stages/thread-handoff MACHINE_THREAD=doctor   # any thread id: the question is the machine's
 readonly OPEN_REPOS_SEP=$'\x1f'   # between the fields open-repos.pl prints
 readonly CHECK_SKILL=checks/check-skill.mjs PROJECT_CHECKS=checks/project-checks
 readonly STORE_WAIT_S=10
@@ -501,18 +503,23 @@ windows_checks() {   # windows_checks PROFILE MANIFEST TARGET
   else bad "Windows: $wrong hook command(s) are not in the Windows form; rerun install"; fi
 }
 
-# The owner's settings for push-guard and update-check: machine-wide, so once.
+# The owner's settings for push-guard and update-check, and thread_handoff while nobody decided it: machine-wide, so once.
 machine_settings() {   # machine_settings FILE
-  local f="$1" open=0 days=0 opens="" state entry why value
-  if ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
+  local f="$1" open=0 days=0 opens="" state entry why value undecided=""
+  if [ -e "$f" ] && ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
     echo "doctor: machine settings"
     warn "cannot read $f as a JSON object, so none of it takes effect"
     return 0
   fi
   ! jq -e --arg k "$MS_OPEN_KEY" 'has($k)' "$f" >/dev/null 2>&1 || open=1
   ! jq -e --arg k "$MS_DAYS_KEY" 'has($k)' "$f" >/dev/null 2>&1 || days=1
-  [ $((open + days)) -gt 0 ] || return 0
+  # Only T3 Code asks for a decision, so a machine without its folder has none to make.
+  if [ -d "${T3CODE_HOME:-$HOME/$LIB_T3_HOME_REL}" ] && [ -x "$kit/$THREAD_HANDOFF" ]; then
+    undecided="$(T3CODE_THREAD_ID="$MACHINE_THREAD" AGENT_KIT_LOOP='' "$kit/$THREAD_HANDOFF" 2>&1 >/dev/null)" || true   # exit 1 is an answer
+  fi
+  [ $((open + days)) -gt 0 ] || [ -n "$undecided" ] || return 0
   echo "doctor: machine settings"
+  [ -z "$undecided" ] || warn "$undecided"
   if [ "$open" -eq 1 ]; then
     while IFS="$OPEN_REPOS_SEP" read -r state entry why; do
       case "$state" in
@@ -536,7 +543,7 @@ machine_settings() {   # machine_settings FILE
 if [ "${#profiles[@]}" -gt 0 ] && [ -f "$kit/bin/$MACHINE_SETTINGS" ]; then
   # shellcheck source=machine-settings.sh
   . "$kit/bin/$MACHINE_SETTINGS"
-  [ ! -e "$(wt_settings_file)" ] || machine_settings "$(wt_settings_file)"
+  machine_settings "$(wt_settings_file)"
 fi
 plain_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git "$@"; }
 newest_release_tag() {   # newest_release_tag KIT-DIR: the newest v* tag of its checkout that is no release candidate

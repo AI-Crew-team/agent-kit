@@ -24,6 +24,8 @@ hasf "t3-handoff: names the setting" 'thread_handoff' "$doc"
 hasf "t3-handoff: names the launch call" 't3_thread_launch' "$doc"
 hasf "t3-handoff: names the settle call" 't3_thread_organize' "$doc"
 hasf "t3-handoff: names the pass-on call" 't3_thread_send' "$doc"
+hasf "t3-handoff: has the section the skills name" '## Decide it once' "$doc"
+hasf "t3-handoff: names the command that sets it" 'thread-handoff --set true' "$doc"
 hasf "t3-handoff: names the hold label" 'wait-for-owner' "$doc"
 needs_line "t3-handoff: an open question is no reason to hold back" "$doc" 'open question' 'no reason|never|not'
 needs_line "t3-handoff: /release is never started by itself" "$doc" '/release' 'never'
@@ -43,6 +45,7 @@ hasf "stages.md names the setting" 'thread_handoff' "$stages"
 for f in "$plan" "$build" "$play"; do
   hasf "$f points to t3-handoff.md" 't3-handoff.md' "$f"
   hasf "$f names the script" 'stages/thread-handoff' "$f"
+  needs_line "$f: an undecided setting is asked at intake" "$f" 'before any (other )?work' 'stages/thread-handoff' 'Decide it once'
 done
 hasf "release skill points to t3-handoff.md" 't3-handoff.md' "$rel"
 needs_line "release skill: it opens no thread and starts nothing by itself" "$rel" 'thread|by itself' 'never|no stage|not|opens no'
