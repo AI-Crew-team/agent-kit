@@ -32,8 +32,15 @@ leftovers	runtime	kit/bin/lib.sh
 leftovers	runtime	kit/bin/stages/tracker-lib.sh
 merge-word	runtime	kit/bin/gates/reviewed
 merge-word	runtime	kit/bin/gates/ship-plan
+merge-word	runtime	kit/bin/gates/spec-approved
+merge-word	runtime	kit/bin/landing/branch-cleanup.sh
 merge-word	runtime	kit/bin/landing/owner-record.sh
+merge-word	runtime	kit/bin/landing/removal-setting.sh
 merge-word	runtime	kit/bin/lib.sh
+merge-word	runtime	kit/bin/ship/prerequisites
+merge-word	runtime	kit/bin/ship/prerequisites.sh
+merge-word	runtime	kit/bin/ship/related-repo
+merge-word	runtime	kit/bin/stages/feature-docs
 merge-word	runtime	kit/hooks/push-guard/alone.pl
 merge-word	runtime	kit/hooks/push-guard/guard.sh
 merge-word	runtime	kit/hooks/push-guard/push-options.pl
