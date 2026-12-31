@@ -964,6 +964,8 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
     # "#12 no": the answer no, for that item.
     my $item_no = qr/^\W*#?$id\W+(?:no|nope|nah|nor)\W*$/i;
     my $main_clause = qr/,\s*\S/;
+    # "don\x27t merge 9": one or more requests and nothing else. Beside a named order any other refusal is unread.
+    my $plain_no = qr/^\W*(?:(?:and|but|also|please|pls)\b\W*)*(?:don${apos}?t|do not|never)\s+(?:merge|ship|land|deliver)\s+#?$id(?:\s*(?:,|\band\b|\bor\b|\bnor\b)\s*#?$id)*\W*$/i;
     my $about_approval = qr/\bI\s+(?:approve|say|ok|okay|confirm|review|check|look|have)\b|\b(?:merg|ship|land)\w*|\bdo\s+(?:it|so|that)\b/i;
     my $none_of = qr/\b(?:no|without)\W+(?:\w+\W+){0,$DENIED_WORDS}?(?:merg(?!\w*\W+conflict)|deliver|ship|land|push|releas)/i;
     my ($ok, $blocked) = (0, 0);
@@ -989,7 +991,7 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
         elsif ($s =~ $only) { $loose{$_} = 1 for $ids->($s); push @only_sentences, $s }
         elsif (($s =~ $denial && $s =~ $doing) || $s =~ $none_of) {
           my @no = $ids->($s);
-          $blocked = 1 unless @no;
+          $blocked = 1 if !@no || ($ENV{OSM_ORDER} && $s !~ $plain_no);
           $forbidden{$_} = 1 for @no;
         }
         elsif ($ENV{OSM_ORDER}) {
@@ -1006,6 +1008,8 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
       my @found = $ids->($head);
       @found = $ids->($rest) unless @found;
       $named{$_} = 1 for @found;
+      # A delivery under a condition is no order: "push it to main when CI is green".
+      $blocked = 1 if $ENV{OSM_ORDER} && $s !~ $merge && $s =~ $order_stop;
       if ($term =~ /\?/ || $s =~ $ask || $s =~ $said || $s =~ $neg || $s =~ $hedge) { $blocked = 1; next }
       $ok = 1;
     }

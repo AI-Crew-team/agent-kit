@@ -69,7 +69,7 @@ grant_events() {   # grant_events TRANSCRIPT
 grants_read() {
   local transcript="$1" names="$2" events rows row type a b c d e text named name denied="" latest=1
   GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_ASKED_AT="" GRANT_SAID="" GRANT_TAKEN="" GRANT_LATER="" GRANT_SINCE="" GRANT_QUESTION=""
-  local bound="" bare=""
+  local bound="" bare="" again="" again_at=""
   GRANT_BARE=""
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
   events="$(grant_events "$transcript")" || return 1
@@ -89,6 +89,9 @@ grants_read() {
       B) bound="$a" ;;
       K) GRANT_TAKEN="$GRANT_TAKEN$a"$'\n' ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
+      # Only for a latest message that names no request itself.
+      R)
+        [ -z "$bare" ] || { grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied"; again="$again$c"$'\n' again_at="$b"; } ;;
       C)
         # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named.
         if [ "$e" = "$REQUEST_NAMED$GRANT_NOTHING" ]; then
@@ -117,6 +120,8 @@ grants_read() {
   done <<<"$rows"
   GRANT_BARE="$bare"
   [ -z "$bare" ] || [ -n "$GRANT_ASKED" ] || GRANT_ASKED="${bound// /$'\n'}"
+  # After a general stop the word covers the last question's requests and no other.
+  [ -z "$again" ] || GRANT_ASKED="${again%$'\n'}" GRANT_ASKED_AT="$again_at"
 }
 
 # The links NAMED means, when the question linked every number of it, else nothing.

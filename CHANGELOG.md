@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **You approve a merge once.** In Claude Code, "yes", numbered answers or "yes to all" to the agent's question now approve the requests it links, and the approval stays through later questions until they are merged, you say no, stop or wait, or a commit is added. After an approval only a clear stop ("stop", "wait", "no", "don't merge"), a message in another script or one that names a request ("close #9") takes it back; "tests are red" does not, so say "stop". The message that approves is read strictly: beside the approving words only thanks, "all green", a short order without a condition or a number (it may start with "after the merge"), or an order to merge requests the question named, or it approves nothing. A yes no longer opens a release from a branch the project names.
+- **You approve a merge once.** In Claude Code, "yes", numbered answers or "yes to all" to the agent's question now approve the requests it links, and the approval stays through later questions until they are merged, you say no, stop or wait, or a commit is added. After an approval only a clear stop ("stop", "wait", "no", "don't merge"), a message in another script or one that names a request ("close #9") takes it back; "tests are red" does not, so say "stop". The message that approves is read strictly: beside the approving words only thanks, "all green", a short order without a condition or a number (it may start with "after the merge"), or an order to merge requests the question named, or it approves nothing. A yes no longer opens a release from a branch the project names. After a stop that named no request, your next "merge" approves what the agent last asked about.
 
 ## v0.0.7
 

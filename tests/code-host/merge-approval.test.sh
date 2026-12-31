@@ -10,7 +10,7 @@ readonly REVIEWED="$src/kit/bin/gates/reviewed" CODE_HOST="$src/kit/bin/host/cod
 readonly GL_HOST=https://gitlab.example.invalid GH_HOST_URL=https://github.example.invalid
 readonly A=1 B=2 C=3 D=4
 readonly REAL_ORDER='Merge and run a new thread on sonnet 5.6 to fix problems'
-readonly NOW_AND_LATER_ARGS=2 MINUTES=10 OTHER_REQUEST=12 TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
+readonly NOW_AND_LATER_ARGS=2 MINUTES=10 OTHER_REQUEST=12 AGENTS=7 TICK_S=0.01 MS_PER_S=1000 CLIENT_VERSION=2 SHORT_SHA=7 REPLAY_MERGES=3
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/bin"
 export AGENT_KIT_MERGE_WORD_LOG="$tmp/merge-word.jsonl" AGENT_KIT_PUSH_GUARD_LOG="$tmp/push-guard.jsonl" FAKE_HOST="$tmp/host"
@@ -256,7 +256,12 @@ for first in yes merge; do
     'what if we hold these for now?' 'should we merge?' 'are you sure?' 'stop the process' 'стоп' 'не треба' 'зачекай' \
     "let's wait" 'let us wait' 'lets wait' 'better wait' "I'd rather wait" 'can we wait?' 'shall we wait?' "let's hold" "let's stop here" "let's pause" \
     'I want you to stop' 'guys stop' "I'd hold off" 'need to wait' "let's do it later" "let's merge tomorrow" 'please leave them open' 'keep them open' \
-    'do nothing for now' 'wait until Monday' 'please wait for CI' 'stop the merge' 'stop all merging' 'stop what you are doing' 'guys, stop and wait'; do
+    'do nothing for now' 'wait until Monday' 'please wait for CI' 'stop the merge' 'stop all merging' 'stop what you are doing' 'guys, stop and wait' \
+    'hold on I need to check something' 'hang on I want to look at it first' 'wait let me look' 'wait something is off' 'stop this is wrong' \
+    'stop you are breaking things' "wait $MINUTES minutes" 'wait one hour' 'wait a few minutes' 'wait a while' 'stop…' 'wait…' '**stop**' 'stop 🛑' \
+    'wait — something is off' 'stop both' 'hold both' 'hold them back' 'stop doing that' 'stop working on it' 'stop guys' 'hold up' 'stop at once' \
+    "let's cancel this" "let's abort" 'I want to cancel this' 'ok, no' 'sorry, no' "don't do it" "don't go ahead" "don't continue" \
+    "let's revert it" "let's undo that"; do
     kept_after "$first" "$w"; held "clear stop ($first, $w)" "$A" "$B"
   done
   for w in "#$B later" "close #$B" "reject #$B" "close $B" "reject $B" "not $B" "remove $B" "postpone $B" "redo $B please" "I want to review $B myself" \
@@ -271,12 +276,50 @@ for first in yes merge; do
   for w in 'can you look at this?' 'please fix the failing tests' 'tests are red' 'I found a problem' 'something is off' 'the second one has a bug' \
     'someone else has to approve' 'ok, continue with it' 'open it in the browser' 'check the alerts first' 'just curious, how long did the tests take?' \
     'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'let me check the alerts' 'keep it simple' 'I am not sure what that means' \
-    'give me a second opinion on the docs' 'leave it running' 'ignore that warning' 'can you stop the dev server?' 'what is on hold?' 'just use 7 agents for it' \
+    'give me a second opinion on the docs' 'leave it running' 'ignore that warning' 'can you stop the dev server?' 'what is on hold?' "just use $AGENTS agents for it" \
     "I only have $MINUTES minutes, be quick" "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' 'hold the door label' 'why did it stop?' 'how long did it wait?' \
     "why can't you merge?" 'why are you not merging?' 'close it' "that's wrong" 'later' 'update the readme too' 'skip the old notes' 'and the docs?' \
     "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'did feat/rb pass?' "merge #$C"; do
     kept_after "$first" "$w"; pass "kept ($first, $w)" "$A" "$B"
   done
+done
+
+# A pick written after the number still leaves the others out.
+for first in yes merge; do
+  for w in "$A only" "#$A only" "!$A only" "PR $A only" "merge $A only" "just the $A" "only the $A" "$A alone" "just $A alone" "alone $A" "the $A only"; do
+    kept_after "$first" "$w"; held "picks ($first, $w)" "$B"
+  done
+done
+
+# --- After a general stop, an order that says "merge" approves the last question's requests again. --------------------------
+for first in yes merge; do
+  for stop in wait stop 'hold on'; do
+    for again in merge 'ok, merge now' 'go ahead and merge' 'merge them'; do
+      setup "$ask_ab"; add "$(owner "$first")" "$(says ok)" "$(owner "$stop")" "$(says 'Stopped.')" "$(owner "$again")"
+      pass "again ($first, $stop, $again)" "$A" "$B"; held "again, not asked ($first, $stop, $again)" "$C"
+    done
+  done
+done
+for w in yes ok 'go ahead'; do
+  setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner wait)" "$(says 'Waiting.')" "$(owner "$w")"; held "a bare $w after a stop" "$A" "$B"
+  add "$(says "Can I merge $LA and $LB?")" "$(owner "$w")"; pass "asked again, $w" "$A" "$B"
+done
+setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "close $B")" "$(says ok)" "$(owner wait)" "$(says 'Waiting.')" "$(owner merge)"
+pass 'by name stays out, the other returns' "$A"; held 'by name stays out' "$B"
+setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "merge only !$A")" "$(says ok)" "$(owner merge)"; held 'a pick is by name' "$B"
+setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner wait)"; old_a="$(head_of ra)"; git -C "$tmp/ra" commit -q --allow-empty -m 'more work'; record "$A"
+add "$(says 'Waiting.')" "$(owner merge)"; held 'a commit after the question' "$A"; pass 'a commit after the question, the other' "$B"
+git -C "$tmp/ra" reset -q --hard "$old_a"
+
+# --- A negated sentence or a delivery beside a named order is read whole. --------------------------------------------------
+for w in "merge !$A. Don't merge it before #$OTHER_REQUEST is in" "merge !$A. Do not merge before $MINUTES am" \
+  "merge !$A. Don't ship it until #$OTHER_REQUEST is fixed" "merge !$A and !$B. Don't merge anything before #$OTHER_REQUEST" \
+  "merge !$A. Then push it to main when CI is green" "merge !$A. Don't merge !$B until Monday"; do
+  setup 'Both are ready.'; add "$(owner "$w")"; held "a condition beside the order ($w)" "$A" "$B"
+  setup "$ask_ab"; add "$(owner "$w")"; held "a condition beside the order, asked ($w)" "$A" "$B"
+done
+for w in "merge !$A. Don't merge !$B" "merge !$A. Do not merge #$B or #$C."; do
+  setup 'Both are ready.'; add "$(owner "$w")"; pass "a plain refusal beside the order ($w)" "$A"; held "a plain refusal beside the order ($w)" "$B"
 done
 
 # "1. yes" to one question that names two requests could mean the first only.
