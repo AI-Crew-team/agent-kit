@@ -110,6 +110,7 @@ These parts work in some tools only:
 | Merging and releasing after your "merge" | Claude Code, Codex and Grok | Antigravity: ready, not yet tested by us in a real Antigravity session. [What counts as your word](refusals.md#merging) |
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
+| `temp-rm`: a refused recursive `rm` of temporary files names the command that removes them | All four, for Bash commands | A PowerShell command on Windows gets no such hint |
 | The message that a newer version is out | Claude Code | Run `agent-kit update` now and then |
 | A finished step opens the next step's thread in T3 Code, and the question about it on a new computer | Claude Code | The same steps, not yet tested by us in T3 Code. If the tool doesn't tell its commands the thread, nothing is asked and the step prints the next command |
 | Your own names for skills | Claude Code | Type the kit's name |
