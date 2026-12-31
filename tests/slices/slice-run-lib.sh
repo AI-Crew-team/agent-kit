@@ -7,7 +7,11 @@
 # Actions: ok | hold (wait for $S/release or $S/release.<slice>) | hang | slow (writes for a while) | queued (waits for the
 # check lock) | die | commitdie | noresult | otherattempt | wronghead | noreview | fixfirst | lastfixfirst | autoloopverdict
 # | broken (the check fails on the head) | file (writes $S/file.<slice>) | shared (writes shared.txt) | blocked | needsinput
+# | stalereview | shortreview | noheadreview | holdfile (hold, then file) | ask (asks on every call)
 # Stub t3 only, in $S/t3/<slice>.<call> (else $S/t3/<slice>): restart | gone | lost | down | ended:<status> | two | waits
+# | vanish (the thread is named, then no longer listed) | pend:<status>:<exit> (the turn ends with a background task running;
+# the worker goes on at $S/release) | pendres:<status>:<exit> (the worker ended, a task still runs) | pendinput:<status>:<exit>
+# (as pend, and the thread waits for input) | nopend:<null|empty>:<exit> (completed, nothing pending)
 # A second call for a slice with `shared` or `file` repairs: it takes the parent branch in and removes what clashes.
 readonly SR="$src/kit/bin/slices/slice-run"
 readonly BUILD_ORDER="$src/kit/bin/slices/build-order"
@@ -95,9 +99,9 @@ act=ok
 for f in "$S/act/$slice.$call" "$S/act/$slice"; do [ -f "$f" ] && { act="$(cat "$f")"; break; }; done
 mkdir -p "$dir"
 commit() { git add -A && git commit -qm "slice $slice: $1"; }
-review() {   # review VERDICT: the next review-N.md of the slice folder
+review() {   # review VERDICT [HEAD]: the next review-N.md of the slice folder, of HEAD (default: the present one)
   local k=1; while [ -e "$dir/review-$k.md" ]; do k=$((k + 1)); done
-  printf 'Review\n\n%s\n' "$1" >"$dir/review-$k.md"
+  printf 'Review\n\nHead: %s\n\n%s\n' "${2:-$(git rev-parse HEAD)}" "$1" >"$dir/review-$k.md"
 }
 result() {   # result WORD [HEAD] [ATTEMPT] [QUESTION]
   printf 'Result: %s\nAttempt: %s\nHead: %s\nQuestion: %s\n' "$1" "${3:-$attempt}" "${2:-$(git rev-parse HEAD)}" "${4:-}" >"$dir/result.tmp"
@@ -126,7 +130,13 @@ case "$act" in
   wronghead) work; review 'Verdict: merge'; result done "$(git rev-parse HEAD~1)" ;;
   noreview) work; result done ;;
   fixfirst) work; review 'Verdict: fix first'; result done ;;
-  lastfixfirst) work; printf 'Verdict: merge\n' >"$dir/review-2.md"; printf 'Verdict: fix first\n' >"$dir/review-10.md"; result done ;;
+  lastfixfirst) work; printf 'Head: %s\nVerdict: merge\n' "$(git rev-parse HEAD)" >"$dir/review-2.md"
+                printf 'Head: %s\nVerdict: fix first\n' "$(git rev-parse HEAD)" >"$dir/review-10.md"; result done ;;
+  stalereview) work; review 'Verdict: merge' "$(git rev-parse HEAD~1)"; result done ;;
+  shortreview) work; review 'Verdict: merge' "$(git rev-parse --short HEAD)"; result done ;;
+  noheadreview) work; printf 'Review\n\nVerdict: merge\n' >"$dir/review-1.md"; result done ;;
+  holdfile) hold; echo "$slice" >"$(cat "$S/file.$slice")"; work; done_well ;;
+  ask) result needs-input "" "" "Question $call of slice $slice?" ;;
   autoloopverdict) work; review 'Verdict: merge (autoloop: 2 open findings)'; result done ;;
   broken) echo x >broken.txt; work; done_well ;;
   file) echo "$slice" >"$(cat "$S/file.$slice")"; work; done_well ;;
@@ -143,7 +153,7 @@ WORKER
 #!/usr/bin/env bash
 # Stub `t3 thread start|list|send`. The JSON has the fields of the real CLI: threadId, title, status, model, waitingForInput.
 S="${SCENE:?}"
-readonly NEEDS_INPUT=2
+readonly NEEDS_INPUT=2 NAP=0.2 HOLD_NAPS=900 LIST_EXIT=1
 echo "$$" >>"$S/../pids"
 verb="${2:-}"
 n=1; [ -f "$S/t3n" ] && n=$(($(cat "$S/t3n") + 1)); echo "$n" >"$S/t3n"
@@ -154,6 +164,16 @@ status() { jq --arg s "$2" '.status = $s' "$S/threads/$1.json" >"$S/threads/$1.t
 thread() {   # thread ID TITLE MODEL STATUS
   jq -n --arg i "$1" --arg t "$2" --arg m "$3" --arg s "$4" --arg w "$wt" --arg p "$PROVIDER_ID" \
     '{threadId: $i, title: $t, status: $s, model: $m, providerInstanceId: $p, waitingForInput: false, worktreePath: $w}' >"$S/threads/$1.json"
+}
+thread_set() {   # thread_set ID JQ-FILTER
+  jq "$2" "$S/threads/$1.json" >"$S/threads/$1.tmp" && mv "$S/threads/$1.tmp" "$S/threads/$1.json"
+}
+pending() { thread_set "$1" '.pendingBackgroundTasks = [{taskId: "bg-1", kind: "shell"}]'; }
+later() {   # later ID SLICE CALL: the thread's background task ends, and only then the worker does its work
+  local i=0
+  while [ ! -e "$S/release" ] && [ ! -e "$S/release.$2" ] && [ -d "$S" ] && [ "$i" -lt "$HOLD_NAPS" ]; do sleep "$NAP"; i=$((i + 1)); done
+  work "$1" "$(cat "$S/threads/$1.prompt")" "$3"
+  thread_set "$1" '.status = "completed" | .waitingForInput = false | .pendingBackgroundTasks = []'
 }
 reply() { jq -n --arg i "$1" --arg s "$2" '{threadId: $i, runId: "run-1", status: $s, reply: "done", error: null}'; }
 work() {   # work ID PROMPTFILE CALL: the worker in the thread's worktree, then the thread's end state
@@ -195,6 +215,24 @@ case "$verb" in
             echo "$!" >>"$S/../pids"; : >"$S/down"; exit 1 ;;
       ended:*) status "$id" "${mode#ended:}"; exit 1 ;;
       two) thread "thr-twin-$n" "$title" "$model" running; exit 1 ;;
+      vanish) reply "$id" running; rm -f "$S/threads/$id.json"; exit 1 ;;
+      pend:*|pendres:*|pendinput:*)
+        spec="${mode#*:}"; st="${spec%:*}" code="${spec##*:}"
+        [[ "$mode" != pendres:* ]] || work "$id" "$S/prompt-$n" "$call"
+        status "$id" "$st"; pending "$id"
+        [[ "$mode" != pendinput:* ]] || thread_set "$id" '.waitingForInput = true'
+        if [[ "$mode" != pendres:* ]]; then
+          later "$id" "$slice" "$call" >/dev/null 2>&1 </dev/null &
+          echo "$!" >>"$S/../pids"
+        fi
+        [ "$code" = "$LIST_EXIT" ] || reply "$id" "$st"
+        exit "$code" ;;
+      nopend:*)
+        spec="${mode#*:}"; code="${spec##*:}"
+        status "$id" completed
+        if [ "${spec%:*}" = null ]; then thread_set "$id" '.pendingBackgroundTasks = null'; else thread_set "$id" '.pendingBackgroundTasks = []'; fi
+        [ "$code" = "$LIST_EXIT" ] || reply "$id" completed
+        exit "$code" ;;
       waits) work "$id" "$S/prompt-$n" "$call"; status "$id" waiting; reply "$id" waiting
              echo "Thread $id is waiting for an answer." >&2; exit "$NEEDS_INPUT" ;;
     esac
@@ -203,6 +241,7 @@ case "$verb" in
   send)
     id="$3"; cat >"$S/send-$n"
     first="$(cat "$S/threads/$id.prompt" 2>/dev/null)"
+    [ -f "$S/threads/$id.json" ] || first=""   # a thread that is no longer listed takes no message
     [ -n "$first" ] || { echo "no thread $id" >&2; exit 1; }
     slice="$(line Slice "$first")"; call="$(count "$slice")"
     echo "t3 send slice=$slice call=$call thread=$id file=send-$n" >>"$S/calls.log"
@@ -291,6 +330,27 @@ sr() {
   echo "$!" >"$S/driver.pid"
   wait "$!" 2>/dev/null; rc=$?
   out="$(cat "$S/out" 2>/dev/null)"; err="$(cat "$S/err" 2>/dev/null)"
+}
+# sr_bounded SECONDS ARGS...: as sr, with a shorter alarm, for a call that must end on its own well before it.
+sr_bounded() {
+  local bound="$1"; shift
+  sr_own "$repo"
+  (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$bound" "$SR" "$@" </dev/null >"$S/out" 2>"$S/err") &
+  echo "$!" >"$S/driver.pid"
+  wait "$!" 2>/dev/null; rc=$?
+  out="$(cat "$S/out" 2>/dev/null)"; err="$(cat "$S/err" 2>/dev/null)"
+}
+# answer_to SLICE TEXT: --answer with TEXT on stdin. Sets out, rc.
+answer_to() {
+  sr_own "$repo"
+  printf '%s\n' "$2" | (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$ITEM" --answer "$1" >"$S/out" 2>"$S/err")
+  rc=$?
+  out="$(cat "$S/out" 2>/dev/null)"; err="$(cat "$S/err" 2>/dev/null)"
+}
+# calls_until_end RUNNER: at most MAX_CALLS calls while the answer is "run again".
+calls_until_end() {
+  local i=0
+  while [ "$i" -lt "$MAX_CALLS" ]; do "run_$1"; [ "$rc" = "$EXIT_AGAIN" ] || break; i=$((i + 1)); done
 }
 # drive RUNNER [ARGS...]: run | run_t3 with the usual flags.
 run_claude() { sr "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --snapshot "$S/snapshot" --timeout "$CALL_WAIT" "$@"; }

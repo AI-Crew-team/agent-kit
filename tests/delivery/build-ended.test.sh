@@ -45,7 +45,11 @@ echo one >"$repo/f"; g add -A; g commit -q -m first; g branch feature/10-lone
 feat="$repo/private/features"
 run() { ( cd "${DIR:-$repo}" && "$ie" "$@" 2>&1 ); }
 oneline() { [ -n "$2" ] && [ "$(printf '%s\n' "$2" | wc -l | tr -d ' ')" = 1 ] || { echo "  $1: expected one line, got: ${2:-nothing}"; fails=$((fails+1)); }; }
-review() { mkdir -p "$1"; printf '# Review\nfindings\nVerdict: %s\n' "$3" >"$1/review-$2.md"; }   # review DIR K VERDICT
+# review DIR K VERDICT [HEAD]: a review file, with the head it reviewed when slice-run is to merge by it.
+review() {
+  mkdir -p "$1"
+  { printf '# Review\n'; [ -z "${4:-}" ] || printf 'Head: %s\n' "$4"; printf 'findings\nVerdict: %s\n' "$3"; } >"$1/review-$2.md"
+}
 brief() { mkdir -p "$1"; echo "# Brief" >"$1/brief.md"; }
 
 # A lone item like #669: the files sit in the handoff folder itself.
@@ -265,7 +269,7 @@ finished_by() {
       { echo "  finish claim: --claim $s failed: $(cat "$tmp/sr.err")"; fails=$((fails+1)); return 1; }
     wt="$(jq -r .worktree <<<"$json")"
     echo "$s" >"$wt/$s.txt"; git -C "$wt" add -A; git -C "$wt" commit -q -m "slice $s"
-    brief "$H/$s"; review "$H/$s" 1 merge
+    brief "$H/$s"; review "$H/$s" 1 merge "$(git -C "$wt" rev-parse HEAD)"
     printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(jq -r .attempt_id "$H/slice-run/$s.json")" "$(git -C "$wt" rev-parse HEAD)" >"$H/$s/result.md"
     (cd "$slices_repo" && env "$@" perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$srun" "$n" --merge "$s" </dev/null >"$tmp/sr.out" 2>&1) ||
       { echo "  finish claim: --merge $s failed: $(tr '\n' ' ' <"$tmp/sr.out")"; fails=$((fails+1)); return 1; }

@@ -168,7 +168,7 @@ claim() { local who="$1"; shift; T3CODE_THREAD_ID="$who" sr "$ITEM" --claim "$@"
 work_in() {   # work_in SLICE FILE WORKTREE: what a session does in its claim: a commit, a review and a result
   sr_own "$3"
   echo "$1" >"$3/$2"; git -C "$3" add "$2"; git -C "$3" commit -qm "slice $1"
-  printf 'Verdict: merge\n' >"$H/$1/review-1.md"
+  printf 'Head: %s\nVerdict: merge\n' "$(git -C "$3" rev-parse HEAD)" >"$H/$1/review-1.md"
   printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(rec "$1" attempt_id)" "$(git -C "$3" rev-parse HEAD)" >"$H/$1/result.md"
 }
 scene_sessions() {

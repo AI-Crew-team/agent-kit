@@ -78,7 +78,7 @@ verdict() {
   local d="$H/$1" k=1
   mkdir -p "$d"; printf 'brief of %s\n' "$1" >"$d/brief.md"
   while [ -e "$d/review-$k.md" ]; do k=$((k + 1)); done
-  printf 'Review\n\n%s\n' "$2" >"$d/review-$k.md"
+  printf 'Review\n\nHead: %s\n\n%s\n' "$(git -C "$CWT" rev-parse HEAD)" "$2" >"$d/review-$k.md"
   printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(rec "$1" attempt_id)" "$(git -C "$CWT" rev-parse HEAD)" >"$d/result.md"
 }
 # take ID: claim it and keep its worktree; a claim that gave none ends the scene here.
