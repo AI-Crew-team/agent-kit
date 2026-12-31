@@ -222,6 +222,8 @@ The `lanify-reminder` hook (`hooks/lanify-reminder/`) runs at session start in C
 
 The `session-sweep` hook (`hooks/session-sweep/`) runs at session start. Unless `~/.config/agent-kit/settings.json` sets both `"remove_finished_worktrees"` and `"remove_merged_branches"` to `"none"`, it starts `kit-bin/landing/sweep --landed` from the repository's main folder in the background, then `kit-bin/stages/held purge`, at most once an hour for each repository. It prints nothing, and the sweep's output goes to `~/.local/state/agent-kit/session-sweep.log`. `AGENT_KIT_SESSION_SWEEP=off` turns it off.
 
+The `leftovers` hook (`hooks/leftovers/`) runs when a turn ends in a session that landed or released work (`tracker-moment landed` or `released`, or a pushed version tag). It runs `kit-bin/cleanup/leftovers` on every repository the session worked in and on the session's temp folder. While the folder of a released task or a temp file is still there, it sends the reply back once with the command that cleans each; when that did not help, you read the same list. It works for Claude Code only. `AGENT_KIT_LEFTOVERS=off` turns it off.
+
 The `next-step` hook (`hooks/next-step/`) runs when a turn ends. It sends a reply back once when it tells you to type a step that would refuse to start. With `thread_handoff` on in a T3 Code thread, it also sends back a finished stage that opened no thread. It works for Claude Code only. `docs/stages.md` describes both checks.
 
 ### Merged branches
@@ -310,7 +312,7 @@ Agents and skills name a tier: `light`, `standard`, `strong` or `top`. `tiers.js
 | `agents/` | stage agents and `researcher` |
 | `rules/` | the global rules and their evidence |
 | `settings/claude/` | settings fragments: the deny list, the hooks, one allow rule for the plain call of `bin/stages/scratch-clean`, and `cleanupPeriodDays` 90 when you have set none (Claude Code deletes transcripts after 30 days by default; `stage-log` and `retro` read them) |
-| `hooks/` | one folder per hook, such as `watch`, `update-check` (says at session start when the kit is out of date), `lanify-reminder` (says at session start that a folder is not linked to Lanify), `session-sweep` (removes finished worktrees and merged branches in the background) and `cleanup-handback` (sends back a reply that hands you a removal) |
+| `hooks/` | one folder per hook, such as `watch`, `update-check` (says at session start when the kit is out of date), `lanify-reminder` (says at session start that a folder is not linked to Lanify), `session-sweep` (removes finished worktrees and merged branches in the background) `cleanup-handback` (sends back a reply that hands you a removal) and `leftovers` (sends back a finished session that did not clean up) |
 | `project-checks/` | one script per manual project step a release asked for; see `project-checks/README.md` |
 | `docs/` | stages, finish line, project adapter, tiers, budgets, skill lint, vetting checks, metadata rules |
 | `templates/project/` | files a project copies to use the delivery flow |

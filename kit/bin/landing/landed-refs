@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Has item N landed on the dev branch? Reads the `Refs:` trailer, which a squash keeps and a grep of the subject misses.
-# Usage: kit/bin/landing/landed-refs [--oldest | --later] N [REF]
+# Usage: kit/bin/landing/landed-refs [--oldest | --later] N [REF], with --by-subject in front for the cleanup
 #   Walks the dev line and exits 0 when a commit there has a `Refs:` trailer whose comma-separated value lists N, as `N`
 #   or `#N`. The land command writes that trailer (docs/project-adapter.md, `land`). Prints the commit's sha, its subject
 #   and the ref that held it, as `<sha> <subject> (on <ref>)`; the newest such commit unless --oldest asks for the first.
@@ -22,6 +22,9 @@
 #   --later prints, instead of the commit, the sha of each commit after the oldest hit on every searched line that holds
 #   it, oldest first, no duplicates, one per line (nothing when there is none); a caller reads the fixes that followed
 #   the landing from it.
+#   --by-subject also takes a commit that has no `Refs:` trailer and whose subject ends with ` (N)`, for an id with a key
+#   (ENG-42): a code host that squashes a request keeps its title and drops the trailer. A bare number is never read from a
+#   subject, since GitHub puts the request's number there. Only the cleanup asks for it; a gate wants the trailer.
 #   To wait for a landing on the remote, run it with REF origin/<dev branch> after a `git fetch`, in a loop started
 #   with the Bash tool's run_in_background. Never wait on a grep of commit subjects or bodies.
 #   Exit 1, with one line naming the refs searched, when no commit lists N. Exit 2 on a usage error, an id with other
@@ -31,7 +34,7 @@
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,30p'
+readonly HELP_LINES='2,34p'
 readonly MAX_ARGS=2
 readonly DEV_BRANCH_KEY=.environments.dev.branch
 readonly PROD_BRANCH_KEY=.environments.prod.branch
@@ -41,19 +44,21 @@ readonly MERGE_MARK='@'
 readonly PARENT_FIELD=2   # field of the first parent on a `sha parents` line
 readonly OPT_OLDEST=--oldest
 readonly OPT_LATER=--later
+readonly OPT_BY_SUBJECT=--by-subject
 readonly MODE_NEWEST=newest
 readonly MODE_OLDEST=oldest
 readonly MODE_LATER=later
 readonly REMOTE_PREFIX="${LIB_ORIGIN:-origin}/"
 readonly HEADS_PREFIX=refs/heads/
 readonly REMOTES_PREFIX=refs/remotes/
-readonly USAGE="usage: landed-refs [--oldest | --later] N [REF]"
+readonly USAGE="usage: landed-refs [--by-subject] [--oldest | --later] N [REF]"
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-mode="$MODE_NEWEST"
+mode="$MODE_NEWEST"; keyed=""
 while [ $# -gt 0 ]; do
   case "$1" in
     "$OPT_OLDEST") [ "$mode" = "$MODE_NEWEST" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }; mode="$MODE_OLDEST"; shift ;;
     "$OPT_LATER") [ "$mode" = "$MODE_NEWEST" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }; mode="$MODE_LATER"; shift ;;
+    "$OPT_BY_SUBJECT") LIB_LANDING_BY_SUBJECT=1; keyed="$LIB_LANDING_KEYED_RE"; shift ;;
     *) break ;;
   esac
 done
@@ -121,7 +126,9 @@ hits=""
 if [ -n "$all" ]; then
   # One record per commit: sha, subject, then the Refs values joined by commas. Never run git log with no revisions: it reads HEAD.
   hits="$(printf '%s\n' "$all" | git log --no-walk=unsorted --stdin --format='%H%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)' |
-    awk -F'\t' -v n="$n" '
+    KEYED="$keyed" awk -F'\t' -v n="$n" '
+      $3 == "" && ENVIRON["KEYED"] != "" && $2 ~ ENVIRON["KEYED"] {
+        end = " (" n ")"; if (substr($2, length($2) - length(end) + 1) == end) print $1 "\t" $2; next }
       { k = split($3, ids, ",")
         for (i = 1; i <= k; i++) { id = ids[i]; gsub(/^[ \t]+|[ \t]+$/, "", id); sub(/^#/, "", id); if ((id "") == (n "")) { print $1 "\t" $2; break } } }')"
 fi

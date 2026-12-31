@@ -88,6 +88,7 @@ The lists are made from the kit's own files.
 | --- | --- | --- |
 | `next-step` | A reply that tells you to type a step that would refuse to start. With the thread handoff turned on in T3 Code, also a finished stage that opened no thread for the next one. | `AGENT_KIT_NEXT_STEP=off` |
 | `cleanup-handback` | A reply that hands you a command to delete temporary files the agent should remove itself. | `AGENT_KIT_CLEANUP_HANDBACK=off` |
+| `leftovers` | Sends a finished session back once when the files of a released task or its temporary files are still there, and tells you when they stay. | `AGENT_KIT_LEFTOVERS=off` |
 
 ### Tells the agent
 

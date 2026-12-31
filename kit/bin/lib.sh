@@ -1794,10 +1794,13 @@ request_flow_sign() {
 # (parents P1, S) is a squash landing only when all hold: M has two parents and S has one; S is the only commit M brought in (S's
 # parent is an ancestor of P1); S has a `Refs:` trailer; and S's subject ends with the task id suffix of the landing rule for one
 # of the trailer's ids (` (#12)` for digits, ` (ENG-42)` otherwise; a slice `12.1` carries its parent's id). A plan-only branch
-# without the suffix is no landing. Git processes: one for the line, one for the candidates, one `git merge-base` for each
+# without the suffix is no landing. With LIB_LANDING_BY_SUBJECT=1 a commit S with no `Refs:` trailer counts too when its subject
+# ends with a keyed id (` (ENG-42)`): a host that squashes drops the trailer and keeps the title. Git processes: one for the line, one for the candidates, one `git merge-base` for each
 # candidate whose parent is neither P1 nor on the line.
 LIB_LANDING_LINE_FORMAT='%H %P%x09%s%x09%(trailers:key=Refs,valueonly,separator=%x2C)'
 LIB_LANDING_CHECK_MARK='?'
+# The keyed id at the end of a subject. A bare number there (` (#12)`) is a request number on GitHub, so it is no id.
+LIB_LANDING_KEYED_RE=' [(][A-Z][A-Z0-9]*-[0-9]+[)]$'
 LIB_LANDING_MERGE_FIELDS=3   # sha and two parents on the line of a merge
 LIB_LANDING_TWO_PARENTS=2
 landing_line() {
@@ -1808,8 +1811,9 @@ landing_line() {
   if [ -z "$seconds" ]; then awk '{ print $1 }' <<<"$lines"; return 0; fi
   meta="$(git log --no-walk=unsorted --stdin --format="$LIB_LANDING_LINE_FORMAT" <<<"$seconds" 2>/dev/null)"
   # Awk marks a squash it cannot place by the line alone with a leading mark; the loop below asks git about those.
-  LIB_LL_MARK="$LIB_LANDING_CHECK_MARK" awk -F'\t' -v two="$LIB_LANDING_TWO_PARENTS" '
+  LIB_LL_MARK="$LIB_LANDING_CHECK_MARK" LIB_LL_KEYED="${LIB_LANDING_BY_SUBJECT:+$LIB_LANDING_KEYED_RE}" awk -F'\t' -v two="$LIB_LANDING_TWO_PARENTS" '
     function suffixed(subj, ids,   n, a, i, id, key) {
+      if (ids == "") return ENVIRON["LIB_LL_KEYED"] != "" && subj ~ ENVIRON["LIB_LL_KEYED"]
       n = split(ids, a, ",")
       for (i = 1; i <= n; i++) {
         id = a[i]; gsub(/^[ \t]+|[ \t\r]+$/, "", id); sub(/^#/, "", id)
