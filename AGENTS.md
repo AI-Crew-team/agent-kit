@@ -22,7 +22,7 @@ The kit is developed, tested and released in this repository. It is written for 
 
 This repository releases with `bin/release`, not with the kit's `/release` skill. Start when the owner's latest message is `release vX` (`vX.Y.Z-rcN` is a rehearsal), on a Mac, on a clean checkout of the tip of `main`:
 
-1. `bin/release check vX`, in the background.
+1. `bin/release check vX`, in the background, with `AGENT_KIT_TEST_NODE_MODULES` set.
 2. `git push origin vX`, as a call of its own, so the push guard judges it by the owner's word. The pre-push hook runs the release gate.
 3. `bin/release finish vX`, in the background.
 

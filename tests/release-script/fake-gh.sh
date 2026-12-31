@@ -36,7 +36,7 @@ readonly ZIP_SUFFIX=-windows.zip SUM_SUFFIX=.sha256 SHA_BITS=256 TWO_WORDS=2
 readonly EXIT_ERROR=1 EXIT_AUTH=4 EXIT_UNKNOWN=97
 readonly ARGV="$*"
 
-append() { printf '%s\n' "$2" | tr '\n' ' ' >>"$1"; echo >>"$1"; }
+append() { printf '%s' "$2" | tr '\n' ' ' >>"$1"; echo >>"$1"; }
 violation() { append "$VIOLATIONS" "$1"; }
 die() { echo "$1" >&2; exit "${2:-$EXIT_ERROR}"; }
 unknown() {
