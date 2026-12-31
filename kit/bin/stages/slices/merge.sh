@@ -66,16 +66,21 @@ Reason: $reason
 The merge was refused. Bring the parent branch into your branch, repair it, have it reviewed again and write a new $RESULT_FILE." "Reason: $reason"
 }
 
-# review_passed ID: the last review-N.md of the slice folder ends with the verdict to merge.
-review_passed() {
-  local file number last=-1 verdict
+# last_review ID: the highest-numbered review-N.md of the slice folder.
+last_review() {
+  local file number last=-1 found=""
   for file in "$(slice_folder "$1")"/review-[0-9]*.md; do
     number="${file##*/review-}"; number="${number%.md}"
     [[ "$number" =~ $WHOLE_RE ]] && [ -f "$file" ] || continue
-    [ "$number" -le "$last" ] || last="$number"
+    [ "$number" -le "$last" ] || { last="$number"; found="$file"; }
   done
-  [ "$last" -ge 0 ] || return 1
-  verdict="$(awk 'NF { line = $0 } END { print line }' "$(slice_folder "$1")/review-$last.md" | sed 's/[[:space:]]*$//')"
+  [ -n "$found" ] && printf '%s' "$found"
+}
+# review_passed ID: that review ends with the verdict to merge.
+review_passed() {
+  local file verdict
+  file="$(last_review "$1")" || return 1
+  verdict="$(awk 'NF { line = $0 } END { print line }' "$file" | sed 's/[[:space:]]*$//')"
   [ "$verdict" = "$REVIEW_VERDICT" ] && return 0
   [ "$LOOP" = 1 ] && [[ "$verdict" == "$LOOP_VERDICT_PREFIX"*")" ]]
 }
@@ -162,7 +167,12 @@ advance() {
   fi
   case "$R_check_of" in
     "")
-      review_passed "$id" || { refuse "$id" "the last review-N.md of the slice folder does not end with '$REVIEW_VERDICT'"; return 0; }
+      # The owner's acceptance stands in for the verdict and for nothing else: there is still a review and a check.
+      if [ -n "$R_accepted" ]; then
+        last_review "$id" >/dev/null || { refuse "$id" "the slice folder has no review-N.md"; return 0; }
+      else
+        review_passed "$id" || { refuse "$id" "the last review-N.md of the slice folder does not end with '$REVIEW_VERDICT'"; return 0; }
+      fi
       wt="$(ensure_worktree "$R_branch" "$R_from")" || { stop_slice "$id" "cannot make the worktree for $R_branch"; return 0; }
       if (cd "$wt" && check_pass_valid "$R_head"); then rec_set "$id" check_of "$CHECK_PASSED"; advance "$id"
       else start_check "$id" "$R_head" "$wt" "$CHECK_HEAD"; fi ;;
@@ -205,23 +215,39 @@ merge_step() {
   advance "$next"
 }
 
+# head_to_merge ID: a session's slice is merged at the tip of its branch; a driver's at the head its worker's result names.
+head_to_merge() {
+  local id="$1" file head tip
+  file="$(slice_folder "$id")/$RESULT_FILE"
+  head="$(result_line Head "$file")"
+  if [ "$R_runner" = "$RUNNER_SESSION" ]; then
+    tip="$(branch_tip "$R_branch")" || die "slice $id is not merged: no branch $R_branch"
+    [ ! -f "$file" ] || [ "$head" = "$tip" ] || die "slice $id is not merged: $RESULT_FILE names the head ${head:-nothing}, the branch $R_branch is at $tip"
+    printf '%s' "$tip"
+    return 0
+  fi
+  [ -f "$file" ] && [ "$(result_line Attempt "$file")" = "$R_attempt_id" ] && [ "$(head -n 1 "$file")" = "Result: $RESULT_DONE" ] && [[ "$head" =~ $HEAD_RE ]] ||
+    die "slice $id is not merged: no $RESULT_FILE of this claim says done with its head"
+  printf '%s' "$head"
+}
+
 # merge_one ID: --merge, which waits for the checks in the call and hands nothing back to a worker.
 merge_one() {
-  local id="$1" began=$SECONDS each file head
+  local id="$1" began=$SECONDS each head merged_now=1
   NO_FIX=1
   for each in "${IDS[@]}"; do reconcile "$each"; done
   rec_load "$id" || die "no record of slice $id"
-  if [ "$R_state" != "$ST_MERGED" ] && [ "$R_state" != "$ST_CHECKING" ]; then
-    file="$(slice_folder "$id")/$RESULT_FILE"
-    head="$(result_line Head "$file")"
-    [ -f "$file" ] && [ "$(result_line Attempt "$file")" = "$R_attempt_id" ] && [ "$(head -n 1 "$file")" = "Result: $RESULT_DONE" ] && [[ "$head" =~ $HEAD_RE ]] ||
-      die "slice $id is not merged: no $RESULT_FILE of this claim says done with its head"
-    rec_set "$id" state "$ST_CHECKING" head "$head" check_of "" question ""
+  [ -z "$o_accepted" ] || [ "$R_runner" = "$RUNNER_SESSION" ] || die_usage "--accepted is for a slice a session builds"
+  if [ "$R_state" = "$ST_MERGED" ]; then merged_now=0
+  elif [ "$R_state" != "$ST_CHECKING" ]; then
+    head="$(head_to_merge "$id")" || exit "$EXIT_FAILED"
+    rec_set "$id" state "$ST_CHECKING" head "$head" check_of "" question "" accepted "$o_accepted"
+  elif [ -n "$o_accepted" ]; then rec_set "$id" accepted "$o_accepted"
   fi
   while :; do
     reconcile "$id"
     case "$R_state" in
-      "$ST_MERGED") echo "$TOOL: slice $id is merged"; exit "$EXIT_OK" ;;
+      "$ST_MERGED") echo "$TOOL: slice $id is merged"; finish_after_merge "$merged_now"; exit "$EXIT_OK" ;;
       "$ST_CHECKING") advance "$id" ;;
       *) die "slice $id is not merged: ${REFUSAL:-${R_question:-$R_state}}" ;;
     esac

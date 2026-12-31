@@ -10,6 +10,10 @@
 #   not done. A failing handoff is fine once the item landed: playtest.md's last `Verdict:` is `ready` or
 #   `ready (owner accepted: ...)` or `ready (autoloop accepted: ...)` and the handoff's integration branch is no longer a local branch.
 #   A folder that task-files cleaned after the landing (cleanup.md says landed) needs none of this.
+#   With slice-run/run.json (slices built by stages/slice-run or one session each) the records of slice-run decide, not
+#   the reviews or a resume file: exit 1 without a playtest-handoff.md only when every slice of the build order is merged
+#   and slice-run/finish.json names no other session. This session's ids are T3CODE_THREAD_ID, CLAUDE_CODE_SESSION_ID,
+#   CODEX_THREAD_ID and AGENT_KIT_SESSION_ID (set by the next-step hook).
 #   Exit 0 otherwise: a current handoff, a landed item, a resume file, or work still under way (a slice not reviewed,
 #   a slice not started, a tiny-change slice without a review file, a question to the owner before any review).
 #   Exit 2 on a usage error, a missing jq, outside a git worktree, no folder, or several folders matching N-*.
@@ -18,8 +22,9 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
 source "$here/../landing/task-files-lib.sh"
+source "$here/../stages/slices/session-ids.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,16p'
+readonly HELP_LINES='2,20p'
 readonly TOOL=build-ended
 readonly PLAYTEST_TOOL=playtest-handoff
 readonly SUMMARY_FILE=playtest.md
@@ -27,6 +32,9 @@ readonly PLAYTEST_HANDOFF_FILE=playtest-handoff.md
 readonly PROGRESS_FILE=build-progress.md
 readonly PLAN_FILE=planning-handoff.md
 readonly BRIEF_FILE=brief.md
+readonly BUILD_ORDER=../stages/build-order
+readonly RUN_FILE=slice-run/run.json SNAPSHOT_FILE=slice-run/snapshot FINISH_FILE=slice-run/finish.json
+readonly STATE_MERGED=merged STATE_CLOSED=closed
 readonly REVIEW_PREFIX=review-
 readonly REVIEW_SUFFIX=.md
 readonly VERDICT_READY=ready
@@ -61,6 +69,23 @@ if handoff_file "$dir" "$PLAYTEST_HANDOFF_FILE" >/dev/null; then
   out="$("$here/$PLAYTEST_TOOL" "$n" 2>&1)" || landed ||
     fail "playtest-handoff.md fails its check (${out#"$PLAYTEST_TOOL": }). Finish step 5 and run kit-bin/gates/playtest-handoff $n until it exits 0."
   exit 0
+fi
+# all_merged: every slice of the build order is merged by slice-run's records, or was closed before.
+all_merged() {
+  local order id state
+  order="$("$here/$BUILD_ORDER" "$n" 2>/dev/null)" && order="$(cut -f1 <<<"$order")" ||
+    order="$(awk -F'\t' -v closed="$STATE_CLOSED" '{ print $1 "\t" ($2 == closed ? closed : "") }' "$dir/$SNAPSHOT_FILE" 2>/dev/null)"
+  [ -n "$order" ] || return 1
+  while IFS=$'\t' read -r id state; do
+    [ "$state" = "$STATE_CLOSED" ] ||
+      jq -e --arg merged "$STATE_MERGED" '.state == $merged' "$dir/slice-run/$id.json" >/dev/null 2>&1 || return 1
+  done <<<"$order"
+}
+if [ -f "$dir/$RUN_FILE" ]; then
+  all_merged || exit 0
+  finish="$dir/$FINISH_FILE"
+  [ ! -f "$finish" ] || session_holds "$finish" || ! session_named "$finish" || exit 0
+  fail "every slice is merged but there is no playtest-handoff.md. Do step 5: bring the dev branch in, rerun the check, write the handoff, set the item to review; every item goes through /playtest."
 fi
 ! handoff_file "$dir" "$PROGRESS_FILE" >/dev/null || exit 0
 

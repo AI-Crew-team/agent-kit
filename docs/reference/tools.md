@@ -119,6 +119,7 @@ These parts work in some tools only:
 | Limited helpers | Claude Code | Some helpers, such as the one that looks things up, can only read in Claude Code. Elsewhere a helper gets the same instructions but not the limit |
 | `autoloop` | Claude Code and Codex | Type `/build` and `/playtest` yourself |
 | Slices of an item that run by themselves (`kit-bin/stages/slice-run`) | Claude Code sessions, and T3 Code threads with the provider you name. The T3 runner and workers on other providers are not yet tested by us in real T3 Code | Grok, Antigravity and Codex outside T3 Code have no runner of their own. Build the slices with `/build` |
+| One slice per `/build` session with the autoloop off (`/build <N> slice:<id>`) | Claude Code (terminal and T3 Code), and Codex inside T3 Code | Codex outside T3 Code, Grok and Antigravity build every slice in one session and refuse `slice:<id>` |
 | The closing lines for an item with two or more slices (`kit-bin/stages/parent-command`): the ship command, and `/build <N> slice:<id>` for the first slice | Claude Code, and Codex inside T3 Code | Codex outside T3 Code gets the ship command alone. Grok and Antigravity get `/build <N>` for the full scope: they have no ship lead and no one-slice build |
 | `/build` stopping to ask when its session runs on a model above the middle tier | Claude Code. In Codex only for a higher model, not for a higher effort | Grok has one model for both tiers. In Antigravity this is untested |
 
