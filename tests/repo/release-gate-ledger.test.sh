@@ -5,8 +5,8 @@
 # are made up (tests/repo/release-gate.test.sh covers the tag handling itself, and a tag whose commit has no check-ledger).
 #
 # What the stub runner does (tests/run.sh in the fixture): `run.sh [SUITE...]` runs the named suites, or every tracked
-# tests/*.test.sh without arguments; for each it appends `ran SUITE` to the file named by $FAKE_RUN_LOG and prints `pass SUITE`,
-# or `FAIL SUITE` for a suite that holds the line `# RED`; it exits 1 when any suite failed. release-gate may call it once for
+# tests/*.test.sh without arguments; for each it appends `ran SUITE` to the file named by $FAKE_RUN_LOG and prints `pass SUITE 3s`,
+# or `FAIL SUITE 3s` for a suite that holds the line `# RED`; it exits 1 when any suite failed. release-gate may call it once for
 # the missing suites or once per suite, and may record from its `pass` lines or from its exit code.
 source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
@@ -24,12 +24,13 @@ rm -f "$repo/kit/bin/doctor"   # the tag push runs doctor (tests/repo/release-ga
 cat >"$repo/tests/run.sh" <<'EOF'
 #!/usr/bin/env bash
 # stub runner
+readonly RESULT_PROTOCOL=2
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -gt 0 ]; then list=("$@"); else list=(); while IFS= read -r t; do list+=("$t"); done < <(git ls-files 'tests/*.test.sh'); fi
 rc=0
 for t in "${list[@]}"; do
   echo "ran $t" >>"$FAKE_RUN_LOG"
-  if grep -q '^# RED$' "$t"; then echo "FAIL $t"; rc=1; else echo "pass $t"; fi
+  if grep -q '^# RED$' "$t"; then echo "FAIL $t 3s"; rc=1; else echo "pass $t 3s"; fi
 done
 exit "$rc"
 EOF

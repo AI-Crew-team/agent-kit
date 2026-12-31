@@ -6,6 +6,8 @@ set -uo pipefail   # no -e: the suites read exit codes
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
 
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/results/incomplete.sh
+source "$src/tests/results/incomplete.sh"
 readonly GIT_ID_NAME=tester GIT_ID_MAIL=tester@example.invalid COMMAND_SECONDS=240
 fails=0
 
@@ -13,7 +15,12 @@ fail() { echo "  $1"; fails=$((fails + 1)); }
 ok_exit() { [ "$2" = "$3" ] || fail "$1: expected exit $2, got $3"; }
 contains() { case "$3" in *"$2"*) ;; *) fail "$1: output lacks '$2': $3" ;; esac; }
 lacks() { case "$3" in *"$2"*) fail "$1: output has '$2'" ;; esac; }
-finish() { [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }; echo "ok"; exit 0; }
+# finish: `ok` is the last line only when every part ran and passed.
+finish() {
+  [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
+  [ "$suite_is_incomplete" -eq 1 ] || echo "ok"
+  end_suite "$fails"
+}
 
 # run_bounded CMD...: never hangs a suite on a question nobody answers.
 run_bounded() { perl -e 'alarm shift; exec @ARGV or die' "$COMMAND_SECONDS" "$@"; }

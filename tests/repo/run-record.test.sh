@@ -89,4 +89,61 @@ lacks "the full run leaves tests/live/ out" "tests/live/" "$out"
 out="$(run tests/live)"; rc=$?; check "tests/live/ runs when named" 0 "$rc"; contains "live by name" "pass tests/live/net.test.sh" "$out"
 out="$(run tests/nowhere)"; rc=$?; check "a folder with no suite" 1 "$rc"
 
+
+# --- a suite that lacks a tool says so and exits 77: it is SKIP, never a pass, and the run is not green -----------------------
+readonly INCOMPLETE_LINE='suite-incomplete: no such tool here'
+readonly RC_INCOMPLETE=77
+only() { git -C "$repo" rm -rqf tests/a.test.sh tests/b.test.sh tests/c.test.sh tests/d.test.sh tests/x tests/y tests/live; }
+suite() { mkdir -p "$(dirname "$repo/$1")"; printf '#!/usr/bin/env bash\n%s\n' "$2" >"$repo/$1"; }   # suite PATH BODY
+only
+suite tests/good.test.sh 'exit 0'
+suite tests/lacks.test.sh "echo '$INCOMPLETE_LINE'; exit $RC_INCOMPLETE"
+g add -A; g commit -qm "a suite that lacks a tool"
+good=tests/good.test.sh; lacking=tests/lacks.test.sh
+out="$(run --record)"; rc=$?; check "incomplete: the run is not green" 1 "$rc"
+contains "incomplete: its own word" "SKIP $lacking " "$out"; lacks "incomplete: no pass line" "pass $lacking" "$out"
+contains "incomplete: the reason is shown" "  $INCOMPLETE_LINE" "$out"
+contains "incomplete: the sibling passes" "pass $good " "$out"
+same "incomplete: only the sibling has a pass" "$lacking" "$(miss $good $lacking)"
+
+# an earlier pass of the same files does not outlive a later incomplete or red run
+( cd "$repo" && kit/bin/checks/check-ledger record $lacking ) >/dev/null 2>&1
+same "a pass from a machine with the tool" "" "$(miss $lacking)"
+run --record $lacking >/dev/null
+same "the later incomplete run takes it away" "$lacking" "$(miss $lacking)"
+suite tests/red.test.sh 'exit 1'; g add -A; g commit -qm red
+( cd "$repo" && kit/bin/checks/check-ledger record tests/red.test.sh ) >/dev/null 2>&1
+run --record tests/red.test.sh >/dev/null
+same "a later red run takes a pass away" tests/red.test.sh "$(miss tests/red.test.sh)"
+
+# 77 alone is a count of failures; the word skip in a log is no protocol; a suite that says it is incomplete and exits 0 is not a pass
+suite tests/bare.test.sh "exit $RC_INCOMPLETE"
+suite tests/words.test.sh 'echo "SKIP: nothing to see"; exit 0'
+suite tests/forgot.test.sh "echo '$INCOMPLETE_LINE'; exit 0"
+suite tests/both.test.sh "echo '$INCOMPLETE_LINE'; exit 1"
+suite tests/empty.test.sh "echo 'suite-incomplete: '; exit $RC_INCOMPLETE"
+g add -A; g commit -qm protocol
+out="$(run)"
+contains "77 without a reason is a failure" "FAIL tests/bare.test.sh " "$out"
+contains "77 with an empty reason is a failure" "FAIL tests/empty.test.sh " "$out"
+contains "a log that says SKIP and exits 0 is a pass" "pass tests/words.test.sh " "$out"
+contains "incomplete with exit 0 is SKIP" "SKIP tests/forgot.test.sh " "$out"
+contains "a failure wins over a missing tool" "FAIL tests/both.test.sh " "$out"
+
+# tests/linux-*.test.sh count on Linux only: elsewhere a good end is PENDING, not a pass, not red and not recorded
+for system in Darwin Linux; do
+  mkdir -p "$tmp/$system"; printf '#!/bin/sh\necho %s\n' "$system" >"$tmp/$system/uname"; chmod +x "$tmp/$system/uname"
+done
+run_on() { local system="$1"; shift; ( cd "$repo" && PATH="$tmp/$system:$PATH" tests/run.sh "$@" 2>&1 ); }   # run_on SYSTEM ARG...
+suite tests/linux-part.test.sh "echo '$INCOMPLETE_LINE'; exit $RC_INCOMPLETE"; suite tests/linux-all.test.sh 'exit 0'; suite tests/linux-red.test.sh 'exit 1'
+g add -A; g commit -qm "linux suites"
+before="$(rows)"
+out="$(run_on Darwin --record tests/linux-part.test.sh tests/linux-all.test.sh)"; rc=$?; check "Linux suites on a Mac: not red" 0 "$rc"
+contains "Mac: an incomplete Linux suite is pending" "PENDING tests/linux-part.test.sh " "$out"
+contains "Mac: a green Linux suite is pending too" "PENDING tests/linux-all.test.sh " "$out"
+same "Mac: a Linux suite writes no row" "$before" "$(rows)"
+out="$(run_on Darwin tests/linux-red.test.sh)"; rc=$?; check "Mac: a red Linux suite is red" 1 "$rc"
+out="$(run_on Linux tests/linux-part.test.sh)"; rc=$?; check "on Linux an incomplete Linux suite is not green" 1 "$rc"
+contains "on Linux it is SKIP" "SKIP tests/linux-part.test.sh " "$out"
+
 exit "$fails"

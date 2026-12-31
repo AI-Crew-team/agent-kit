@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 readonly KEY_TYPE=rsa4096 KEY_NAME="agent-kit CI <ci@example.invalid>" NEW_SITE_GAP_SECONDS=2 NEW_PACKAGE_FILES=6 MIDDLE=2 APK_KEY_BITS=4096
 readonly BYTE_AS_OCTAL='%03o'
-# The last line of a suite that ran to its end. A suite that skips as a whole exits 0 without it.
+# The last line of a suite that ran every part. One that lacks a tool exits EXIT_INCOMPLETE without it, which stops the job too.
 readonly SUITE_DONE_LINE=ok
 
 stop() { echo "build: $*" >&2; exit 1; }

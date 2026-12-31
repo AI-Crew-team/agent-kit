@@ -8,9 +8,9 @@
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 
-[ "$(uname -s)" = Linux ] || { echo "skip: the repository is built on Linux only"; exit 0; }
+[ "$(uname -s)" = Linux ] || { incomplete "the repository is built on Linux only"; finish; }
 for need in dpkg-deb gpg gpgv; do
-  command -v "$need" >/dev/null 2>&1 || { echo "skip: no $need on this computer"; exit 0; }
+  command -v "$need" >/dev/null 2>&1 || { incomplete "no $need on this computer"; finish; }
 done
 
 readonly BUILDER="$src/packaging/build-linux-repo"
@@ -132,7 +132,7 @@ if [ -n "$nfpm_arch" ] && [ -f "$nfpm_archive" ]; then
   mkdir -p "$tmp/nfpm"
   if tar -xzf "$nfpm_archive" -C "$tmp/nfpm" nfpm; then nfpm="$tmp/nfpm/nfpm"; else fail "fixture: cannot unpack $nfpm_archive"; fi
 else
-  echo "skip: the rpm and apk halves, no nFPM $NFPM_VERSION archive in $TOOLS_DIR (packaging/fetch-linux-tools gets it)"
+  incomplete "the rpm and apk halves, no nFPM $NFPM_VERSION archive in $TOOLS_DIR (packaging/fetch-linux-tools gets it)"
 fi
 
 # make_rpm VERSION ARCH SIGNED(yes|no) [NAME] [MARK] [FILE]: ARCH is nFPM's name; sets $rpm.
@@ -623,7 +623,7 @@ CONF
     [ -z "$(candidate)" ] || fail "apt offers a package from a changed InRelease"
   fi
 else
-  echo "skip: the check with apt itself, no apt-get on this computer"
+  incomplete "the check with apt itself, no apt-get on this computer"
 fi
 
 finish

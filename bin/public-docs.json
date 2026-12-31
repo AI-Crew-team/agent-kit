@@ -173,7 +173,7 @@
     },
     "temp-rm": {
       "kind": "refuses",
-      "summary": "A recursive `rm` of temporary files or a finished worktree stays refused, and the refusal names the command that removes them.",
+      "summary": "A recursive `rm`, however its options are written. For temporary files or a finished worktree the refusal names the command that removes them.",
       "off": "AGENT_KIT_TEMP_RM"
     },
     "round-limit": {

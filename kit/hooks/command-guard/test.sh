@@ -206,7 +206,7 @@ per_tool() {
 
   # The kit's deny list: commands, secret files, the tool's own settings folder.
   denied "git reset --hard" "$tool" "$(sc 'git reset --hard HEAD~1')" "Bash(git reset --hard"
-  denied "rm -rf" "$tool" "$(sc "rm -rf $OUTSIDE_DIR")" "Bash(rm -r"
+  denied "rm -rf" "$tool" "$(sc "rm -rf $OUTSIDE_DIR")" "command-guard (temp-rm)"
   denied "pbcopy" "$tool" "$(sc 'echo x | pbcopy')" "Bash(pbcopy"
   denied "keychain read" "$tool" "$(sc 'security find-generic-password -s none -w')" "Bash(security"
   denied "keychain read in bash -c" "$tool" "$(sc 'bash -c "security find-internet-password -s none -w"')" "Bash(security"
@@ -999,7 +999,7 @@ fix_cases_parallel() {
   agy_cases & text_cases & spelling_cases & truncated_cases & monitor_cases & settings_cases & folder_cases & array_cases & size_cases & reason_cases &
 }
 
-# A recursive rm of temp files: temp-rm's answer names the command to run instead; any other rm keeps the deny list's text.
+# A recursive rm of temp files: temp-rm's answer names the command to run instead; for any other recursive rm it says to ask the owner.
 temp_rm_cases() {
   local tool sc real="$OUTSIDE_DIR" why command label broken="$tmp/broken-temp-rm"
   sc="$(cd "$here/../.." && pwd -P)/bin/stages/scratch-clean"
@@ -1009,12 +1009,18 @@ temp_rm_cases() {
   for tool in $TOOLS; do
     why="$(reason_of "$tool" "$(run "$tool" "$(shell_payload "$tool" "rm -rf $TMPDIR/x" "$feat_repo")")")"
     case "$why" in "command-guard (temp-rm): "*"$sc $TMPDIR/x"*) ;; *) fail "$tool: a temp rm does not get the scratch-clean command: $why" ;; esac
-    for command in "rm -rf $real" "rm -rf $TMPDIR/x $real" "rm -rf $TMPDIR/x && rm -rf $real" "rm -rf /"; do
+    for command in "rm -rf $real" "rm -rf $TMPDIR/x $real" "rm -rf $TMPDIR/x && rm -rf $real" "rm -rf /" "rm -vrf $real" "rm -fR $real" \
+      "rm --force --recursive $real" "rm $real -rf" "sudo rm -vrf $real" "ls | xargs rm -vrf" "bash -c 'rm $real -r'" "\$'\\x72m' -vrf $real" 'rm -vrf "$x"'; do
       why="$(reason_of "$tool" "$(run "$tool" "$(shell_payload "$tool" "$command" "$feat_repo")")")"
-      case "$why" in *scratch-clean*) fail "$tool: $command: names scratch-clean: $why" ;; *"deny list refuses this command: Bash(rm "*) ;; *) fail "$tool: $command: not the deny list's text: $why" ;; esac
+      case "$why" in *"scratch-clean /"*) fail "$tool: $command: offers scratch-clean for a real path: $why" ;; "command-guard (temp-rm): "*"ask the owner to run it"*) ;; *) fail "$tool: $command: not temp-rm's refusal: $why" ;; esac
+    done
+    for command in "rm $real/f" "rm a && ls -r ." "git rm -r --cached x" "docker rm -f x" "git commit -m 'rm -vrf x'" $'cat >x.sh <<\'END\'\nrm x -rf\nEND'; do
+      silent "$tool: a harmless command" "$tool" "$(shell_payload "$tool" "$command" "$feat_repo")"
     done
     why="$(reason_of "$tool" "$(GUARD="$broken/hooks/command-guard" run "$tool" "$(shell_payload "$tool" "rm -rf $TMPDIR/x" "$feat_repo")")")"
     case "$why" in *scratch-clean*) fail "$tool: a broken temp-rm still answers: $why" ;; *"deny list refuses this command: Bash(rm "*) ;; *) fail "$tool: a broken temp-rm changed the answer: $why" ;; esac
+    why="$(reason_of "$tool" "$(GUARD="$broken/hooks/command-guard" run "$tool" "$(shell_payload "$tool" "rm $real -rf" "$feat_repo")")")"
+    case "$why" in *"refused unchecked"*) ;; *) fail "$tool: a broken temp-rm lets a spelling through that the list lacks: $why" ;; esac
   done
 }
 
