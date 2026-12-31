@@ -65,6 +65,21 @@ case "$reason" in *"round $ROUND_GATED"*"owner-yes"*"model: $MODEL_LATE"*) ;; *)
 [ "$(stat -c %a "$AGENT_KIT_ROUND_LIMIT_LOG" 2>/dev/null || stat -f %Lp "$AGENT_KIT_ROUND_LIMIT_LOG")" = "$LOG_MODE" ] \
   || { echo "  log is not mode 600"; fails=$((fails + 1)); }
 
+# An estimate is not a confirmed size: only `Size:` (else `Tracker size:`) gates round 2 of a small item.
+proj="$tmp/proj"; mkdir -p "$proj/private/features/$ISSUE_SMALL-thing"; git init -q "$proj"
+sized_round2() {   # sized_round2 LINE...: the decision for round 2 of the item whose item.md holds the lines
+  local input out
+  printf '%s\n' "$@" >"$proj/private/features/$ISSUE_SMALL-thing/item.md"
+  input="$(jq -nc --arg d "#$ISSUE_SMALL r2 review" --arg c "$proj" '{hook_event_name: "PreToolUse", tool_name: "Agent", cwd: $c,
+    tool_input: {subagent_type: "reviewer", description: $d, prompt: "p"}}')"
+  out="$(bash "$here/run.sh" <<<"$input")"
+  [ -z "$out" ] || jq -r '.hookSpecificOutput.permissionDecision' <<<"$out"
+}
+[ "$(sized_round2 'Size: S (owner, 2026-01-02)')" = deny ] || { echo "  control: round 2 of an owner-sized S item is not gated"; fails=$((fails + 1)); }
+[ -z "$(sized_round2 'Size estimate: S (one change, 2026-01-02)')" ] || { echo "  an estimated S gates round 2"; fails=$((fails + 1)); }
+[ -z "$(sized_round2 'Size estimate: XS (one change, 2026-01-02)' 'Size: M (owner, 2026-01-02)')" ] || { echo "  an estimate overrides the owner's M"; fails=$((fails + 1)); }
+[ "$(sized_round2 'Size estimate: L (several areas, 2026-01-02)' 'Tracker size: S (2026-01-02)')" = deny ] || { echo "  an estimate overrides the tracker size"; fails=$((fails + 1)); }
+
 # The late-round model comes from kit-bin/models/model: here a copied kit whose models.json has no sonnet, so the standard tier's model counts.
 alt="$tmp/kit"; mkdir -p "$alt/hooks/round-limit" "$alt/bin/models"; cp "$here/run.sh" "$alt/hooks/round-limit/run.sh"; cp "$here/../../bin/lib.sh" "$alt/bin/"; cp "$here"/../../bin/models/{model,tier} "$alt/bin/models/"
 echo '{"claude": {"standard": {"model": "claude-sonnet-5-5"}}}' >"$alt/tiers.json"; echo '{"claude": {}}' >"$alt/models.json"
