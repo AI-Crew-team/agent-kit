@@ -241,6 +241,7 @@ case "$verb" in
   send)
     id="$3"; cat >"$S/send-$n"
     first="$(cat "$S/threads/$id.prompt" 2>/dev/null)"
+    [ -f "$S/threads/$id.json" ] || first=""   # a thread that is no longer listed takes no message
     [ -n "$first" ] || { echo "no thread $id" >&2; exit 1; }
     slice="$(line Slice "$first")"; call="$(count "$slice")"
     echo "t3 send slice=$slice call=$call thread=$id file=send-$n" >>"$S/calls.log"
