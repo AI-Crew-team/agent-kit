@@ -70,7 +70,7 @@ export function printReport({ current, state, past, list }) {
   else if (sorted.length) {
     out.push(fill(Message.SUMMARY, { baselined: state.baselined.size, warnings: current.warnings.length, families: current.families }));
   }
-  out.push(...current.notes.map((note) => fill(Message.NOTE, { note })));
+  out.push(...current.notes.map((note) => printable(fill(Message.NOTE, { note }))));
   if (past.unavailable) out.push(fill(Message.NO_HISTORY, { reason: past.unavailable }));
   if (out.length) process.stdout.write(out.join(LINE_END) + LINE_END);
   if (list) return Exit.CLEAN;

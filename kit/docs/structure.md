@@ -44,9 +44,20 @@ Left out of everything: files with a generated marker in the first 10 lines (`Co
 
 No setting changes a limit. The first six rules can be in the baseline. The others cannot.
 
-Not counted for size: numbered files in a folder named `migrations` or below it, route files under `src/pages` of `astro-worker`, and HTML in `assets`. Below `testdata` or `fixtures`, any language and any build file is accepted, and sizes still count.
+Not counted for size: resolver files that gqlgen lays out ([below](#gqlgen-resolvers)), numbered files in a folder named `migrations` or below it, route files under `src/pages` of `astro-worker`, and HTML in `assets`. Below `testdata` or `fixtures`, any language and any build file is accepted, and sizes still count.
 
 A family folder with one source file in it is a warning, never a finding. `go-server` and `go-command` (every profile with `goCounts`) give no such warning, because a Go folder is a package.
+
+### gqlgen resolvers
+
+With `layout: follow-schema`, gqlgen writes one resolver file for each schema file, all in one package, and you write the bodies. A project cannot spread them over folders, so under a Go profile they do not count for the size of their folder. A file is one of them when both are true:
+
+- Its name ends in `.resolvers.go`, gqlgen's default.
+- One of its first 10 lines is gqlgen's comment `// This file will be automatically regenerated based on the schema, any resolver ...`.
+
+A file with only the name or only the comment counts. So does every resolver file when `gqlgen.yml` sets another `filename_template` or `omit_gqlgen_file_notice: true`. Every other rule still judges the files, and the check for hard-coded values still reads them. Each run prints `note: the size of <folder> leaves out files that gqlgen lays out: <count>.`
+
+If the package already had a size entry or an exception in the baseline, the first run with this rule reports `stale-baseline` or `stale-exception`. Run `--update-baseline` once and commit the baseline. It lowers the number to the files that still count, or drops the entry when 12 or fewer are left. Also remove `layout.exclude` entries that name such files, so that the other rules here judge them again.
 
 ## Choose a profile
 

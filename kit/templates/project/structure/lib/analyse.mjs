@@ -1,7 +1,7 @@
 // One tree (the index, or the commit at the base) against today's settings: the cases a baseline may hold, the findings
 // it may not, warnings and notes.
 import { buildFindings, languageFindings, moduleCases, testCases } from "./file-rules.mjs";
-import { depthCases, folderTree, nameCases, sizeCases } from "./folder-rules.mjs";
+import { depthCases, folderTree, laidOutNotes, nameCases, sizeCases } from "./folder-rules.mjs";
 import { UNPROVEN } from "./profiles.mjs";
 import { finding, Rule, some } from "./report.mjs";
 import { classify } from "./source.mjs";
@@ -97,7 +97,10 @@ export function analyse(snapshot, settings, profiles) {
     ],
     warnings: [...families, ...unclassified].sort(),
     families: families.length,
-    notes: unproven.map((profile) => profile.name).sort().map((name) => fill(Message.UNPROVEN, { name })),
+    notes: [
+      ...unproven.map((profile) => profile.name).sort().map((name) => fill(Message.UNPROVEN, { name })),
+      ...laidOutNotes(folders),
+    ],
     sources: new Set(source.sources.map((file) => file.path)),
     isGoFolder: (folder) => Boolean(profiles.get(tree.ownerOf(folder)?.profile)?.goCounts),
   };

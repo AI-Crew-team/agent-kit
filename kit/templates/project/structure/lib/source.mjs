@@ -68,6 +68,10 @@ const DOT = ".";
 const HEADER_BYTES = 8192;
 const HEADER_LINES = 10;
 const GENERATED = [/Code generated\b.*DO NOT EDIT/, /@generated\b/, /automatically generated and should not be edited/i];
+// what gqlgen (layout: follow-schema) writes above resolver files that hold hand-written bodies. Its newest versions break
+// the sentence after "resolver", older ones after "implementations"
+const RESOLVER_HEADER = /^\s*\/\/ This file will be automatically regenerated based on the schema, any resolver\b/;
+const RESOLVER_NAME = /\.resolvers\.go$/;
 const GENERATED_NAME = /\.g(\.i)?\.cs$/;
 const DEPENDENCY_FOLDERS = new Set(["node_modules", ".venv"]);
 const VENDOR = "vendor";
@@ -89,11 +93,14 @@ function shebangLanguage(content) {
   return INTERPRETERS.find(([pattern]) => pattern.test(program))?.[1] ?? Language.SHELL;
 }
 
+const headerOf = (content) => content.toString(ENCODING, 0, HEADER_BYTES).split(LINE_END, HEADER_LINES);
+
 function isGenerated(path, content) {
-  if (GENERATED_NAME.test(path)) return true;
-  const header = content.toString(ENCODING, 0, HEADER_BYTES).split(LINE_END, HEADER_LINES);
-  return header.some((line) => GENERATED.some((marker) => marker.test(line)));
+  return GENERATED_NAME.test(path) || headerOf(content).some((line) => GENERATED.some((marker) => marker.test(line)));
 }
+
+// gqlgen chose the file and its folder, a person wrote the bodies: source like any other, but not counted for size
+const isLaidOut = (path, content) => RESOLVER_NAME.test(path) && headerOf(content).some((line) => RESOLVER_HEADER.test(line));
 
 // node_modules, .venv, and a Go vendor folder that lists its modules
 function dependencyFilter(entries) {
@@ -133,7 +140,9 @@ export function classify(snapshot, exclude) {
       language = shebangLanguage(content);
       if (!language && !extension && entry.executable) unclassified.push(entry.path);
     }
-    if (language && !(content && isGenerated(entry.path, content))) sources.push({ path: entry.path, language });
+    if (language && !(content && isGenerated(entry.path, content))) {
+      sources.push({ path: entry.path, language, laidOut: Boolean(content && isLaidOut(entry.path, content)) });
+    }
   }
   return { sources, kept, hidden, unclassified };
 }

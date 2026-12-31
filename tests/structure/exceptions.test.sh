@@ -11,6 +11,7 @@ readonly REASON='one aggregate, split by the compiler'
 readonly GATHERED=27 PART=server NEW_PART=backend NOTES=notes
 readonly NEW_PKG=backend/internal/tasks/domain
 readonly NEW_PARTS='{"parts":{"server":{"path":"backend","profile":"go-server"}}}'
+readonly GQLGEN_LINE='// This file will be automatically regenerated based on the schema, any resolver implementations'
 readonly TOTAL_ROSE='total above the limit rose' RAISES='raises production'
 # granted PRODUCTION TESTS [PATH]
 granted() { printf '{"path":"%s","reason":"%s","production":%s,"tests":%s}' "${3:-$PKG}" "$REASON" "$1" "$2"; }
@@ -115,6 +116,52 @@ refused() {
   exits "$1: update refuses" "$EXIT_FINDINGS"
   cmp -s "$tmp/before" "$R/$BASELINE_NAME" || fail "$1: a refused update changed the file"
 }
+
+# gqlgen's resolver files left the count: an exception written when they still counted is stale, and only its ceiling falls.
+# The base is counted without them too, so the old ceiling may not read as a raised one
+# laid_out HAND_WRITTEN: a package of that many files and MOVED of gqlgen's, with an exception or a violation for all of them
+laid_out() {
+  local i
+  files "$PKG" "$1" .go
+  for ((i = 1; i <= MOVED; i++)); do put "$PKG/schema$i.resolvers.go" 'package domain' '' "$GQLGEN_LINE" "// $i"; done
+}
+new_repo gqlgen-over; settings "$PARTS"
+laid_out "$HALF"
+write_baseline "" "$(granted "$(( HALF + MOVED ))" "$LIMIT")"
+base_commit
+run
+rule_says "gqlgen: the old ceiling" stale-exception "$PKG"
+no_rule "gqlgen: the old ceiling is not a raised one" baseline-growth
+run --update-baseline
+exits "gqlgen: update" "$EXIT_CLEAN"
+is "gqlgen: the ceiling is the count without its files" "$HALF" "$(exception "$PKG" production)"
+run; clean "gqlgen: after the update"
+files "$PKG" "$(( HALF + 1 ))" .go
+write_baseline "" "$(granted "$(( HALF + 1 ))" "$LIMIT")"
+checked
+rule_says "gqlgen: its files make no room for a higher ceiling" baseline-growth "$PKG"
+refused "gqlgen: a raised ceiling"
+
+new_repo gqlgen-within; settings "$PARTS"
+laid_out "$LIMIT"
+write_baseline "" "$(granted "$(( LIMIT + MOVED ))" "$LIMIT")"
+base_commit
+run
+rule_says "gqlgen: an exception no longer needed" stale-exception "$PKG"
+run --update-baseline
+exits "gqlgen: update of an exception no longer needed" "$EXIT_CLEAN"
+is "gqlgen: the exception is dropped" none "$(exception "$PKG" production)"
+run; clean "gqlgen: after dropping"
+
+new_repo gqlgen-violation; settings "$PARTS"
+laid_out "$HALF"
+write_baseline "$(violation folder-size "$PKG" "$(( HALF + MOVED ))")"
+base_commit
+run
+rule_says "gqlgen: the old violation" stale-baseline "$PKG"
+run --update-baseline
+exits "gqlgen: update of a violation" "$EXIT_CLEAN"
+is "gqlgen: the violation is the count without its files" "$HALF" "$(entry folder-size "$PKG")"
 
 # history, totals: splitting an excepted package into two smaller piles lowers the total
 excepted split-excepted
