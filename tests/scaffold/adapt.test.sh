@@ -24,8 +24,8 @@
 #     whose value is still the template's placeholder on a line with the words `not set` and the key, and lists an existing
 #     scripts/land.sh or scripts/tracker.sh that it left alone on a line with the path and the words `left alone`, followed by
 #     what the template would change (a diff). The plan has one line with both `commit` and `kit-setup` (committed layout).
-# Most cases run the script from a copy of the kit whose bin/doctor is a stub (one real doctor takes about a minute); two cases at
-# the end run the real script and the real doctor.
+# The cases run the script from a copy of the kit whose bin/doctor is a stub; the last case also runs the kit's own doctor on the
+# result. The kit's hook tests never run here: they test the kit and not the project, and they took most of this suite's time.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
 # shellcheck source=../fixtures/scaffold/lint-tools.sh
@@ -69,8 +69,8 @@ tpl="$src/kit/templates/project"
 [ -f "$sc" ] || { echo "  scaffold.sh: $sc does not exist"; exit 1; }
 tpl_smoke="$(jq -r .smoke "$tpl/agent-kit.json")"
 
-# A copy of the kit: everything linked to the real kit except bin/doctor (a stub that logs its arguments, runs the kit's project
-# checks and can be told to fail) and the skill folder (copied, so the script finds this kit's bin and templates by its own path).
+# A copy of the kit: everything linked to the real kit except bin/doctor (a stub that logs its arguments, names the project and
+# can be told to fail; it checks nothing) and the skill folder (copied, so the script finds this kit's bin and templates by its own path).
 fk="$tmp/fakekit"; mkdir -p "$fk/bin" "$fk/skills"
 for e in "$src"/kit/*; do n="$(basename "$e")"; case "$n" in bin|skills) ;; *) ln -s "$e" "$fk/$n" ;; esac; done
 for e in "$src"/kit/bin/*; do n="$(basename "$e")"; [ "$n" = doctor ] || ln -s "$e" "$fk/bin/$n"; done
@@ -80,7 +80,6 @@ cat >"$fk/bin/doctor" <<'STUB'
 echo "$*" >>"${DOCTOR_LOG:-/dev/null}"
 dir=""; while [ $# -gt 0 ]; do case "$1" in --project) dir="$2"; shift ;; esac; shift; done
 echo "doctor: project $dir"
-"$(dirname "$0")/project-checks" "$dir" --all
 [ -z "${STUB_DOCTOR_FAIL:-}" ] || { echo "  FAIL stub: a made-up failure line"; exit 1; }
 exit 0
 STUB
@@ -1160,21 +1159,48 @@ contains "doctor: a line that is not ok is shown" "FAIL stub: a made-up failure 
 }
 
 # =============================================================================================================================
-# The real doctor on the result. It takes about a minute, so one case: the committed layout. The private layout and
-# the mutation object are covered by kit/bin/checks/project-checks, which is what doctor --project runs, in the cases above.
+# The real doctor on the result, once on the committed layout as the script left it and once with a setting broken. The private
+# layout and the mutation object are covered by kit/bin/checks/project-checks, which doctor --project runs, in the cases above.
 # =============================================================================================================================
+kit_checkout="$(cd "$src" && pwd -P)"
+# real_doctor DIR: the kit's own doctor on the project; sets out and rc. --staged comes last and names no file, so doctor leaves
+# out every hook test. It would add the files this checkout's index deletes: the ceiling keeps git in kit/ from finding that index.
+real_doctor() {
+  out="$(cd "$tmp/cwd" && GIT_CEILING_DIRECTORIES="$kit_checkout" "$src/kit/bin/doctor" --project "$1" --staged 2>&1)"; rc=$?
+}
+# doctor_agrees LABEL DIR: the last real_doctor did the project's checks, with the result they give when run directly, and
+# reported nothing else as failed
+doctor_agrees() {
+  local l="$1" direct direct_rc
+  direct="$("$src/kit/bin/checks/project-checks" "$2" --all 2>&1)"; direct_rc=$?
+  contains "$l: doctor names the project" "doctor: project $2" "$out"
+  check "$l: doctor ends like the project checks" "$direct_rc" "$rc"
+  is "$l: doctor fails the checks that fail when run directly, and nothing else" \
+    "$(sed -n 's/^FAIL \([a-z0-9-]*\):.*/project check \1/p' <<<"$direct" | sort)" \
+    "$(sed -n 's/^  FAIL //p' <<<"$out" | sed 's/^\(project check [a-z0-9-]*\):.*/\1/' | sort)"
+  if [ "$direct_rc" -eq 0 ]; then
+    contains "$l: doctor counts the checks that passed" "project checks: $(grep -c '^ok ' <<<"$direct") pass," "$out"
+    lacks "$l: a check passed" "project checks: 0 pass" "$out"
+    contains "$l: doctor ran to its end" "doctor: 0 failed," "$out"
+  fi
+}
 t_real_doctor() {
 amk rdc committed; local c=rdc
 sc $c --answers "$A" --yes
 check "9: adapt mode, committed layout" 0 "$rc"
-git -C "$P" checkout -q kit-setup 2>/dev/null
-( cd "$tmp/cwd" && "$src/kit/bin/doctor" --project "$P" ) >"$tmp/b/$c.doctor" 2>&1
-# doctor fails exactly the checks that fail when run directly, and those are only the unwired ones
-project_checks_pass "9: every kit project check passes (real doctor)" "$P"
-is "9: doctor --project reports the failed project checks, and no other" \
-  "$("$src/kit/bin/checks/project-checks" "$P" 2>&1 | sed -n 's/^FAIL \([a-z0-9-]*\):.*/\1/p' | sort)" \
-  "$(sed -n 's/.*FAIL project check \([a-z0-9-]*\):.*/\1/p' "$tmp/b/$c.doctor" | sort)"
-lacks "9: doctor --project ran the project checks on a project with an agent-kit.json" "project checks: 0 pass" "$(cat "$tmp/b/$c.doctor")"
+git -C "$P" checkout -q kit-setup; check "9: the branch kit-setup is checked out" 0 $?
+is "9: git in the project finds the project" "$P" "$(git -C "$P" rev-parse --show-toplevel 2>&1)"
+no_ "9: under the ceiling git in kit/ finds no checkout" env GIT_CEILING_DIRECTORIES="$kit_checkout" git -C "$kit_checkout/kit" rev-parse --show-toplevel
+real_doctor "$P"
+check "9: the real doctor passes" 0 "$rc"
+doctor_agrees "9, as set up" "$P"
+hook_count="$(find "$src/kit/hooks" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+contains "9: no hook test ran" "hook tests left out: $hook_count of $hook_count" "$out"
+jq 'del(.tracker.moments)' "$P/agent-kit.json" >"$tmp/b/$c.json"; cp "$tmp/b/$c.json" "$P/agent-kit.json"
+real_doctor "$P"
+isnt "9: a project without its moments fails the real doctor" 0 "$rc"
+contains "9: doctor names the check that failed" "FAIL project check tracker-moments:" "$out"
+doctor_agrees "9, moments gone" "$P"
 }
 
 # --- run the cases side by side, a few at a time (lib/cases.sh): each has its own folders and logs; a failure line starts with two spaces

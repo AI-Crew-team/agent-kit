@@ -7,8 +7,9 @@ set -uo pipefail
 source "$(dirname "$0")/lib/wired.sh"
 readonly APPLIES='^([^/]+/){0,2}(package\.json|\.oxlintrc\.jsonc?|oxlint\.config\.ts|eslint\.config\.[cm]?[jt]s|\.eslintrc(\.[a-z]+)?|pyproject\.toml|requirements[^/]*\.txt|setup\.py)$'
 readonly LEGACY_ESLINT='(^|/)\.eslintrc(\.[a-z]+)?$'
-# folders the check leaves out
-readonly LEFT_OUT='(^|/)(node_modules|dist|build|coverage|\.output|\.nuxt|vendor)/'
+# what the check leaves out of the tracked files: dependencies, and a Go vendor folder with its list of modules
+readonly LEFT_OUT='(^|/)node_modules/'
+readonly GO_VENDOR_LIST='(^|/)vendor/modules\.txt$'
 readonly COVERED='\.([cm]?[jt]s|[jt]sx|vue|py|sh|go|swift)$'
 readonly SCRIPT_SHEBANG='^#!.*(python|node|swift|ruby|php|perl|lua|[^[:alnum:]_]sh([^[:alnum:]_]|$)|bash|zsh|fish)'
 # NAME|PATTERN of each language the check cannot read
@@ -25,11 +26,18 @@ listed="$(project_files "$1")"
 if grep -qE "$LEGACY_ESLINT" <<<"$listed" && ! grep -qE "$USABLE_CONFIG" <<<"$listed"; then
   first_step="The runner cannot use a .eslintrc file: add oxlint or a flat ESLint config first."
 fi
-sources="$(git -C "$1" -c core.quotePath=false ls-files --cached 2>/dev/null | grep -vE "$LEFT_OUT")"
+tracked="$(git -C "$1" -c core.quotePath=false ls-files --cached 2>/dev/null | grep -vE "$LEFT_OUT")"
+go_vendors="$(grep -E "$GO_VENDOR_LIST" <<<"$tracked" | sed 's|modules\.txt$||')"
+# own_lines: stdin without the lines that begin with a Go vendor folder
+own_lines() {
+  GO_VENDORS="$go_vendors" awk 'BEGIN { count = split(ENVIRON["GO_VENDORS"], folders, "\n") }
+    { for (i = 1; i <= count; i++) if (index($0, folders[i]) == 1) next; print }'
+}
+sources="$(own_lines <<<"$tracked")"
 # scripts whose name tells no language, by their first line, as `path:1:line`
 named="${COVERED%\$}:1:"
 for language in "${NOT_COVERED[@]}"; do pattern="${language#*|}"; named="$named|${pattern%\$}:1:"; done
-first_lines="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | grep -E '^[^:]*:1:' | grep -vE "$LEFT_OUT|^[^:]*($named)")"
+first_lines="$(git -C "$1" -c core.quotePath=false grep --cached -n -I -E "$SCRIPT_SHEBANG" 2>/dev/null | grep -E '^[^:]*:1:' | grep -vE "$LEFT_OUT|^[^:]*($named)" | own_lines)"
 uncovered=""
 for language in "${NOT_COVERED[@]}"; do
   count="$(grep -cE "${language#*|}" <<<"$sources")"

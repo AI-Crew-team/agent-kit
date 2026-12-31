@@ -3,14 +3,15 @@
 //     [--baseline FILE]
 // Exit codes: 0 clean, 1 findings, 2 cannot run. A check that could not look at everything never passes.
 import { spawnSync } from "node:child_process";
-import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { baselineAtBase, compare, growth, readBaseline, writeBaseline } from "./baseline.mjs";
+import { projectFiles, skippedNotes } from "./files.mjs";
 import { scanGo } from "./literals/go.mjs";
 import { DISABLED_RULE, LITERAL_RULE, lintScripts } from "./literals/linters.mjs";
 import { scanSwift } from "./literals/swift.mjs";
-import { CannotRun, fill, isString, loadSettings, answers, matcher, Need, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
+import { CannotRun, fill, isString, loadSettings, answers, Need, PROJECT_FILE, spawnReason, Type } from "./settings.mjs";
 import { checkTemplate, compilerFor } from "./vue/template-check.mjs";
 
 const EXIT_CLEAN = 0;
@@ -23,10 +24,6 @@ const SLASH = "/";
 const CURRENT_DIR = ".";
 const FLAG_PREFIX = "-";
 const PIPE = "pipe";
-const GIT = "git";
-const LIST_FILES = Object.freeze(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-const IN_FOLDER = "-C";
-const NUL = "\0";
 const LABEL_JOIN = ": ";
 const LIST_JOIN = ", ";
 const NAMED_FILES = 5;
@@ -44,8 +41,6 @@ const BUFFER = 1024 * 1024 * 1024;
 const SETTINGS_KEY = "code_checks";
 const BASELINE_FIELDS = Object.freeze({ identity: ["rule", "key"], path: "path" });
 const NEVER_BASELINED = Object.freeze(new Set([DISABLED_RULE]));
-const DEFAULT_EXCLUDED_DIRS = Object.freeze(new Set(["node_modules", "dist", "build", "coverage", ".output", ".nuxt", "vendor"]));
-const DEFAULT_EXCLUDED_FILES = /\.min\.js$|\.d\.[cm]?ts$/;
 const SCRIPT_FILES = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const PYTHON_FILES = /\.py$/;
 const SHELL_FILES = /\.sh$/;
@@ -118,7 +113,6 @@ const MESSAGES = Object.freeze({
   UNKNOWN_CHECK: "unknown check {name}",
   UNKNOWN_OPTION: "unknown option {name}",
   NO_VALUE: "{name} needs a value",
-  NO_GIT: "cannot list the files of {root} with git: {reason}",
   SCAN_FAILED: "the scan with {command} failed: {reason}",
   WRONG_SETTING: "{file}: {key} must be a string",
   FINDING: "code-checks: {rule} {path}:{line}: {message}",
@@ -132,7 +126,7 @@ const MESSAGES = Object.freeze({
   CANNOT: "code-checks cannot run: {reason}",
   NEEDS: "code-checks needs: {need}",
   CLEAN: "{name}: clean",
-  IGNORED: "{count} file(s) ignored by the ESLint config were not checked: {files}",
+  IGNORED: "{count} file(s) ignored by the linter config were not checked: {files}",
   NOT_COVERED_ONE: "not covered: {language} ({count} file)",
   NOT_COVERED: "not covered: {language} ({count} files)",
 });
@@ -159,23 +153,6 @@ function parseArgs(args) {
   const [name, root = CURRENT_DIR, ...more] = given.positional;
   if (!name || more.length) throw new CannotRun(MESSAGES.USAGE);
   return { ...given, name, root };
-}
-
-/** Tracked and untracked files under root that git does not ignore, without the excluded ones. */
-function projectFiles(root, exclude) {
-  const listed = spawnSync(GIT, [IN_FOLDER, root, ...LIST_FILES], {
-    encoding: ENCODING,
-    maxBuffer: BUFFER,
-  });
-  if (listed.status !== 0) {
-    throw new CannotRun(fill(MESSAGES.NO_GIT, { root, reason: listed.error?.message ?? listed.stderr.trim() }));
-  }
-  const excluded = matcher(exclude);
-  return [...new Set(listed.stdout.split(NUL))].filter((file) => {
-    if (!file || excluded(file) || DEFAULT_EXCLUDED_FILES.test(file)) return false;
-    if (file.split(SLASH).slice(0, -1).some((folder) => DEFAULT_EXCLUDED_DIRS.has(folder))) return false;
-    return lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile() ?? false;
-  });
 }
 
 function firstLine(file) {
@@ -280,9 +257,20 @@ function templateFindings(root, files, { keyFunctions }) {
   return { found, notes: [] };
 }
 
+// reads: whether the check would read a file of that name, for the note on what was left out
 const CHECKS = Object.freeze({
-  literals: { section: "literals", baseline: "literals-baseline.json", findings: literalFindings },
-  "vue-template": { section: "vue_template", baseline: "vue-template-baseline.json", findings: templateFindings },
+  literals: {
+    section: "literals",
+    baseline: "literals-baseline.json",
+    findings: literalFindings,
+    reads: (root, file) => languageOf(root, file).covered !== undefined,
+  },
+  "vue-template": {
+    section: "vue_template",
+    baseline: "vue-template-baseline.json",
+    findings: templateFindings,
+    reads: (root, file) => VUE_FILES.test(file),
+  },
 });
 
 function setting(project, path) {
@@ -312,9 +300,11 @@ function run(args) {
   const own = settings[check.section] ?? {};
   const baselineFile = given.baseline ? posix(relative(root, resolve(given.baseline))) : check.baseline;
   const baseline = readBaseline(root, baselineFile, BASELINE_FIELDS);
-  const result = check.findings(root, projectFiles(root, own.exclude ?? []), own);
+  const { files, skipped } = projectFiles(root, own.exclude ?? []);
+  const result = check.findings(root, files, own);
   const found = result.found.sort(byPlace);
-  const notes = result.notes.map((text) => fill(MESSAGES.NOTE, { text }));
+  const left = skippedNotes(skipped, (file) => check.reads(root, file));
+  const notes = [...result.notes, ...left].map((text) => fill(MESSAGES.NOTE, { text }));
   const cases = found.filter((item) => !NEVER_BASELINED.has(item.rule));
   const never = found.filter((item) => NEVER_BASELINED.has(item.rule));
   const { grown, stale } = compare(cases, baseline?.entries ?? [], BASELINE_FIELDS);

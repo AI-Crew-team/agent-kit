@@ -262,6 +262,9 @@ package a
 
 var x = 42
 GO
+source_file vendor/modules.txt <<'GO'
+# example.test/m v1.0.0
+GO
 source_file vendor/m/v.go <<'GO'
 package a
 
@@ -357,6 +360,9 @@ ln -s "$(PATH="$HOST_PATH" command -v python3)" "$tmp/no-go/python3"
 PATH="$tmp/no-go" run; broken "Go files and no go"
 grep -qw go <<<"$err" || fail "without go: stderr does not name go: $err"
 new_repo no-go-needed
+source_file vendor/modules.txt <<'GO'
+# example.test/m v1.0.0
+GO
 source_file vendor/m/v.go <<'GO'
 package a
 GO

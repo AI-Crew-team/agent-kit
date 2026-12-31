@@ -3,9 +3,12 @@
 // Exit codes: 0 clean, 1 findings, 2 cannot run (no Vue compiler, a file that does not parse).
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEPENDENCY_DIR, trackedIn } from "../files.mjs";
 import { canonicalString, fill, Need } from "../settings.mjs";
+import { checkedEmits } from "./checked-emits.mjs";
+import { isPlainString } from "./declared-names.mjs";
 
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
@@ -15,7 +18,8 @@ const JSON_FLAG = "--json";
 const FLAG_PREFIX = "-";
 const CURRENT_DIR = ".";
 const HIDDEN_PREFIX = ".";
-const SKIPPED_DIRS = new Set(["node_modules", "dist"]);
+const OUTPUT_DIR = "dist";
+const GIT_DIR = ".git";
 const VUE_SUFFIX = ".vue";
 const PACKAGE_JSON = "package.json";
 const COMPILERS = Object.freeze(["vue/compiler-sfc", "@vue/compiler-sfc"]);
@@ -40,6 +44,8 @@ const Failure = Object.freeze({
   OPTION: "unknown option",
 });
 const FINDING_LINE = "{file}:{line} {kind}: {message}";
+const SKIPPED_LINE = "note: not read: {places}. Name a folder to have it read.";
+const UNTRACKED_PLACE = "untracked files in {folder}";
 const CANNOT_LINE = "template-check cannot run: {reason}";
 const SPACE = " ";
 const EMPTY = "";
@@ -115,16 +121,24 @@ const isNode = (value) => !!value && typeof value.type === "string";
 
 const isFixedString = (node) => node.type === Js.STRING || (node.type === Js.TEMPLATE && node.expressions.length === 0);
 
+const childrenOf = (node) => Object.values(node).flat().filter(isNode);
+
 // The fixed strings under a node, in source order.
 function fixedStrings(node, found = []) {
   if (isFixedString(node)) found.push(node);
-  else {
-    for (const value of Object.values(node)) {
-      for (const child of Array.isArray(value) ? value : [value]) if (isNode(child)) fixedStrings(child, found);
-    }
-  }
+  else for (const child of childrenOf(node)) fixedStrings(child, found);
   return found.sort((a, b) => a.start - b.start);
 }
+
+const namesIn = (node) => [...(node.type === Js.IDENTIFIER ? [node.name] : []), ...childrenOf(node).flatMap(namesIn)];
+
+// The names that the functions and variables written in an expression give a meaning of their own.
+function ownNames(node) {
+  const own = [...(node.params ?? []), node.id];
+  return [...own.filter(isNode).flatMap(namesIn), ...childrenOf(node).flatMap(ownNames)];
+}
+
+const without = (names, gone) => new Set([...names].filter((name) => !gone.includes(name)));
 
 /** The tokens joined, each fixed string as one word in one spelling. */
 function respelled(code, tokens, strings) {
@@ -188,14 +202,16 @@ function calleeName(callee) {
 }
 
 const isKeyCall = (node, keys) => keys.has(calleeName(node.callee));
+const isEmitCall = (node, emits) => CALLS.has(node.type) && node.callee.type === Js.IDENTIFIER && emits.has(node.callee.name);
 function isPlainCondition(node, keys) {
   if (node.type === Js.UNARY) return node.operator === NOT && isPath(node.argument);
   if (!CALLS.has(node.type)) return isPath(node);
   return isPath(node.callee) && node.arguments.every((arg, at) => isPath(arg) || (at === 0 && isKeyCall(node, keys) && isFixedString(arg)));
 }
 
-/** The literals of an expression that need a name: not 0, 1, -1, "", i18n keys, object keys or types. */
-function literals(node, keys, found = [], negated = false) {
+/** The literals of an expression that need a name: not 0, 1, -1, "", i18n keys, declared events, object keys or types. */
+function literals(node, allowed, found = [], negated = false) {
+  const { keys, emits } = allowed;
   if (node.type === Js.STRING) {
     if (node.value !== EMPTY) found.push(node);
     return found;
@@ -206,14 +222,15 @@ function literals(node, keys, found = [], negated = false) {
   }
   if (node.type === Js.TEMPLATE && node.quasis.some((quasi) => quasi.value.raw !== EMPTY)) found.push(node);
   const skipped = CALLS.has(node.type) && isKeyCall(node, keys) ? node.arguments[0] : null;
+  const event = isEmitCall(node, emits) && isPlainString(node.arguments[0]) ? node.arguments[0] : null;
   const minus = node.type === Js.UNARY && node.operator === MINUS;
   for (const [field, value] of Object.entries(node)) {
     if (TYPE_FIELDS.has(field)) continue;
     if (field === KEY_FIELD && node.type === Js.OBJECT_PROPERTY && !node.computed) continue;
     for (const child of Array.isArray(value) ? value : [value]) {
-      if (!isNode(child)) continue;
-      if (child === skipped && isKey(child)) keyExpressions(child).forEach((test) => literals(test, keys, found));
-      else literals(child, keys, found, minus);
+      if (!isNode(child) || child === event) continue;
+      if (child === skipped && isKey(child)) keyExpressions(child).forEach((test) => literals(test, allowed, found));
+      else literals(child, allowed, found, minus);
     }
   }
   return found;
@@ -266,8 +283,10 @@ function shownText(node, found = []) {
   return found;
 }
 
-function templateChecker(compiler, file, keys) {
+function templateChecker(compiler, file, keys, declaredEmits) {
   const findings = [];
+  // The emit functions that keep their meaning in the element being read: a loop or a slot may take the name.
+  let emits = declaredEmits;
   const add = (kind, loc, subject, keyParts = [subject]) => {
     const lead = loc.source.match(LEADING_SPACE)[0];
     findings.push({
@@ -284,7 +303,8 @@ function templateChecker(compiler, file, keys) {
   // shownAs: the kind to report for literals whose text is shown; other literals are Kind.LITERAL.
   const values = (parsed, loc, shownAs, styling = new Set()) => {
     const shown = new Set(shownAs ? shownText(parsed.root) : []);
-    for (const node of new Set([...shown, ...literals(parsed.root, keys)])) {
+    const allowed = { keys, emits: without(emits, ownNames(parsed.root)) };
+    for (const node of new Set([...shown, ...literals(parsed.root, allowed)])) {
       if (styling.has(node)) continue;
       const value = written(parsed, node);
       add(shown.has(node) ? shownAs : Kind.LITERAL, loc, value, [parsed.normalised, keySource(parsed, node)]);
@@ -327,7 +347,18 @@ function templateChecker(compiler, file, keys) {
     add(Kind.RAW_ATTRIBUTE, prop.loc, collapse(value), [prop.name, collapse(value)]);
   };
 
+  // The names that `v-for` and `v-slot` of an element define for it and what is in it.
+  const scopeNames = (node) => node.props.flatMap((prop) => {
+    if (prop.type !== Template.DIRECTIVE || !prop.exp) return [];
+    let source;
+    if (prop.name === Directive.SLOT) source = prop.exp.content;
+    else if (prop.name === Directive.FOR) source = prop.exp.content.match(FOR_PARTS)?.[1].replace(FOR_PARENS, FIRST_GROUP);
+    return source ? ownNames(parseCode(compiler, source, { close: ARROW_TAIL }).root) : [];
+  });
+
   const walk = (node) => {
+    const outside = emits;
+    if (emits.size && node.type === Template.ELEMENT) emits = without(emits, scopeNames(node));
     if (node.type === Template.TEXT) {
       if (hasText(node.content)) add(Kind.RAW_TEXT, node.loc, collapse(node.content));
     } else if (node.type === Template.INTERPOLATION) {
@@ -341,6 +372,7 @@ function templateChecker(compiler, file, keys) {
     for (const child of node.children ?? []) {
       if (typeof child === "object") walk(child);
     }
+    emits = outside;
   };
 
   return { walk, findings };
@@ -356,7 +388,8 @@ function descriptorOf(compiler, source, filename) {
 
 /** Findings for one .vue source. A `<template src>` is read relative to filename. Throws when it cannot check. */
 export function checkTemplate(source, filename, compiler, { keyFunctions = KEY_FUNCTIONS } = {}) {
-  let { template } = descriptorOf(compiler, source, filename);
+  const component = descriptorOf(compiler, source, filename);
+  let { template } = component;
   let file = filename;
   if (!template) return [];
   if (template.lang && template.lang !== HTML_LANG) {
@@ -369,7 +402,7 @@ export function checkTemplate(source, filename, compiler, { keyFunctions = KEY_F
     if (!template) return [];
   }
   if (!template.ast) throw new CannotRun(Failure.NO_TREE);
-  const checker = templateChecker(compiler, file, new Set(keyFunctions));
+  const checker = templateChecker(compiler, file, new Set(keyFunctions), checkedEmits(compiler, component));
   checker.walk(template.ast);
   return checker.findings;
 }
@@ -393,11 +426,27 @@ export function compilerFor(file) {
   throw Object.assign(new CannotRun(fill(Failure.NO_COMPILER, { names: COMPILERS.join(LIST_JOIN) })), { need: Need.VUE_COMPILER });
 }
 
-function vueFiles(path, found) {
+// The .vue files under a folder of output or a cache: `tracked` is what git holds, so a person may have written it.
+function guardedFiles(folder) {
+  const held = new Set(trackedIn(folder).map((file) => join(folder, file)));
+  const files = readdirSync(folder, { recursive: true })
+    .filter((file) => file.endsWith(VUE_SUFFIX) && !file.split(sep).includes(DEPENDENCY_DIR))
+    .map((file) => join(folder, file));
+  return { tracked: files.filter((file) => held.has(file)), untracked: files.filter((file) => !held.has(file)) };
+}
+
+// The .vue files under a folder. In dist and in dot folders only what git tracks is read. `skipped` gets what was left out.
+function vueFiles(path, found, skipped) {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     const child = join(path, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIPPED_DIRS.has(entry.name) && !entry.name.startsWith(HIDDEN_PREFIX)) vueFiles(child, found);
+      if (entry.name === GIT_DIR) continue;
+      if (entry.name === DEPENDENCY_DIR) skipped.push(child);
+      else if (entry.name === OUTPUT_DIR || entry.name.startsWith(HIDDEN_PREFIX)) {
+        const { tracked, untracked } = guardedFiles(child);
+        found.push(...tracked);
+        if (untracked.length) skipped.push(fill(UNTRACKED_PLACE, { folder: child }));
+      } else vueFiles(child, found, skipped);
     } else if (entry.name.endsWith(VUE_SUFFIX)) {
       found.push(child);
     }
@@ -409,11 +458,12 @@ function main(args) {
   const findings = [];
   const problems = [];
   const files = new Set();
+  const skipped = [];
   const paths = args.filter((arg) => arg !== JSON_FLAG);
   for (const path of paths.length ? paths : [CURRENT_DIR]) {
     try {
       if (path.startsWith(FLAG_PREFIX)) throw new CannotRun(Failure.OPTION);
-      if (statSync(path).isDirectory()) vueFiles(path, []).forEach((file) => files.add(resolve(file)));
+      if (statSync(path).isDirectory()) vueFiles(path, [], skipped).forEach((file) => files.add(resolve(file)));
       else if (path.endsWith(VUE_SUFFIX)) files.add(resolve(path));
     } catch (error) {
       problems.push([path, error.message].join(LABEL_JOIN));
@@ -429,6 +479,7 @@ function main(args) {
   }
   if (args.includes(JSON_FLAG)) console.log(JSON.stringify(findings));
   else for (const found of findings) console.log(fill(FINDING_LINE, found));
+  if (skipped.length) console.error(fill(SKIPPED_LINE, { places: skipped.join(LIST_JOIN) }));
   for (const problem of problems) console.error(fill(CANNOT_LINE, { reason: problem }));
   if (problems.length) return EXIT_CANNOT;
   return findings.length ? EXIT_FINDINGS : EXIT_CLEAN;

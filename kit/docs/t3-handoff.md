@@ -2,14 +2,25 @@
 
 How a stage hands over to the next one in T3 Code: it opens the next stage's thread and sends it the command, instead of printing `/clear` and the command. This file is the one home of the rule. `stages.md` and the stage skills point here.
 
+## Decide it once
+
+`/planning`, `/build` and `/playtest` run `kit-bin/stages/thread-handoff` at intake, before any work. It prints a line on stderr when the session is in T3 Code, outside the autoloop, and the machine settings file (`new-machine.md`) holds neither `true` nor `false` for `thread_handoff`. Then:
+
+1. Ask the owner one question and wait: when a stage ends in T3 Code, shall it open the next stage's thread itself, or print the command to type? Say that the answer holds for every project on this machine and is asked once.
+2. Store the answer with `kit-bin/stages/thread-handoff --set true` or `--set false`. It keeps the file's other keys. Never run it without the owner's answer.
+3. When the line or `--set` says the file cannot be read as a JSON object, show the owner that line and wait until they corrected the file. Never replace it.
+4. When `--set` cannot write (a sandbox, a read-only folder), give the owner that command to run themselves, then go on with the work.
+
+No line means there is nothing to decide: go on. An explicit `false` is a decision, and nobody asks again.
+
 ## When it applies
 
 Run `kit-bin/stages/thread-handoff` (no arguments) before you print the stop block's Run next.
 
 - Exit 0: the handoff applies. Follow the steps below.
-- Any other exit: print the stop block as it is, with Run next. Stop reading this file. A `thread-handoff:` line on stderr means the setting is malformed; put it under "Review before continuing".
+- Any other exit: print the stop block as it is, with Run next. Stop reading this file. A `thread-handoff:` line on stderr means the setting is still undecided or malformed; put that line under "Review before continuing".
 
-The script exits 0 when `"thread_handoff": true` is in the machine settings file (`new-machine.md`), `T3CODE_THREAD_ID` is set, and `AGENT_KIT_LOOP` is not 1. The setting is off by default.
+The script exits 0 when `"thread_handoff": true` is in the machine settings file (`new-machine.md`), `T3CODE_THREAD_ID` is set, and `AGENT_KIT_LOOP` is not 1. Until someone decides, the setting is off.
 
 Variants, with the setting on in T3 Code:
 
@@ -32,6 +43,7 @@ Do them in this order.
 3. Call `t3_thread_launch`. Read the tool's own schema first, since the argument names are not in this file. Give it:
    - the same project, with the workspace strategy left out so the thread starts in the project's main folder. Do not pass `existing_worktree`;
    - a short title, `<stage> #<N>` (for example `build #12`);
+   - `modelSelection` for the stage you open, never for the stage you leave: without it the new thread runs on your model. `/build` takes the `standard` tier, `/planning` and `/playtest` the `strong` tier. `kit-bin/models/tier <tier> --tool <tool>` prints the model or its family name; call `orchestrator_capabilities` with that as `search`, and take your own provider instance (`inheritedProviderInstanceId`) and the newest model there that matches. When `--effort` prints a value, set it in `options` with the id that model lists for effort. When the command prints nothing or no model matches, leave `modelSelection` out and say so under "Review before continuing";
    - an initial message whose first line is the exact stage command, nothing else on that line. For Codex, use the `$<stage> <N>` form. A slash command on the first line runs as a typed command (tested in T3 Code).
    After the command line, when something needs the owner (step 4), add: what is undecided, what the new thread must not do until it is answered, and this thread's id (`printenv T3CODE_THREAD_ID`). Add other lines only for facts that no handoff file holds, such as a default you took. Do not copy the handoff into the message.
 4. Decide who is left holding something.
@@ -63,7 +75,7 @@ Never settle while the owner has a question to answer or a step to do by hand. A
 ## Gaps
 
 - The `next-step` hook, which sends a missed handoff back, is installed for Claude Code only. Codex, Grok and Antigravity threads follow this text alone.
-- It is unproven that Codex, Grok and Antigravity shells see `T3CODE_THREAD_ID`. Without it the script exits 1 and the normal stop block is printed.
+- It is unproven that Codex, Grok and Antigravity shells see `T3CODE_THREAD_ID`. Without it the script exits 1 without a line, so intake asks nothing and the normal stop block is printed.
 
 ## Notes
 

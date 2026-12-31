@@ -5,7 +5,7 @@ Agents name a tier, so one agent file serves every tool and a model change is on
 | Tier       | Use it for                                                                            | Claude Code | Codex                                    | Gemini (Antigravity CLI) | Grok Build     |
 | ---------- | ------------------------------------------------------------------------------------- | ----------- | ---------------------------------------- | ------------------------ | -------------- |
 | `light`    | Chores: lookups and searches with a short answer (researcher), other mechanical jobs  | `haiku`     | Luna                                     | Helium                   | `grok-build`   |
-| `standard` | Writing tests, implementing, bug fixes and other small stages                         | `sonnet`    | Sol                                      | Neon                     | `grok-build`   |
+| `standard` | Writing tests, implementing, orchestrating a build, manual testing, bug fixes          | `sonnet`    | Sol                                      | Neon                     | `grok-build`   |
 | `strong`   | Planning, interviewing, reviewing                                                     | `opus`      | Sol with high reasoning effort            | Neon                     | `grok-build`   |
 | `top`      | Design and rare complex cases                                                         | `fable`     | Astra                                    | Neon                     | `grok-build`   |
 | `inherit`  | Whatever the session that starts it runs on                                           | `inherit`   | leave `model` unset                      | not documented           | not documented |

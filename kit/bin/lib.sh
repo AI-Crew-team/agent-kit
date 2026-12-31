@@ -163,7 +163,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_ANTIGRAVITY_GUARD=agent-kit-guard LIB_ANTIGRAVITY_GUARD_LEGACY_RUN=hooks/agy-guard/run.sh
   # The guard Codex, Grok and Antigravity run before a tool call, the kit hooks it runs, and the time limit its header asks for.
   # shellcheck disable=SC2034  # read by install and doctor
-  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job"
+  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
   # The kit hooks of those three tools that are no guard: their scripts, and the session reminder's member in Antigravity.

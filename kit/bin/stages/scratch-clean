@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # scratch-clean: removes files and folders an agent made in a temp folder, and nothing else. Work it could lose is held, not refused.
 # Usage: kit/bin/stages/scratch-clean [--dry-run] PATH...
+#        kit/bin/stages/scratch-clean --in-temp PATH...
+#   --in-temp removes nothing and prints nothing: exit 0 when every PATH, there or not, lies where scratch-clean may remove
+#   things, else 1; 2 on a usage error. A PATH there is given as an absolute path. Of a missing one, the deepest folder
+#   there is read at its real path (it may be a root); a `..` in the rest, or a dangling link on the way, is exit 1. It runs
+#   no git, so a PATH it passes may still be held or refused.
 #   Roots: /tmp, /private/tmp, $TMPDIR and `getconf DARWIN_USER_TEMP_DIR` (when the system has it), each at its real path.
+#   Outside the other roots a $TMPDIR counts only when its name says temp (`tmp`, `.tmp`, `Temp`), and never when it
+#   is /, the home folder or above it.
 #   Other folders of /var/folders are no root: they hold other apps' caches. A PATH is resolved the same way before the
 #   test, so a symlink or a `..` cannot lead out. It must lie at least one level below a root (a `mktemp -d` folder,
 #   `/tmp/foo`), and be no root and no folder above one. A PATH that does not exist is done: nothing is printed for it.
@@ -12,12 +19,14 @@
 #   inside the tree goes as a link and is never followed. Read-only folders go too; one that cannot be read is refused. A PATH that is itself a link goes as that link, when the link and
 #   its target both pass.
 #   Work that a removal could lose moves into the holding folder (kit/bin/stages/held, 3 days) and the line is still
-#   `removed PATH`: a repository made inside the roots with uncommitted files or commits no remote has, and a linked
+#   `removed PATH`: a repository made inside the roots, bare ones too, with uncommitted files or commits no remote has (with no
+#   remote: any commit), and a linked
 #   worktree of a repository outside the roots that has uncommitted files (its entry in that repository is pruned, and a
 #   commit that no branch, tag or remote ref has is kept under refs/agent-kit/held/ID). A clean linked worktree goes through
 #   kit/bin/landing/retire-worktree. A copy of a linked worktree (`cp -R`) is held whole: its `.git` file names the original's
-#   entry, which stays as it is. Held too: a repository that git cannot read. Refused, with nothing of that PATH removed: a locked worktree, a PATH that holds a
-#   linked worktree below it or lies inside one, a PATH that holds or lies in the holding folder, the roots, folders above
+#   entry, which stays as it is. Held too: a repository that git cannot read, for whatever reason, and a `scratchpad` folder
+#   that is such a repository itself (an empty one takes its place). Git's own variables (GIT_DIR and the like) are dropped.
+#   Refused, with nothing of that PATH removed: a locked worktree, a PATH that holds a linked worktree below it or lies inside one, a PATH that holds or lies in the holding folder, the roots, folders above
 #   them, `tasks` and session folders, any path outside the roots, and a link that leads out.
 #   One line per PATH: `removed PATH`, `would remove PATH` (--dry-run) or `refused PATH: REASON`.
 #   Exit 0 when everything asked for was removed, 1 when any PATH was refused, 2 on a usage error. Each PATH stands
@@ -25,7 +34,7 @@
 set -uo pipefail
 readonly EXIT_REFUSED=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,24p'
+readonly HELP_LINES='2,33p'
 readonly RM=/bin/rm
 readonly FIND=/usr/bin/find
 readonly SESSION_PREFIX='claude-'
@@ -34,31 +43,59 @@ readonly SESSION_TASKS=tasks
 readonly SESSION_DEPTH=3
 readonly NESTED_MIN_DEPTH=2
 readonly FLAG_DRY_RUN=--dry-run
+readonly FLAG_IN_TEMP=--in-temp
 readonly STATIC_ROOTS=(/tmp /private/tmp)
 readonly GETCONF=getconf
+readonly TEMP_NAME_RE='^\.?(tmp|temp)$'
 readonly DARWIN_TEMP_KEY=DARWIN_USER_TEMP_DIR
 readonly GIT_ENTRY=.git
 readonly WORKTREES_DIR=worktrees
+readonly BARE_HEAD=HEAD BARE_OBJECTS=objects BARE_REFS=refs
 readonly HELD_DEFAULT_SUBDIR=.local/state/agent-kit/held
 readonly HELD_TOOL=held
+readonly SCRATCH_MODE=700
 readonly RETIRE_TOOL=../landing/retire-worktree
 readonly KEPT_PREFIX='kept '
 
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../landing/worktree-guard.sh"
+# A git hook hands its own repository down in GIT_DIR and the like, and git would then answer for that one.
+# shellcheck disable=SC2046  # one name per word
+unset $(git rev-parse --local-env-vars 2>/dev/null)
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-dry=0
-if [ "${1:-}" = "$FLAG_DRY_RUN" ]; then dry=1; shift; fi
-[ $# -ge 1 ] || { echo "usage: scratch-clean [--dry-run] PATH..." >&2; exit "$EXIT_USAGE"; }
+dry=0 in_temp=0
+if [ "${1:-}" = "$FLAG_DRY_RUN" ]; then dry=1; shift
+elif [ "${1:-}" = "$FLAG_IN_TEMP" ]; then in_temp=1; shift; fi
+[ $# -ge 1 ] || { echo "usage: scratch-clean [--dry-run | --in-temp] PATH..." >&2; exit "$EXIT_USAGE"; }
 for a in "$@"; do case "$a" in -*) echo "scratch-clean: unknown option $a" >&2; exit "$EXIT_USAGE" ;; esac; done
 
 # Real path of an existing PATH (links and `..` resolved); prints nothing and fails when it does not exist.
 real() { perl -MCwd=realpath -e 'my $r = realpath($ARGV[0]); print $r if defined $r; exit(defined $r ? 0 : 1)' -- "$1"; }
 
+# no_temp REAL: a $TMPDIR at REAL is no temp folder: it lies in none of the system's, and it is /, a home folder (HOME's or the
+# account's own, so a changed HOME opens nothing) or above one, or its name does not say temp.
+no_temp() {
+  local s home name
+  for s in ${system_roots[@]+"${system_roots[@]}"}; do case "$1/" in "$s"/*) return 1 ;; esac; done
+  [ "$1" != / ] || return 0
+  for home in "${HOME:-}" "$(perl -MUser::pwent -e 'my $me = getpwuid($<); print $me->dir if $me')"; do
+    home="$(real "$home" 2>/dev/null)" || continue
+    case "$home/" in "$1"/*) return 0 ;; esac
+  done
+  name="$(basename "$1" | tr '[:upper:]' '[:lower:]')"
+  [[ ! "$name" =~ $TEMP_NAME_RE ]]
+}
+
+darwin_temp="$("$GETCONF" "$DARWIN_TEMP_KEY" 2>/dev/null)"
+system_roots=()
+for r in "${STATIC_ROOTS[@]}" "$darwin_temp"; do
+  [ -n "$r" ] && [ -d "$r" ] && rr="$(real "$r")" && system_roots+=("$rr")
+done
 roots=()
-for r in "${STATIC_ROOTS[@]}" "${TMPDIR:-}" "$("$GETCONF" "$DARWIN_TEMP_KEY" 2>/dev/null)"; do
+for r in "${STATIC_ROOTS[@]}" "${TMPDIR:-}" "$darwin_temp"; do
   [ -n "$r" ] && [ -d "$r" ] || continue
   rr="$(real "$r")" || continue
+  [ "$r" != "${TMPDIR:-}" ] || ! no_temp "$rr" || continue
   case " ${roots[*]:-} " in *" $rr "*) ;; *) roots+=("$rr") ;; esac
 done
 
@@ -133,6 +170,27 @@ held_dir_reason() {
   case "$1/" in "$h"/*) echo "lies in the holding folder $h" ;; esac
 }
 
+# only_copy GITDIR: the repository at GITDIR (a bare one, or a `.git`) has a commit that no remote has; a stash counts, and with no
+# remote it is every commit. Also true when git fails or warns: then nothing says that the commits are elsewhere. GITDIR is named
+# outright, so git cannot answer for a repository around it.
+only_copy() {
+  local out
+  out="$(git --git-dir="$1" rev-list --all --not --remotes -n 1 2>&1)" || return 0
+  [ -n "$out" ]
+}
+
+# holds_only_copy REAL: a repository folder at or below REAL is the only copy of a commit: a bare one, a `.git`, or one that git keeps
+# inside a `.git` (a submodule, also after it was taken out).
+holds_only_copy() {
+  local f dir
+  while IFS= read -r -d '' f; do
+    dir="${f%/*}"
+    [ -d "$dir/$BARE_OBJECTS" ] && [ -d "$dir/$BARE_REFS" ] || continue
+    ! only_copy "$dir" || return 0
+  done < <("$FIND" "$1" -name "$BARE_HEAD" -type f -print0 2>/dev/null)
+  return 1
+}
+
 # scan REAL: for a PATH that is no linked worktree itself. Prints `refuse REASON` when a linked worktree of a repository outside the
 # roots lies above it or below it, `hold` when a checkout inside the roots has uncommitted files or commits no remote has (a stash
 # counts), when git cannot read it, or when it is a copy of a worktree (git is not run there: it would touch the original's index).
@@ -142,16 +200,16 @@ scan() {
     d="$(dirname "$d")"
     if [ -f "$d/$GIT_ENTRY" ] && [ -n "$(worktree_gitdir "$d/$GIT_ENTRY")" ]; then echo "refuse lies inside the linked git worktree $d; name the worktree itself"; return 0; fi
   done
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
+  while IFS= read -r -d '' f; do
+    dir="${f%/*}"
     if [ -f "$f" ]; then
-      if [ -n "$(worktree_gitdir "$f")" ]; then echo "refuse holds the linked git worktree $(dirname "$f"); name the worktree itself"; return 0; fi
-      if is_worktree_copy "$(dirname "$f")"; then hold=1; continue; fi
+      if [ -n "$(worktree_gitdir "$f")" ]; then echo "refuse holds the linked git worktree $dir; name the worktree itself"; return 0; fi
+      if is_worktree_copy "$dir"; then hold=1; continue; fi
     fi
-    dir="$(dirname "$f")"
     if ! out="$(git -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)" || [ -n "$out" ]; then hold=1
-    elif [ -n "$(git -C "$dir" remote 2>/dev/null)" ] && [ -n "$(git -C "$dir" rev-list --all --not --remotes -n 1 2>/dev/null)$(git -C "$dir" rev-list HEAD --not --remotes -n 1 2>/dev/null)" ]; then hold=1; fi
-  done < <("$FIND" "$rp" -mindepth "$min" -name "$GIT_ENTRY" \( -type f -o -type d \) -prune 2>/dev/null)
+    elif only_copy "$f"; then hold=1; fi
+  done < <("$FIND" "$rp" -mindepth "$min" -name "$GIT_ENTRY" \( -type f -o -type d \) -prune -print0 2>/dev/null)
+  if [ "$hold" = 0 ] && holds_only_copy "$rp"; then hold=1; fi
   [ "$hold" = 0 ] || echo hold
 }
 
@@ -220,9 +278,32 @@ dispose() {
   reason="rm could not remove all of it; what is left stays"; return 1
 }
 
+# bare_link PATH: PATH without the slashes at its end when it is a link: `link/` would else name the folder it points to.
+bare_link() {
+  local p="$1"
+  while [ "${p%/}" != "$p" ] && [ -n "${p%/}" ]; do p="${p%/}"; done
+  if [ -L "$p" ]; then printf '%s' "$p"; else printf '%s' "$1"; fi
+}
+
+# is_repository REAL: REAL is the top folder of a checkout, or a bare repository.
+is_repository() { [ -e "$1/$GIT_ENTRY" ] || { [ -f "$1/$BARE_HEAD" ] && [ -d "$1/$BARE_OBJECTS" ] && [ -d "$1/$BARE_REFS" ]; }; }
+
+# hold_scratchpad REAL: a scratchpad that is a repository itself. Its files are work of that repository, so they are not judged one by
+# one: when one could be lost, all of it is held and an empty scratchpad takes its place. Sets `reason` and fails when it stays.
+hold_scratchpad() {
+  local why
+  why="$(held_dir_reason "$1")"; [ -z "$why" ] || { reason="$why"; return 1; }
+  why="$(scan "$1")"
+  case "$why" in "refuse "*) reason="${why#refuse }"; return 1 ;; hold) ;; *) return 0 ;; esac
+  [ "$dry" = 0 ] || return 0
+  put_held "$1" >/dev/null || { reason="could not be moved to the holding folder; it stays"; return 1; }
+  mkdir -m "$SCRATCH_MODE" "$1" || { reason="was moved to the holding folder, but no empty one could be made"; return 1; }
+}
+
 # act PATH: the checks and the removal of one existing PATH. Sets `reason` and fails when the PATH stays.
 act() {
-  local p="$1" target victim parent why child
+  local p target victim parent why child
+  p="$(bare_link "$1")"
   target="$(real "$p")" || { reason="does not resolve (a broken link?)"; return 1; }
   victim="$target"
   if [ -L "$p" ]; then
@@ -233,6 +314,7 @@ act() {
   else
     why="$(edge_reason "$target")" || { reason="$why"; return 1; }
     if is_scratchpad "$target"; then
+      if is_repository "$target"; then hold_scratchpad "$target" || return 1; fi
       while IFS= read -r child; do
         # A link inside the tree goes as a link and is never followed.
         if [ -L "$child" ]; then [ "$dry" = 1 ] || "$RM" -f -- "$child"; else act "$child" || return 1; fi
@@ -242,6 +324,42 @@ act() {
   fi
   dispose "$p" "$target" "$victim"
 }
+
+# may_go REAL: both checks of a real path, with no git and no change.
+may_go() { edge_reason "$1" >/dev/null && [ -z "$(held_dir_reason "$1")" ]; }
+
+# passes PATH: the --in-temp answer for one PATH.
+passes() {
+  local p rest="" part base parent
+  p="$(bare_link "$1")"
+  case "$p" in /*) ;; *) return 1 ;; esac
+  if [ -e "$p" ]; then
+    base="$(real "$p")" || return 1
+    if [ -L "$p" ]; then
+      parent="$(real "$(dirname "$p")")" || return 1
+      may_go "$parent/$(basename "$p")" || return 1
+    fi
+    may_go "$base"
+    return $?
+  fi
+  while [ ! -e "$p" ]; do
+    [ ! -L "$p" ] || return 1
+    part="$(basename "$p")"
+    case "$part" in
+      ..) return 1 ;;
+      .) ;;
+      *) rest="/$part$rest" ;;
+    esac
+    p="$(dirname "$p")"
+  done
+  base="$(real "$p")" || return 1
+  may_go "${base%/}$rest"
+}
+
+if [ "$in_temp" = 1 ]; then
+  for p in "$@"; do passes "$p" || exit "$EXIT_REFUSED"; done
+  exit 0
+fi
 
 rc=0
 reason=""

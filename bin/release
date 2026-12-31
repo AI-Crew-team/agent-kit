@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Releases the kit in the calls an agent on a Mac runs after the owner typed `release vX`. It holds no state: every step
+# first looks at origin and GitHub whether it is done, so starting it again goes on where it stopped.
+#
+# Usage: bin/release check vX           proves what can be proved without publishing, then makes the local tag
+#        git push origin vX             a call of its own; this script never pushes
+#        bin/release finish vX [--wait] the linux run and its approval, the package tests, the release page
+#   vX is vX.Y.Z, or vX.Y.Z-rcN for a rehearsal, which publishes no page.
+#   --wait  finish: go on polling while the run waits for the approval click, instead of exit 3.
+# Exit codes: 0 done, 1 stopped at a failure, 2 bad call, 3 waits for the approval click on GitHub.
+# AGENT_KIT_RELEASE_POLL: seconds between two looks at GitHub (30).
+# Needs: bash, git, gh, jq, curl, sha256sum or shasum, and zip or python3. Works with macOS's bash 3.2.
+# File-wide: the names set here are read by the sourced parts.
+# shellcheck disable=SC2034
+set -uo pipefail
+# A calling hook's GIT_DIR and friends must not send git to another repository.
+# shellcheck disable=SC2046  # one word per variable
+unset $(git rev-parse --local-env-vars)
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)" || exit 1
+readonly root
+readonly PROGRAM=release USAGE_LINES=2,14p
+# shellcheck source=../packaging/lib.sh
+source "$root/packaging/lib.sh"
+for part in common runs windows check page finish; do
+  # shellcheck source=/dev/null
+  source "$root/packaging/release/$part.sh"
+done
+
+readonly ARGS_MIN=2 ARGS_WITH_WAIT=3
+[ $# -ge "$ARGS_MIN" ] || usage
+COMMAND="$1" VERSION="$2" WAIT=0
+case "$COMMAND" in
+  "$COMMAND_CHECK") [ $# -eq "$ARGS_MIN" ] || usage ;;
+  "$COMMAND_FINISH")
+    if [ $# -eq "$ARGS_WITH_WAIT" ] && [ "$3" = "$WAIT_FLAG" ]; then WAIT=1
+    else [ $# -eq "$ARGS_MIN" ] || usage; fi ;;
+  *) usage ;;
+esac
+[[ "$VERSION" =~ $VERSION_RE ]] || usage
+REHEARSAL=0
+[[ "$VERSION" != *"$REHEARSAL_MARK"* ]] || REHEARSAL=1
+
+cd "$root" || exit 1
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/$TEMP_PREFIX.XXXXXX")" && TMP="$(cd "$TMP" && pwd -P)" || { echo "release: no temporary folder" >&2; exit 1; }
+trap cleanup EXIT
+trap 'exit "$EXIT_STOP"' INT TERM HUP
+keep_awake
+
+case "$COMMAND" in
+  "$COMMAND_CHECK") run_check ;;
+  *) run_finish ;;
+esac

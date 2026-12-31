@@ -17,3 +17,15 @@ A pull request needs one approval before it can be merged into `main`. Only an o
 Commit messages look like `fix(install): keep an existing brain`.
 
 Send only work you wrote yourself, patches too. It is published under the MIT licence.
+
+## Release
+
+Before the release, a pull request gives `CHANGELOG.md` a `## vX.Y.Z` section on top and leaves no text under `## Unreleased`. Then an owner types `release vX.Y.Z` to an agent on a Mac, which runs:
+
+1. `bin/release check vX.Y.Z` proves what can be proved without publishing: the rights, the checkout, the version, the `oxlint` and `vue` the suites need, the Homebrew formula, the workflows on `main`, the Windows package and the release gate. Then it makes the local tag.
+2. `git push origin vX.Y.Z` publishes the tag. `agent-kit update` installs it from that moment.
+3. `bin/release finish vX.Y.Z` waits for the `linux` run, tests the published packages, completes the draft release page, publishes it and tests the README's install commands, Homebrew's among them. It takes its files from the tag, so `main` may move on. A draft gets a newly built Windows zip each time.
+
+The owner approves the publish job on GitHub when the run asks. Both commands keep no state of their own: started again, they look at GitHub and go on. `vX.Y.Z-rcN` is a rehearsal, which publishes no packages and no page.
+
+Homebrew needs no pull request at a release: the formula installs only the launcher `homebrew/agent-kit.sh`, which downloads the newest release. When the launcher changed, a pull request before the release points `revision` in `Formula/agent-kit.rb` at the commit on `main` that holds it, and `bin/release check` stops until it does (`bin/check-formula`).

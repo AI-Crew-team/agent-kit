@@ -448,7 +448,7 @@ Some releases change the script that merges a release in your projects. The upda
 
 To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew or the Linux package installed with the kit. After the script, install them yourself.
 
-If you installed with Homebrew, `agent-kit update` is still the way to get a new version of the kit. `brew upgrade agent-kit` renews only the small command that starts it.
+If you installed with Homebrew, `agent-kit update` is still the way to get a new version of the kit. `brew upgrade agent-kit` renews only the small command that starts it. That command changes seldom, so most releases of the kit bring nothing for `brew upgrade`.
 
 With a Linux package, the new version of the kit comes with your system's updates, as under [Linux](#linux). `agent-kit update` then moves your accounts to it. The line about a newer version then shows after your system has installed the new package.
 

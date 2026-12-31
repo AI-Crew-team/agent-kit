@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# kit/bin/doctor --profile says what the machine settings keys push_guard_off_in and update_notice_after_days do. Never
+# kit/bin/doctor --profile says what the machine settings keys push_guard_off_in and update_notice_after_days do, and, on a
+# machine with T3 Code, that thread_handoff is still undecided. Never
 # reads this machine's settings file: HOME is a temp folder.
 source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'chmod -R u+rw "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME/.config/agent-kit"
-unset AGENT_KIT_SETTINGS
+unset AGENT_KIT_SETTINGS T3CODE_HOME T3CODE_THREAD_ID AGENT_KIT_LOOP
 readonly SETTINGS="$HOME/.config/agent-kit/settings.json"
 readonly BLOCK="doctor: machine settings"
 readonly DAYS=9
@@ -77,6 +78,20 @@ out="$("$kit/bin/doctor" 2>&1 </dev/null)"; lacks "without --profile: no block" 
 mv "$SETTINGS" "$tmp/alt.json"
 export AGENT_KIT_SETTINGS="$tmp/alt.json"; doc
 contains "AGENT_KIT_SETTINGS names the file" "$BLOCK" "$out"
+
+unset AGENT_KIT_SETTINGS
+
+# thread_handoff: on a machine with T3 Code a warning until it is decided, wherever doctor itself runs.
+readonly NOT_SET="thread_handoff is not set"
+mkdir "$HOME/.t3"
+rm -f "$SETTINGS"; doc; check "undecided, no file: exit" 0 "$rc"
+contains "undecided, no file: a warning" "$NOT_SET" "$(warns)"; contains "undecided: the command" "--set true" "$(warns)"
+settings '{"remove_finished_worktrees": "all"}'; doc; contains "undecided, other keys only" "$NOT_SET" "$(warns)"
+settings '{"thread_handoff": "on"}'; AGENT_KIT_LOOP=1 doc; contains "undecided, a wrong value, in a loop" 'thread_handoff is "on"' "$(warns)"
+settings 'not json'; doc; check "a broken file: one warning" 1 "$(warns | grep -c .)"
+for v in true false; do settings "{\"thread_handoff\": $v}"; silent "decided: $v"; done
+rmdir "$HOME/.t3"; mkdir "$tmp/t3"; rm -f "$SETTINGS"
+export T3CODE_HOME="$tmp/t3"; doc; contains "T3CODE_HOME names the folder" "$NOT_SET" "$(warns)"; unset T3CODE_HOME
 
 [ "$fails" = 0 ] && echo "doctor machine settings: all tests pass"
 exit "$fails"

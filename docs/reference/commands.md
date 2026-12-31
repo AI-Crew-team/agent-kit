@@ -66,7 +66,7 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 
 ## Settings for this computer
 
-`~/.config/agent-kit/settings.json` is optional. It holds for every account on this computer. You edit it yourself; agents must leave it alone. An example with all settings:
+`~/.config/agent-kit/settings.json` is optional. It holds for every account on this computer. You edit it yourself; agents must leave it alone, except for `thread_handoff`, which they store after you answered. An example with all settings:
 
 ```json
 {
@@ -82,11 +82,11 @@ In Antigravity the file is `~/.gemini/config/AGENTS.own.md`. In Claude Code, Cod
 | `"remove_finished_worktrees": "none"` | Agents list finished working copies of your project (Git worktrees) and remove none. Without the setting they remove one when its changes are merged, it has no uncommitted files and nothing uses it |
 | `"remove_merged_branches": "none"` | Agents delete no branch. Without the setting they delete a short-lived branch once the code host shows it merged, or right after the landing that merged it, locally and on GitHub or GitLab, and never a long-lived, protected or unmerged one. What only git shows as merged stays. A project whose `agent-kit.json` names no `environments.dev.branch` (or is missing or unreadable) has no branch deleted. `git branch <name> <sha>` brings one back |
 | `"clean_task_files": "none"` | The task files of a merged change stay where they are. Without the setting they move to a holding folder, which keeps them for 30 days |
-| `"thread_handoff": true` | In T3 Code a finished step opens a new thread for the next step, instead of telling you what to type |
+| `"thread_handoff": true` | In T3 Code a finished step opens a new thread for the next step, instead of telling you what to type. `false` keeps the message. While it is neither, `/planning`, `/build` and `/playtest` ask you in T3 Code before they start, once for each computer |
 | `"push_guard_off_in": ["~/projects/notes"]` | Agents may push to every branch from these repositories, `main` and forced pushes included. See [below](#let-agents-push-in-one-repository) |
 | `"update_notice_after_days": 3` | The message about a newer version waits until that version has been known on this computer for 3 days. If another version comes out in between, the days start again, but you never wait longer than 14 days after the first one you missed. `0` shows the message at once, as without the setting. Claude Code only: the line the `agent-kit` command shows is not delayed |
 
-`agent-kit check` says what the settings `push_guard_off_in` and `update_notice_after_days` do on your computer, and warns about an entry that has no effect.
+`agent-kit check` says what the settings `push_guard_off_in` and `update_notice_after_days` do on your computer, and warns about an entry that has no effect. On a computer with T3 Code it also warns while `thread_handoff` is undecided.
 
 ### Let agents push in one repository
 

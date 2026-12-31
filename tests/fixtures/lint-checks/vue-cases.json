@@ -853,5 +853,217 @@
   "findings": [
    "literal"
   ]
+ },
+ {
+  "id": "emit-ok",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"() => { emit('clear') }\" />",
+  "findings": []
+ },
+ {
+  "id": "emit-ok-other-name",
+  "script": "<script setup lang=\"ts\">\nconst send = defineEmits(['clear']);\n</script>",
+  "template": "<p @click=\"send('clear')\" />",
+  "findings": []
+ },
+ {
+  "id": "emit-ok-in-loop",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<ul><li v-for=\"row in rows\" @click=\"emit('clear')\" /></ul>",
+  "findings": []
+ },
+ {
+  "id": "dollar-emit-ok",
+  "script": "<script setup lang=\"ts\">\ndefineEmits<{ clear: [] }>();\n</script>",
+  "template": "<p @click=\"$emit('clear')\" :go=\"() => $emit('clear')\" />",
+  "findings": []
+ },
+ {
+  "id": "dollar-emit-ok-model",
+  "script": "<script setup lang=\"ts\">\nconst open = defineModel<boolean>('open');\n</script>",
+  "template": "<p @click=\"$emit('update:open', true)\" />",
+  "findings": []
+ },
+ {
+  "id": "dollar-emit-ok-options",
+  "script": "<script lang=\"ts\">\nimport { defineComponent } from \"vue\";\nexport default defineComponent({ emits: [\"clear\"] });\n</script>",
+  "template": "<p @click=\"$emit('clear')\" />",
+  "findings": []
+ },
+ {
+  "id": "dollar-emit-ok-plain-options",
+  "script": "<script lang=\"ts\">\nexport default { emits: { clear: null } };\n</script>",
+  "template": "<p @click=\"$emit('clear')\" />",
+  "findings": []
+ },
+ {
+  "id": "emit-second-argument",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"emit('change', 'open')\" @blur=\"$emit('change', 'shut')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-template-string",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"emit(`clear`)\" @blur=\"$emit(`clear`)\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-ternary",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"emit(a ? 'clear' : 'change')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-event-bus",
+  "script": "<script setup lang=\"ts\">\nimport { emit } from './bus';\n</script>",
+  "template": "<p @click=\"emit('clear')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-no-script",
+  "script": "",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-member",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"bus.emit('clear')\" @blur=\"$parent.$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-shadowed-by-loop",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p v-for=\"emit in buses\" @click=\"emit('clear')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-shadowed-by-slot",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<My v-slot=\"{ emit }\"><p @click=\"emit('clear')\" /></My>",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-shadowed-by-parameter",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"buses.forEach((emit) => emit('clear'))\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-any-string",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: string): void }>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-ok-named-type",
+  "script": "<script setup lang=\"ts\">\ninterface Emits { clear: [] }\nconst emit = defineEmits<Emits>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": []
+ },
+ {
+  "id": "emit-named-any-string",
+  "script": "<script setup lang=\"ts\">\ninterface Emits { (e: string): void }\nconst emit = defineEmits<Emits>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-union-with-string",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: 'shut' | string): void }>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-imported-type",
+  "script": "<script setup lang=\"ts\">\nimport type { Emits } from './events';\nconst emit = defineEmits<Emits>();\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "dollar-emit-empty-options",
+  "script": "<script lang=\"ts\">\nexport default { emits: {} };\n</script>",
+  "template": "<p @click=\"$emit('clear')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-shadowed-by-function",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [v: string] }>();\n</script>",
+  "template": "<p @click=\"() => { function emit(x) {} emit('clear') }\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-names-elsewhere",
+  "script": "<script setup lang=\"ts\">\nconst emit = defineEmits(names);\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "emit-plain-js",
+  "script": "<script setup>\nconst emit = defineEmits(['clear']);\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
+ },
+ {
+  "id": "dollar-emit-nothing-declared",
+  "script": "<script setup lang=\"ts\">\nconst a = 1;\n</script>",
+  "template": "<p @click=\"$emit('clear')\" />",
+  "findings": [
+   "literal"
+  ]
+ },
+ {
+  "id": "dollar-emit-own-macro",
+  "script": "<script setup lang=\"ts\">\nimport { defineEmits } from './mine';\nconst emit = defineEmits(['clear']);\n</script>",
+  "template": "<p @click=\"emit('clear')\" @blur=\"$emit('clear')\" />",
+  "findings": [
+   "literal",
+   "literal"
+  ]
  }
 ]

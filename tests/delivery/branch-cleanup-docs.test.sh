@@ -33,7 +33,7 @@ for w in "$SETTING" "$LOG_NAME" "$OPT_OLD" "$OPT_JUST"; do has "docs name $w" "$
 grep -qF -- "$RESTORE_RE" <<<"$docs" || { echo "  docs: no restore command '$RESTORE_RE'"; fails=$((fails+1)); }
 has "new-machine.md: the setting" "$SETTING" "$(flat "$k/docs/new-machine.md")"
 has "driver contract: the branch command" '\| *`branch NAME`' "$(cat "$k/docs/code-host-driver.md")"
-has "CHANGELOG has its line" "$SETTING|merged[^.]{0,$GAP}branch[^.]{0,$GAP}(delet|remov)" "$(awk '/^## /{n++} n==1' CHANGELOG.md)"
+has "CHANGELOG has its line" "$SETTING|merged[^.]{0,$GAP}branch[^.]{0,$GAP}(delet|remov)" "$(cat CHANGELOG.md)"
 
 # a project whose settings name no dev branch has nothing deleted, and the words around deletion say so
 for f in "$k/README.md" "$k/docs/new-machine.md" "$k/docs/project-adapter.md" "$k/docs/stages.md" docs/reference/commands.md \

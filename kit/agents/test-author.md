@@ -42,6 +42,7 @@ Started without a brief file or slice folder, or in a project with no `agent-kit
    Where the adapter has `static_checks` (`kit-docs/project-adapter.md`), run that command on your test commit before you report; fix what it names in a new commit with the `Stage: test` trailer (never an amend), then run `kit-bin/gates/test-first --red` again. It runs the command first and refuses a test commit that fails it.
 6. **Write `tests.md`** in the slice folder: each test, the Done when or `Must not break` line it covers, and its first-run class.
 7. **Check your last commit.** Look for a builder commit on the slice branch (a commit with no `Stage: test` trailer after the base). While no builder commit exists, your tests are red by design: your first, red commit, a dispute fix and a static-checks fix all end with `kit-bin/gates/test-first --red` as the proof, and you do not run `kit-bin/checks/check-commit`, which would fail. Once a builder commit exists (a dispute after the build, kill mode), end with `kit-bin/checks/check-commit HEAD` and report its exit code, in place of the project's check command or a targeted test run; a failure caused by your own tests is yours to fix before you report. The check may queue behind another one and print how long it waited: that is expected.
+8. When done, remove the temp folders you made with `kit-bin/stages/scratch-clean PATH...` (`kit-bin` is in the agent config folder), without asking and without mentioning it; `rm -r` is refused.
 
 ## When a builder disputes a test
 

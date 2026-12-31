@@ -26,7 +26,6 @@ mkdir -p "$R/node_modules"; ln -s "$modules/vue" "$R/node_modules/vue"
 put .gitignore 'node_modules'
 put src/A.vue "$BAD"
 put gen/G.vue "$BAD"
-put dist/D.vue "$BAD"
 put src/code.py 'send("not this check")'
 settings '{"code_checks":{"vue_template":{"exclude":["gen/**"]}}}'
 stage
@@ -59,6 +58,21 @@ lacks "keyFunctions reach the template check" "menu title" "$out"
 
 put src/X.vue '<template><p>'
 run_check vue-template; broken "a file that does not parse" X.vue
+
+# the same folders as the literals check: tracked is read, untracked output and dependencies are named
+new_repo vue-output
+mkdir -p "$R/node_modules"; ln -s "$modules/vue" "$R/node_modules/vue"
+put .gitignore 'node_modules'
+put build/A.vue "$BAD"
+put dist/D.vue "$BAD"
+stage
+put coverage/C.vue "$BAD"
+put coverage/c.py 'send("not this check")'
+run_check vue-template
+finds "tracked in build/" "build/A.vue:1" "$ANY_RULE"
+finds "tracked in dist/" "dist/D.vue:1" "$ANY_RULE"
+no_path "untracked output" coverage/C.vue
+contains "the output names what it skipped" "1 file(s) that git does not track in coverage" "$out"
 
 # a formatter changes no key: the quoting of a string, also inside a condition
 new_repo vue-keys

@@ -2,6 +2,9 @@
 // reads comes from an i18n key or a named constant. What it fails on and what it leaves alone: ../README.md.
 // Options: { text = true, keyFunctions = ["t", "$t", "te", "tm", "rt"] }.
 
+import { readFileSync } from "node:fs";
+import { declaresEvents, EMITS_MACRO, isPlainString, isTypeChecked } from "../vue/declared-names.mjs";
+
 const ALLOWED_NUMBERS = new Set([0, 1, -1]);
 const DEFAULT_KEY_FUNCTIONS = Object.freeze(["t", "$t", "te", "tm", "rt"]);
 const CONSTANT_NAME = /^[A-Z][A-Za-z0-9_]*$/;
@@ -33,6 +36,14 @@ const SNAPSHOT_MATCHERS = new Set(["toMatchInlineSnapshot", "toThrowErrorMatchin
 const URL_CLASS = "URL";
 // Vue reads the name of the model from the source
 const MODEL_MACRO = "defineModel";
+const TEMPLATE_REF = "useTemplateRef";
+const VUE = "vue";
+const COMPONENT_FILE = /\.vue$/;
+const ENCODING = "utf8";
+const TAG = /<([A-Za-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+const ATTRIBUTE = /([^\s=>"'/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
+const NOT_MARKUP = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1>/g;
+const Sfc = Object.freeze({ SCRIPT: "script", SETUP: "setup", LANG: "lang", REF: "ref", TEMPLATE_OPEN: "<template", TEMPLATE_CLOSE: "</template>" });
 const NAME_JOIN = ".";
 const Meta = Object.freeze({ GLOB: "glob", URL: "url" });
 
@@ -52,6 +63,7 @@ const Node = Object.freeze({
   META_PROPERTY: "MetaProperty",
   NEW: "NewExpression",
   IMPORT_DECLARATION: "ImportDeclaration",
+  IMPORT_SPECIFIER: "ImportSpecifier",
   IMPORT_EXPRESSION: "ImportExpression",
   JSX_ATTRIBUTE: "JSXAttribute",
   METHOD_DEFINITION: "MethodDefinition",
@@ -159,6 +171,67 @@ function isReadFromSource(node) {
   return false;
 }
 
+// The tags of a piece of a component: { name, attributes }, an attribute without a value as "".
+const tagsIn = (markup) => [...markup.matchAll(TAG)].map(([, name, rest]) => ({
+  name,
+  attributes: new Map([...rest.matchAll(ATTRIBUTE)].map(([, key, ...values]) => [key, values.find((value) => value !== undefined) ?? ""])),
+}));
+
+const setupTag = (source) => tagsIn(source).find(({ name, attributes }) => name === Sfc.SCRIPT && attributes.has(Sfc.SETUP));
+
+function hasStaticRef(source) {
+  const markup = source.replace(NOT_MARKUP, "");
+  const template = markup.slice(Math.max(markup.indexOf(Sfc.TEMPLATE_OPEN), 0), markup.lastIndexOf(Sfc.TEMPLATE_CLOSE) + 1);
+  return tagsIn(template).some(({ attributes }) => attributes.get(Sfc.REF));
+}
+
+/** The whole source of a component. A linter may hand over its script alone; then the file is read. */
+function componentSource(context) {
+  if (!COMPONENT_FILE.test(context.filename)) return "";
+  const { text } = context.sourceCode;
+  if (setupTag(text)) return text;
+  try {
+    return readFileSync(context.filename, ENCODING);
+  } catch {
+    return "";
+  }
+}
+
+// The one place that defines the name an identifier stands for; undefined for a global.
+function definitionOf(context, identifier) {
+  let scope = context.sourceCode.getScope(identifier);
+  while (scope && !scope.set.has(identifier.name)) scope = scope.upper;
+  const defs = scope?.set.get(identifier.name).defs ?? [];
+  return defs.length === 1 ? defs[0].node : undefined;
+}
+
+const inFunction = (node) => !!node && (FUNCTION_NODES.has(node.type) || inFunction(node.parent));
+const isNamedConst = (node) => node?.type === Node.VARIABLE_DECLARATOR && node.parent.kind === CONST_KIND && node.id.type === Node.IDENTIFIER;
+
+function isDeclaredEmit(context, call) {
+  const declared = definitionOf(context, call.callee);
+  const macro = declared?.init;
+  if (!isNamedConst(declared) || macro?.type !== Node.CALL || macro.callee.name !== EMITS_MACRO) return false;
+  return !definitionOf(context, macro.callee) && declaresEvents(macro, context.sourceCode.ast.body);
+}
+
+// vue-tsc compares the name only in `const x = useTemplateRef("x")` at the top of the script, with no type given,
+// and only when the template has a `ref="..."`; with none it takes any name.
+function isCheckedTemplateRef(context, call, component) {
+  if (call.callee.name !== TEMPLATE_REF || call.typeArguments || call.typeParameters) return false;
+  const imported = definitionOf(context, call.callee);
+  if (imported?.type !== Node.IMPORT_SPECIFIER || imported.imported.name !== TEMPLATE_REF || imported.parent.source.value !== VUE) return false;
+  return isNamedConst(call.parent) && !inFunction(call.parent) && hasStaticRef(component());
+}
+
+// The name of an event or a template ref that Vue's type check compares with its declaration.
+function isDeclaredName(context, node, component) {
+  const call = node.parent;
+  if (call?.type !== Node.CALL || call.arguments[0] !== node || !isPlainString(node) || call.callee.type !== Node.IDENTIFIER) return false;
+  if (!isDeclaredEmit(context, call) && !isCheckedTemplateRef(context, call, component)) return false;
+  return isTypeChecked(setupTag(component())?.attributes.get(Sfc.LANG));
+}
+
 function isKey(node, keyFunctions) {
   let cur = node;
   while (cur.parent && cur.parent.type === Node.CONDITIONAL && cur.parent.test !== cur) cur = cur.parent;
@@ -242,8 +315,11 @@ export default {
     const options = context.options[0] ?? {};
     const text = options.text ?? true;
     const keyFunctions = new Set(options.keyFunctions ?? DEFAULT_KEY_FUNCTIONS);
+    let source;
+    const component = () => (source ??= componentSource(context));
     const check = (node, value) => {
       if (isStructural(node) || isKey(node, keyFunctions) || isNamedConstant(node)) return;
+      if (isDeclaredName(context, node, component)) return;
       context.report({ node, messageId: MESSAGE_ID, data: { value } });
     };
     return {

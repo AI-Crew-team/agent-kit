@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # bin/release-gate at a tag push: (1) reads a suite from the second field of a `pass <suite> <N>s` line, so a time never ends up in
 # a ledger record; (2) runs the full kit/bin/doctor (no options) in the detached worktree once, after the suites, and refuses the
-# push when it fails; a tag commit without kit/bin/doctor is not refused for it. Fixture repo, a stub runner that prints times,
+# push when it fails; a tag commit without kit/bin/doctor is not refused for it. A doctor that passed is recorded in the check
+# ledger for the tree (identity release-doctor) and not run again on the same tree; a failing one is never recorded. A GIT_DIR
+# from a push in a linked worktree does not reach the gate. Fixture repo, a stub runner that prints times,
 # and a fake doctor are made up. The fake doctor appends its arguments to $FAKE_DOCTOR_LOG and exits with the code in $FAKE_DOCTOR_RC.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly DOCTOR_FAIL_RC=1
+readonly DOCTOR_IDENTITY=release-doctor
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -51,30 +54,47 @@ is "doctor ran once, with no options" "doctor  in wt" "$(/bin/cat "$FAKE_DOCTOR_
 is "doctor ran once" 1 "$(doctor_runs)"
 is "no suite is missing after the push" "" "$( cd "$repo" && kit/bin/checks/check-ledger missing tests/a.test.sh tests/b.test.sh )"
 
-# doctor runs when the ledger says nothing is to run, still once
+# the pass of doctor is recorded for the tree, under its own name; the same tree does not run it again
+( cd "$repo" && kit/bin/checks/check-ledger has --tree --identity "$DOCTOR_IDENTITY" --rev "$c1" ); check "a doctor pass is recorded for the tree" 0 "$?"
 g commit -q --allow-empty -m c2; g tag v2
-out="$(tagpush v2)"; rc=$?; check "nothing to run, doctor passes" 0 "$rc"
-is "nothing to run: doctor still ran once" 1 "$(doctor_runs)"
+out="$(tagpush v2)"; rc=$?; check "nothing to run, the same tree" 0 "$rc"
+is "the same tree: doctor does not run again" 0 "$(doctor_runs)"
+
+# a changed tree runs doctor again, also when the ledger says no suite is to run
+change() { echo "$1" >>"$repo/NOTES"; g add -A; g commit -qm "$1"; g tag "$1"; }   # change TAG: a new tree that no suite names
+change changed
+out="$(tagpush changed)"; rc=$?; check "nothing to run, a changed tree" 0 "$rc"
+is "a changed tree: doctor ran once" 1 "$(doctor_runs)"
+
+# a pass of the tree that was not doctor's does not skip it
+change other-pass
+( cd "$repo" && kit/bin/checks/check-ledger record --tree --rev HEAD ) >/dev/null
+( cd "$repo" && kit/bin/checks/check-ledger record --tree --identity another-check --rev HEAD ) >/dev/null
+out="$(tagpush other-pass)"; rc=$?; check "a tree pass of another check" 0 "$rc"
+is "a tree pass of another check: doctor ran" 1 "$(doctor_runs)"
 
 # a temporary folder behind a link, as on a Mac: doctor gets the real path
 readonly LINK_FOLDERS="$tmp/real" LINK="$tmp/link" SHIMS="$tmp/shims"
 mkdir "$LINK_FOLDERS" "$SHIMS"; ln -s "$LINK_FOLDERS" "$LINK"
 printf '#!/bin/sh\nmkdir "%s/hold" && echo "%s/hold"\n' "$LINK" "$LINK" >"$SHIMS/mktemp"; chmod +x "$SHIMS/mktemp"
-out="$(FAKE_DOCTOR_PWD="$tmp/doctor.pwd" PATH="$SHIMS:$PATH" tagpush v2)"; rc=$?; check "a linked temporary folder" 0 "$rc"
+change linked
+out="$(FAKE_DOCTOR_PWD="$tmp/doctor.pwd" PATH="$SHIMS:$PATH" tagpush linked)"; rc=$?; check "a linked temporary folder" 0 "$rc"
 is "a linked temporary folder: doctor runs at the real path" "$LINK_FOLDERS/hold/wt" "$(/bin/cat "$tmp/doctor.pwd")"
 is "a linked temporary folder: doctor ran once" 1 "$(doctor_runs)"
 is "a linked temporary folder: nothing is left in it" "" "$(/bin/ls "$LINK_FOLDERS")"
 
 # a failing doctor refuses the push
 export FAKE_DOCTOR_RC=$DOCTOR_FAIL_RC
-g commit -q --allow-empty -m c3; g tag v3
+echo c3 >>"$repo/NOTES"; g add -A; g commit -qm c3; g tag v3
 out="$(tagpush v3)"; rc=$?; check "a failing doctor refuses the push" 1 "$rc"
 contains "it says doctor and the refusal" "doctor fails on v3; push refused" "$out"
 is "a failing doctor ran once" 1 "$(doctor_runs)"
 is "no worktree left behind" 1 "$(g worktree list | wc -l | tr -d ' ')"
 export FAKE_DOCTOR_RC=0
 out="$(tagpush v3)"; rc=$?; check "the same tag with doctor fixed" 0 "$rc"
-is "fixed doctor ran once" 1 "$(doctor_runs)"
+is "after a failure doctor runs on the same tree" 1 "$(doctor_runs)"
+out="$(tagpush v3)"; rc=$?; check "and once more" 0 "$rc"
+is "after that pass it is skipped" 0 "$(doctor_runs)"
 
 # doctor runs after the suites: a red suite and a failing doctor are both reported
 printf '# a, red\n# RED\n' >"$repo/tests/a.test.sh"; g commit -qam c4; g tag v4
@@ -85,8 +105,44 @@ contains "failing doctor: refusal" "doctor fails on v4; push refused" "$out"
 doctor_runs >/dev/null
 export FAKE_DOCTOR_RC=0
 
+# a ledger that cannot answer: doctor runs, every time
+cp "$repo/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/check-ledger.real"
+cat >"$repo/kit/bin/checks/check-ledger" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = has ] && exit 3
+exec "$(dirname "$0")/check-ledger.real" "$@"
+STUB
+printf '# a\n' >"$repo/tests/a.test.sh"; g add -A; g commit -qm c-has; g tag has-fails
+for turn in first second; do
+  out="$(tagpush has-fails)"; rc=$?; check "a ledger that cannot answer, $turn push" 0 "$rc"
+  is "a ledger that cannot answer, $turn push: doctor ran" 1 "$(doctor_runs)"
+done
+g rm -q kit/bin/checks/check-ledger.real; cp "$src/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/"; g commit -qam c-ledger
+# no ledger at all
+g rm -q kit/bin/checks/check-ledger; g commit -qm c-none; g tag no-ledger
+for turn in first second; do
+  out="$(tagpush no-ledger)"; rc=$?; check "no ledger, $turn push" 0 "$rc"
+  is "no ledger, $turn push: doctor ran" 1 "$(doctor_runs)"
+done
+mkdir -p "$repo/kit/bin/checks"; cp "$src/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/"; g add -A; g commit -qm c-back
+
+# a push from a linked worktree sets GIT_DIR: the ledger is still read for the tag's commit, not the worktree's
+g commit -q --allow-empty -m passed; g tag passed
+out="$(tagpush passed)"; rc=$?; check "the commit of the linked worktree has passes" 0 "$rc"
+doctor_runs >/dev/null
+g worktree add -q --detach "$tmp/linked-wt" passed
+printf '# a, red in the tag\n# RED\n' >"$repo/tests/a.test.sh"; g commit -qam tagged-red; g tag tagged-red
+red="$(g rev-parse 'tagged-red^{commit}')"
+out="$(cd "$tmp/linked-wt" && export GIT_DIR="$repo/.git/worktrees/linked-wt" &&
+  printf 'refs/tags/tagged-red %s refs/tags/tagged-red %s\n' "$red" "$z" | bin/release-gate 2>&1)"; rc=$?
+check "GIT_DIR of a linked worktree: the red tag is refused" 1 "$rc"
+contains "GIT_DIR: the suites of the tag ran" "suites fail on tagged-red" "$out"
+is "GIT_DIR: doctor ran on the tag's tree" 1 "$(doctor_runs)"
+g worktree remove --force "$tmp/linked-wt"
+printf '# a\n' >"$repo/tests/a.test.sh"; g commit -qam c-green
+
 # a tag commit without kit/bin/doctor is not refused for it
-g rm -q kit/bin/doctor; printf '# a\n' >"$repo/tests/a.test.sh"; g commit -qam c5; g tag v5
+g rm -q kit/bin/doctor; g commit -qm c5; g tag v5
 export FAKE_DOCTOR_RC=$DOCTOR_FAIL_RC
 out="$(tagpush v5)"; rc=$?; check "no kit/bin/doctor on the tag commit" 0 "$rc"
 lacks "no doctor: no doctor message" "doctor fails" "$out"
