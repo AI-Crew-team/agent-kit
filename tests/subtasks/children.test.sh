@@ -6,7 +6,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 # shellcheck source=../lib/lanify-stub.sh
 source "$src/tests/lib/lanify-stub.sh"
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2
-readonly TAB=$'\t' ITEM=12 HTTP_SERVER_ERROR=500
+readonly ITEM=12 HTTP_SERVER_ERROR=500
 readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3 SUB_10=$ITEM.10 CHILD=13 ABSENT=99
 # items filed before the parent, the first and last of the numbered slices, and ids a reason names that block nothing
 readonly FILED_BEFORE=11 SLICE_FIRST=4 SLICE_LAST=9 OTHER_ITEM=3 UNRELATED_A=7 UNRELATED_B=8 SECOND_FIELD=2
@@ -221,7 +221,7 @@ jnode() {
         + [{type: {name: "Relates", inward: "relates to", outward: "relates to"}, inwardIssue: {key: "PROJ-9"}}])}}'
 }
 {
-  jnode PROJ-15 'Schema' done '' PROJ-13
+  jnode PROJ-15 'Schema' 'done' '' PROJ-13
   jnode PROJ-13 $'The\tform' indeterminate PROJ-15 PROJ-14
   jnode PROJ-14 'The page' new PROJ-13,PROJ-3 ''
   jnode PROJ-16 'Fourth' new '' ''

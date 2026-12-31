@@ -17,8 +17,10 @@ trap cleanup EXIT
 lib="$src/kit/bin/slices/session-lib.sh"
 [ -f "$lib" ] || { echo "  kit/bin/slices/session-lib.sh is missing"; exit 1; }
 # what the loop's own shell has around these functions; a library that brings its own replaces them
+# shellcheck disable=SC2034  # the sourced library reads these
 hold_signals=0 pending_exit=""
 release_signals() { :; }
+# shellcheck source=../../kit/bin/slices/session-lib.sh
 source "$lib"
 
 settle() { local i=0; while ! "$@" 2>/dev/null; do i=$((i + 1)); [ "$i" -lt "$NAPS" ] || return 1; sleep "$NAP"; done; }

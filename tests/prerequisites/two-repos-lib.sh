@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034  # the suites that source this file read these
 readonly TWO_REPOS_TAKEN=2
 # Fixture of a feature over several repositories: main checkouts side by side, each with a bare origin on this machine.
 # Source it after lib.sh. An origin URL reads as a made-up ssh identity, so `git remote get-url` gives that identity, and a

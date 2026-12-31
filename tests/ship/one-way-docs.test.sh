@@ -20,7 +20,7 @@ hasnt() { ! grep -Eiq -- "$2" <<<"$3" || { echo "  $1: still matches /$2/"; fail
 flat() { tr '\n' ' ' <"$1" | tr -s ' \t'; }
 
 # --- the home -------------------------------------------------------------------------------------------------------------------------
-s9="$(awk -v head="^## $SECTION[.] " '/^## / { on = ($0 ~ head) } on' "$home_doc" | tr '\n' ' ' | tr -s ' \t')"
+s9="$(awk -v head="^## ${SECTION}[.] " '/^## / { on = ($0 ~ head) } on' "$home_doc" | tr '\n' ' ' | tr -s ' \t')"
 [ -n "$s9" ] || { echo "  $home_doc has no section 9"; fails=$((fails+1)); }
 for word in production merge unclear; do
   contains "section 9: the line '$EFFECT $word'" "$EFFECT $word" "$s9"
@@ -47,7 +47,7 @@ done
 # --- auto-ship: the gate ---------------------------------------------------------------------------------------------------------------
 A="$(flat "$auto")"
 has "auto-ship: the gate command and its flags" "kit-bin/ship/$GATE <N> --base <base> --head <head>" "$A"
-has "auto-ship: exit 0 passes" "$GATE[^.]{0,120}exits 0" "$A"
+has "auto-ship: exit 0 passes" "${GATE}[^.]{0,120}exits 0" "$A"
 has "auto-ship: exit 1 is a blocker" "exit 1[^.]{0,${GAP_SMALL}}blocker" "$A"
 has "auto-ship: the blocker says what a revert would not restore" "blocker.{0,${GAP_LONG}}revert would not restore" "$A"
 has "auto-ship: no item id asks" "no item id[^.]{0,${GAP_LONG}}(ask|blocker)|(ask|blocker)[^.]{0,${GAP_LONG}}no item id" "$(grep -Ei -- "$GATE|one-way" "$auto" | tr '\n' ' ')"

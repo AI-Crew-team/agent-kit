@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154  # the suites that source this file read these; src, fails and tmp are shared with them
 # Fixtures for the slice-run suites: a made-up project, a stub worker, a stub `t3` and a stub `claude`. Source it after
 # tests/lib/lib.sh. No real tool, host or model is reached. A scene is a folder; what a worker does is one word in
 # $S/act/<slice>.<call> (else $S/act/<slice>, else ok). Every stub call is one line in $S/calls.log.
@@ -321,6 +322,7 @@ say() { echo "  ${S##*/}: $*"; echo x >>"$tmp/failed"; }
 want_rc() { [ "$rc" = "$1" ] || say "exit $rc, want $1: $(printf '%s | %s' "$out" "$err" | tr '\n' ';' | tail -c "$ERR_CHARS")"; }
 want_state() { [ "$(rec "$1" state)" = "$2" ] || say "slice $1 is '$(rec "$1" state)', want '$2'"; }
 want_launches() { [ "$(launches "$1")" = "$2" ] || say "slice $1 had $(launches "$1") launches, want $2"; }
+# shellcheck disable=SC2254  # the glob is meant
 want_last() { case "$(last_line)" in $1) ;; *) say "last line '$(last_line)', want '$1'" ;; esac; }
 want_in() { case "$3" in *"$2"*) ;; *) say "$1: want '$2' in: $(printf '%s' "$3" | tr '\n' ';' | head -c "$ERR_CHARS")" ;; esac; }
 no_violations() { [ ! -e "$S/violations" ] || say "$(sort -u "$S/violations" | tr '\n' ';')"; }
