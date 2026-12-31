@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+readonly TWO_REPOS_TAKEN=2
 # Fixture of a feature over several repositories: main checkouts side by side, each with a bare origin on this machine.
 # Source it after lib.sh. An origin URL reads as a made-up ssh identity, so `git remote get-url` gives that identity, and a
 # stand-in for ssh serves the fetch from the bare repository. (A url.<base>.insteadOf that points at a local folder would
@@ -83,12 +84,12 @@ release_remote() {
 handoff() { mkdir -p "$1/private/features/$2-x" && echo "$1/private/features/$2-x"; }
 # item_in DIR ID [LINE...]: its item.md holds these lines.
 item_in() {
-  local dir="$1" id="$2" d; shift 2
+  local dir="$1" id="$2" d; shift ${TWO_REPOS_TAKEN}
   d="$(handoff "$dir" "$id")"
   { printf 'Title: item %s\n' "$id"; [ $# -eq 0 ] || printf '%s\n' "$@"; } >"$d/item.md"
 }
 # prerequisite_plan DIR ID LINE...: an approved planning handoff whose section holds these lines.
 prerequisite_plan() {
-  local d; d="$(handoff "$1" "$2")"; shift 2
+  local d; d="$(handoff "$1" "$2")"; shift ${TWO_REPOS_TAKEN}
   { printf 'Spec: approved\n\n## Prerequisites in other repositories\n\n'; printf '%s\n' "$@"; } >"$d/planning-handoff.md"
 }

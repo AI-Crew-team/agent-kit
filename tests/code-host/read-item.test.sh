@@ -11,13 +11,14 @@ readonly EXIT_NONE=3
 readonly EXIT_AGENT=4
 readonly EXIT_NO_READER=5
 readonly ITEM=12
+readonly READER_CAP_SECONDS=180
 readonly OWN_TITLE="Add the export"
 readonly OWN_BODY="The owner wants a PDF export."
 readonly MAX_CHARS=300
 readonly MAX_ENTRIES=12
 readonly TRIES=2
 readonly HANG_BOUND=15
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT AGENT_KIT_READER_TIMEOUT
 ri="$src/kit/bin/host/read-item"
@@ -117,7 +118,7 @@ fresh; host_item "$PLANTED" "Body $PLANTED" other; reader_mode hang
 start="$(date +%s)"; AGENT_KIT_READER_TIMEOUT="$READER_LIMIT_SECONDS" run "$ITEM"; took=$(($(date +%s) - start))
 check "reader times out" "$EXIT_FAILED" "$RC"; is "reader times out: nothing on stdout" "" "$OUT"; quiet_about "reader times out"
 [ "$took" -lt "$HANG_BOUND" ] || { echo "  reader times out: took $took s"; fails=$((fails+1)); }
-grep -q 'readonly [A-Z_]*=180' "$src/kit/bin/host/outside-reader.sh" || { echo "  the 180 s limit is not a named constant"; fails=$((fails+1)); }
+grep -q "readonly [A-Z_]*=$READER_CAP_SECONDS" "$src/kit/bin/host/outside-reader.sh" || { echo "  the $READER_CAP_SECONDS s limit is not a named constant"; fails=$((fails+1)); }
 
 # --- the host's own failures --------------------------------------------------------------------------------------------------------------
 fresh; echo "$EXIT_FAILED" >"$HOSTD/item.rc"; run "$ITEM"; check "host fails" "$EXIT_FAILED" "$RC"; is "host fails: no reader" 0 "$(reader_calls)"

@@ -54,6 +54,7 @@ readonly BAD_ID_SEMICOLON='1;2'
 readonly ISSUE=12
 readonly NEW_ISSUE=99
 readonly ISSUE_LONGER=120
+readonly HEADER_TAIL=2   # author and written-by
 readonly CHILD_A=21
 readonly CHILD_B=22
 readonly CHILD_LONGER=23
@@ -141,7 +142,7 @@ holds "show: gh is asked for issue $ISSUE" grep -Eq "(${SEP}|=)${ISSUE}${SEP}" "
 contains "show: title" "Add login" "$OUT"; contains "show: body" "Users sign in." "$OUT"; contains "show: second body line" "Second line" "$OUT"
 contains "show: number" "$ISSUE" "$OUT"
 contains "show: the title is on the first line" "Add login" "$(head -n 1 <<<"$OUT")"
-is "show: author and written-by close the header" $'author: me\nwritten-by: owner' "$(header_of "$OUT" | tail -n 2)"
+is "show: author and written-by close the header" $'author: me\nwritten-by: owner' "$(header_of "$OUT" | tail -n ${HEADER_TAIL})"
 # written AUTHOR EDITOR: the written-by value `show` prints
 written() { reset; issue "$1" "$2" T B; runtg show "$ISSUE"; header_of "$OUT" | sed -n 's/^written-by: //p'; }
 is "written-by: mine, edited by me" owner "$(written me me)"

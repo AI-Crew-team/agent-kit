@@ -23,6 +23,7 @@ readonly ITEM_CRASH=5
 readonly ITEM_BUG=6
 readonly ITEM_ABSENT=42
 readonly ITEM_NO_PARENT=77
+readonly HEADER_TAIL=2   # author and written-by
 readonly ITEM_NO_SHOW=99
 readonly SLICE_FIRST="1.1"
 readonly SLICE_SECOND="1.2"
@@ -180,7 +181,7 @@ same "a linked worktree reads the main statuses.txt" "$defaults" "$(DIR="$tmp/wt
 
 # --- who wrote it: the files are the owner's own private folder ------------------------------------------------------------
 header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
-last_two() { header_of "$1" | tail -n 2; }
+last_two() { header_of "$1" | tail -n ${HEADER_TAIL}; }
 out="$(run show 1)"
 same "show: author and written-by close the header" $'author: unknown\nwritten-by: owner' "$(last_two "$out" | sed 's/^author: .*/author: unknown/')"
 same "show: the title stays first" "Export notes" "$(head -n 1 <<<"$out")"

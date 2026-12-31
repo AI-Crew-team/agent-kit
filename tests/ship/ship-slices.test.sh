@@ -9,6 +9,9 @@ cd "$src" || exit 1
 # shellcheck source=../lib/reader-stub.sh
 source "$src/tests/lib/reader-stub.sh"
 readonly GAP=200 GAP_WIDE=400
+readonly GAP_SHORT=80
+# exit codes as the workflow text names them (the fixture run takes its own from the library)
+readonly EXIT_RUN_AGAIN=3 EXIT_ALL_CLOSED=5 EXIT_ORDER_UNCLEAR=6
 readonly SNAPSHOT_TOOL="$src/kit/bin/stages/children-snapshot"
 readonly SHIP_MODEL=claude-sonnet-9
 readonly FROM_OTHERS="From someone else's text (a reader's summary)"
@@ -23,8 +26,8 @@ near() { printf '(%s).{0,%s}(%s)|(%s).{0,%s}(%s)' "$1" "$GAP" "$2" "$2" "$GAP" "
 D="$(flat "$doc")"
 has "doc: the order comes from build-order" 'build-order' "$D"
 has "doc: without a planning handoff, children-snapshot" 'children-snapshot' "$D"
-has "doc: all subtasks closed is a question" "$(near 'exit 5' 'question|ask')" "$D"
-has "doc: an unclear order is asked once, before anything starts" "$(near 'exit 6' 'once|before')" "$D"
+has "doc: all subtasks closed is a question" "$(near "exit ${EXIT_ALL_CLOSED}" 'question|ask')" "$D"
+has "doc: an unclear order is asked once, before anything starts" "$(near "exit ${EXIT_ORDER_UNCLEAR}" 'once|before')" "$D"
 has "doc: the confirmed order" '--order-confirmed' "$D"
 has "doc: each subtask needs XS or S" "$(near 'subtask' 'XS or S')" "$D"
 has "doc: M or above stops for /planning" "$(near 'M or (above|larger)' '/planning')" "$D"
@@ -33,12 +36,12 @@ has "doc: open subtasks count as slices for the route" '--has-subtasks' "$D"
 has "doc: a brief per open slice" "$(near 'brief\.md' 'each (open )?slice')" "$D"
 has "doc: the session runs slice-run in mode ship" 'slice-run [^`]*--mode ship' "$D"
 has "doc: runner t3 in T3 Code" '--runner t3' "$D"
-has "doc: its own provider and executed model" "$(near '--runner t3' 'provider.{0,80}executed model|executed model')" "$D"
+has "doc: its own provider and executed model" "$(near '--runner t3' "provider.{0,${GAP_SHORT}}executed model|executed model")" "$D"
 has "doc: runner claude in Claude Code" '--runner claude' "$D"
-has "doc: exit 3 runs again in the same turn" "$(near 'exit 3' 'again')" "$D"
+has "doc: exit ${EXIT_RUN_AGAIN} runs again in the same turn" "$(near "exit ${EXIT_RUN_AGAIN}" 'again')" "$D"
 has "doc: exit 4 interrupts the thread" 't3_thread_interrupt' "$D"
 has "doc: and tells slice-run" 'slice-run <?N>? --interrupted' "$D"
-has "doc: exit 5 is one message with every question" "$(near 'exit 5' 'one message')" "$D"
+has "doc: exit ${EXIT_ALL_CLOSED} is one message with every question" "$(near "exit ${EXIT_ALL_CLOSED}" 'one message')" "$D"
 has "doc: the owner's answer goes in with --answer" '--answer' "$D"
 has "doc: no parent request while a slice is stopped" "$(near 'change request' 'stopped')" "$D"
 has "doc: the session never sleeps or polls" 'never sleeps?( or polls?)?|never (sleeps|polls)' "$D"
@@ -64,6 +67,7 @@ if [ -z "$missing" ]; then
   source "$src/tests/lib/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup
+  readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3
   export TD="$tmp/tracker-data" TMPDIR="$tmp/tmpdir"; mkdir -p "$TD" "$TMPDIR"
   reader_start; reader_reset
   scene pipeline
@@ -77,15 +81,15 @@ TRK
     "$repo/agent-kit.json" >"$S/adapter.json" && cp "$S/adapter.json" "$repo/agent-kit.json"
   git -C "$repo" commit -qam 'tracker keys'; git -C "$pwt" merge -q --ff-only main
   BASE="$(git -C "$repo" rev-parse HEAD)"
-  printf '%s\t%s\t%s\t%s\n' 12.1 closed - "Done before $PLANTED" 12.2 open 12.1 "Do $PLANTED" 12.3 open 12.2 'Owner page' >"$TD/children.$ITEM"
-  printf 'Do %s\nstatus: open\nauthor: mallory\nwritten-by: other\n\n%s\n\nComment by mallory: %s\n' "$PLANTED" "$PLANTED" "$PLANTED" >"$TD/show.12.2"
-  printf 'Owner page\nstatus: open\nauthor: me\nwritten-by: owner\n\nThe page lists things.\n' >"$TD/show.12.3"
-  echo S >"$TD/size.12.2"; echo XS >"$TD/size.12.3"
+  printf '%s\t%s\t%s\t%s\n' ${SUB_1} closed - "Done before $PLANTED" ${SUB_2} open ${SUB_1} "Do $PLANTED" ${SUB_3} open ${SUB_2} 'Owner page' >"$TD/children.$ITEM"
+  printf 'Do %s\nstatus: open\nauthor: mallory\nwritten-by: other\n\n%s\n\nComment by mallory: %s\n' "$PLANTED" "$PLANTED" "$PLANTED" >"$TD/show.$SUB_2"
+  printf 'Owner page\nstatus: open\nauthor: me\nwritten-by: owner\n\nThe page lists things.\n' >"$TD/show.$SUB_3"
+  echo S >"$TD/size.$SUB_2"; echo XS >"$TD/size.$SUB_3"
 
   snap="$(cd "$repo" && timeout "$CALL_ALARM" "$SNAPSHOT_TOOL" "$ITEM" 2>&1 </dev/null)"; rc=$?
   want_rc "$EXIT_OK"
   # the session's part: a brief per open slice, someone else's text only as the reader's fields
-  for id in 12.2 12.3; do
+  for id in ${SUB_2} ${SUB_3}; do
     mkdir -p "$H/$id"
     jq -r --arg head "$FROM_OTHERS" 'if .source == "owner" then .title + "\n\n" + .body
       else $head + "\n\n" + .title + "\n" + .goal + "\n" + (.done_when | join("\n")) end' "$H/$id/source.json" >"$H/$id/brief.md" || say "no source.json for $id"
@@ -100,8 +104,8 @@ TRK
       [ "$rc" = "$EXIT_AGAIN" ] && [ "$i" -lt "$MAX_CALLS" ] || break
     done
     want_rc "$EXIT_OK"; want_last 'all done'
-    merged_really 12.2; merged_really 12.3; parent_kept
-    [ "$(launches 12.1)" = 0 ] || say "the closed subtask was started"
+    merged_really ${SUB_2}; merged_really ${SUB_3}; parent_kept
+    [ "$(launches ${SUB_1})" = 0 ] || say "the closed subtask was started"
     no_violations
   else
     say "kit/bin/stages/slice-run is missing: no workers run"

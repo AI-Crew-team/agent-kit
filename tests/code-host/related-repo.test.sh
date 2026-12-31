@@ -7,7 +7,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/two-repos-lib.sh"
 readonly OK=0 NO=1 USAGE=2
 readonly TOOL="$src/kit/bin/host/related-repo"
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 
 app=""; api=""; world=0
 pair() {

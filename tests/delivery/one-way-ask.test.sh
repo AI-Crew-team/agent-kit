@@ -16,6 +16,8 @@ readonly WHAT_NESTED="sent mail (and SMS) cannot be unsent"
 readonly DATE=2027-01-02
 readonly DOOR_FAST="Door: one-way ($WHAT) (fast track, $DATE)"
 readonly DOOR_PLAYTEST="Door: one-way ($WHAT) (playtest, $DATE)"
+readonly DOOR_BARE="Door: one-way (playtest, $DATE)"
+readonly NO_REASON_TEXT="names no reason"
 readonly DOOR_NESTED="Door: one-way ($WHAT_NESTED) (playtest, $DATE)"
 readonly DOOR_GUESS="Door: one-way (guess: it sends mail, $DATE)"
 readonly DOOR_GUESS_TWO="Door: two-way (guess: a label change, $DATE)"
@@ -28,7 +30,7 @@ readonly EFFECT_WORD="One-way effect: later (not one of the three words)"
 readonly OUT_PROD="one-way, effect in production: $WHAT"
 readonly OUT_TWO=two-way
 readonly ASK_PREFIX="ask: "
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 owa="$src/kit/bin/gates/one-way-ask"
@@ -119,6 +121,9 @@ item "$ID" "$DOOR_GUESS" "$EFFECT_PROD"; gate; asks "a one-way guess is no final
 item "$ID" "$DOOR_GUESS_TWO"; gate; asks "a two-way guess is no final door"
 item "$ID" "$EFFECT_PROD"; gate; asks "no door line at all"
 item "$ID" "$DOOR_TWO" "$DOOR_FAST"; gate; asks "a later one-way door counts over an earlier two-way one"
+# nobody can weigh an effect that is not written down, so a one-way door with no reason is a question
+item "$ID" "$DOOR_BARE" "$EFFECT_PROD"; gate; asks "a one-way door with no reason"
+contains "a one-way door with no reason: why" "$NO_REASON_TEXT" "$out"
 gate "$ID_NONE"
 [ "$rc" -eq "$EXIT_ASK" ] || [ "$rc" -eq "$EXIT_USAGE" ] || { echo "  an item with no folder: exit $rc, must not be a yes to merge"; fails=$((fails+1)); }
 

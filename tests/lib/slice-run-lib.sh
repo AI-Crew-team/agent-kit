@@ -21,20 +21,41 @@ readonly ATTEMPT_RE='^12-[0-9]+-a[12]-[0-9a-f]{8}$' SHA_RE='^[0-9a-f]{40}$'
 readonly ANSWER_SENTENCE='This answers the question only. It approves no merge, push or release.'
 readonly FIRST_PROMPT_LINE='Read kit-docs/slice-worker.md in your agent config folder and follow it.'
 readonly TITLE_MARK=Zorblax
+readonly SL_A=13 SL_B=14 SL_C=15 SL_D=16 SL_E=17   # the slices of the scenes
+readonly ERR_CHARS=300 SECOND_PARENT=2
 
 sr_missing() {   # red until the driver exists: one line, not one per check
   [ -x "$SR" ] || { echo "  kit/bin/stages/slice-run is missing or not executable"; exit 1; }
 }
 
+# Every git call and every write of a suite stays inside its temp folder: a folder read from a failed call is empty, and
+# `git -C ""` or `cd ""` would then act on the checkout the suite runs from.
+sr_own() {   # sr_own FOLDER: end the scene, with one line, unless FOLDER is inside this run's temp folder
+  local real="" name="${S:-suite}"
+  [ -z "$1" ] || real="$(cd "$1" 2>/dev/null && pwd -P)"
+  if [ -n "$tmp" ]; then case "$real/" in "$tmp"/*) return 0 ;; esac; fi
+  echo "  ${name##*/}: refused git or a write in '$1': not a folder inside the test's temp folder" >&9
+  echo x >>"$tmp/failed"
+  exit 1
+}
+git() {
+  local dir="$PWD"
+  [ "${1:-}" != -C ] || dir="${2:-}"
+  sr_own "$dir"
+  command git "$@"
+}
+
 sr_setup() {
-  tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
+  tmp="$(mktemp -d)" || exit 1
+  tmp="$(cd "$tmp" && pwd -P)"
+  exec 9>&2   # sr_own's line gets out of a call whose own stderr is thrown away
   export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
   export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=t@example.invalid
   unset AGENT_KIT_PROJECT T3CODE_THREAD_ID CLAUDE_CONFIG_DIR
   local v; for v in $(env | sed -n 's/=.*//;/^AGENT_KIT_LOOP_/p;/^AGENT_KIT_SLICE_/p'); do unset "$v"; done
   mkdir -p "$HOME" "$tmp/bin"
   : >"$tmp/pids"
-  REAL_GIT="$(command -v git)"; export REAL_GIT
+  REAL_GIT="$(type -P git)"; export REAL_GIT
   export SR_SRC="$src"
   write_stubs
   trap sr_cleanup EXIT
@@ -55,6 +76,11 @@ write_stubs() {
 #!/usr/bin/env bash
 # worker SCENE SLICE ATTEMPT SLICEDIR PARENT CALL, run in the slice's worktree. Exit 0 ended, 1 died.
 S="$1" slice="$2" attempt="$3" dir="$4" parent="$5" call="$6"
+here="$(pwd -P)"
+case "${S:+$here}" in
+  "${S%/*}"/*) ;;
+  *) echo "stub worker: not in the test's temp folder: $here" >>"$S/violations"; exit 1 ;;
+esac
 readonly NAP=0.2 HOLD_NAPS=200 SLOW_STEPS=7 SLOW_NAP=1 KEPT=30
 echo "$$" >>"$S/../pids"
 if [ -f "$S/active.$slice" ] && kill -0 "$(cat "$S/active.$slice")" 2>/dev/null; then echo "two workers on $slice" >>"$S/violations"; fi
@@ -228,7 +254,7 @@ GIT
 # scene NAME [ID:BLOCKERS]...: a project with the slices given (default: one, 13), their briefs and a snapshot file.
 scene() {
   S="$tmp/$1"; shift
-  [ "$#" -gt 0 ] || set -- 13:-
+  [ "$#" -gt 0 ] || set -- "${SL_A}:-"
   export SCENE="$S"
   repo="$S/repo" pwt="$S/repo.worktrees/parent" H="$S/repo/private/features/$HANDOFF_NAME"
   mkdir -p "$S/act" "$S/t3" "$S/lock" "$H"
@@ -257,6 +283,7 @@ release() { : >"$S/release${1:+.$1}"; }
 
 # sr ARGS...: one call of the driver from the main folder, ended by an alarm so that no call hangs a suite. Sets out, rc.
 sr() {
+  sr_own "$repo"
   (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$@" </dev/null >"$S/out" 2>"$S/err") &
   echo "$!" >"$S/driver.pid"
   wait "$!" 2>/dev/null; rc=$?
@@ -280,11 +307,11 @@ starts() { grep -cE "^(t3 start|claude) " "$S/calls.log"; }
 sends() { grep -c "^t3 send slice=$1 " "$S/calls.log"; }
 last_line() { printf '%s\n' "$out" | tail -n 1; }
 say() { echo "  ${S##*/}: $*"; echo x >>"$tmp/failed"; }
-want_rc() { [ "$rc" = "$1" ] || say "exit $rc, want $1: $(printf '%s | %s' "$out" "$err" | tr '\n' ';' | tail -c 300)"; }
+want_rc() { [ "$rc" = "$1" ] || say "exit $rc, want $1: $(printf '%s | %s' "$out" "$err" | tr '\n' ';' | tail -c "$ERR_CHARS")"; }
 want_state() { [ "$(rec "$1" state)" = "$2" ] || say "slice $1 is '$(rec "$1" state)', want '$2'"; }
 want_launches() { [ "$(launches "$1")" = "$2" ] || say "slice $1 had $(launches "$1") launches, want $2"; }
 want_last() { case "$(last_line)" in $1) ;; *) say "last line '$(last_line)', want '$1'" ;; esac; }
-want_in() { case "$3" in *"$2"*) ;; *) say "$1: want '$2' in: $(printf '%s' "$3" | tr '\n' ';' | head -c 300)" ;; esac; }
+want_in() { case "$3" in *"$2"*) ;; *) say "$1: want '$2' in: $(printf '%s' "$3" | tr '\n' ';' | head -c "$ERR_CHARS")" ;; esac; }
 no_violations() { [ ! -e "$S/violations" ] || say "$(sort -u "$S/violations" | tr '\n' ';')"; }
 # merged_really SLICE: the record says merged and git agrees: the merge is on the parent, has the trailer and the head as second parent, and a check passed.
 merged_really() {
@@ -293,7 +320,7 @@ merged_really() {
   m="$(rec "$1" merge)" h="$(rec "$1" head)"
   [ -n "$m" ] && [ -n "$h" ] && [ -n "$(rec "$1" check)" ] || { say "slice $1: merged without head, merge and check"; return; }
   git -C "$repo" merge-base --is-ancestor "$m" "$PARENT" 2>/dev/null || say "slice $1: the merge is not on the parent branch"
-  [ "$(git -C "$repo" rev-parse --verify --quiet "$m^2")" = "$h" ] || say "slice $1: the head is not the second parent"
+  [ "$(git -C "$repo" rev-parse --verify --quiet "$m^$SECOND_PARENT")" = "$h" ] || say "slice $1: the head is not the second parent"
   [ "$(git -C "$repo" log -1 --format='%(trailers:key=Slice,valueonly)' "$m" | tr -d '\n')" = "$1" ] || say "slice $1: no 'Slice: $1' trailer"
 }
 never_merged() {   # never_merged SLICE: no merge of it on the parent, and no record that says so
@@ -307,7 +334,7 @@ parent_kept() {   # the parent branch is never rebased
 # scenes NAME...: each function scene_NAME in its own subshell, side by side. Sets fails.
 scenes() {
   local n
-  for n in "$@"; do ( "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 & done
+  for n in "$@"; do ( exec 9>&1; "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 & done
   wait
   for n in "$@"; do cat "$tmp/$n.log"; done
   fails=0; [ ! -f "$tmp/failed" ] || fails="$(grep -c . "$tmp/failed")"

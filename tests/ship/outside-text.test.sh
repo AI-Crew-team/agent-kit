@@ -11,7 +11,7 @@ readonly ITEM=12
 readonly T_1100="2026-01-10T11:00:00Z"
 readonly EXIT_ACT=1
 readonly EXIT_FAILED=1
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT AGENT_KIT_READER_TIMEOUT CR_WATCH_ADVISORY CR_WATCH_RETRIES CR_WATCH_EMPTY_POLLS CR_WATCH_REVIEW_BOTS
 export CR_WATCH_QUIET=0

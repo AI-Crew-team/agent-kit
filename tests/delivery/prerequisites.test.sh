@@ -12,10 +12,11 @@ readonly SECOND=ABC-7
 readonly THIRD=12
 readonly OTHER_ITEM=41
 readonly NO_ITEM=99
+readonly PLANNED_A=41 PLANNED_B=42
 readonly WHY="adds the endpoint"
 readonly TAB=$'\t'
 readonly GATE="$src/kit/bin/gates/prerequisites"
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 
 app=""; api=""; web=""; world=0
 # trio: `app` with the approved feature, which needs FIRST and THIRD in api and SECOND in web. web knows app as `shop`.
@@ -152,7 +153,7 @@ readonly SHIP='`/approve-ship 40` builds the full scope of #40: all 2 slices, on
 readonly SLICE='Slice by slice instead: `/build 40 slice:41` builds the first slice, One.'
 with_slices() {
   item_in "$app" "$FEATURE" "Size: L"
-  printf '\n## Build order\n\n- 41 One\n- 42 Two\n' >>"$(handoff "$app" "$FEATURE")/planning-handoff.md"
+  printf "\\n## Build order\\n\\n- ${PLANNED_A} One\\n- ${PLANNED_B} Two\\n" >>"$(handoff "$app" "$FEATURE")/planning-handoff.md"
 }
 
 trio
