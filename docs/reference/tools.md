@@ -108,7 +108,6 @@ These parts work in some tools only:
 | Part | Works in | In the others |
 |---|---|---|
 | Merging and releasing after your "merge" | Claude Code, Codex and Grok | Antigravity: ready, not yet tested by us in a real Antigravity session. [What counts as your word](refusals.md#merging) |
-| 
 | The reader with no tools that `/approve-ship` and `/auto-ship` give other people's cards and comments to (`read-item`, `read-talk`) | Claude Code and Codex, each through its own command | Grok and Antigravity need the `claude` command, else the run stops. Codex needs a version that can turn its shell off. With `tracker.show` as an `agent:` line the reader is an agent with one tool, the tracker's read tool |
 | Approving once: "yes" to the agent's question, and an approval that stays after a later message | Claude Code, also inside T3 Code | Codex, Grok and Antigravity: only your latest message counts. Their records hold your messages, not the question before them |
 | `round-limit`, `next-step`, `cleanup-handback`, `leftovers`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
