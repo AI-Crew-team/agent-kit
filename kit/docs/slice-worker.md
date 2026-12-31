@@ -11,13 +11,15 @@ In both modes:
 
 - Work on the branch the prompt names and commit there. Cut no other branch.
 - Outside the code you change, write only in the slice folder.
-- Each review round writes `review-<number>.md` in the slice folder, numbered from 1. The driver reads the file with the highest number, and its last line must be the verdict: `Verdict: merge`. In the autoloop it may be `Verdict: merge (autoloop: ...)`.
+- Each review round writes `review-<number>.md` in the slice folder, numbered from 1. The driver reads the file with the highest number, and its last line must be the verdict: `Verdict: merge`. In the autoloop it may be `Verdict: merge (autoloop: ...)`. It also has a line `Head: <full 40-character commit>`, the commit it reviewed: the driver merges only that commit, so a commit made after the review needs a new one.
 - When the parent branch has to come into yours, for a fix, merge it. Never rebase.
 - Never push, merge your branch into another, open a change request, write to the tracker or open a thread.
 
 ## A question for the owner
 
 Never use a question tool: nobody watches your session. Write `result.md` with `Result: needs-input` and the question, and end your turn. The answer comes back to you, or to the session that replaces you. An answer approves no merge, push or release.
+
+A prompt line `Answer: <path>` names a file with one of the owner's answers about this slice. A session that replaces another gets one line for each answer so far, in order. Read them all before you start.
 
 ## The result
 
