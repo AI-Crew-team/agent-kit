@@ -30,7 +30,7 @@
 # A block happens once. When the session is already continuing because of a Stop hook (stop_hook_active), the turn
 # ends and the owner sees the line as a systemMessage instead, so it never loops.
 # The thread handoff (docs/t3-handoff.md), a last check that runs only when nothing above found a problem and
-# kit/bin/stages/thread-handoff exits 0 (setting "thread_handoff": true, a T3CODE_THREAD_ID, no AGENT_KIT_LOOP=1; with the
+# kit/bin/stages/thread-handoff exits 0 (setting "thread_handoff": true, a T3CODE_THREAD_ID, not the loop; with the
 # setting off that one call is its whole cost). A stage ended when the Run next section names exactly one /planning, /build or
 # /playtest with an id that next-step passes and does not say "in this session", or, with no Run next section, a heading line
 # `## planning done: #N` (also build, playtest; any heading level, `#` optional) anywhere in the message names a stage that
@@ -199,7 +199,7 @@ handoff_target() {
 # handoff_problem: the problem text (without the `next-step: ` prefix) when the thread handoff applies, a stage ended and no
 # next thread was opened or tried; nothing otherwise, also on any error.
 handoff_problem() {
-  [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && "$bin/$THREAD_HANDOFF" 2>/dev/null || return 0
+  [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && (cd "$cwd" && "$bin/$THREAD_HANDOFF") 2>/dev/null || return 0
   local stage n skip text tail runnext cmds hstage hid hnr
   text="$(printf '%s\n' "$msg" | tr -d '\r' | strip_fences)"
   closing_split "$text"

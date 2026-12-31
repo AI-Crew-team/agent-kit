@@ -64,6 +64,7 @@ main() {
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
   # shellcheck source=../../bin/lib.sh
   . "$kit/bin/lib.sh" || return 0
+  ! in_loop || return 0
   # shellcheck source=../../bin/host/lanify-shared/connection.sh
   . "$kit/bin/host/lanify-shared/connection.sh" || return 0
   # shellcheck source=../../bin/host/lanify-shared/folder-state.sh
