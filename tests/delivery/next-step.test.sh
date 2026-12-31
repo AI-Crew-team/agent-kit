@@ -33,6 +33,9 @@ readonly ITEM_FILE_M_TRACKER_S=79
 readonly ITEM_FILE_S_TRACKER_XL=80
 readonly ITEM_FILE_NO_SIZE_TRACKER_M=81
 readonly ITEM_FILE_M_AGENT_TRACKER=82
+readonly ITEM_ESTIMATE_M=83
+readonly ITEM_ESTIMATE_S_TRACKER_M=84
+readonly ITEM_ESTIMATE_M_TRACKER_S=85
 readonly ITEM_OLD_HANDOFF_ONLY=90
 readonly ITEM_NEW_HANDOFF_NAME=91
 readonly ITEM_BOTH_NEW_CURRENT=92
@@ -219,6 +222,13 @@ out="$(sized build ${ITEM_FILE_NO_SIZE_TRACKER_M})"; rc=$?; check "build: no Siz
 # an agent: size in tracker.size is still skipped, but item.md is read
 sizefile "$ITEM_FILE_M_AGENT_TRACKER" agent-skip 'Size: M (owner, 2026-12-11)'
 out="$(cd "$repo" && AGENT_KIT_PROJECT="$tmp/agent.json" "$ns" build ${ITEM_FILE_M_AGENT_TRACKER} 2>&1)"; rc=$?; check "build: agent: tracker.size, item.md says M" 1 "$rc"
+# an estimate is not a confirmed size: `Size estimate:` is never read here
+sizefile "$ITEM_ESTIMATE_M" estimated 'Title: an estimate only' 'Size estimate: M (several slices, 2026-01-02)'
+out="$(run build ${ITEM_ESTIMATE_M})"; rc=$?; check "build: an estimated M is not a confirmed M" 0 "$rc"
+printf 'M\n' >"$tmp/sizes/$ITEM_ESTIMATE_S_TRACKER_M"; sizefile "$ITEM_ESTIMATE_S_TRACKER_M" est-s 'Size estimate: S (one change, 2026-01-02)'
+out="$(sized build ${ITEM_ESTIMATE_S_TRACKER_M})"; rc=$?; check "build: estimate S, tracker M: the tracker decides" 1 "$rc"; contains "estimate S, tracker M names the size" "is M" "$out"
+printf 'S\n' >"$tmp/sizes/$ITEM_ESTIMATE_M_TRACKER_S"; sizefile "$ITEM_ESTIMATE_M_TRACKER_S" est-m 'Size estimate: M (several slices, 2026-01-02)'
+out="$(sized build ${ITEM_ESTIMATE_M_TRACKER_S})"; rc=$?; check "build: estimate M, tracker S: the tracker decides" 0 "$rc"
 # the same folders through the leading slash and #N forms
 out="$(run /build '#'"$ITEM_FILE_M")"; rc=$?; check "build: /build #70 reads item.md too" 1 "$rc"
 
