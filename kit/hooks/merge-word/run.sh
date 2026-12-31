@@ -23,8 +23,8 @@
 # `git commit -m "fix land.sh"`, `bash -n land.sh` and `land.sh --help` are not land commands. With no agent-kit.json a
 # land.sh or a project's own string is silent (outside the flow), and so is everything with AGENT_KIT_MERGE_WORD=off.
 # For a land command it allows when the owner's latest message in the transcript approves explicitly: `owner_order_items`
-# in kit/bin/lib.sh (the reading push-guard shares, plus an order at the start of a longer message) says which messages are
-# the owner's and what counts. A question, a negation, a quotation, a condition and pasted text never count.
+# in kit/bin/lib.sh says which messages are the owner's, and rest.pl, next to this file, what counts: the whole message in
+# a short list of forms. A question, a negation, a quotation, a condition and pasted text never count.
 # It also allows what the owner approved before, or answered "yes" to, for the same requests at the same commits (grants.sh,
 # asks.pl): that stays until they take it back or the head changes, and a later question leaves it.
 # A missing or unreadable transcript is no proof, so the call is denied, and so is one in a Claude Code session that another

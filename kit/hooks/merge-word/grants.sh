@@ -89,9 +89,13 @@ grants_read() {
       B) bound="$a" ;;
       K) GRANT_TAKEN="$GRANT_TAKEN$a"$'\n' ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
-      # Only for a latest message that names no request itself.
       R)
-        [ -z "$bare" ] || { grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied"; again="$again$c"$'\n' again_at="$b"; } ;;
+        # An order after a general stop: a, b: time and folder of the last question, c: the request, d: the message.
+        d="${d//$'\x1e'/$'\n'}"
+        # shellcheck disable=SC2086  # the branch names are separate arguments
+        named="$(APPROVE_ITEMS=owner_order_items; named_requests "$d" $names)" && [ -z "$named" ] || continue
+        grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied"
+        again="$again$c"$'\n' again_at="$b" ;;
       C)
         # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named.
         if [ "$e" = "$REQUEST_NAMED$GRANT_NOTHING" ]; then
@@ -121,7 +125,7 @@ grants_read() {
   GRANT_BARE="$bare"
   [ -z "$bare" ] || [ -n "$GRANT_ASKED" ] || GRANT_ASKED="${bound// /$'\n'}"
   # After a general stop the word covers the last question's requests and no other.
-  [ -z "$again" ] || GRANT_ASKED="${again%$'\n'}" GRANT_ASKED_AT="$again_at"
+  [ -z "$again" ] || [ -z "$bare" ] || [ -n "$GRANT_QUESTION" ] || GRANT_ASKED="${again%$'\n'}" GRANT_ASKED_AT="$again_at"
 }
 
 # The links NAMED means, when the question linked every number of it, else nothing.

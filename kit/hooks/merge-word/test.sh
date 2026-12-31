@@ -241,11 +241,10 @@ denies "$land" "$(transcript "$(headless 'merge')" "$(human 'looks good')")" './
 allows "$land" "$(transcript "$(headless 'start the build')" "$(human 'merge')")" './land.sh'
 allows "$land" "$(transcript "$(headless 'merge')" "$(human 'merge')")" './land.sh'
 
-# --- An explicit delivery counts as the word: a delivery verb, then to/into/up to/onto/on and a dev or production branch,
-# in one sentence the owner typed. A negated sentence does not count; the agent's text, a peer and a headless prompt never do. ---
+# --- A delivery sentence is no approval of a land, whatever branch it names: the owner types "merge". ---
 for w in 'ship it to develop' 'Deliver this up to production.' 'please push it into main' 'land it on dev' 'bring the change to `develop`' \
   'take it to prod' 'release it onto master' "Don't wait. Ship it to develop." 'deliver the fix to the develop branch' 'Shipping to production now'; do
-  allows "$land" "$(transcript "$(human "$w")")" './land.sh'
+  denies "$land" "$(transcript "$(human "$w")")" './land.sh'
 done
 for w in "don't ship it to develop" 'do not deliver to production' 'never push to main' 'ship it without going to develop' \
   'not yet: deliver to develop later' 'ship it to staging' 'deliver the docs' 'go to develop and look' 'the develop branch is red' \
@@ -258,8 +257,8 @@ denies "$land" "$(transcript "$(headless 'ship it to develop')")" './land.sh'
 denies "$land" "$(transcript "$(headless 'deliver to production')")" 'kit-bin/landing/catch-up main'
 # The adapter's own dev and production branch names count too.
 echo '{"environments": {"dev": {"branch": "integ"}, "prod": {"branch": "live"}}}' >"$tmp/bareproj/agent-kit.json"
-allows "$tmp/bareproj" "$(transcript "$(human 'ship it to integ')")" './land.sh'
-allows "$tmp/bareproj" "$(transcript "$(human 'deliver up to live')")" './land.sh'
+denies "$tmp/bareproj" "$(transcript "$(human 'ship it to integ')")" './land.sh'
+denies "$tmp/bareproj" "$(transcript "$(human 'deliver up to live')")" './land.sh'
 denies "$land" "$(transcript "$(human 'ship it to integ')")" './land.sh'
 echo '{}' >"$tmp/bareproj/agent-kit.json"
 # A negated "merge" is no approval, and neither is any sentence that is not an instruction to merge.
@@ -493,7 +492,7 @@ allows "$w6" "$(says_to "merge #${NAMED} and #${LANDING}")" './land.sh'
 denies "$w6" "$(says_to "merge #${NAMED} and #${OTHER_LONG}")" './land.sh'
 # A delivery phrase names items too.
 denies "$w6" "$(says_to "ship #${NAMED} to develop")" './land.sh'
-allows "$w6" "$(says_to "ship #${LANDING} to develop")" './land.sh'
+denies "$w6" "$(says_to "ship #${LANDING} to develop")" './land.sh'
 denies "$w6" "$(says_to "ship it to develop, item ${NAMED}")" './land.sh'
 denies "$w6" "$(says_to "ship feat/${NAMED}-x to develop")" './land.sh'
 denies "$w6" "$(says_to "deliver ENG-${KEY_NO} to production")" './land.sh'
@@ -1200,8 +1199,10 @@ for w in "merge #${LANDING}. Do not merge #${LANDING}." "merge #${LANDING}. Don'
   "merge #${LANDING}. Hold the release, no merging today"; do
   denies "$w6" "$(says_to "$w")" './land.sh'
 done
-for w in "merge #${LANDING}. Don't merge #${NAMED}" "merge, don't wait" "merge #${LANDING}. Don't wait."; do
-  allows "$w6" "$(says_to "$w")" './land.sh'
+allows "$w6" "$(says_to "merge #${LANDING}. Don't merge #${NAMED}")" './land.sh'
+# "wait" is a stop word wherever it stands.
+for w in "merge, don't wait" "merge #${LANDING}. Don't wait."; do
+  denies "$w6" "$(says_to "$w")" './land.sh'
 done
 # A remark beside the order is not read, however harmless: the message approves nothing.
 for w in "merge #${LANDING}. Don't touch the other branch" "merge. There are no merge conflicts"; do
@@ -1296,10 +1297,10 @@ for open in "'" '"' '‘' '“' '„' '«' '‹'; do
   denies "$tmp/outside" "$(says_to "${open}merge")" "$ask"
 done
 for w in "merge" "Merge." "merge #$REQ_NO" "yes, merge" "Looks good.${nl}merge" "Thanks, all green!${nl}${nl}merge #$REQ_NO" \
-  "merge, don't wait" "don't worry, merge" "let’s merge"; do
+  "let’s merge" "yes - merge" "merge — thanks" "merge 👍"; do
   allows "$tmp/outside" "$(says_to "$w")" "$ask"
 done
-for w in "Tests don't fail any more${nl}merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
+for w in "merge, don't wait" "don't worry, merge" "Tests don't fail any more${nl}merge" "merge #$REQ_NO${nl}The typo doesn't matter."; do
   denies "$tmp/outside" "$(says_to "$w")" "$ask"
 done
 allows "$tmp/outside" "$(says_to "merge #${NAMED}. Don't merge #${LANDING}")" "gh pr merge ${NAMED}$P_GH"

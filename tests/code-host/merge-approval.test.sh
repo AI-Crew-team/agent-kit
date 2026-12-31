@@ -131,7 +131,7 @@ done
 # --- Rows 8, 9: a later question or complaint leaves the approval, and approves nothing by itself. -----------------------
 for w in "Why I have to type merge many times, that's annoying, we need to fix this problem" \
   'Give the thread clear instructions on what should be done including this last case, we must fix this while merge flow' \
-  'How does the merge work?' 'what is left to do after this?' 'Why did the hook stop the merge before?'; do
+  'How does the merge work?' 'what is left to do after this?'; do
   for first in yes merge; do
     setup; add "$(owner "$first")" "$(says 'Merging now.')" "$(owner "$w")" "$(says 'Because of the hook.')"
     pass "row8/9 ($first, then $w)" "$A" "$B" "$C"
@@ -276,8 +276,8 @@ for first in yes merge; do
   for w in 'can you look at this?' 'please fix the failing tests' 'tests are red' 'I found a problem' 'something is off' 'the second one has a bug' \
     'someone else has to approve' 'ok, continue with it' 'open it in the browser' 'check the alerts first' 'just curious, how long did the tests take?' \
     'use gpt-5 for the review' 'start a thread on sonnet-5 to look at the alerts' 'let me check the alerts' 'keep it simple' 'I am not sure what that means' \
-    'give me a second opinion on the docs' 'leave it running' 'ignore that warning' 'can you stop the dev server?' 'what is on hold?' "just use $AGENTS agents for it" \
-    "I only have $MINUTES minutes, be quick" "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' 'hold the door label' 'why did it stop?' 'how long did it wait?' \
+    'give me a second opinion on the docs' 'leave it running' 'ignore that warning' \
+    "why didn't $B pass?" "isn't $B green yet?" "is $B not green yet?" 'merge feat/rb' 'just merge' 'just merge them' 'just do it' 'I already approved this' \
     "why can't you merge?" 'why are you not merging?' 'close it' "that's wrong" 'later' 'update the readme too' 'skip the old notes' 'and the docs?' \
     "did $B pass?" "why isn't $B merged?" "and how did $B go?" 'how is it going?' 'did feat/rb pass?' "merge #$C"; do
     kept_after "$first" "$w"; pass "kept ($first, $w)" "$A" "$B"
@@ -310,6 +310,79 @@ setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "merge only !$A")" "$(
 setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner wait)"; old_a="$(head_of ra)"; git -C "$tmp/ra" commit -q --allow-empty -m 'more work'; record "$A"
 add "$(says 'Waiting.')" "$(owner merge)"; held 'a commit after the question' "$A"; pass 'a commit after the question, the other' "$B"
 git -C "$tmp/ra" reset -q --hard "$old_a"
+
+# --- Four rules: a stop word or a picking word cancels, the whole message approves or nothing does, a new "merge" lasts. --
+# cancels ROW MESSAGE: after "yes" and after "merge", as the latest message and followed by thanks, nothing stays approved.
+cancels() {
+  local first
+  for first in yes merge; do
+    setup "$ask_ab"; add "$(owner "$first")" "$(says 'Done.')" "$(owner "$2")"; held "$1 ($first, $2)" "$A" "$B"
+    add "$(says ok)" "$(owner thanks)"; held "$1 ($first, $2, then thanks)" "$A" "$B"
+  done
+}
+# Rule 1: any stop word, whatever it is about.
+readonly TICKED='`stop`'
+readonly NO_WAIT=$'don\x27t wait for me'
+for w in 'stop the merge job' 'is it possible to stop the merge?' 'stop the dev server' 'why did it stop?' "$NO_WAIT" 'the build stopped' \
+  'add a stop button' "hold $B" 'what stops it?' 'stopping now' 'wait' 'it waits' 'we waited' 'waiting' 'hold' 'it holds' 'holding' 'held it back' 'pause' \
+  'it pauses' 'paused' 'pausing' 'halt' 'it halts' 'halted' 'halting' 'hang on' 'hangs on' 'hanging on' 'hung on' 'cancel' 'it cancels' 'cancelled' 'canceled' \
+  'cancelling' 'canceling' 'cancellation' 'abort' 'it aborts' 'aborted' 'aborting' 'revert' 'it reverts' 'reverted' 'reverting' 'undo' 'undoes' 'undid' 'undone' \
+  'undoing' 'roll back' 'rolls back' 'rolled back' 'rolling back' 'rollback' 'withdraw' 'withdraws' 'withdrew' 'withdrawn' 'withdrawing' 'revoke' 'revokes' \
+  'revoked' 'revoking' 'retract' 'retracts' 'retracted' 'retracting' 'rescind' 'rescinds' 'rescinded' 'rescinding' 'never mind' 'nevermind' 'nvm' 'not yet' \
+  'not now' 'scratch that' 'scratched that' 'forget it' 'forgetting it' 'call it off' 'called it off' 'take it back' 'took it back' 'taking that back' \
+  'second thoughts' 'on second thought' 'changed my mind' 'changing my mind' 'STOP' '**stop**' '_stop_' '~~stop~~' '(stop)' "$TICKED" 'stop!!!' 'stop…' '🛑stop' 'stop🛑' \
+  'stop-the-line' 'the/stop/page'; do
+  cancels 'stop word' "$w"
+done
+for w in 'can you stop the dev server?' 'stop the dev server please' 'cancel the old thread' 'what is on hold?' 'hold the door label' 'how long did it wait?' \
+  'Why did the hook stop the merge before?'; do
+  cancels 'stop word about something else' "$w"
+done
+# Rule 2: a picking word beside a number or a link, in any order and with any prefix.
+for w in "only PR #$B" "merge just PR #$B" "only $B" "only #$B" "only !$B" "only PR $B" "only MR !$B" "just the $B" "only $LB" "$B only" "#$B alone" \
+  "PR #$B and nothing else, just that" "all except $B" "except PR #$B" "everything but not !$B" "merge only #$B" "just merge #$B" \
+  "just use $AGENTS agents for it" "I only have $MINUTES minutes, be quick"; do
+  cancels 'picks' "$w"
+done
+# Rule 3: the whole message is read, or it approves nothing.
+for c in if unless when once after before until till while whether 'as soon as' 'as long as' provided providing assuming given pending 'subject to' \
+  depending 'on condition' 'in case' first later maybe perhaps but except only 'waiting for'; do
+  w="merge. Then run the tests $c it is green"
+  setup "$ask_ab"; add "$(owner "$w")"; held "condition in the further order ($c)" "$A" "$B"
+done
+for w in "merge !$A. Then push it to main pending my approval" "merge !$A. Then push it to main provided CI passes" "merge !$A. Then push it to main" \
+  "merge. Then push it to main if CI is green" 'merge. Then run the tests and merge the rest' "merge. Then run $AGENTS tests" 'merge. Then release the thing' \
+  'merge. Then run the tests. Then start a new thread.' 'merge and run the app shows a blank screen' 'merge the fix for the login' 'merge is broken' \
+  'ship it to develop' "$LA merge it for me someday"; do
+  setup "$ask_ab"; add "$(owner "$w")"; held "not in the forms ($w)" "$A" "$B"
+done
+for w in yes 'yes please' 'go ahead' merge 'merge it' 'merge them' 'merge both' 'merge all' 'yes, merge all of them' 'thanks, all green, merge' \
+  "merge #$A and #$B" "merge !$A, !$B" "merge $LA and $LB" "Yes. Merge !$A first, then !$B." 'merge. After the merge, run /release.' "$REAL_ORDER" \
+  'Merge and run a new thread on sonnet to fix problems' 'merge 👍'; do
+  setup "$ask_ab"; add "$(owner "$w")"; pass "in the forms ($w)" "$A" "$B"
+done
+for w in "merge !$A and !$B. Don't merge !$C" "merge #$A and #$B. Don't merge #$C" "merge #$A and #$B. Do not merge $C"; do
+  setup; add "$(owner "$w")"; pass "a plain refusal beside a named order ($w)" "$A" "$B"; held "the refused one ($w)" "$C"
+done
+setup "$ask_ab"; add "$(owner "merge !$A. Don't merge !$A")"; held 'the order and the refusal name one' "$A" "$B"
+# The last rule: "merge" after a stop lasts, like any other approval.
+after_stop() { setup "$ask_ab"; add "$(owner yes)" "$(says ok)" "$(owner "$1")" "$(says 'Waiting.')" "$(owner merge)" "$(says ok)"; }
+for stop in wait 'stop the dev server' no; do
+  after_stop "$stop"; pass "merge after a stop ($stop)" "$A" "$B"
+  for w in thanks 'tests are red' "what's the status?" 'fix the docs too' "did $B pass?"; do
+    after_stop "$stop"; add "$(owner "$w")"; pass "merge after a stop lasts ($stop, $w)" "$A" "$B"
+    add "$(says ok)" "$(owner thanks)"; pass "merge after a stop lasts ($stop, $w, thanks)" "$A" "$B"
+  done
+  for w in stop "only #$B" "don't merge it"; do
+    after_stop "$stop"; add "$(owner "$w")" "$(says ok)" "$(owner thanks)"; held "cancelled again ($stop, $w)" "$A" "$B"
+  done
+  after_stop "$stop"; add "$(owner "close #$B")" "$(says ok)" "$(owner thanks)"; held "taken back by name ($stop)" "$B"; pass "the other one ($stop)" "$A"
+done
+setup; add "$(owner yes)" "$(says ok)" "$(owner "close #$B")" "$(says ok)" "$(owner wait)" "$(says ok)" "$(owner merge)" "$(says ok)" "$(owner thanks)"
+pass 'merge after a stop covers the question' "$A" "$C"; held 'but not the one taken back, nor one outside it' "$B" "$D"
+after_stop wait; git -C "$tmp/ra" commit -q --allow-empty -m 'new work after the question'; record "$A"; add "$(owner thanks)"
+held 'a new commit after the question' "$A"; pass 'the unchanged one' "$B"
+git -C "$tmp/ra" reset -q --hard 'HEAD~1'
 
 # --- A negated sentence or a delivery beside a named order is read whole. --------------------------------------------------
 for w in "merge !$A. Don't merge it before #$OTHER_REQUEST is in" "merge !$A. Do not merge before $MINUTES am" \
@@ -464,10 +537,10 @@ strict() {   # strict MESSAGE: what the reader of pushes and tags makes of it
   local file="$tmp/strict.jsonl"
   owner "$1" >"$file"; (source "$src/kit/bin/lib.sh"; owner_merge_items "$file" >/dev/null 2>&1) && echo yes || echo no
 }
-for w in 'merge of this' 'merge all of them' 'merge 5 6' 'merge #5 and #6'; do
+for w in "merge of this" 'merge all of them' "merge $A $B" "merge #$A and #$B"; do
   [ "$(strict "$w")" = no ] || { echo "  the strict reader takes '$w'"; fails=$((fails + 1)); }
 done
-for w in merge 'merge it now' 'merge #5' 'merge. After the merge, run /release.' 'yes, merge them' 'merge. Hang on tight'; do
+for w in merge 'merge it now' "merge #$A" 'merge. After the merge, run /release.' 'yes, merge them' 'merge. Hang on tight'; do
   [ "$(strict "$w")" = yes ] || { echo "  the strict reader refuses '$w'"; fails=$((fails + 1)); }
 done
 
@@ -503,7 +576,7 @@ setup "1. Should I delete the notes?${nl}3. Can I merge $LA, $LB and $LC?${nl}2.
 for w in 'hang on' "Actually, don't." "hmm, don't" "Let's not." 'I changed my mind'; do
   setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")" "$(says ok)" "$(owner thanks)"; held "revoked ($w)" "$A" "$B" "$C"
 done
-for w in "Why haven't you merged yet?" "why didn't the merge run?" 'stop the dev server please' 'cancel the old thread'; do
+for w in "Why haven't you merged yet?" "why didn't the merge run?" ; do
   setup; add "$(owner merge)" "$(says ok)" "$(owner "$w")"; pass "kept ($w)" "$A" "$B" "$C"
 done
 for w in 'Merge and push the button twice, it crashes' 'Merge and close the dialog: both lose my text' 'merge and run the app shows a blank screen' \
