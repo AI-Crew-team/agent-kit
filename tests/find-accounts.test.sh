@@ -238,7 +238,7 @@ done
 
 # --- the list (1, 2, 4, 6, 8, 12) ------------------------------------------------------------------------------------
 interactive=""
-if has_pty; then interactive=1; else echo "  SKIP every test on a terminal: no script(1) here"; fi
+if has_pty; then interactive=1; else incomplete "every test on a terminal: no script(1) that gives one here"; fi
 
 if [ -n "$interactive" ]; then
   before="$(home_state)"; unrelated_before="$(unrelated_state)"

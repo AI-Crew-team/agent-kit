@@ -9,8 +9,8 @@ source "$(dirname "$0")/lib/stacks.sh"
 
 # the real oxlint and Vue compiler see the values in .ts and .vue files; the fakes do not
 real="${AGENT_KIT_TEST_NODE_MODULES:-}"
-if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
-else echo "  skipped: no real oxlint and Vue compiler, so no value in a .ts or .vue file is seen"; fi
+if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ] && [ -d "$real/vue" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
+else incomplete "no real oxlint and Vue compiler, so no value in a .ts or .vue file is seen; set AGENT_KIT_TEST_NODE_MODULES"; fi
 
 # wired LABEL: the lint folder, the call, every project check, and no exception list
 wired() {
@@ -111,4 +111,4 @@ check_passes "Kotlin only"
 named "Kotlin only" Kotlin
 out="$("$RUNNER" "$P" --only code-literals --all 2>&1)"; rc=$?
 matches "Kotlin only: the project check applies and passes" '^ok +code-literals$' "$out"
-exit "$fails"
+end_suite "$fails"

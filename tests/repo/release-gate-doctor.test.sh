@@ -21,10 +21,12 @@ mkdir -p "$repo/bin" "$repo/tests" "$repo/kit/bin"
 cp "$src/bin/release-gate" "$repo/bin/"; mkdir -p "$repo/kit/bin/checks"; cp "$src/kit/bin/lib.sh" "$repo/kit/bin/"; cp "$src/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/"
 cat >"$repo/tests/run.sh" <<'STUB'
 #!/usr/bin/env bash
+readonly RESULT_PROTOCOL=2
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -gt 0 ]; then list=("$@"); else list=(); while IFS= read -r t; do list+=("$t"); done < <(git ls-files 'tests/*.test.sh'); fi
 rc=0
 for t in "${list[@]}"; do
+  if grep -q '^# SILENT$' "$t"; then continue; fi
   if grep -q '^# RED$' "$t"; then echo "FAIL $t 3s"; rc=1; else echo "pass $t 3s"; fi
 done
 exit "$rc"
@@ -140,6 +142,12 @@ contains "GIT_DIR: the suites of the tag ran" "suites fail on tagged-red" "$out"
 is "GIT_DIR: doctor ran on the tag's tree" 1 "$(doctor_runs)"
 g worktree remove --force "$tmp/linked-wt"
 printf '# a\n' >"$repo/tests/a.test.sh"; g commit -qam c-green
+# a suite with no result refuses the push although the runner and doctor are green; doctor still runs
+printf '# a, no result\n# SILENT\n' >"$repo/tests/a.test.sh"; g commit -qam "no result"; g tag v4s
+out="$(tagpush v4s)"; rc=$?; check "a suite with no result" 1 "$rc"
+contains "no result: named" "no result for tests/a.test.sh" "$out"
+is "no result: doctor still ran once" 1 "$(doctor_runs)"
+printf '# a\n' >"$repo/tests/a.test.sh"; g commit -qam "a result again"
 
 # a tag commit without kit/bin/doctor is not refused for it
 g rm -q kit/bin/doctor; g commit -qm c5; g tag v5

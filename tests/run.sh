@@ -3,7 +3,7 @@
 # Arguments name suites or area folders (tests/tracker runs that area). tests/live/ calls real services: it runs only
 # when named, and bin/release-gate names it at a tag push.
 # --record (anywhere in the arguments): then record every passed suite in the check ledger with one kit/bin/checks/check-ledger
-# call, at the HEAD the run started on. Only a worktree that is clean at the start and at the end, at that HEAD, is
+# call, and every suite that ended red or incomplete as a fail with a second one, at the HEAD the run started on. Only a worktree that is clean at the start and at the end, at that HEAD, is
 # recorded; otherwise run.sh prints why nothing was recorded. The exit code is the test result either way.
 # One run at a time on the machine: run.sh takes the check lock of kit/bin/lib.sh (check_lock_run, check-lock.pl: the same
 # lock file and AGENT_KIT_CHECK_LOCK, _DIR, _TIMEOUT, _POLL, _PERL as a project's check, so a kit run and a check never
@@ -13,8 +13,15 @@
 # gives each suite a private lock folder of its own (AGENT_KIT_CHECK_LOCK_DIR), so a check-commit, test-first or nested
 # run.sh that a suite starts never waits on this run or on another suite; a suite that sets its own folder keeps it. The --record clean check runs after the
 # lock is taken, so a run that waited records at the HEAD it ran on.
-# Each result line ends with the suite's wall time in whole seconds, from its own start to its end: `pass <suite> <N>s`,
-# `FAIL <suite> <N>s` (the suite is the second field). A reader takes the second field, never the rest of the line.
+# Each result line ends with the suite's wall time in whole seconds, from its own start to its end (the suite is the second
+# field; a reader takes that field, never the rest of the line). Four words, protocol RESULT_PROTOCOL, which bin/release-gate reads:
+#   pass <suite> <N>s     exit 0
+#   FAIL <suite> <N>s     any other exit; its log follows, indented
+#   SKIP <suite> <N>s     something the suite needs is not on this computer, and nothing it did run failed: it printed
+#                         `suite-incomplete: REASON` lines and exits 77 (tests/results/incomplete.sh). The reasons follow, indented. No
+#                         pass: the run exits 1. A 77 without a reason is a FAIL, and a reason with exit 0 is still a SKIP.
+#   PENDING <suite> <N>s  a tests/linux-*.test.sh suite that did not fail on another system. Those count on Linux only: this is
+#                         neither a pass nor red, and it is not recorded.
 # At most AGENT_KIT_SUITE_JOBS suites run at a time (default: the CPU cores online, `getconf _NPROCESSORS_ONLN`, else
 # FALLBACK_JOBS): starting every suite at once overloaded the machine and made load-sensitive suites fail. A value that is
 # not a positive whole number (an empty one included) exits 2 before any suite runs. Output order, the pass/FAIL lines,
@@ -39,6 +46,13 @@ readonly LOCKED_VAR=AGENT_KIT_SUITES_LOCKED   # set for the second run of this s
 readonly PRIVATE_LOCK_SUBDIR=lock
 readonly EXIT_NO_LIB=2
 readonly EXIT_USAGE=2
+# shellcheck disable=SC2034  # bin/release-gate reads this line in the tag's own copy
+readonly RESULT_PROTOCOL=2
+readonly EXIT_INCOMPLETE=77   # the same number and mark as in tests/results/incomplete.sh
+readonly INCOMPLETE_LINE='^suite-incomplete: .*[^[:space:]]'
+readonly LINUX_SYSTEM=Linux
+readonly LINUX_SUITES_GLOB='tests/linux-*.test.sh'
+readonly WORD_PASS=pass WORD_FAIL=FAIL WORD_SKIP=SKIP WORD_PENDING=PENDING
 readonly JOBS_VAR=AGENT_KIT_SUITE_JOBS
 readonly FALLBACK_JOBS=4   # when the core count cannot be read
 readonly POOL_POLL_SECONDS=0.2
@@ -179,20 +193,46 @@ for t in "${list[@]}"; do
   pids+=("$!"); pid_names+=("$n")
 done
 wait
-status=0; passed=()
+system="$(uname -s)"
+# result_word SUITE NAME: the word of the suite's result line, from its exit code and its log
+result_word() {
+  local rc said=0
+  rc="$(cat "$out/$2.rc" 2>/dev/null)"
+  ! grep -q "$INCOMPLETE_LINE" "$out/$2.log" 2>/dev/null || said=1
+  case "$rc" in
+    0) ;;
+    "$EXIT_INCOMPLETE") [ "$said" -eq 1 ] || { echo "$WORD_FAIL"; return; } ;;
+    *) echo "$WORD_FAIL"; return ;;
+  esac
+  # shellcheck disable=SC2254  # the glob is meant
+  case "$1" in $LINUX_SUITES_GLOB) [ "$system" = "$LINUX_SYSTEM" ] || { echo "$WORD_PENDING"; return; } ;; esac
+  if [ "$said" -eq 1 ]; then echo "$WORD_SKIP"; else echo "$WORD_PASS"; fi
+}
+status=0; passed=(); unproven=()
 for t in "${list[@]}"; do
   n="${t//\//__}"
   secs="$(cat "$out/$n.sec" 2>/dev/null)"; secs="${secs:-0}"
-  if [ "$(cat "$out/$n.rc")" = 0 ]; then echo "pass $t ${secs}$SECONDS_SUFFIX"; passed+=("$t"); else echo "FAIL $t ${secs}$SECONDS_SUFFIX"; sed 's/^/  /' "$out/$n.log"; status=1; fi
+  word="$(result_word "$t" "$n")"
+  echo "$word $t ${secs}$SECONDS_SUFFIX"
+  case "$word" in
+    "$WORD_PASS") passed+=("$t") ;;
+    "$WORD_FAIL") sed 's/^/  /' "$out/$n.log"; unproven+=("$t"); status=1 ;;
+    "$WORD_SKIP") grep "$INCOMPLETE_LINE" "$out/$n.log" | sed 's/^/  /'; unproven+=("$t"); status=1 ;;
+    "$WORD_PENDING") grep "$INCOMPLETE_LINE" "$out/$n.log" | sed 's/^/  /' ;;
+  esac
 done
 if [ "$record" -eq 1 ]; then
+  # check-ledger refuses a worktree that is dirty now or a HEAD that moved during the run; its line says which
   if [ -z "$why_not" ] && [ "${#passed[@]}" -gt 0 ]; then
-    # check-ledger refuses a worktree that is dirty now or a HEAD that moved during the run; its line says which
     if err="$("$LEDGER" record --rev "$start_head" "${passed[@]}" 2>&1)"; then
       echo "run.sh: recorded ${#passed[@]} passed suite(s) in the ledger"
     else
       why_not="$err"
     fi
+  fi
+  if [ -z "$why_not" ] && [ "${#unproven[@]}" -gt 0 ]; then
+    # an older pass of the same files must not outlive this result
+    err="$("$LEDGER" record --rev "$start_head" --result fail "${unproven[@]}" 2>&1)" || why_not="$err"
   fi
   [ -z "$why_not" ] || echo "run.sh: nothing recorded: $why_not"
 fi
