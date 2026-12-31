@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The process handling of the autoloop driver moved into `kit-bin/stages/session-lib.sh`, so that other drivers can share it. Nothing changes in how the loop runs.
 - **Text written by others no longer reaches a `/approve-ship` or `/auto-ship` run.** A card, comment or review comment that is not shown to be yours goes to a reader with no tools, which turns it into a few fixed fields. The run and its helpers get only those, through `kit-bin/host/read-item` and `read-talk`. `cr-watch` names such a comment and the command that reads it, and prints only your own comments. A run stops when the reader fails or the computer has none (Claude Code, or a Codex that can turn its shell off).
 - By hand, for a project's tracker adapter: copy the newer one from `kit/templates/project/trackers/` over `scripts/tracker.sh` if you never edited yours, else add the two header lines `author:` and `written-by:` to `show`. Without them the reader runs on your own cards too. With the Lanify adapter it runs on every card, because Lanify names no author. With GitLab and Linear the kit cannot rule out an edit by someone else, so your text there counts as someone else's once it has changed.
 - A code-host driver of your own prints `written_by` in `item` and in each `talk` entry (`kit-docs/code-host-driver.md`). Without it, every text counts as someone else's.
