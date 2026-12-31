@@ -312,6 +312,13 @@ elsewhere() {   # elsewhere ID REF REPO RUNS_IN
   ! request_in "$(written_repo "$2" "$3")" "${4:-$MW_CWD}" "$SHIP_HOME"
 }
 
+# Prints the folder whose records and branches tie a request of the home repository to its item: RUNS_IN when that is a folder
+# of it, else SHIP_HOME, since the same number in another repository is another request. Exit 1 when the home is not known.
+home_records() {   # home_records RUNS_IN
+  [[ "${SHIP_HOME:-}" == /* ]] && repo_dir "$SHIP_HOME" >/dev/null 2>&1 || return 1
+  if request_in "" "$1" "$SHIP_HOME"; then printf '%s' "$1"; else printf '%s' "$SHIP_HOME"; fi
+}
+
 # pairs_load ID: PAIRS becomes the rows of `prerequisites ID --pairs` run in SHIP_HOME. Exit 1 with PAIRS_WHY when it cannot be
 # run, fails or prints anything but rows: then no pair is open. The text of the plan is only compared.
 pairs_load() {
@@ -376,7 +383,7 @@ pair_allows() {   # pair_allows ID REF REPO RUNS_IN
 # request whose item cannot be told passes. With an id and a known home, a request of the home repository merged from a folder
 # that is not of it is read in the home folder: the same number there is another request.
 ship_rule() {   # ship_rule ID MERGES
-  local id="$1" kind ref repo runs_in dir number item branch record other
+  local id="$1" kind ref repo runs_in dir number item branch record other where
   while IFS=$'\x1f' read -r kind ref _ repo runs_in _; do
     if elsewhere "$id" "$ref" "$repo" "$runs_in"; then
       pair_allows "$id" "$ref" "$repo" "$runs_in" || return 1
@@ -387,7 +394,7 @@ ship_rule() {   # ship_rule ID MERGES
     [ -n "$dir" ] && [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
     number="$(request_number "$ref")"
     if [ -n "$id" ]; then
-      if [[ "${SHIP_HOME:-}" == /* ]] && repo_dir "$SHIP_HOME" >/dev/null 2>&1 && ! request_in "" "$runs_in" "$SHIP_HOME"; then dir="$SHIP_HOME"; fi
+      ! where="$(home_records "$runs_in")" || dir="$where"
       while IFS= read -r item; do
         [ -z "$item" ] || items_cover "$id" "$item" || return 1
       done < <(
@@ -419,8 +426,8 @@ ship_item() {   # ship_item ARGS
 }
 
 # Exit 0 when the run that a later message narrowed still opens every request of MERGES, else NARROW_LEFT names the first that
-# it does not. Naming one never adds to the pairs. A request of another repository is named there, in the pair's folder: the
-# folder field of its line is ? for the front door.
+# it does not. Naming one never adds to the pairs. The folder field of a line is ? for the front door, so a request is named
+# where ship_rule would read it: in the pair's folder, or for one of the home repository in home_records.
 narrowed_allows() {   # narrowed_allows MERGES
   local id kind ref dir repo runs_in where
   id="$(ship_item "$SHIP_ARGS")"
@@ -430,6 +437,8 @@ narrowed_allows() {   # narrowed_allows MERGES
       pair_allows "$id" "$ref" "$repo" "$runs_in" || return 1
       where="$SHIP_THERE"
       [ -n "$ref" ] || where="$runs_in"
+      dir="$where"
+    elif [ -n "$id" ] && [ -n "$ref" ] && where="$(home_records "$runs_in")"; then
       dir="$where"
     fi
     merge_named "$SHIP_NAMED" "$ref" "$dir" "$repo" || return 1
