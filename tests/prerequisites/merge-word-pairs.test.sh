@@ -320,6 +320,20 @@ denies "narrowing opens no third repository" "$app" "$narrowed" "$(in_web "$WEB_
 to_feature="$(transcript "$ship" "$(rec "$app" "merge #$FEATURE")" "$(rec "$app" 'what is the status?')")"
 denies "narrowed to 12: api's item 12 stays out" "$app" "$to_feature" "$(in_api "$API_FEATURE")"
 
+# A narrowed run reads a home request at home too: api's records give its number the opposite answer.
+record "$api" api "feat/$OTHER-same" "$OTHER" "$APP_FEATURE"
+record "$api" api "feat/$FEATURE-same" "$FEATURE" "$APP_OTHER"
+home_feature="$(link_of app "$APP_FEATURE")" home_other="$(link_of app "$APP_OTHER")"
+said_now="$(transcript "$ship" "$(rec "$app" "merge #$FEATURE")")"
+for t in "$to_feature" "$said_now"; do
+  label="narrowed to 12"; [ "$t" = "$to_feature" ] || label="latest message 'merge #12'"
+  allows "$label: home's 12 by link after cd" "$app" "$t" "$(in_api "$home_feature")"
+  allows "$label: home's 12 by link from api's worktree" "$api_wt" "$t" "$(front "$home_feature")"
+  denies "$label: home's 14 by link after cd" "$app" "$t" "$(in_api "$home_other")"
+  denies "$label: home's 14 by link from api's worktree" "$api_wt" "$t" "$(front "$home_other")"
+done
+rm "$api/.git/agent-kit/requests/feat/$OTHER-same.json" "$api/.git/agent-kit/requests/feat/$FEATURE-same.json"
+
 # The latest message itself names the pair's id: that is no word for the same number in a third repository.
 named_now="$(transcript "$ship" "$(rec "$app" "merge #$FIRST")")"
 allows "the latest message names a pair" "$app" "$named_now" "$pair_merge"
