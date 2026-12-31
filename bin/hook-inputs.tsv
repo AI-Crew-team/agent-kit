@@ -51,6 +51,7 @@ next-step	runtime	kit/bin/gates/build-ended
 next-step	runtime	kit/bin/gates/next-step
 next-step	runtime	kit/bin/gates/playtest-handoff
 next-step	runtime	kit/bin/gates/spec-approved
+next-step	runtime	kit/bin/landing/branch-cleanup.sh
 next-step	runtime	kit/bin/landing/landed-refs
 next-step	runtime	kit/bin/landing/removal-setting.sh
 next-step	runtime	kit/bin/landing/task-files-lib.sh

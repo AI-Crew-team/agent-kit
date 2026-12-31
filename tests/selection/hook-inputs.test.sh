@@ -51,7 +51,7 @@ kit/bin/stages/feature-docs|command-guard merge-word next-step
 kit/bin/host/lanify-sessions|lanify-reminder
 kit/bin/host/lanify-shared/connection.sh|lanify-reminder
 kit/bin/host/lanify-shared/folder-state.sh|lanify-reminder
-kit/bin/landing/branch-cleanup.sh|command-guard merge-word
+kit/bin/landing/branch-cleanup.sh|command-guard merge-word next-step
 kit/bin/landing/landed-refs|leftovers next-step
 kit/bin/landing/owner-record.sh|$GUARDS
 kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step push-guard session-sweep update-check
