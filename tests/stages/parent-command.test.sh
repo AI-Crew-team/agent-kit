@@ -122,6 +122,40 @@ git commit -q --allow-empty -m $'feat: billing\n\nRefs: #42'
 prints "XL, every child landed" 'Every child of #40 has landed.' 40
 prints "XL, every child landed, with --loop" 'Every child of #40 has landed.' 40 --loop
 
+# --- --after: a child that is ready but not merged yet ------------------------------------------------------------------------
+size 70 XL
+plan 70 approved $'- 71 First part\n- 72 Second part | after 71 (x)\n- 73 Third part | after 72 (y)'
+readonly AFTER='After #71 merges: '
+readonly PLAN_72='`/planning 72` plans the next child of #70, Second part.'
+prints "--after passes over the ready child" "$AFTER$PLAN_72" 70 --after 71
+prints "--after, codex" "$AFTER"'`$planning 72` plans the next child of #70, Second part.' 70 --after 71 --tool codex
+prints "--after with --loop on an XL" "$AFTER$PLAN_72" 70 --loop --after 71
+prints "--after counts only that child as landed" \
+  'After #72 merges: `/planning 71` plans the next child of #70, First part.' 70 --after 72
+prints "without --after the ready child is still next" '`/planning 71` plans the next child of #70, First part.' 70
+
+plan 72 approved $'- 74 Form\n- 75 Session | after 74 (x)'
+two="$(printf '%s\n%s' "$AFTER"'`/approve-ship 72` builds the full scope of #72: all 2 slices, one change request that waits for your merge.' \
+  'Slice by slice instead: `/build 72 slice:74` builds the first slice, Form.')"
+prints "--after, only the first line of an approved child's lines starts with it" "$two" 70 --after 71
+plan 72 approved $'- 74 Only one'
+prints "--after, an approved child with one slice" "$AFTER"'`/build 72` builds the full scope of #72, Second part.' 70 --after 71
+
+usage_error() {   # usage_error LABEL ARGS...: exit 2 with nothing on stdout
+  local label="$1"; shift
+  run "$@"
+  check "$label: exit" "$USAGE" "$rc"
+  same "$label: stdout" "" "$out"
+}
+usage_error "--after for an item that is not in the build order" 70 --after 99
+usage_error "--after for the parent itself" 70 --after 70
+usage_error "--after on an item with no build order" 22 --after 71
+usage_error "--after with no value" 70 --after
+
+git commit -q --allow-empty -m $'feat: second part\n\nRefs: #72'
+git commit -q --allow-empty -m $'feat: third part\n\nRefs: #73'
+prints "--after, nothing left after the ready child" 'After #71 merges, every child of #70 has landed.' 70 --after 71
+
 # --- where the size comes from ------------------------------------------------------------------------------------------------
 plan 50 approved $'- 51 First child\n- 52 Second child'
 readonly WALK='`/planning 51` plans the next child of #50, First child.'
@@ -150,7 +184,7 @@ run 12 --nope; check "an unknown flag" "$USAGE" "$rc"
 run 12 --tool; check "--tool with no value" "$USAGE" "$rc"
 run 12 --tool cursor; check "an unknown tool" "$USAGE" "$rc"
 run ../x; check "a bad id" "$USAGE" "$rc"
-run -h; check "-h: exit" "$OK" "$rc"; contains "-h names the script" parent-command "$out"; contains "-h names --in-t3" --in-t3 "$out"
+run -h; check "-h: exit" "$OK" "$rc"; contains "-h names the script" parent-command "$out"; contains "-h names --in-t3" --in-t3 "$out"; contains "-h names --after" --after "$out"
 
 [ "$fails" -eq 0 ] && echo "parent-command: all tests pass"
 exit "$fails"
