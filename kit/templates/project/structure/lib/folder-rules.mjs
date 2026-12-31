@@ -1,6 +1,6 @@
 // The rules about folders: how many files one holds, what it is called, how deep a family goes, and the one-file families.
 import { finding, key, LIMIT, Rule } from "./report.mjs";
-import { join, matches, nameOf, parentOf, relativeTo, segmentsOf, SEP, within } from "./tree.mjs";
+import { join, matches, nameOf, parentOf, relativeTo, segmentsOf, SEP, shown, within } from "./tree.mjs";
 import { RULES_DOC, WORD_GAP } from "./shared/names.mjs";
 import { fill } from "./shared/text.mjs";
 
@@ -27,6 +27,7 @@ const Message = Object.freeze({
   DEPTH: "{levels} family levels below the family root",
   DEPTH_ALLOWED: "at most {limit}",
   DEPTH_REMEDY: "Move the files up, or make the family its own area.",
+  LAID_OUT: "the size of {path} leaves out files that gqlgen lays out: {count}.",
   ONE_FILE: "warning: one-file-family {path}: only {name}; a family starts at two files.",
 });
 
@@ -67,10 +68,19 @@ export function addCase(cases, rule, path, files, observed, allowed, remedy, cou
   cases.set(key(rule, path), { ...finding(rule, path, observed, allowed, remedy), count, files: paths(files) });
 }
 
+const isLaidOut = (file) => file.profile.goCounts && file.laidOut;
+
+// one note for each folder whose count leaves out files that gqlgen lays out
+export const laidOutNotes = (folders) => [...folders.values()]
+  .map(({ path, direct }) => ({ path: shown(path), count: direct.filter(isLaidOut).length }))
+  .filter(({ count }) => count > 0)
+  .map((folder) => fill(Message.LAID_OUT, folder))
+  .sort();
+
 export function sizeCases(folders, cases) {
   for (const { path, direct } of folders.values()) {
     const counted = direct.filter((file) => !(belowMigrations(path) && ORDERED.test(nameOf(file.path)))
-      && !isRoute(file) && !file.profile.uncounted.includes(file.language));
+      && !isRoute(file) && !isLaidOut(file) && !file.profile.uncounted.includes(file.language));
     const tests = counted.filter((file) => file.profile.goCounts && GO_TEST.test(file.path));
     const rest = counted.filter((file) => !tests.includes(file));
     for (const [rule, files, what] of [[Rule.SIZE, rest, SOURCE_FILES], [Rule.SIZE_TESTS, tests, TEST_FILES]]) {

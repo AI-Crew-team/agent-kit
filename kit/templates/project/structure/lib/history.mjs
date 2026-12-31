@@ -158,14 +158,16 @@ function packageBefore(path, current, past, renames) {
   return renamedFrom(filesIn(current, path), renames, parentOf) ?? path;
 }
 
-// a side that was already over the limit keeps at most that ceiling
+// A side that was already over the limit keeps at most that ceiling. A ceiling above today's count is stale and comes down to
+// it, so the count is what is judged: files the program stopped counting must not turn an old ceiling into a raised one
 function ceilings(stored, current, past, renames) {
   return stored.exceptions.flatMap((exception) => {
     const before = packageBefore(exception.path, current, past, renames);
     return SIDES.flatMap(([side, rule]) => {
       const old = past.cases.get(key(rule, before))?.count;
-      if (old === undefined || exception[side] <= old) return [];
-      const raised = fill(Message.RAISED, { side, count: exception[side] });
+      const count = Math.min(exception[side], current.cases.get(key(rule, exception.path))?.count ?? LIMIT);
+      if (old === undefined || count <= old) return [];
+      const raised = fill(Message.RAISED, { side, count });
       return [finding(Rule.GROWTH, exception.path, raised, fill(Message.WAS, { count: old }), Message.NO_MORE)];
     });
   });
