@@ -145,7 +145,7 @@ The merge into the dev branch is not the release. So `/auto-ship` merges a one-w
 It still asks before the merge when:
 
 - the merge itself, or the dev deploy it starts, deletes or changes stored data (dev data included), sends something to real people, moves money, publishes a contract that others already use there, or replaces a secret;
-- it cannot tell;
+- it cannot tell, or the `Door: one-way` line names no reason, so the release could not show what a revert does not restore;
 - the project has no dev branch separate from production.
 
 The other gates stay: `wait-for-owner`, "Only you can check", required approvals.

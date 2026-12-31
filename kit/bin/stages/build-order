@@ -14,6 +14,8 @@ set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_NOTHING=3
+# an even number of ** marks closes every pair
+readonly MARKS_PER_PAIR=2
 readonly HELP_LINES='2,12p'
 readonly TOOL=build-order
 readonly OPT_FIRST=--first
@@ -40,7 +42,7 @@ dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
 [ -f "$dir/$PLAN_FILE" ] || exit "$EXIT_NOTHING"
 
 # The parser exits with the script's own codes: 0 listed, 1 broken, 3 no entry.
-FIRST="$first" NAME="$TOOL" perl -CSD -e '
+FIRST="$first" NAME="$TOOL" NOTHING="$EXIT_NOTHING" PAIR="$MARKS_PER_PAIR" perl -CSD -e '
   use strict; use warnings;
   my $heading = qr/^##[ \t]+Build order[ \t\r]*$/;
   my $entry = qr/^([ \t]*)(?:[-*+]|[0-9]+[.)])[ \t]+(.*)$/;
@@ -79,11 +81,11 @@ FIRST="$first" NAME="$TOOL" perl -CSD -e '
     next if $id eq "";
     $rest =~ s/^[*_`\]]*(?:\([^)]*:\/\/[^)]*\))?//;
     my $kind = $rest =~ s/^\s*\(local\)[*_`]*//i ? "local" : "filed";
-    $rest =~ s/^\s*(?:[:.|\x{2013}\x{2014}-]+(?=\s|$))?\s*//;
+    $rest =~ s/^\s*(?:[:.|\N{EN DASH}\N{EM DASH}-]+(?=\s|$))?\s*//;
     broken("$id is listed twice") if $listed{$id}++;
     push @slices, { id => $id, kind => $kind, rest => $rest };
   }
-  exit 3 unless @slices;
+  exit $ENV{NOTHING} unless @slices;
 
   sub predecessor { my $t = shift; $t =~ s/[._-]+$//; return ($listed{$t} || $t =~ /\d/) ? $t : undef }
   for my $s (@slices) {
@@ -133,8 +135,8 @@ FIRST="$first" NAME="$TOOL" perl -CSD -e '
     }
     my ($cut) = sort { $a <=> $b } @cuts;
     my $title = substr $s->{rest}, 0, $cut;
-    $title =~ s/(?:\s+[\x{2013}\x{2014}-]+|[\s,])+$//;
-    $title =~ s/\*\*$// if (() = $title =~ /\*\*/g) % 2;
+    $title =~ s/(?:\s+[\N{EN DASH}\N{EM DASH}-]+|[\s,])+$//;
+    $title =~ s/\*\*$// if (() = $title =~ /\*\*/g) % $ENV{PAIR};
     $s->{title} = $title;
   }
 

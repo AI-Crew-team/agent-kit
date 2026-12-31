@@ -4,7 +4,8 @@
 #   N is the item whose <private_dir>/features/N-*/item.md holds the door; the change is what --head changed since it left
 #   --base.
 #   Exit 0 with one line: `two-way`, or `one-way, effect in production: <what a revert does not restore>`.
-#   Exit 1 with one line `ask: <why>`: no final `Door:` line (a guess is none); a one-way door with no
+#   Exit 1 with one line `ask: <why>`: no final `Door:` line (a guess is none); a one-way door whose line names no
+#   reason, because the release could not show what a revert does not restore; a one-way door with no
 #   `One-way effect: production (<why>)` line under it, or with one that says merge or unclear; a one-way door in a project
 #   with no dev branch separate from production; or, whatever item.md says, a migration that removes or rewrites stored
 #   data. A migration is a changed file under a folder named migrations, migration or migrate, or a .sql file that matches
@@ -17,6 +18,9 @@ readonly EXIT_ASK=1
 readonly EXIT_USAGE=2
 readonly HELP_LINES='2,/^set /{/^#/p;}'
 readonly FLAG_AND_VALUE=2
+# the field of a diff's hunk header that names the added lines, as +start,count
+readonly HUNK_START=1
+readonly HUNK_COUNT=2
 readonly OPT_BASE=--base
 readonly OPT_HEAD=--head
 readonly TOOL=one-way-ask
@@ -81,7 +85,7 @@ is_down_file() { [[ /$1 =~ [/.]down\.[^/.]+$ ]]; }
 destroys() {
   local added
   added="$(git -C "$top" diff -U0 --text --no-renames --no-color --no-ext-diff --no-textconv "$base...$head" -- ":(literal)$1" |
-    awk '/^@@ / { split($3, at, ","); start = substr(at[1], 2); count = (at[2] == "") ? 1 : at[2]; for (i = 0; i < count; i++) print start + i }')" ||
+    awk -v s="$HUNK_START" -v c="$HUNK_COUNT" '/^@@ / { split($3, at, ","); start = substr(at[s], length("+") + 1); count = (at[c] == "") ? 1 : at[c]; for (i = 0; i < count; i++) print start + i }')" ||
     die "cannot read the diff of $1"
   [ -n "$added" ] || return 1
   git -C "$top" show "$head:$1" | ADDED="$added" FILE="$1" perl -e '
@@ -159,4 +163,5 @@ dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
 prod="$(project_key "$KEY_PROD_BRANCH")"
 [ -n "$dev" ] && [ "$dev" != "${prod:-$LIB_DEFAULT_BRANCH}" ] || ask "one-way, and the project has no dev branch separate from production"
 what="$(door_reason "$door")"
-echo "$OUT_PRODUCTION${what:-$NO_REASON}"
+[ -n "$what" ] || ask "one-way, and $NO_REASON"
+echo "$OUT_PRODUCTION$what"
