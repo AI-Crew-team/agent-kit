@@ -10,6 +10,7 @@ readonly EXIT_REFUSED=1
 readonly EXIT_USAGE=2
 readonly MIN_ALLOW_ENTRIES=3
 readonly ROOT_CHILD_PREFIX=/tmp/scratch-clean-test-child-
+readonly IN_TEMP_LABEL_ARGS=2
 sc="$src/kit/bin/stages/scratch-clean"
 base="$(mktemp -d)"; base="$(cd "$base" && pwd -P)"
 hroot="$(mktemp -d)"; hroot="$(cd "$hroot" && pwd -P)"
@@ -205,10 +206,24 @@ mkdir -p "$base/work/holder"; git_ -C "$main" worktree add -q "$base/work/holder
 out="$(run "$base/work/holder")"; rc=$?; check "folder that holds a worktree" "$EXIT_REFUSED" "$rc"
 [ -f "$base/work/holder/other" ] && [ -d "$base/work/holder/wt-inner" ] || { echo "  a refused path lost files"; fails=$((fails+1)); }
 git_ -C "$main" worktree remove "$base/work/holder/wt-inner"
-# A repository made wholly inside the roots: clean goes without a trace; uncommitted files and commits no remote has are held.
+# A repository made wholly inside the roots: one with no commit and no file goes without a trace; uncommitted files and commits
+# no remote has are held, also when it has no remote at all: that is the only copy.
 mkdir -p "$base/work/own"; git_ -C "$base/work/own" init -q; echo a >"$base/work/own/a"; git_ -C "$base/work/own" add a; git_ -C "$base/work/own" commit -q -m "chore: first"
 held_before="$(held_count)"
-out="$(run "$base/work/own")"; rc=$?; check "clean scratch repository" 0 "$rc"; same_ "clean scratch repository holds nothing" "$held_before" "$(held_count)"
+out="$(run "$base/work/own")"; rc=$?; check "scratch repository with no remote" 0 "$rc"; same_ "no remote: the line" "removed $base/work/own" "$out"
+[ ! -e "$base/work/own" ] || { echo "  a scratch repository with no remote is still there"; fails=$((fails+1)); }
+own_held="$(held_find "$base/work/own")" && [ "$(git_ -C "$own_held" log --format=%s -n 1 2>/dev/null)" = "chore: first" ] || { echo "  a commit of a repository with no remote was deleted"; fails=$((fails+1)); }
+mkdir -p "$base/work/empty"; git_ init -q "$base/work/empty/plain"; git_ init -q --bare "$base/work/empty/bare.git"; held_before="$(held_count)"
+out="$(run "$base/work/empty")"; rc=$?; check "empty scratch repositories" 0 "$rc"; same_ "empty scratch repositories hold nothing" "$held_before" "$(held_count)"
+git_ init -q "$base/work/seed"; git_ -C "$base/work/seed" commit -q --allow-empty -m "chore: seed"; mkdir -p "$base/work/bares"; git_ clone -q --bare "$base/work/seed" "$base/work/bares/b.git"; git_ -C "$base/work/bares/b.git" remote remove origin
+git_ init -q "$base/work/st"; git_ -C "$base/work/st" commit -q --allow-empty -m "chore: first"; echo s >"$base/work/st/a"; git_ -C "$base/work/st" add a; git_ -C "$base/work/st" stash -q
+out="$(run "$base/work/bares" "$base/work/st")"; rc=$?; check "a bare repository and a stash, no remote" 0 "$rc"
+held_find "$base/work/bares" >/dev/null || { echo "  a bare repository with commits was deleted"; fails=$((fails+1)); }
+held_find "$base/work/st" >/dev/null || { echo "  a stash of a repository with no remote was deleted"; fails=$((fails+1)); }
+# A link named with a slash at its end is still the link: it goes, and what it points to stays.
+mkfile "$base/work/lnk-target/f"; ln -s "$base/work/lnk-target" "$base/work/lnk"
+out="$(run "$base/work/lnk/")"; rc=$?; check "a link with a slash" 0 "$rc"
+[ ! -L "$base/work/lnk" ] && [ -f "$base/work/lnk-target/f" ] || { echo "  a link with a slash took its target"; fails=$((fails+1)); }
 mkdir -p "$base/work/own2"; git_ -C "$base/work/own2" init -q; echo a >"$base/work/own2/a"
 out="$(run --dry-run "$base/work/own2")"; rc=$?; check "dry run on a scratch repository with uncommitted files" 0 "$rc"
 contains "dry run line" "would remove $base/work/own2" "$out"; [ -f "$base/work/own2/a" ] || { echo "  the dry run removed a scratch repository"; fails=$((fails+1)); }
@@ -254,6 +269,75 @@ out="$(run)"; rc=$?; check "no arguments" "$EXIT_USAGE" "$rc"
 out="$(run --dry-run)"; rc=$?; check "dry run without a path" "$EXIT_USAGE" "$rc"
 out="$(run --bogus "$base/work")"; rc=$?; check "unknown option" "$EXIT_USAGE" "$rc"
 out="$(run --help)"; rc=$?; check "--help" 0 "$rc"; contains "--help shows usage" "Usage: kit/bin/stages/scratch-clean" "$out"
+
+# A link that leads out, among several arguments, and a root as an argument: each is refused and the real file stays.
+mkfile "$outside/several/f"; mkfile "$base/work/s1/f"; ln -s "$outside/several" "$base/work/leads-out"
+out="$(run "$base/work/s1" "$base/work/leads-out")"; rc=$?; check "a link that leads out among arguments" "$EXIT_REFUSED" "$rc"
+contains "the link is refused" "refused $base/work/leads-out:" "$out"
+[ -f "$outside/several/f" ] && [ -L "$base/work/leads-out" ] || { echo "  the link or its real target went"; fails=$((fails+1)); }
+mkfile "$base/work/s2/f"
+out="$(run "$base/work/s2" "$base")"; rc=$?; check "a temp root among arguments" "$EXIT_REFUSED" "$rc"
+contains "the root is refused" "refused $base:" "$out"; [ -d "$base/work" ] || { echo "  the root was emptied"; fails=$((fails+1)); }
+
+# A TMPDIR at the home folder, above it or at / is no root, so nothing under the home folder becomes a temp file.
+fake_home="$outside/fake-home"; mkfile "$fake_home/project/f"
+for bad in "$fake_home" "$outside" /; do
+  out="$(HOME="$fake_home" TMPDIR="$bad" "$sc" "$fake_home/project" 2>&1)"; rc=$?; check "TMPDIR=$bad" "$EXIT_REFUSED" "$rc"
+  contains "TMPDIR=$bad refused" "refused $fake_home/project:" "$out"
+  [ -f "$fake_home/project/f" ] || { echo "  TMPDIR=$bad let a file under the home folder go"; fails=$((fails+1)); mkfile "$fake_home/project/f"; }
+  HOME="$fake_home" TMPDIR="$bad" "$sc" --in-temp "$fake_home/project" >/dev/null 2>&1; check "--in-temp, TMPDIR=$bad" "$EXIT_REFUSED" "$?"
+done
+# Outside the system's temp folders a TMPDIR counts only when it is named like one, so a TMPDIR set at a project does not
+# open it. The account's own home folder counts too, whatever HOME says.
+mkfile "$fake_home/project/src/f"
+for bad in "$fake_home/project" "$fake_home/project/src/.."; do
+  out="$(HOME="$fake_home" TMPDIR="$bad" "$sc" "$fake_home/project/src" 2>&1)"; rc=$?; check "TMPDIR at a project" "$EXIT_REFUSED" "$rc"
+  [ -f "$fake_home/project/src/f" ] || { echo "  TMPDIR at a project let its files go"; fails=$((fails+1)); mkfile "$fake_home/project/src/f"; }
+done
+real_home="$(perl -MUser::pwent -e 'print getpwuid($<)->dir')"
+out="$(HOME=/nonexistent TMPDIR="$real_home" "$sc" --dry-run "$src" 2>&1)"; rc=$?; check "TMPDIR at the account's home, HOME faked" "$EXIT_REFUSED" "$rc"
+mkfile "$fake_home/temp-monitor/src/f"
+out="$(HOME="$fake_home" TMPDIR="$fake_home/temp-monitor" "$sc" "$fake_home/temp-monitor/src" 2>&1)"; rc=$?; check "TMPDIR at a project named temp-monitor" "$EXIT_REFUSED" "$rc"
+for good in tmp .tmp Temp; do
+  mkfile "$fake_home/$good/a/f"
+  out="$(HOME="$fake_home" TMPDIR="$fake_home/$good" "$sc" "$fake_home/$good/a" 2>&1)"; rc=$?; check "TMPDIR named $good" 0 "$rc"
+done
+# A home folder that is a temp root or above it, inside a system root, keeps its root.
+mkfile "$base/child2/f"
+out="$(HOME="$base" "$sc" "$base/child2" 2>&1)"; rc=$?; check "TMPDIR=HOME under a system root" 0 "$rc"
+
+# --in-temp: says by its exit code whether every PATH lies where scratch-clean may remove things. It prints nothing and removes nothing.
+in_temp() {   # in_temp LABEL WANT PATH...
+  local label="$1" want="$2" got rc; shift "$IN_TEMP_LABEL_ARGS"
+  got="$("$sc" --in-temp "$@" 2>&1)"; rc=$?; check "--in-temp $label" "$want" "$rc"
+  if [ "$want" = 0 ] && [ -n "$got" ]; then echo "  --in-temp $label printed: $got"; fails=$((fails+1)); fi
+}
+mkfile "$base/it/dir/f"; mkfile "$outside/it/f"
+ln -s "$outside/it" "$base/it/out-link"; ln -s "$base/it/dir" "$base/it/in-link"; ln -s "$base/it/nowhere" "$base/it/dangling"
+in_temp "an existing folder" 0 "$base/it/dir"
+[ -f "$base/it/dir/f" ] || { echo "  --in-temp removed something"; fails=$((fails+1)); }
+in_temp "a missing path" 0 "$base/it/no/such/folder"
+in_temp "a missing child of /tmp" 0 "$ROOT_CHILD_PREFIX$$-none"
+in_temp "a link to a temp folder" 0 "$base/it/in-link"
+in_temp "a folder with uncommitted files (no git scan)" 0 "$base/it"
+in_temp "a root" "$EXIT_REFUSED" "$base"
+in_temp "a root with a slash" "$EXIT_REFUSED" "$base/"
+in_temp "a root as root/." "$EXIT_REFUSED" "$base/."
+in_temp "/" "$EXIT_REFUSED" /
+in_temp "outside" "$EXIT_REFUSED" "$outside/it"
+in_temp "missing outside" "$EXIT_REFUSED" "$outside/it/none"
+in_temp "a link that leads out" "$EXIT_REFUSED" "$base/it/out-link"
+in_temp "below a link that leads out" "$EXIT_REFUSED" "$base/it/out-link/none"
+in_temp "a dangling link" "$EXIT_REFUSED" "$base/it/dangling"
+in_temp "below a dangling link" "$EXIT_REFUSED" "$base/it/dangling/x"
+in_temp "a relative path" "$EXIT_REFUSED" it/dir
+in_temp ".. in the missing rest" "$EXIT_REFUSED" "$base/it/none/../dir"
+in_temp "one bad path of two" "$EXIT_REFUSED" "$base/it/dir" "$outside/it"
+in_temp "a session's tasks folder" "$EXIT_REFUSED" "$base/claude-9/p/s/tasks"
+mkdir -p "$base/held-here"
+AGENT_KIT_HELD="$base/held-here" "$sc" --in-temp "$base/held-here" >/dev/null 2>&1; check "--in-temp the holding folder" "$EXIT_REFUSED" "$?"
+in_temp "no path" "$EXIT_USAGE"
+in_temp "an option" "$EXIT_USAGE" --dry-run "$base/it"
 
 # The files around the tool: auto mode allows it (after the defaults and the earlier entry), the global rules and the README name it.
 am="$src/kit/settings/claude/automode.json"

@@ -12,6 +12,8 @@
 # Refuses, in this order, and the first refusal wins:
 #   - a call it cannot read whole: a command over MAX_COMMAND_BYTES (the matchers are slow on one), and a shell or file
 #     write that the tool cut short (Grok above 131072 bytes). A file write of any size still has its path checked.
+#   - an rm the deny list refuses, of temp files only (../temp-rm): the answer is the command to run instead. temp-rm
+#     refuses nothing the list does not, and when it fails or says nothing the checks go on.
 #   - what settings/claude/deny.json lists, all of it (a tool's own rules drop some entries): ../agy-guard/denied.pl holds
 #     commands against the Bash entries, and paths and command words against the Read entries. An Edit entry applies to the
 #     files a writing call names, anchored at the tool's own settings folder where Claude's entry is anchored at its own,
@@ -70,6 +72,8 @@ readonly MAPS_DIR=maps
 readonly GUARDS="merge-word push-guard kill-guard bg-job"
 readonly SHAPE_NESTED=nested
 readonly PUSH_GUARD=push-guard
+readonly TEMP_RM=temp-rm
+readonly TEMP_RM_WORD=rm
 readonly OWNER_GUARDS=" merge-word push-guard "   # the guards the owner's word opens
 readonly LIB_REL=../../bin/lib.sh
 readonly OWNER_READER_REL=../../bin/landing/owner-record.sh
@@ -213,6 +217,14 @@ ask_guard() {
   jq -r '.hookSpecificOutput | select(.permissionDecision == "deny") | .permissionDecisionReason' <<<"$answer"
 }
 
+# temp_rm_reason COMMAND FOLDER: what temp-rm says about an rm; nothing when it says nothing or breaks off.
+temp_rm_reason() {
+  local input answer
+  input="$(jq -nc --arg c "$1" --arg d "$2" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}')" || return 0
+  answer="$(ask_guard "$TEMP_RM" "$input")" || return 0
+  printf '%s' "${answer#"$TEMP_RM: "}"
+}
+
 # The whole check: prints the deny, or nothing. It ends with status 0 only with a verdict (guard.sh): a program that cannot
 # run or fails ends it with another one.
 check() {
@@ -256,6 +268,13 @@ check() {
   # Each path as given, trimmed, expanded and resolved.
   local paths
   paths="$(jq -r -L "$HERE/$MAPS_DIR" --arg d "$cwd" --arg h "$HOME" 'include "common"; .paths[] | path_forms($d; $h)[]' <<<"$request")" || exit 1
+
+  # Before the deny list, which refuses the same commands with no other way.
+  if [[ "$cmd" == *"$TEMP_RM_WORD"* ]] && ! reads_powershell; then
+    local instead
+    instead="$(temp_rm_reason "$cmd" "$cwd")"
+    [ -z "$instead" ] || deny "$shape" "command-guard ($TEMP_RM): $instead"
+  fi
 
   local deny_file="$HERE/$DENY_REL" table rules rule shown deny_json="{}"
   if [ -f "$deny_file" ]; then deny_json="$(cat "$deny_file")" || exit 1; fi

@@ -95,7 +95,7 @@ Leave other defects out of this change. Classify each as `Critical`, `Bug`, `Wor
 
 - The full reproduction passes, and slow code meets its target. The regression test passes, or you explained why there is none.
 - Delete your marked log lines one by one, search until the marker is gone, then read the diff. Do not restore the whole file from version control, because that also discards uncommitted work.
-- Stop the processes you started by recorded process ID, and delete your own temporary files by exact path. This needs no permission. A verification driver's `cleanup` does it for its own processes. For anything you did not create, list it and wait for a yes.
+- Stop the processes you started by recorded process ID, and delete your own temporary files by exact path, temp folders with `kit-bin/stages/scratch-clean PATH...` (`kit-bin` is in the agent config folder), since `rm -r` is refused. This needs no permission and no mention. A verification driver's `cleanup` does it for its own processes. For anything you did not create, list it and wait for a yes.
 - State the proven cause in your last message and in the commit or change request text. You may commit to a short-lived branch unasked. A long-lived branch needs a request.
 
 ## Where your job ends

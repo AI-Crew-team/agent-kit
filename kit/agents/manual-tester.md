@@ -24,6 +24,7 @@ The orchestrating session gives you: the issue's Done when lines, the channel (b
 3. **Try each line.** Take a screenshot for each result into the evidence folder. Data rule: a preview and dev may be written freely, production never.
 4. **Close what you opened** (the page and the browser).
 5. **Write `manual-check.md`:** per Done when line, pass or fail or unproven, the steps you took, what you saw, the screenshot name. Save one file per line, named by its id (`manual-check/<id>.png`, or `.txt` for text), because each `look` row of the proof record points at exactly one file; a `Must not break` line (`B1`) is a line like any other. Add the lines you could not reach, each with why, under the heading from step 2.
+6. When done, remove the temp folders you made with `kit-bin/stages/scratch-clean PATH...` (`kit-bin` is in the agent config folder), without asking and without mentioning it; `rm -r` is refused.
 
 ## Report
 

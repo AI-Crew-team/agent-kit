@@ -53,6 +53,21 @@ has "why row: names the holding folder or the later sweep" 'held|holding|later s
 hasnt "why row: no counts, general words only" '[0-9]{'"$MIN_DIGITS"',}|hundred|nine days' "$row"
 hasnt "why row: the old 'only a refused removal ends as one' is gone" 'only a refused removal ends as one' "$row"
 
+# --- the yes and the cleanup rule agree: temp things and the agent's own work need none ---------------------------------------------
+has "rule: the yes covers processes not started, the owner's files and unknown origin" '(kill|delete|prune)[^.]*process you (did not|didn.t) start[^.]*(my|the owner.s) files[^.]*unknown origin[^.]*wait for my yes' "$R"
+has "rule: temporary things of this work need no yes" 'temporary things[^.]*work made[^.]*no yes' "$R"
+has "rule: still kills by PID, never by pattern" 'kill by PID, never by pattern' "$R"
+hasnt "rule: no more yes before killing or deleting anything" 'delete or prune anything' "$R"
+has "rule: a refused rm -r is not the owner's no" 'refused .rm -r.[^.]{0,'"$GAP_CLOSE"'}not? (my|the owner.s) no|refused .rm -r. isn.t my no' "$R"
+has "rule: ignored build output stays and goes with its worktree, unmentioned" 'ignored build output[^.]*worktree[^.]*(mention|ask)' "$R"
+hasnt "rule: build output is not handed to scratch-clean" 'build output[^.]{0,'"$GAP_CLOSE"'}scratch-clean' "$R"
+# The agents and the skill that make temp folders carry one line, word for word.
+readonly TEMP_LINE='When done, remove the temp folders you made with `kit-bin/stages/scratch-clean PATH...` (`kit-bin` is in the agent config folder), without asking and without mentioning it; `rm -r` is refused.'
+for f in "$k"/agents/{reviewer,builder,test-author,manual-tester}.md "$k/skills/adversarial-tester/SKILL.md"; do
+  hasf "$f: removes its temp folders with scratch-clean" "$TEMP_LINE" "$(cat "$f")"
+done
+hasf "diagnosing-bugs: names scratch-clean for its temp folders" 'kit-bin/stages/scratch-clean PATH...' "$(cat "$k/skills/diagnosing-bugs/SKILL.md")"
+
 # --- B5: no Cleaned: line, kept line or leftover in a stop block or last message ------------------------------------------------------
 for f in "$st" "$tpl" $(for s in $stages; do ls "$k/skills/$s/"*.md; done); do
   hasntf "$f: no Cleaned: line" 'Cleaned:' "$(flat "$f")"

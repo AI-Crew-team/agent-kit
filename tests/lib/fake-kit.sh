@@ -3,7 +3,7 @@
 # A made-up kit for the suites of the install targets: the real bin, guard hooks and session reminder, fake rules, skills and deny list.
 # Source it after lib.sh. fake_kit KIT BRAIN makes both folders.
 readonly FAKE_META='metadata:\n  origin: own\n  licence: own\n  share: yes\n'
-readonly -a GUARD_HOOKS=(command-guard agy-guard merge-word push-guard kill-guard bg-job)
+readonly -a GUARD_HOOKS=(command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm)
 
 fake_skill() {   # fake_skill DIR NAME TOOLS [FRONTMATTER-LINE]
   mkdir -p "$1/$2"

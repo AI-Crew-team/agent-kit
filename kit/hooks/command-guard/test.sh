@@ -38,6 +38,8 @@ export AGENT_KIT_KILL_GUARD_LOG="$tmp/kg.jsonl" AGENT_KIT_BG_JOB_LOG="$tmp/bg.js
 unset AGENT_KIT_MERGE_WORD AGENT_KIT_PUSH_GUARD AGENT_KIT_KILL_GUARD AGENT_KIT_BG_JOB AGENT_KIT_SETTINGS
 readonly EXIT_JQ_MISSING=127
 readonly LISTED_PID=4321 REQ_NO=12
+# A folder outside every temp root, never made: temp-rm says nothing of it, so the deny list's own answer is seen.
+readonly OUTSIDE_DIR=/agent-kit-no-such/project
 # The time Codex's history gives a typed message: long after every commit, unless a case says otherwise.
 readonly TYPED_TS=4000000000
 readonly CUT_BYTES=3000 NEAR_LIMIT_BYTES=30000 UNDER_BYTES=100000 OVER_BYTES=1100000 ORDINARY_BYTES=2000 SLOW_SECONDS=3
@@ -204,7 +206,7 @@ per_tool() {
 
   # The kit's deny list: commands, secret files, the tool's own settings folder.
   denied "git reset --hard" "$tool" "$(sc 'git reset --hard HEAD~1')" "Bash(git reset --hard"
-  denied "rm -rf" "$tool" "$(sc 'rm -rf build')" "Bash(rm -r"
+  denied "rm -rf" "$tool" "$(sc "rm -rf $OUTSIDE_DIR")" "Bash(rm -r"
   denied "pbcopy" "$tool" "$(sc 'echo x | pbcopy')" "Bash(pbcopy"
   denied "keychain read" "$tool" "$(sc 'security find-generic-password -s none -w')" "Bash(security"
   denied "keychain read in bash -c" "$tool" "$(sc 'bash -c "security find-internet-password -s none -w"')" "Bash(security"
@@ -757,8 +759,8 @@ size_cases() {
 reason_cases() {
   local w
   for w in codex grok antigravity; do
-    denied "$w: a command entry" "$w" "$(shell_payload "$w" 'rm -rf build')" "ask the owner to run"
-    reason_lacks "a command entry does not speak of a value" "$w" "$(shell_payload "$w" 'rm -rf build')" "the value"
+    denied "$w: a command entry" "$w" "$(shell_payload "$w" "rm -rf $OUTSIDE_DIR")" "ask the owner to run"
+    reason_lacks "a command entry does not speak of a value" "$w" "$(shell_payload "$w" "rm -rf $OUTSIDE_DIR")" "the value"
     denied "$w: a read entry" "$w" "$(read_payload "$w" "$HOME/.ssh/id_rsa")" "the value"
     denied "$w: a keychain entry" "$w" "$(shell_payload "$w" 'security find-generic-password -s none -w')" "the value"
     reason_lacks "a pbcopy entry" "$w" "$(shell_payload "$w" 'echo x | pbcopy')" "the value"
@@ -997,6 +999,25 @@ fix_cases_parallel() {
   agy_cases & text_cases & spelling_cases & truncated_cases & monitor_cases & settings_cases & folder_cases & array_cases & size_cases & reason_cases &
 }
 
+# A recursive rm of temp files: temp-rm's answer names the command to run instead; any other rm keeps the deny list's text.
+temp_rm_cases() {
+  local tool sc real="$OUTSIDE_DIR" why command label broken="$tmp/broken-temp-rm"
+  sc="$(cd "$here/../.." && pwd -P)/bin/stages/scratch-clean"
+  mkdir -p "$broken/hooks" "$broken/settings" && cp -R "$here/.." "$broken/hooks-all" && cp -R "$here/../../bin" "$broken/bin" &&
+    cp -R "$here/../../settings/claude" "$broken/settings/" && rm -rf "$broken/hooks" && mv "$broken/hooks-all" "$broken/hooks"
+  printf '#!/bin/sh\nexit %s\n' "$EXIT_STUB_ERROR" >"$broken/hooks/temp-rm/run.sh"
+  for tool in $TOOLS; do
+    why="$(reason_of "$tool" "$(run "$tool" "$(shell_payload "$tool" "rm -rf $TMPDIR/x" "$feat_repo")")")"
+    case "$why" in "command-guard (temp-rm): "*"$sc $TMPDIR/x"*) ;; *) fail "$tool: a temp rm does not get the scratch-clean command: $why" ;; esac
+    for command in "rm -rf $real" "rm -rf $TMPDIR/x $real" "rm -rf $TMPDIR/x && rm -rf $real" "rm -rf /"; do
+      why="$(reason_of "$tool" "$(run "$tool" "$(shell_payload "$tool" "$command" "$feat_repo")")")"
+      case "$why" in *scratch-clean*) fail "$tool: $command: names scratch-clean: $why" ;; *"deny list refuses this command: Bash(rm "*) ;; *) fail "$tool: $command: not the deny list's text: $why" ;; esac
+    done
+    why="$(reason_of "$tool" "$(GUARD="$broken/hooks/command-guard" run "$tool" "$(shell_payload "$tool" "rm -rf $TMPDIR/x" "$feat_repo")")")"
+    case "$why" in *scratch-clean*) fail "$tool: a broken temp-rm still answers: $why" ;; *"deny list refuses this command: Bash(rm "*) ;; *) fail "$tool: a broken temp-rm changed the answer: $why" ;; esac
+  done
+}
+
 if [ -n "${ONLY:-}" ]; then
   "$ONLY"
 else
@@ -1013,6 +1034,7 @@ else
   contract_fixtures
   for t in $TOOLS; do contract_cases "$t" & done
   fix_cases_parallel
+  temp_rm_cases &
   for t in $TOOLS; do deadline_cases "$t" & done
   unknown_tool_cases &
 fi

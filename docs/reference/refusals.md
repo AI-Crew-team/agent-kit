@@ -9,7 +9,7 @@ When a command is refused, the agent sees the reason and what to do instead. You
 ## In your tool
 
 - **Claude Code** has everything on this page.
-- **Antigravity, Codex and Grok** have `merge-word`, `push-guard`, `kill-guard`, `bg-job` and the blocked files and commands. One check, `command-guard`, runs them all. In Codex and Grok you have to [turn it on](tools.md#turn-the-check-on).
+- **Antigravity, Codex and Grok** have `merge-word`, `push-guard`, `kill-guard`, `bg-job`, `temp-rm` and the blocked files and commands. One check, `command-guard`, runs them all. In Codex and Grok you have to [turn it on](tools.md#turn-the-check-on).
 
 ## Merging
 
@@ -44,6 +44,8 @@ So keep the branch protection of GitHub or GitLab on.
 
 `merge-word`, `push-guard`, `kill-guard` and `command-guard` refuse the command when they run out of time or a program they use fails. The agent then runs the command again by itself, as a separate call.
 
+`temp-rm` only adds to the refusal of a recursive `rm`. When it breaks, the plain refusal stays.
+
 What happens when a program is missing depends on the tool:
 
 - **Claude Code:** without `jq` or `perl` the command runs unchecked. For `push-guard` the same is true without `git`.
@@ -66,8 +68,9 @@ The lists are made from the kit's own files.
 | `merge-word` | Merging a pull or merge request, with the code host's own tools or the kit's merge command, until your latest message approves it, and then only the commit you were shown. A question or an earlier "merge" does not count. | `AGENT_KIT_MERGE_WORD=off` |
 | `push-guard` | A push straight to a branch that others rely on: `main`, `master`, `develop`, `dev`, `staging`, `prod`, `production`, `release`, `release/*` and the ones your project names. After your "merge" the development branch may be pushed, never forced. A new tag needs your word too. | `AGENT_KIT_PUSH_GUARD=off` |
 | `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
+| `temp-rm` | A recursive `rm` of temporary files or a finished worktree stays refused, and the refusal names the command that removes them. | `AGENT_KIT_TEMP_RM=off` |
 | `round-limit` | A third review of the same change without your yes, or a second one for a small change. | `AGENT_KIT_ROUND_LIMIT=off` |
-| `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard` and `bg-job` and blocks the files and commands listed below. | - |
+| `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job` and `temp-rm` and blocks the files and commands listed below. | - |
 | `bg-job` | Starting a command in the background in a way that never tells the agent when it ends. | `AGENT_KIT_BG_JOB=off` |
 
 ### Sends a reply back
