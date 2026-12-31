@@ -1613,10 +1613,10 @@ parts_json() {
   jq -c --arg parts "$part_list" --arg cl "$CLIENTS_DIR" --arg cp "$CLIENT_PARTS" --argjson prof "$profiles_json" '
     ($parts | split(" ")) as $names | ($cp | split(" ")) as $clients | .part_stacks as $ps
     | def pth: . as $n | if ($clients | index($n)) != null then "\($cl)/\($n)" else $n end;
-    [ $names[] | . as $n | ($n | pth) as $d | {key: $n, value: ({path: $d, check: (if ($ps[$n].lint // "") != "" then "\($ps[$n].check) && \($ps[$n].lint)" else $ps[$n].check end)}
+    [ $names[] | . as $n | ($n | pth) as $d | {key: $n, value: (({path: $d, check: (if ($ps[$n].lint // "") != "" then "\($ps[$n].check) && \($ps[$n].lint)" else $ps[$n].check end)}
         + ([ "lint", "format", "up", "test" ] | map(select($ps[$n][.] != null and $ps[$n][.] != "") | {(.): $ps[$n][.]}) | add // {})
         + {test_paths: [ $ps[$n].test_paths[] | "\($d)/\(.)" ], runtime_paths: [ $ps[$n].runtime_paths[] | "\($d)/\(.)" ]})
-        + (if $prof[$n] != null then {profile: $prof[$n]} else {} end)} ]
+        + (if $prof[$n] != null then {profile: $prof[$n]} else {} end))} ]
     | from_entries' "$answers"
 }
 
