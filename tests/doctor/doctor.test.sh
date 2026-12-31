@@ -17,6 +17,7 @@ fixture   # $tmp/repo with bin/ copied, fake denylist, git repo
 mkdir -p "$repo/kit/bin" "$repo/kit/skills/alpha" "$repo/kit/hooks/guard" "$repo/kit/rules" "$repo/kit/settings/claude"
 cp -R "$src"/kit/bin/. "$repo/kit/bin/"; cp "$src/kit/budgets.json" "$repo/kit/"
 kit="$repo/kit"; prof="$tmp/profile"; mkdir -p "$prof"
+export T3CODE_HOME="$tmp/no-t3" AGENT_KIT_SETTINGS="$tmp/no-settings.json"   # not this machine's T3 Code or settings
 printf -- '---\nname: alpha\ndescription: Does alpha things.\nmetadata:\n  origin: own\n  licence: MIT\n  share: yes\n---\nBody\n' >"$kit/skills/alpha/SKILL.md"
 printf 'origin: own\nlicence: MIT\nshare: yes\n' >"$kit/hooks/guard/meta.yaml"
 echo 'exit 0' >"$kit/hooks/guard/test.sh"

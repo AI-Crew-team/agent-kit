@@ -26,8 +26,8 @@ readonly LOOP_SET=1
 readonly VALUE_TRUE='[true]'
 readonly VALUE_FALSE='[false]'
 readonly VALUE_ABSENT='[]'
-readonly KEY_VALUE_FILTER='if type != "object" then error elif has($k) then [.[$k]] else [] end'
 readonly ONE_OBJECT_FILTER='if length == 1 and (.[0] | type) == "object" then .[0] else error end'
+readonly KEY_VALUE_FILTER="$ONE_OBJECT_FILTER"' | if has($k) then [.[$k]] else [] end'
 readonly TMP_TEMPLATE=.agent-kit-settings.XXXXXX
 
 file="$(wt_settings_file)"
@@ -68,7 +68,7 @@ command="$(printf '%q' "$here/$TOOL") $SET_FLAG"
 how="Decide it once for this machine: \`$command true\` (a finished stage opens the next stage's thread in T3 Code) or \`$command false\` (it prints the next command)"
 value="$VALUE_ABSENT"
 if [ -e "$file" ] || [ -L "$file" ]; then
-  value="$(jq -c --arg k "$SETTING_KEY" "$KEY_VALUE_FILTER" "$file" 2>/dev/null)" || value=""
+  value="$(jq -cs --arg k "$SETTING_KEY" "$KEY_VALUE_FILTER" "$file" 2>/dev/null)" || value=""
 fi
 case "$value" in
   "$VALUE_TRUE") exit "$EXIT_APPLIES" ;;

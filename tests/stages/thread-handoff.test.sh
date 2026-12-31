@@ -92,7 +92,7 @@ for body in '"true"' '1' '0' 'null' '"on"' '"yes"' '[true]' '{}' '"false"'; do
   on "{\"thread_handoff\": $body}"
   run "value $body: one stderr line" "$EXIT_NO" AGENT_KIT_SETTINGS="$settings" T3CODE_THREAD_ID="$THREAD_ID"; one_line "value $body"
 done
-for body in 'not json' '[]' '"text"' 'true' 'false' 'null' '{"thread_handoff": true'; do
+for body in 'not json' '[]' '"text"' 'true' 'false' 'null' '{"thread_handoff": true' '{} {}'; do
   on "$body"
   run "file [$body]" "$EXIT_NO" AGENT_KIT_SETTINGS="$settings" T3CODE_THREAD_ID="$THREAD_ID"; one_line "file [$body]"
 done

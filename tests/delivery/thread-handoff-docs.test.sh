@@ -42,6 +42,7 @@ done
 # --- stages.md and the skills point to it where they print the next command --------------------------------------------------------
 hasf "stages.md points to t3-handoff.md" 't3-handoff.md' "$stages"
 hasf "stages.md names the setting" 'thread_handoff' "$stages"
+for f in "$doc" "$stages"; do needs_line "$f: the stop block names an undecided setting" "$f" 'thread-handoff:' 'stderr' 'undecided' 'review before continuing'; done
 for f in "$plan" "$build" "$play"; do
   hasf "$f points to t3-handoff.md" 't3-handoff.md' "$f"
   hasf "$f names the script" 'stages/thread-handoff' "$f"

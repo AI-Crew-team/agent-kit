@@ -8,7 +8,8 @@ How a stage hands over to the next one in T3 Code: it opens the next stage's thr
 
 1. Ask the owner one question and wait: when a stage ends in T3 Code, shall it open the next stage's thread itself, or print the command to type? Say that the answer holds for every project on this machine and is asked once.
 2. Store the answer with `kit-bin/stages/thread-handoff --set true` or `--set false`. It keeps the file's other keys. Never run it without the owner's answer.
-3. When the line or `--set` says the file cannot be read or written, show the owner that line and wait until the file is right. Never replace the file.
+3. When the line or `--set` says the file cannot be read as a JSON object, show the owner that line and wait until they corrected the file. Never replace it.
+4. When `--set` cannot write (a sandbox, a read-only folder), give the owner that command to run themselves, then go on with the work.
 
 No line means there is nothing to decide: go on. An explicit `false` is a decision, and nobody asks again.
 
