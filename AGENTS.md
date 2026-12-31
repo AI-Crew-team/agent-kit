@@ -15,7 +15,9 @@ The kit is developed, tested and released in this repository. It is written for 
 - While working, run only the affected suites: `bin/tests-affected` (`--list` shows them). A commit runs no suite.
 - The full run happens at a release: pushing a tag runs every suite without a valid pass on that commit (`bin/release-gate`) and refuses the push when one fails.
 - Suites live one folder deep by area (`tests/<area>/*.test.sh`). `tests/live/` calls real services and runs only at a tag. `tests/launcher.test.sh` and `tests/package.test.sh` test the installer and the Windows package.
-- The suites of the code checks that need oxlint or Vue skip without them. To run them, set `AGENT_KIT_TEST_NODE_MODULES` to a `node_modules` folder that holds `oxlint` and `vue`; it is only read. Set it for a release run too (the tag push); nothing sets it for you.
+- A suite that lacks a tool ends as `SKIP`, with the reason under it. That is no pass: the run exits 1, and a tag push is refused. In a suite, say it with `incomplete` and end with `end_suite` (`tests/results/incomplete.sh`).
+- The suites of the code checks need oxlint and Vue: set `AGENT_KIT_TEST_NODE_MODULES` to a `node_modules` folder that holds `oxlint` and `vue`; it is only read. Set it for a release run too (the tag push); nothing sets it for you.
+- `tests/linux-*.test.sh` count on Linux only. On a Mac they end as `PENDING`, and the tag push names them. Run them on Linux at that commit, with the tools of `packaging/fetch-linux-tools`, before the Linux packages are published.
 - `.github/workflows/windows.yml` runs the kit on a real Windows computer, for branches with `windows` in their name.
 
 ## Release

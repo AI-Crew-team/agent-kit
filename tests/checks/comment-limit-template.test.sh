@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # kit/templates/project/lint/eslint/: the comment-limit rule a project copies and a README; the rule's RuleTester test
 # lies in tests/fixtures/, as a copied folder holds no test file. The existing lint/ README points at the folder. Text checks on the files, then (when node is on PATH) the rule file is loaded
-# and used. The part that lints code with the rule needs the `eslint` package: it runs when node can resolve it (NODE_PATH or the
-# folder tests are run from) and says "skipped" when it cannot. The rule file must hold no home path.
+# and used. The part that lints code with the rule needs the ESLint that mise.toml pins; without it the suite is
+# incomplete. The rule file must hold no home path.
 source "$(dirname "$0")/../lib/lib.sh"
+readonly SEARCH_DEPTH=7
 d="$src/kit/templates/project/lint/eslint"
 rule="$d/comment-limit.js"; rtest="$src/tests/fixtures/comment-limit/comment-limit.test.js"; readme="$d/README.md"
 for f in "$rule" "$rtest" "$readme"; do
@@ -72,7 +73,7 @@ if [ -f "$rule" ] && command -v node >/dev/null 2>&1; then
   cat >"$tmp/lint.cjs" <<'NODE_EOF'
 const { pathToFileURL } = require('node:url')
 let Linter
-try { ({ Linter } = require('eslint')) } catch { console.log('eslint-missing'); process.exit(0) }
+try { ({ Linter } = require(process.argv[3])) } catch { console.log('eslint-missing'); process.exit(0) }
 import(pathToFileURL(process.argv[2]).href).then(({ default: rule }) => {
   const linter = new Linter()
   const run = (code) => linter.verify(code, [{ plugins: { local: { rules: { 'comment-limit': rule } } }, rules: { 'local/comment-limit': 'error' } }])
@@ -84,14 +85,16 @@ import(pathToFileURL(process.argv[2]).href).then(({ default: rule }) => {
   console.log(wrong.length ? 'lint-bad ' + wrong.join(' | ') : 'lint-ok')
 })
 NODE_EOF
-  out="$(node "$tmp/lint.cjs" "$tmp/rule.mjs" 2>&1)"
+  eslint_root="$(mise -C "$src" where npm:eslint 2>/dev/null)" || eslint_root=""
+  api=""; [ -z "$eslint_root" ] || api="$(find -L "$eslint_root" -maxdepth "$SEARCH_DEPTH" -type f -path "*/node_modules/eslint/lib/api.js" 2>/dev/null | head -n 1)"
+  out="$(node "$tmp/lint.cjs" "$tmp/rule.mjs" "${api:-eslint}" 2>&1)"
   case "$out" in
-    eslint-missing) echo "  skipped: node cannot resolve the eslint package here, so the rule was not run on sample code (set NODE_PATH to a node_modules folder that has eslint to run it)" ;;
+    eslint-missing) incomplete "the ESLint that mise.toml pins is not here, so the rule did not run on sample code; run mise install" ;;
     lint-ok) ;;
     *) echo "  the rule on sample code: $out"; fails=$((fails+1)) ;;
   esac
 else
-  command -v node >/dev/null 2>&1 || echo "  skipped: node is not on PATH, so the rule file was not loaded or run"
+  command -v node >/dev/null 2>&1 || incomplete "node is not on PATH, so the rule file was not loaded or run"
 fi
 
-exit "$fails"
+end_suite "$fails"

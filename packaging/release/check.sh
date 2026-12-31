@@ -110,8 +110,8 @@ check_variable() {
   fi
 }
 
-# Without oxlint or vue the suites of the code checks skip and count as passed. The gate runs them in another folder,
-# so a relative path finds nothing there.
+# Without oxlint or vue the suites of the code checks end as SKIP and the gate refuses, for a rehearsal too: said here, before
+# the long steps. The gate runs them in another folder, so a relative path finds nothing there.
 check_node_modules() {
   local dir="${AGENT_KIT_TEST_NODE_MODULES:-}" missing=""
   step "oxlint and vue for the suites of the code checks"
@@ -121,9 +121,8 @@ check_node_modules() {
       [ -d "$dir/$VUE_PATH" ] || missing="${missing:-$dir has no vue}" ;;
     *) missing="AGENT_KIT_TEST_NODE_MODULES is not set to the full path of a node_modules folder" ;;
   esac
-  if [ -z "$missing" ]; then step_done; return 0; fi
-  [ "$REHEARSAL" -eq 1 ] || fail "$missing; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder with oxlint and vue"
-  step_done "$missing: the suites that need oxlint or vue stay unproved"
+  [ -z "$missing" ] || fail "$missing; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder with oxlint and vue"
+  step_done
 }
 
 check_formula() {

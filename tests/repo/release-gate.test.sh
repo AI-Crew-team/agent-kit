@@ -9,9 +9,11 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 repo="$tmp/repo"; git init -q -b main "$repo"
 git -C "$repo" config user.email t@example.com; git -C "$repo" config user.name t
 mkdir -p "$repo/bin" "$repo/tests"; cp "$src/bin/release-gate" "$repo/bin/"
-# The fake suite runner reports where it ran and exits with the code in tests/rc (committed per commit).
+# An older tag: its runner has no RESULT_PROTOCOL line, so its lines are read as they were (tests/results/release-gate-results.test.sh has
+# the newer runner). The fake suite runner reports where it ran and exits with the code in tests/rc (committed per commit).
 printf '#!/usr/bin/env bash\necho "suites ran in $(basename "$(dirname "$(cd "$(dirname "$0")/.." && pwd)")")/$(basename "$(cd "$(dirname "$0")/.." && pwd)") rc=$(cat "$(dirname "$0")/rc")"\nexit "$(cat "$(dirname "$0")/rc")"\n' >"$repo/tests/run.sh"
 chmod +x "$repo/tests/run.sh"; echo 0 >"$repo/tests/rc"
+printf "# a suite\n" >"$repo/tests/one.test.sh"
 git -C "$repo" add -A; git -C "$repo" commit -qm green; git -C "$repo" tag v1
 green="$(git -C "$repo" rev-parse HEAD)"
 echo 1 >"$repo/tests/rc"; git -C "$repo" commit -qam red; git -C "$repo" tag v2

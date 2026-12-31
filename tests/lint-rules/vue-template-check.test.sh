@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kit/templates/project/lint/vue/template-check.mjs: logic, text and values in Vue templates, run for real from a copy of
 # the lint/ folder. The "cannot run" exit is tested everywhere; the rest needs a Vue compiler, which the kit does not ship:
-# AGENT_KIT_TEST_NODE_MODULES names a node_modules folder that holds `vue`. Without it that part prints SKIP.
+# AGENT_KIT_TEST_NODE_MODULES names a node_modules folder that holds `vue`. Without it the suite is incomplete.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=1 EXIT_CANNOT=2
 readonly ONE=1 TWO=2 THREE=3
@@ -37,8 +37,8 @@ grep -qE ':class.*:style' "$src/kit/templates/project/lint/README.md" || { echo 
 
 modules="${AGENT_KIT_TEST_NODE_MODULES:-}"
 if [ -z "$modules" ] || [ ! -d "$modules/vue" ]; then
-  echo "SKIP: no Vue compiler; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds vue"
-  exit $((fails > 0))
+  incomplete "no Vue compiler; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds vue"
+  end_suite "$fails"
 fi
 mkdir -p "$tmp/app/node_modules"; ln -s "$modules/vue" "$tmp/app/node_modules/vue"
 
@@ -143,4 +143,4 @@ const label = "Not a template";
 </script>
 <style>.a::after { content: "Hi"; }</style>'
 run "$tmp/app" none;              check "no template" "$EXIT_CLEAN" "$rc"
-exit $((fails > 0))
+end_suite "$fails"

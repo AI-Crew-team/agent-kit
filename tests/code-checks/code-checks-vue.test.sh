@@ -17,8 +17,8 @@ run_check vue-template --update-baseline; broken "no compiler, update" compiler
 
 modules="${AGENT_KIT_TEST_NODE_MODULES:-}"
 if [ -z "$modules" ] || [ ! -d "$modules/vue" ]; then
-  echo "SKIP: no Vue compiler; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds vue"
-  exit $((fails > 0))
+  incomplete "no Vue compiler; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds vue"
+  end_suite "$fails"
 fi
 
 new_repo vue
@@ -85,4 +85,4 @@ put src/A.vue '<template>' "<p v-if='a === \"x\"' :id='\"open\"'>{{ \"Sample tex
 run_check vue-template; clean "single to double quotes"
 put src/A.vue '<template>' '<p v-if="a === `x`" :id="`open`">{{ `Sample text` }}</p>' '</template>'
 run_check vue-template; clean "quotes to a template without placeholders"
-exit $((fails > 0))
+end_suite "$fails"

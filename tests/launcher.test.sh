@@ -134,7 +134,7 @@ if has_pty; then
   lacks "picker: esc starts nothing" "STUB " "$picked"
   lacks "picker: esc is not success" "PICK-EXIT=0" "$picked"
 else
-  echo "  SKIP the list picker: no script(1) that gives a terminal here"
+  incomplete "the list picker: no script(1) that gives a terminal here"
 fi
 
 # --- update ----------------------------------------------------------------------------------------------------------

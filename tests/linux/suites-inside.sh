@@ -26,6 +26,11 @@ readonly NEEDS_ESLINT='^tests/(code-checks/code-checks-(eslint|files|repo|stray)
 readonly NEEDS_NODE_SQLITE='^tests/report/(service|e2e)\.test\.sh$'
 # The Windows shim for jq passes -b, which jq has since 1.7.
 readonly NEEDS_JQ_BINARY='^tests/windows/shims\.test\.sh$'
+# They end as SKIP without a node_modules folder that holds oxlint and Vue (AGENT_KIT_TEST_NODE_MODULES) or the pinned ESLint.
+# The computer of the change and of the release has them.
+readonly NEEDS_OXLINT='^tests/(code-checks/code-checks-(oxlint|templates|vue)|lint-rules/(literal-rule-oxlint|vue-template-check)|checks/comment-limit-template|scaffold-checks/review-tools|project-checks/follow-steps)\.test\.sh$'
+# These three need the tools that build packages: the build job (build.sh) runs them. linux-wrapper needs none and runs here.
+readonly NEEDS_PACKAGE_TOOLS='^tests/linux-(package|repo|publish)\.test\.sh$'
 
 case "$1" in
 prepare)
@@ -54,16 +59,18 @@ run)
   export PATH="$gitleaks_dir:$PATH"
   cp -R "$REPO" "$HOME/kit"
   cd "$HOME/kit"
-  left_out="$NEEDS_TOOLCHAINS|$NEEDS_GO|$NEEDS_ESLINT"
+  left_out="$NEEDS_TOOLCHAINS|$NEEDS_GO|$NEEDS_ESLINT|$NEEDS_OXLINT|$NEEDS_PACKAGE_TOOLS"
   node -e 'require("node:sqlite")' 2>/dev/null || left_out="$left_out|$NEEDS_NODE_SQLITE"
   jq -bn . >/dev/null 2>&1 || left_out="$left_out|$NEEDS_JQ_BINARY"
   mkdir "$HOME/tmp"
   log="$HOME/run.log" status=0
   # Every SUITE_PARTS-th suite, so that a slow area is spread over the parts. tests/live/ calls real services.
   all="$(git ls-files 'tests/*.test.sh' | grep -v '^tests/live/' | awk -v parts="$SUITE_PARTS" -v part="$part" 'NR % parts == part % parts')"
-  suites="$(grep -vE "$left_out" <<<"$all")"
+  suites="$(grep -vE "$left_out" <<<"$all" || true)"
+  # without a name tests/run.sh would run every suite
+  [ -n "$suites" ] || { echo "part $part of $SUITE_PARTS has no suite to run" | tee "$report/excerpt"; exit 1; }
   skipped="$(grep -E "$left_out" <<<"$all" | tr '\n' ' ' || true)"
-  echo "node $(node --version), $(git --version), $(jq --version), mise is a pass-through; not run here: ${skipped:-nothing}" >"$report/notes"
+  echo "node $(node --version), $(git --version), $(jq --version), mise is a pass-through; left to the computers that have their tools: ${skipped:-nothing}" >"$report/notes"
   # shellcheck disable=SC2086  # one word per suite
   TMPDIR="$HOME/tmp" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS" timeout --signal=KILL "$SUITE_SECONDS" bash tests/run.sh $suites >"$log" 2>&1 || status=$?
   cat "$log"
@@ -80,12 +87,12 @@ run)
       done
     else
       echo "Failing suites:"
-      grep '^FAIL ' "$log" || echo "(none named; tests/run.sh ended with $status)"
-      # a FAIL line, then the suite's log indented by two spaces
+      grep -E '^(FAIL|SKIP) ' "$log" || echo "(none named; tests/run.sh ended with $status)"
+      # a FAIL or SKIP line, then the suite's log or its reasons, indented by two spaces
       awk -v keep="$LOG_LINES" '
         function flush(   i) { if (name != "") { print ""; print name; for (i = (n > keep ? n - keep : 0); i < n; i++) print line[i] } name = ""; n = 0 }
-        /^FAIL / { flush(); name = $0; next }
-        /^pass / { flush(); next }
+        /^(FAIL|SKIP) / { flush(); name = $0; next }
+        /^(pass|PENDING) / { flush(); next }
         name != "" { line[n++] = $0 }
         END { flush() }' "$log"
     fi

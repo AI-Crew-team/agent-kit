@@ -193,7 +193,7 @@ same "the --rev refusal wrote nothing" "$before" "$(runo list)"
 check "record: --rev equal to HEAD (full sha)" 0 "$(rec $dep --rev "$(g rev-parse HEAD)")"
 check "has after record at HEAD" 0 "$(has $dep)"
 
-# --- a fail row never counts ----------------------------------------------------------------------------------------------
+# --- a fail row after a pass takes the pass away, until the next pass ---------------------------------------------------------
 mutate kit/bin/tool-a
 check "record --result fail" 0 "$(rec $dep --result fail)"
 out="$(runo list)"; contains "list shows the fail row" "$(printf '%s\t%s\tfail' "$dep" "$(runo key $dep)")" "$out"
@@ -202,8 +202,23 @@ out="$(runo missing $dep)"; same "missing counts a fail row as missing" "$dep" "
 check "record --result pass" 0 "$(rec $dep --result pass)"
 check "has after the pass" 0 "$(has $dep)"
 check "a later fail row for the same key" 0 "$(rec $dep --result fail)"
-check "does not take the pass away" 0 "$(has $dep)"
+check "takes the pass away" 1 "$(has $dep)"
+out="$(runo missing $dep)"; same "missing lists the suite whose latest row is a fail" "$dep" "$out"
+check "a pass after the repair" 0 "$(rec $dep --result pass)"
+check "restores it" 0 "$(has $dep)"
 undo; undo
+
+# --- a file's mode belongs to the key: a script that lost its executable bit keeps its blob --------------------------------------
+check "record before the mode change" 0 "$(rec $dep)"
+key="$(runo key $dep)"
+chmod +x "$repo/kit/bin/tool-a"; g add kit/bin/tool-a
+[ "$(runo key $dep --index)" != "$key" ] || { echo "  key --index: a staged mode change keeps the key"; fails=$((fails+1)); }
+check "has --index after a staged mode change" 1 "$(has $dep --index)"
+g commit -qm "mode only"
+[ "$(runo key $dep)" != "$key" ] || { echo "  key: a committed mode change keeps the key"; fails=$((fails+1)); }
+check "has after a committed mode change" 1 "$(has $dep)"
+undo
+check "has with the old mode back" 0 "$(has $dep)"
 
 # --- tree mode: the key is the tree, the suite name is `tree` ------------------------------------------------------------------
 g checkout -q -f main

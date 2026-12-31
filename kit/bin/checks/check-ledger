@@ -19,7 +19,7 @@
 #   ID in a sixth column, and `has --tree --identity ID` counts only a pass row with that same ID: a legacy row, a row without
 #   one and a row of another check prove nothing. `has --tree` without --identity matches a tree pass of any identity (a
 #   diagnostic); every consumer of a project's full check (lib.sh, check_pass_valid) passes it.
-#   Suite mode: the key is the sha256 of `path<TAB>blob` for the suite's inputs at REF: the suite file; every tracked
+#   Suite mode: the key is the sha256 of `path<TAB>mode<TAB>blob` for the suite's inputs at REF: the suite file; every tracked
 #   file whose path, path without a leading `kit/`, or `<area>/<name>` (for kit/<area>/<name>/...) the suite text
 #   contains; the guard files (below); every file those source (`source X`, `. X`, a node import or require; a bare name is
 #   the file beside the sourcing file when there is one, else every tracked file of that name); and every file in
@@ -38,10 +38,10 @@
 #   any other file there leaves the suite's key as it was. `guard` lists them, one per line.
 #   A glob that is exactly `bin/*` in a tool (a hook trigger filter, a layout scan) brings in none of those files; a suite's
 #   own `bin/*` does.
-#   Tree rows (--tree) of one key are read in the order written, and the latest relevant row decides: a `fail` row after a
-#   pass cancels it (a fail row with no identity, or the same one, counts against a tree pass of that identity), and a pass
-#   after a fail restores it. A suite's fail row never counts: it does not take away a suite's pass. A pass row is never
-#   refreshed by a reader: a cached pass is copied to no new row.
+#   The rows of one key are read in the order written, and the latest relevant row decides: a `fail` row after a pass
+#   cancels it (on --tree, a fail row with no identity, or the same one, counts against a pass of that identity), and a pass
+#   after a fail restores it. A suite's run that ended red or without a tool it needs is recorded as a fail. A pass row is
+#   never refreshed by a reader: a cached pass is copied to no new row.
 #   last: prints `RESULT EPOCH` of the latest relevant row, however old (exit 1, nothing printed, when the key has none); the
 #   readers in lib.sh use it to carry a pass's own time into a copy of it.
 #   has: exit 0 when the latest relevant row is a pass less than 7 days old; nothing on stdout. record: refuses
@@ -141,7 +141,7 @@ if [ "$sub" != "$SUB_MISSING" ] && [ "$sub" != "$SUB_GUARD" ]; then
 fi
 
 # The engine: one awk for the whole run. It reads the tree listing, closes the inputs of every suite given (each file's
-# references are found once and reused), and for each suite writes `path<TAB>blob` of its inputs in path order to
+# references are found once and reused), and for each suite writes `path<TAB>mode<TAB>blob` of its inputs in path order to
 # $OUT_PREFIX<n> (mode keys), or prints the paths (mode inputs), or prints the guard files (mode guard).
 read -r -d '' ENGINE <<'AWK'
 function globre(t,   r, i, ch) {
@@ -377,7 +377,7 @@ BEGIN {
     for (i = 1; i <= np; i++) {
       p = allp[i]
       if (!(p in vis)) continue
-      if (mode == "inputs") print p; else print p "\t" blob[p] > file
+      if (mode == "inputs") print p; else print p "\t" mode_of[p] "\t" blob[p] > file
     }
     if (mode != "inputs") { close(file); print file > keylist }
   }
@@ -407,18 +407,18 @@ compute_keys() {
 printf '%s' "$suites" >"$tmp/suites"
 
 # ledger_scan MODE over $tmp/keys: the latest relevant row of a key decides (rows are read in the order written). A pass row
-# counts when its identity fits and, except for `last`, it is less than a week old; a fail row counts only on the tree key,
-# when its identity is empty or fits. have exits 0 when the first key's latest row is a pass; missing prints the suites whose latest row is not;
+# counts when its identity fits and, except for `last`, it is less than a week old; a fail row counts when its
+# identity is empty or fits (only tree rows have one). have exits 0 when the first key's latest row is a pass; missing prints the suites whose latest row is not;
 # last prints `RESULT EPOCH` of the first key's latest row, or exits 1 when it has none.
 ledger_scan() {
   local file="$ledger"; [ -f "$file" ] || file=/dev/null
-  awk -F'\t' -v mode="$1" -v now="$now" -v week="$week" -v pass="$RESULT_PASS" -v fail="$RESULT_FAIL" -v ident="$identity" -v tree_suite="$TREE_SUITE" '
+  awk -F'\t' -v mode="$1" -v now="$now" -v week="$week" -v pass="$RESULT_PASS" -v fail="$RESULT_FAIL" -v ident="$identity" '
     FILENAME == ARGV[1] { kn[++n] = $1; kk[n] = $2; want[$1 "\t" $2] = 1; next }
     {
       key = $1 "\t" $2
       if (!(key in want)) next
       if ($3 == pass) { if (ident != "" && $6 != ident) next; if (mode != "last" && now - $4 >= week) next }
-      else if ($3 == fail) { if ($1 != tree_suite || (ident != "" && $6 != "" && $6 != ident)) next }
+      else if ($3 == fail) { if (ident != "" && $6 != "" && $6 != ident) next }
       else next
       res[key] = $3; ep[key] = $4
     }

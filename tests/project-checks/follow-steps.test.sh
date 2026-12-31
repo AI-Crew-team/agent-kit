@@ -22,8 +22,8 @@ readonly WRAP=' && (\n<the command that is there>\n)'
 readonly FORM_PATTERN='(bash|node) .*<the command that is there>[^)]*\)'
 
 real="${AGENT_KIT_TEST_NODE_MODULES:-}"
-if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
-else real=""; echo "  skipped: no real oxlint and Vue compiler, so no old finding in a .ts or .vue file is checked"; fi
+if [ -n "$real" ] && [ -x "$real/.bin/oxlint" ] && [ -d "$real/vue" ]; then export PATH="$real/.bin:$PATH" NODE_PATH="$real"
+else real=""; incomplete "no real oxlint and Vue compiler, so no old finding in a .ts or .vue file is checked; set AGENT_KIT_TEST_NODE_MODULES"; fi
 # pile COUNT: that many files in one folder
 pile() { local i; for ((i = 1; i <= $1; i++)); do put "$PILE_FOLDER/part$i.ts" 'export {};'; done; }
 
@@ -156,4 +156,4 @@ every_note() {
 project shown 'make check'
 every_note agrees
 every_note by_hand
-exit "$fails"
+end_suite "$fails"

@@ -3,10 +3,12 @@
 # left behind. The kit ships no oxlint: AGENT_KIT_TEST_NODE_MODULES names a node_modules folder that holds it. oxlint
 # cannot be told to ignore disable comments, so that case is tested under ESLint only.
 # reads: kit/templates/project/lint
+# shellcheck source=../results/incomplete.sh
+source "$(dirname "$0")/../results/incomplete.sh"
 oxlint="${AGENT_KIT_TEST_NODE_MODULES:-}/.bin/oxlint"
 if [ -z "${AGENT_KIT_TEST_NODE_MODULES:-}" ] || [ ! -x "$oxlint" ]; then
-  echo "SKIP: no oxlint; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds it"
-  exit 0
+  incomplete "no oxlint; set AGENT_KIT_TEST_NODE_MODULES to a node_modules folder that holds it"
+  end_suite 0
 fi
 # shellcheck source=lib/code-checks.sh
 source "$(dirname "$0")/lib/code-checks.sh"
@@ -43,4 +45,4 @@ run; broken "a file that does not parse" broken.ts
 rm -f "${R:?}/broken.ts"
 put .oxlintrc.json '{"rules":'
 run; broken "a config oxlint cannot read"
-exit $((fails > 0))
+end_suite "$fails"
