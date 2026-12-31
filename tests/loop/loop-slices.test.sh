@@ -23,6 +23,9 @@ readonly OWNER_STATE='State: stopped (owner)'
 readonly STOP_LINE='Stopped by: a stop request in Lanify'
 readonly BRIEFS_STOP='the build session ended without the slice briefs'
 readonly SLICE_BRIEFS_FILE=slice-briefs.md
+readonly STAGE_MODEL=stage-model
+readonly NO_ADAPTER='no adapter' CHECK_UNRUN='could not run' ALREADY_RUNNING='is already running' CONTRADICTS=contradicts
+readonly OTHER_DRIVER_TIMEOUT=200
 
 # --- the stub of the loop's own sessions ----------------------------------------------------------------------------------------
 # Kinds: briefs, finish, build, playtest, critic (no Bash in its tools), resolver. What one does is $S/loop/act/<kind>.<k>
@@ -122,7 +125,7 @@ lscene() {
   printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"%s"\n' "$S/notes" >"$S/notify"; chmod +x "$S/notify"
   export LS_H="$H" LS_REPO="$repo" LS_PWT="$pwt" LS_PARENT="$PARENT" LS_ITEM="$ITEM" LS_IDS="$ids"
   export AGENT_KIT_LOOP_CLAUDE="$tmp/claude-loop" AGENT_KIT_LOOP_CODEX="$tmp/codex-loop" AGENT_KIT_LOOP_NOTIFY="$S/notify"
-  export AGENT_KIT_LOOP_MODEL=stage-model AGENT_KIT_LOOP_CRITIC_MODEL=critic-model
+  export AGENT_KIT_LOOP_MODEL=$STAGE_MODEL AGENT_KIT_LOOP_CRITIC_MODEL=critic-model
   export STARTED_BIN="$src/kit/bin/stages/started"
   loopact critic owner
 }
@@ -311,6 +314,89 @@ scene_halt() {
   done
 }
 
+# --- 6b. slice-run fails while workers run: the loop halts them, since nobody would watch their limits any more ----------------
+# break_slice_run: slices 14 and 15 hang; then the head of 13 gets no readable check, so slice-run cannot go on and ends
+# with 1. Sets hung to the PIDs of the two hung workers and of their sessions.
+break_slice_run() {
+  local i
+  act ${FIRST} hold; act ${SECOND} hang; act ${THIRD} hang
+  lstart "$ITEM"
+  settle workers_up ${FIRST} ${SECOND} ${THIRD} || say "no worker on each of the three slices"
+  hung=""
+  for i in ${SECOND} ${THIRD}; do hung="$hung $(rec "$i" pid) $(cat "$S/active.$i" 2>/dev/null)"; done
+  "$1"
+  echo "$NO_ADAPTER" >"$(cat "$S/cwd.13")/agent-kit.json"
+  release ${FIRST}
+  lwait
+}
+no_worker_left() {
+  local p i
+  for p in $hung; do settle gone "$p" || say "a worker of the failed run is still running (pid $p)"; done
+  for i in ${SECOND} ${THIRD}; do want_state "$i" ready; [ "$(rec "$i" attempt)" = 1 ] || say "slice $i: the halted attempt counts"; done
+}
+scene_driver_fails_running() {
+  need_sr || return
+  lscene driver_fails_running ${FIRST}:- ${SECOND}:- ${THIRD}:-
+  break_slice_run true
+  want_rc "$EXIT_OWNER_STOP"; want_kinds "briefs critic"; want_status "$OWNER_STATE"
+  want_in "slice-run ended with 1" "$CHECK_UNRUN" "$(cat "$S/loop/prompt-critic" 2>/dev/null)"
+  no_worker_left
+}
+# The same when the loop itself then fails (exit 1): its status file cannot be written any more.
+lock_item_folder() { chmod a-w "$H"; }
+scene_loop_fails_running() {
+  need_sr || return
+  lscene loop_fails_running ${FIRST}:- ${SECOND}:- ${THIRD}:-
+  break_slice_run lock_item_folder
+  chmod u+w "$H"
+  want_rc "$EXIT_FAIL"; want_kinds "briefs"
+  no_worker_left
+}
+# start_elsewhere: a slice-run that is not the loop's, in the background, with the two workers hanging. Sets elsewhere, hung.
+start_elsewhere() {
+  local i
+  act ${FIRST} hang; act ${SECOND} hang
+  (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$RUN_LIMIT" "$SR" "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" \
+    --runner claude --model "$STAGE_MODEL" --loop --timeout "$1" </dev/null >"$S/elsewhere" 2>&1) &
+  elsewhere=$!; echo "$elsewhere" >>"$tmp/pids"
+  settle workers_up ${FIRST} ${SECOND} || say "no worker on each slice: $(cat "$S/elsewhere")"
+  hung=""
+  for i in ${FIRST} ${SECOND}; do hung="$hung $(rec "$i" pid) $(cat "$S/active.$i" 2>/dev/null)"; done
+}
+# as_after_briefs: the files and the loop's worktree an earlier briefs session leaves, so that this run starts with slices.
+as_after_briefs() { briefs_done; git -C "$repo" worktree add -q --detach "$S/repo.worktrees/loop-$ITEM" main; }
+workers_live_on() {
+  local p i
+  for p in $hung; do alive "$p" || say "the loop stopped a worker that is not its own (pid $p)"; done
+  for i in ${FIRST} ${SECOND}; do want_state "$i" running; done
+}
+scene_other_driver() {   # slice-run exits 2, another driver holds the lock: its workers live on
+  need_sr || return
+  lscene other_driver
+  as_after_briefs
+  start_elsewhere "$OTHER_DRIVER_TIMEOUT"
+  lrun "$ITEM"
+  want_rc "$EXIT_OWNER_STOP"; want_kinds "critic"
+  want_in "slice-run ended with 2" "$ALREADY_RUNNING" "$(cat "$S/loop/prompt-critic" 2>/dev/null)"
+  workers_live_on
+  alive "$elsewhere" || say "the other driver is gone"
+  kill "$elsewhere" 2>/dev/null; wait "$elsewhere" 2>/dev/null
+  (cd "$repo" && "$SR" "$ITEM" --halt >/dev/null 2>&1)
+}
+scene_refused_call() {   # slice-run exits 2 for a call that contradicts the run: nothing is halted
+  need_sr || return
+  lscene refused_call
+  as_after_briefs
+  start_elsewhere "$QUICK_WAIT"
+  wait "$elsewhere" 2>/dev/null
+  export AGENT_KIT_LOOP_MODEL="$OTHER_MODEL"
+  lrun "$ITEM"
+  want_rc "$EXIT_OWNER_STOP"; want_kinds "critic"
+  want_in "slice-run ended with 2" "$CONTRADICTS" "$(cat "$S/loop/prompt-critic" 2>/dev/null)"
+  workers_live_on
+  (cd "$repo" && "$SR" "$ITEM" --halt >/dev/null 2>&1)
+}
+
 # --- 7. a person stopped a worker from Lanify: the loop ends, with no critic and no notification ------------------------------
 scene_lanify() {
   need_sr || return
@@ -441,7 +527,7 @@ scene_briefs_partial() { briefs_stop partial ${SECOND}; }
 scene_briefs_bad() { briefs_stop badbrief ${SECOND}; }
 
 export AGENT_KIT_LOOP_STAGE_TIMEOUT="$SESSION_LIMIT"
-scenes order three stopped resolve resolve_cap resume driver_error halt lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
+scenes order three stopped resolve resolve_cap resume driver_error halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
   briefs_nothing briefs_partial briefs_bad
 [ "$fails" = 0 ] && echo "loop-slices: all tests pass"
 exit "$((fails > 0))"
