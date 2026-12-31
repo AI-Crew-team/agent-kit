@@ -349,6 +349,20 @@ tool_env "T3CODE_HOME=$T3CODE_HOME CODEX_HOME=$CODEX_HOME GROK_HOME=$GROK_HOME"
 passes "Codex with the owner's merge" "CODEX_THREAD_ID=$SID" catch-up main
 refuses "the loop" "AGENT_KIT_LOOP=1" "loop" catch-up main
 refuses "the loop in an approved session" "AGENT_KIT_LOOP=1 CODEX_THREAD_ID=$SID" "loop" catch-up main
+# a marked branch (stages/loop-branch) is the loop, with no variable at all
+lb="$src/kit/bin/stages/loop-branch"
+if [ -x "$lb" ]; then
+  terminal_only() { procs "ttys001 -zsh"; write_procs 1; (cd "$flow" && bash -c 'source "$1"; require_owner_terminal' _ "$src/kit/bin/lib.sh") >/dev/null 2>&1; }
+  terminal_only || bad "require_owner_terminal refuses a plain terminal on a branch nobody marked"
+  (cd "$flow" && "$lb" add "feat/$ITEM-x" >/dev/null 2>&1) || bad "loop-branch add failed"
+  ! terminal_only || bad "require_owner_terminal passes on a marked branch"
+  refuses "a marked branch, in a plain terminal" "A=1" "loop" catch-up main
+  in_terminal codex; refuses "a marked branch in an approved session" "CODEX_THREAD_ID=$SID" "loop" catch-up main
+  (cd "$flow" && "$lb" remove "feat/$ITEM-x" >/dev/null 2>&1)
+else
+  bad "marked branch: kit/bin/stages/loop-branch is missing"
+fi
+in_terminal codex
 refuses "a sandbox with no session" "CODEX_SANDBOX=seatbelt" "" catch-up main
 refuses "Grok's marker with no session" "GROK_AGENT=1" "" catch-up main
 refuses "a session nobody knows" "CODEX_THREAD_ID=thread-123" "" catch-up main

@@ -401,6 +401,19 @@ handoff off
 pass "handoff off: a done heading asks for nothing" "$parent_done"
 handoff on
 AGENT_KIT_LOOP=1 pass "in the loop: a done heading asks for nothing" "$parent_done"
+# A marked branch (stages/loop-branch) in the call's folder is the loop: what AGENT_KIT_LOOP=1 silences, the mark silences.
+lb="$here/../../bin/stages/loop-branch"
+if [ -x "$lb" ]; then
+  was="$(g branch --show-current)"
+  g switch -q -c loop-work
+  (cd "$repo" && "$lb" add loop-work >/dev/null 2>&1) || { echo "  loop-branch add failed"; fails=$((fails + 1)); }
+  pass "a marked branch: a done heading asks for nothing" "$parent_done"
+  got="$(run $'Run next\n1. /clear\n2. `/build '"$ITEM_PARENT"$'`')"
+  case "$got" in *"$NO_THREAD_PHRASE"*) echo "  a marked branch still asks for a thread: $got"; fails=$((fails + 1)) ;; esac
+  g switch -q "$was"
+else
+  echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails + 1))
+fi
 unset AGENT_KIT_SETTINGS T3CODE_THREAD_ID TRANSCRIPT
 
 [ "$fails" = 0 ] && echo "next-step: all tests pass"
