@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bin/release check vX: every refusal before it starts a workflow, with no workflow started and no tag made; the order of the
+# bin/release check vX: every refusal of its early checks (the Homebrew formula among them), with no workflow started and no tag made; the order of the
 # steps; runs that are used again; a failed run, a failed gate and a main that moved leave no tag; success makes the tag on
 # the commit and pushes nothing. Stand-ins: stubs.sh and fake-gh.sh beside it.
 source "$(dirname "$0")/stubs.sh"
@@ -112,6 +112,16 @@ for missing in oxlint vue; do
   refused_cheaply "node_modules without $missing" "$missing"
 done
 NODE_MODULES="$work/node_modules"
+
+# --- the Homebrew formula on the release commit (bin/check-formula)
+new_case formula-stale; echo "# changed" >>"$repo/homebrew/agent-kit.sh"; commit_main "fix: the launcher" push
+refused "the launcher changed since the formula's revision" 'revision'
+is "stale formula: no Windows build" 0 "$(calls '^build-windows-package')"
+is "stale formula: no gate" 0 "$(calls '^release-gate')"
+new_case formula-moved; echo "# changed" >>"$repo/homebrew/agent-kit.sh"; commit_main "fix: the launcher" push
+write_formula "$repo" "$(g rev-parse HEAD)"; commit_main "chore: point the formula at it" push
+release check "$VERSION"
+is "formula moved to the new launcher: exit code" "$RC_DONE" "$rc"
 
 # --- success, and the order
 new_case ok; head="$(g rev-parse HEAD)"; refs="$(origin_refs)"; state '.hide_new = 1'
