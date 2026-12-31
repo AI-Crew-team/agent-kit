@@ -9,7 +9,7 @@ source "$src/tests/prerequisites/two-repos-lib.sh"
 command -v sqlite3 >/dev/null 2>&1 || incomplete "sqlite3 is not installed: the T3 Code record was not tried"
 readonly FEATURE=12 FIRST=13 SECOND=ABC-7 OTHER=14 FOREIGN=6
 # Request numbers. In app: FEATURE's, FOREIGN's, and one whose record there names FIRST.
-readonly APP_FEATURE=27 APP_FOREIGN=31 APP_ONLY=48
+readonly APP_FEATURE=27 APP_FOREIGN=31 APP_OTHER=34 APP_ONLY=48
 # In api: FIRST, FEATURE, OTHER, branch name alone, record alone, two ids, a branch with no id and no record.
 readonly API_FIRST=41 API_FEATURE=42 API_OTHER=43 API_BY_BRANCH=45 API_BY_RECORD=46 API_TWO=47 API_UNKNOWN=99
 readonly WEB_SECOND=51 WEB_FIRST=53 WEB_FEATURE=54 ELSE_FIRST=61
@@ -63,6 +63,7 @@ link_of() { echo "https://$(identity "$1")/pull/$2"; }   # link_of REPO NUMBER
 record "$app" app "feat/$FEATURE-one" "$FEATURE" "$APP_FEATURE"
 record "$app" app "feat/$FOREIGN-x" "$FOREIGN" "$APP_FOREIGN"
 record "$app" app "feat/$FIRST-app" "$FIRST" "$APP_ONLY"
+record "$app" app "feat/$OTHER-app" "$OTHER" "$APP_OTHER"
 record "$api" api "feat/$FIRST-x" "$FIRST" "$API_FIRST"
 record "$api" api "feat/$FEATURE-x" "$FEATURE" "$API_FEATURE"
 record "$api" api "feat/$OTHER-x" "$OTHER" "$API_OTHER"
@@ -219,6 +220,28 @@ grep -qxF "$app|$FEATURE --pairs" "$tool_log" || fail "a prerequisite: want the 
 [ ! -s "$net_log" ] || fail "a prerequisite reached for the network: $(cat "$net_log")"
 export PATH="$real_path" GIT_SSH_COMMAND="$real_ssh"
 
+# --- a home request merged from a folder of another repository: its item is home's, whatever that repository calls the number -----
+: >"$tool_log"
+from_api() {   # from_api LABEL: item 12's request is merged and item 14's is not, by link and by -R, after cd and in api's worktree
+  local by req
+  for by in "$(link_of app "$APP_FEATURE")" "$APP_FEATURE -R $(identity app)" "$APP_FEATURE -R $TWO_OWNER/app"; do
+    allows "$1: home's item 12 after cd" "$app" "$HOME_RUN" "$(in_api "$by")"
+    allows "$1: home's item 12 from a worktree" "$api_wt" "$HOME_RUN" "$(front "$by")"
+  done
+  for req in "$(link_of app "$APP_OTHER")" "$APP_OTHER -R $(identity app)" "$APP_OTHER -R $TWO_OWNER/app"; do
+    denies "$1: home's item 14 after cd" "$app" "$HOME_RUN" "$(in_api "$req")"
+    denies "$1: home's item 14 from a worktree" "$api_wt" "$HOME_RUN" "$(front "$req")"
+  done
+}
+from_api "api knows neither number"
+# api's records give the same numbers the opposite answer, so a look into them shows.
+record "$api" api "feat/$OTHER-same" "$OTHER" "$APP_FEATURE"
+record "$api" api "feat/$FEATURE-same" "$FEATURE" "$APP_OTHER"
+from_api "api has both numbers under other items"
+rm "$api/.git/agent-kit/requests/feat/$OTHER-same.json" "$api/.git/agent-kit/requests/feat/$FEATURE-same.json"
+denies "home's item 14 from home, as before" "$app" "$HOME_RUN" "$(front "$(link_of app "$APP_OTHER")")"
+[ ! -s "$tool_log" ] || fail "a home request from api ran the tool: $(cat "$tool_log")"
+
 # --- several merges in one command: each must pass --------------------------------------------------------------------------------
 both="$(in_api "$API_FIRST") && $(in_web "$WEB_SECOND")"
 allows "two pairs" "$app" "$HOME_RUN" "$both"
@@ -296,6 +319,12 @@ denies "narrowed away from home's item" "$app" "$narrowed" "$(front "$APP_FEATUR
 denies "narrowing opens no third repository" "$app" "$narrowed" "$(in_web "$WEB_FIRST")"
 to_feature="$(transcript "$ship" "$(rec "$app" "merge #$FEATURE")" "$(rec "$app" 'what is the status?')")"
 denies "narrowed to 12: api's item 12 stays out" "$app" "$to_feature" "$(in_api "$API_FEATURE")"
+
+# The latest message itself names the pair's id: that is no word for the same number in a third repository.
+named_now="$(transcript "$ship" "$(rec "$app" "merge #$FIRST")")"
+allows "the latest message names a pair" "$app" "$named_now" "$pair_merge"
+refused "the latest message names 13: web's 13" "$app" "$named_now" "$(in_web "$WEB_FIRST")"
+refused "the latest message names 13: an unlisted repository's 13" "$app" "$named_now" "cd $other && $(front "$ELSE_FIRST")"
 
 # A run with no item id is as before, and runs no tool.
 : >"$tool_log"
