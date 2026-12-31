@@ -245,7 +245,7 @@ no_second_draft() {   # no_second_draft LABEL
   is "$1: no second draft" 0 "$(calls '^gh release create')"
   is "$1: one release of the version" 1 "$(state_get "[.releases[] | select(.tag == \"$VERSION\")] | length")"
 }
-new_case unseen-once; tagged "$VERSION"; seed_draft true agent-kit_amd64.deb "package agent-kit_amd64.deb"
+new_case unseen-once; tagged "$VERSION"; seed_draft true
 state '.unseen = 1'
 release finish "$VERSION"
 published_once "not found once"
