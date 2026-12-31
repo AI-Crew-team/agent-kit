@@ -243,6 +243,67 @@ refused "--estimate without a size" --estimate
 run "$NO_FOLDER" --estimate S --reason 'small'; check "--estimate without a handoff folder" "$EXIT_REFUSED" "$rc"
 [ -z "$(find "$feat" -name "$NO_FOLDER-*" 2>/dev/null)" ] || { echo "  --estimate made a handoff folder"; fails=$((fails+1)); }
 
+# --- --parent: a subtask's folder is inside the parent's ----------------------------------------------------------------------------
+readonly CHILD=$ITEM.1
+adapter ''
+item "$ITEM" 'Title: a parent'
+pdir="$feat/$ITEM-thing"; f="$pdir/$CHILD/item.md"
+own_folders() { find "$feat" -maxdepth 1 -name "$CHILD-*"; }
+run "$CHILD" --parent "$ITEM"; check "--parent: no subfolder and no size" "$EXIT_NO_SIZE" "$rc"
+[ ! -e "$pdir/$CHILD" ] || { echo "  reading with --parent made the subtask's folder"; fails=$((fails+1)); }
+run "$CHILD" --parent "$ITEM" --estimate S --reason 'small'; check "--parent --estimate" "$EXIT_OK" "$rc"
+grep -q '^Size estimate: S (small, ' "$f" 2>/dev/null || { echo "  --parent --estimate wrote no estimate to the subtask's item.md"; fails=$((fails+1)); }
+is "--parent --estimate makes no folder under features/" "" "$(own_folders)"
+run "$CHILD" --parent "$ITEM"; check "--parent reads the estimate" "$EXIT_OK" "$rc"; is "--parent reads the estimate" "S${TAB}estimate" "$out"
+run "$CHILD" --parent "#$ITEM" --estimate M --reason 'two areas'; check "--parent #N --estimate again" "$EXIT_OK" "$rc"
+is "--parent --estimate replaces the line" 1 "$(grep -c '^Size estimate:' "$f" 2>/dev/null)"
+mkdir -p "$pdir/$CHILD"; printf 'Size: XS\n' >>"$f"
+run "$CHILD" --parent "$ITEM"; check "--parent reads Size:" "$EXIT_OK" "$rc"; is "--parent reads Size:" "XS${TAB}item" "$out"
+# The order: Size: in the parent's subfolder, then in features/<id>-*, then tracker.size, then Size estimate: in the same two places.
+adapter "$FAKE"; tracker_says "$CHILD" S
+own="$feat/$CHILD-thing/item.md"
+in_parent() { mkdir -p "$pdir/$CHILD"; printf '%s\n' "$@" >"$f"; }
+child_reads() { run "$CHILD" --parent "$ITEM"; check "$1" "$EXIT_OK" "$rc"; is "$1" "$2$TAB$3" "$out"; }
+in_parent 'Size: XS'; item "$CHILD" 'Size: L'
+child_reads "--parent: Size: in the parent's subfolder wins over the item's own" XS item
+in_parent 'Size estimate: M (guess, 2026-01-02)'
+child_reads "--parent: Size: in the item's own folder wins over tracker and estimate" L item
+run "$CHILD" --parent "$NO_FOLDER"; check "--parent without a handoff folder: the own Size:" "$EXIT_OK" "$rc"; is "--parent without a handoff folder: the own Size:" "L${TAB}item" "$out"
+item "$CHILD" 'Size estimate: XL (guess, 2026-01-02)'
+child_reads "--parent: tracker.size wins over both estimates" S tracker
+tracker_silent "$CHILD"
+child_reads "--parent: the estimate of the parent's subfolder comes first" M estimate
+rm -rf "$pdir/$CHILD"
+child_reads "--parent: then the estimate of the item's own folder" XL estimate
+item "$CHILD" 'Size: L'; old="$(cat "$own")"
+run "$CHILD" --parent "$ITEM" --estimate S --reason 'small'; check "--parent --estimate beside an own folder" "$EXIT_OK" "$rc"
+grep -q '^Size estimate: S (small, ' "$f" 2>/dev/null || { echo "  --parent --estimate did not write to the parent's subfolder"; fails=$((fails+1)); }
+is "--parent --estimate leaves the own item.md as it was" "$old" "$(cat "$own")"
+rm -rf "$pdir/$CHILD" "$feat/$CHILD"-*
+adapter "$FAKE"; tracker_says "$CHILD" S
+run "$CHILD" --parent "$ITEM"; check "--parent: the tracker answers" "$EXIT_OK" "$rc"; is "--parent: the tracker answers" "S${TAB}tracker" "$out"
+run "$CHILD" --parent "$NO_FOLDER"; check "--parent without a handoff folder reads on" "$EXIT_OK" "$rc"; is "--parent without a handoff folder reads on" "S${TAB}tracker" "$out"
+tracker_silent "$CHILD"
+run "$CHILD" --parent "$NO_FOLDER"; check "--parent without a handoff folder and no size" "$EXIT_NO_SIZE" "$rc"
+run "$CHILD" --parent "$NO_FOLDER" --estimate S --reason 'small'; check "--parent --estimate without a handoff folder" "$EXIT_REFUSED" "$rc"
+is "--parent without a handoff folder makes none" "" "$(find "$feat" -name "$NO_FOLDER-*" -o -name "$CHILD")"
+
+# parent_usage LABEL NAMED ARGS...: exit 2, and stderr names NAMED
+parent_usage() {
+  local label="$1" named="$2"; shift 2
+  run "$@"; check "$label" "$EXIT_USAGE" "$rc"; contains "$label: says why" "$named" "$err"
+}
+parent_usage "--parent without a value" '--parent' "$CHILD" --parent
+parent_usage "--parent with --route" '--parent' "$CHILD" --parent "$ITEM" --route
+for id in ../escape 'a b' .hidden; do
+  parent_usage "--parent: bad id '$id'" "'$id'" "$CHILD" --parent "$id"
+done
+parent_usage "--parent: empty id" '--parent' "$CHILD" --parent ''
+run -h; contains "-h names --parent" '--parent' "$out"
+
+readonly DOC_COMMAND='item-size <id> --parent <N> --estimate <size> --reason "<why>"'
+grep -qF -- "$DOC_COMMAND" "$src/kit/docs/ship-workflow.md" || { echo "  kit/docs/ship-workflow.md does not name: $DOC_COMMAND"; fails=$((fails+1)); }
+
 # --- usage, bad ids, outside a project -------------------------------------------------------------------------------------
 run; check "no arguments" "$EXIT_USAGE" "$rc"
 run "$ITEM" --nope; check "unknown flag" "$EXIT_USAGE" "$rc"
