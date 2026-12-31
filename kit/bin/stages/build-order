@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# build-order: the slices in `## Build order` of item N's planning-handoff.md. The one parser of the slice order.
+# Usage: kit/bin/stages/build-order N [--first]
+#   Reads <private_dir>/features/N-*/planning-handoff.md in the main worktree. A list line (`-`, `*`, `+`, `1.` or `1)`)
+#   is a slice: its id (Markdown marks and `#` stripped), an optional `(local)`, a title, and `after <id> (<reason>)`
+#   for each predecessor, or `after 12, 13`, or `after 12 and 13`. `after nothing` means none. Reasons are never read as
+#   ids. An indented line belongs to the entry above, and a heading ends the list.
+#   Prints one line per slice in the listed order, tab separated: id, filed or local, predecessors (or -), title.
+#   --first prints only the first slice that comes after nothing.
+#   Exit 0 listed. Exit 1, with one line, on an id listed twice, a predecessor that is not listed, or a cycle. Exit 2 on a
+#   usage error or outside a git worktree. Exit 3, printing nothing, without a handoff folder, a planning-handoff.md or an
+#   entry under the heading.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_USAGE=2
+readonly EXIT_NOTHING=3
+readonly HELP_LINES='2,13p'
+readonly TOOL=build-order
+readonly OPT_FIRST=--first
+readonly PLAN_FILE=planning-handoff.md
+readonly FOLDER_NONE=1
+readonly USAGE="usage: build-order N [--first]"
+
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+n="" first=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "$OPT_FIRST") first=1 ;;
+    -*) die "$USAGE" ;;
+    *) [ -z "$n" ] && [ -n "$arg" ] || die "$USAGE"; n="${arg#\#}" ;;
+  esac
+done
+[ -n "$n" ] || die "$USAGE"
+valid_item_id "$n" || die "'$n' is not an item id (letters, digits, '.', '_' and '-')"
+
+dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
+[ "$rc" -ne "$FOLDER_NONE" ] || exit "$EXIT_NOTHING"
+[ "$rc" -eq 0 ] || exit "$EXIT_USAGE"
+[ -f "$dir/$PLAN_FILE" ] || exit "$EXIT_NOTHING"
+
+# The parser exits with the script's own codes: 0 listed, 1 broken, 3 no entry.
+FIRST="$first" NAME="$TOOL" perl -CSD -e '
+  use strict; use warnings;
+  my $heading = qr/^##[ \t]+Build order[ \t\r]*$/;
+  my $entry = qr/^([ \t]*)(?:[-*+]|[0-9]+[.)])[ \t]+(.*)$/;
+  my $marks = qr/[*_`#\[]*/;
+  my $word = qr/[A-Za-z0-9._-]+/;
+  my (@raw, $on, $indent, $open);
+  while (my $line = <STDIN>) {
+    $line =~ s/[\r\n]+$//;
+    $line =~ s/\t/ /g;
+    if ($line =~ /^#+[ \t]/) { last if $on && @raw; $on = $line =~ $heading; $open = 0; next }
+    next unless $on;
+    if ($line =~ $entry && (!defined $indent || length($1) <= $indent)) {
+      $indent //= length $1;
+      push @raw, $2; $open = 1;
+    } elsif ($open && $line =~ /^[ \t]+(\S.*)$/) { $raw[-1] .= " $1" }
+    elsif ($line =~ /\S/) { $open = 0 }
+  }
+
+  sub broken { print STDERR "$ENV{NAME}: @_\n"; exit 1 }
+  # mask TEXT: TEXT with the inside of every bracket replaced, so the same offsets hold in both.
+  sub mask {
+    my ($depth, $out) = (0, "");
+    for my $c (split //, shift) {
+      $depth-- if $c eq ")" && $depth;
+      $out .= $depth ? "\x01" : $c;
+      $depth++ if $c eq "(";
+    }
+    return $out;
+  }
+
+  my (@slices, %listed);
+  for my $text (@raw) {
+    next unless $text =~ /^$marks($word)/;
+    my $id = $1; my $rest = substr $text, $+[0];
+    $id =~ s/[._-]+$//;
+    next if $id eq "";
+    $rest =~ s/^[*_`\]]*(?:\([^)]*:\/\/[^)]*\))?//;
+    my $kind = $rest =~ s/^\s*\(local\)[*_`]*//i ? "local" : "filed";
+    $rest =~ s/^\s*(?:[:.|\x{2013}\x{2014}-]+(?=\s|$))?\s*//;
+    broken("$id is listed twice") if $listed{$id}++;
+    push @slices, { id => $id, kind => $kind, rest => $rest };
+  }
+  exit 3 unless @slices;
+
+  sub predecessor { my $t = shift; $t =~ s/[._-]+$//; return ($listed{$t} || $t =~ /\d/) ? $t : undef }
+  for my $s (@slices) {
+    my $masked = mask($s->{rest});
+    (my $bare = $masked) =~ s/\(\x01*\)?/ /g;
+    my @parts = split /(?<![\w-])after(?![\w-])/i, $bare, -1;
+    shift @parts;
+    my (@after, %seen);
+    for my $part (@parts) {
+      my $next = qr/^\s+$marks($word)/;
+      while ($part =~ $next) {
+        my $end = $+[0];
+        my $p = predecessor($1);
+        last unless defined $p;
+        push @after, $p unless $seen{$p}++;
+        $part = substr $part, $end;
+        $next = qr/^[*_`\]]*(?:\s*(?:,\s*and\s|,|&|\sand\s))\s*$marks($word)/;
+      }
+    }
+    $s->{after} = \@after;
+
+    my @cuts = (length $masked);
+    push @cuts, $-[0] if $masked =~ /\s\|(?=\s|$)/;
+    push @cuts, $-[0] if $masked =~ /;/;
+    push @cuts, $-[0] if $masked =~ /:\s/;
+    push @cuts, $-[0] if $s->{rest} =~ /\s[(\[]files\b/i;
+    while ($masked =~ /(?<=\s)after(?![\w-])/gi) {
+      my $at = $-[0];
+      (my $tail = substr $masked, $+[0]) =~ s/\(\x01*\)?/ /g;
+      next unless $tail =~ /^\s+$marks($word)/;
+      my $t = $1; $t =~ s/[._-]+$//;
+      if (lc $t eq "nothing" || defined predecessor($t)) { push @cuts, $at; last }
+    }
+    my ($cut) = sort { $a <=> $b } @cuts;
+    my $title = substr $s->{rest}, 0, $cut;
+    $title =~ s/(?:\s+[\x{2013}\x{2014}-]+|[\s,])+$//;
+    $title =~ s/\*\*$// if (() = $title =~ /\*\*/g) % 2;
+    $s->{title} = $title;
+  }
+
+  for my $s (@slices) {
+    for my $p (@{ $s->{after} }) { broken("$s->{id} comes after $p, which is not in the list") unless $listed{$p} }
+  }
+  my %placed;
+  my @left = @slices;
+  while (@left) {
+    my @ready = grep { !grep { !$placed{$_} } @{ $_->{after} } } @left;
+    broken("the order has a cycle: " . join(", ", map { $_->{id} } @left)) unless @ready;
+    $placed{ $_->{id} } = 1 for @ready;
+    @left = grep { !$placed{ $_->{id} } } @left;
+  }
+
+  for my $s (@slices) {
+    next if $ENV{FIRST} && @{ $s->{after} };
+    my $after = @{ $s->{after} } ? join(",", @{ $s->{after} }) : "-";
+    print join("\t", $s->{id}, $s->{kind}, $after, $s->{title}), "\n";
+    last if $ENV{FIRST};
+  }
+' <"$dir/$PLAN_FILE"

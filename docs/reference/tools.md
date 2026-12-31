@@ -118,6 +118,7 @@ These parts work in some tools only:
 | Private project files | Claude Code is sure to read them | The kit writes its section to `CLAUDE.local.md` in every tool. Choose committed files in `/scaffold` instead, so the section is in `AGENTS.md` |
 | Limited helpers | Claude Code | Some helpers, such as the one that looks things up, can only read in Claude Code. Elsewhere a helper gets the same instructions but not the limit |
 | `autoloop` | Claude Code and Codex | Type `/build` and `/playtest` yourself |
+| The closing lines for an item with two or more slices (`kit-bin/stages/parent-command`): the ship command, and `/build <N> slice:<id>` for the first slice | Claude Code, and Codex inside T3 Code | Codex outside T3 Code gets the ship command alone. Grok and Antigravity get `/build <N>` for the full scope: they have no ship lead and no one-slice build |
 | `/build` stopping to ask when its session runs on a model above the middle tier | Claude Code. In Codex only for a higher model, not for a higher effort | Grok has one model for both tiers. In Antigravity this is untested |
 
 `autoloop` in Codex can't use a task tracker that your agent reaches through an MCP server. Run `$build` and `$playtest` yourself for such a project.
