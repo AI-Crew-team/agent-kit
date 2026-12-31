@@ -2,9 +2,9 @@
 # kit/bin/stages/loop on an item with two or more slices: briefs session, then `slice-run`, then finish session, then playtest; one
 # critic for all stopped slices, resolve, answers, halt on TERM, a stop from Lanify, --dry-run and the T3 flags. The loop's own
 # sessions are a stub (AGENT_KIT_LOOP_CLAUDE, AGENT_KIT_LOOP_CODEX); the slice workers and `t3` are the stubs of
-# tests/lib/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
+# tests/slices/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/lib/slice-run-lib.sh"
+source "$src/tests/slices/slice-run-lib.sh"
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
@@ -147,7 +147,7 @@ briefs_done() {   # the files the briefs session leaves
   done
   printf 'Integration branch: %s\nWorktree: %s\n' "$PARENT" "$pwt" >"$H/$SLICE_BRIEFS_FILE"
 }
-need_sr() { S="${S:-$tmp/${FUNCNAME[1]#scene_}}"; [ -x "$SR" ] && return 0; say "missing: kit/bin/stages/slice-run"; return 1; }
+need_sr() { S="${S:-$tmp/${FUNCNAME[1]#scene_}}"; [ -x "$SR" ] && return 0; say "missing: kit/bin/slices/slice-run"; return 1; }
 # lstart ARGS...: the loop from the main folder, in the background, ended by an alarm so that no scene hangs.
 lstart() {
   (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$RUN_LIMIT" "$LOOP" "$@" </dev/null >"$S/out" 2>&1) &
@@ -289,6 +289,17 @@ scene_driver_error() {   # slice-run cannot go on: the loop stops, and the finis
   loopact briefs dirty
   lrun "$ITEM"
   want_rc "$EXIT_OWNER_STOP"; want_kinds "briefs critic"; want_status "$OWNER_STATE"
+}
+
+# A run that starts in the slices phase, before any session made the loop's worktree: the critic still needs it.
+scene_slices_first() {
+  need_sr || return
+  lscene slices_first
+  briefs_done; act ${SECOND} needsinput
+  [ ! -e "$S/repo.worktrees/loop-$ITEM" ] || say "the loop's worktree is there before the run"
+  lrun "$ITEM"
+  want_rc "$EXIT_OWNER_STOP"; want_kinds "critic"; want_state ${SECOND} stopped
+  want_status "$OWNER_STATE"; want_status "Question: $QUESTION"; want_count 1 "$QUESTION" "$S/notes"
 }
 
 # --- 6. TERM halts the workers; the next run goes on on the same branches -----------------------------------------------------
@@ -527,7 +538,7 @@ scene_briefs_partial() { briefs_stop partial ${SECOND}; }
 scene_briefs_bad() { briefs_stop badbrief ${SECOND}; }
 
 export AGENT_KIT_LOOP_STAGE_TIMEOUT="$SESSION_LIMIT"
-scenes order three stopped resolve resolve_cap resume driver_error halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
+scenes order three stopped resolve resolve_cap resume driver_error slices_first halt driver_fails_running loop_fails_running other_driver refused_call lanify dry flags t3 codex codex_t3 small one_slice old_way not_ready \
   briefs_nothing briefs_partial briefs_bad
 [ "$fails" = 0 ] && echo "loop-slices: all tests pass"
 exit "$((fails > 0))"

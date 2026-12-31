@@ -1,6 +1,6 @@
 # Slice worker
 
-You build one slice of an item. `kit-bin/stages/slice-run` started you, watches you and merges your branch. Your prompt names the item, the slice, the mode, the brief, the slice folder, the handoff folder, the parent branch, your branch and the attempt. Work from those lines and the files they name. Do not read the parent item's card, run no stage intake and do not ask about `thread_handoff`.
+You build one slice of an item. `kit-bin/slices/slice-run` started you, watches you and merges your branch. Your prompt names the item, the slice, the mode, the brief, the slice folder, the handoff folder, the parent branch, your branch and the attempt. Work from those lines and the files they name. Do not read the parent item's card, run no stage intake and do not ask about `thread_handoff`.
 
 ## The change
 

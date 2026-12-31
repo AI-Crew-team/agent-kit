@@ -81,14 +81,14 @@ Announce a moment with `kit-bin/stages/tracker-moment <moment> <ids>`. Each id p
 
 With the autoloop on (`kit-bin/stages/autoloop-on <N>`, `kit-docs/stages.md`, "The autoloop"), this stage runs in one of two ways.
 
-- **Typed by the owner for an XS or S** (`kit-bin/stages/autoloop-on <N>` says on, and `AGENT_KIT_LOOP` is not set): start `kit-bin/stages/loop <N>` in the background (`run_in_background`) at once, with no questions and no plan go, wait for it and relay its stops as `/planning` does ("The autoloop" there). An unclear point goes to the critic as a brief gap. An M or larger item still needs `Spec: approved` in loop mode; without it, refuse as above. When `T3CODE_THREAD_ID` is set, add `--t3-provider <ID> --t3-model <ID>` to the loop (your own provider instance and the newest model there that matches the standard tier, found as `kit-docs/t3-handoff.md` step 3 says), so that each slice is built in its own thread. When no model matches, leave both out and say that the slices run as headless sessions. The owner's answer to a `Stopped slice:` goes in with `kit-bin/stages/slice-run <N> --answer <slice>` before the restart, as `/planning` says.
+- **Typed by the owner for an XS or S** (`kit-bin/stages/autoloop-on <N>` says on, and `AGENT_KIT_LOOP` is not set): start `kit-bin/stages/loop <N>` in the background (`run_in_background`) at once, with no questions and no plan go, wait for it and relay its stops as `/planning` does ("The autoloop" there). An unclear point goes to the critic as a brief gap. An M or larger item still needs `Spec: approved` in loop mode; without it, refuse as above. When `T3CODE_THREAD_ID` is set, add `--t3-provider <ID> --t3-model <ID>` to the loop (your own provider instance and the newest model there that matches the standard tier, found as `kit-docs/t3-handoff.md` step 3 says), so that each slice is built in its own thread. When no model matches, leave both out and say that the slices run as headless sessions. The owner's answer to a `Stopped slice:` goes in with `kit-bin/slices/slice-run <N> --answer <slice>` before the restart, as `/planning` says.
 - **In the loop** (`kit-bin/stages/autoloop-on --in-loop <N>` says on): ask no questions and wait for no plan go. An unclear point is a brief gap: write it into the brief with the recommended option taken. After review round 2 only critical findings stop the loop; a slice left with other findings gets `Verdict: merge (autoloop: <n> open findings)`, and each open finding is listed in the slice's review file. A stuck builder, a missing tool or a merge conflict on the integration branch is a stop for the critic, not a question to the owner.
-- **`/build <N> slices:briefs`** (sent only by the loop, for an item with slices): do steps 1 and 2 and build nothing. Write one `brief.md` in the folder of each slice (step 3 says what it holds, and `kit-bin/gates/brief-ready --slice` must pass on each), announce `kit-bin/stages/tracker-moment build-started` for the item and for every filed slice, and last write `slice-briefs.md` in the handoff folder with the two lines `Integration branch: <branch>` and `Worktree: <path>`. Write no `build-progress.md`. The loop then builds the slices with `kit-bin/stages/slice-run`.
+- **`/build <N> slices:briefs`** (sent only by the loop, for an item with slices): do steps 1 and 2 and build nothing. Write one `brief.md` in the folder of each slice (step 3 says what it holds, and `kit-bin/gates/brief-ready --slice` must pass on each), announce `kit-bin/stages/tracker-moment build-started` for the item and for every filed slice, and last write `slice-briefs.md` in the handoff folder with the two lines `Integration branch: <branch>` and `Worktree: <path>`. Write no `build-progress.md`. The loop then builds the slices with `kit-bin/slices/slice-run`.
 - **`/build <N> slices:finish`** (sent only by the loop, after every slice is merged): do step 5 only. The record of each slice, with its merge commit, is in `slice-run/` of the handoff folder. A merged slice's branch and worktree may be gone.
 
 ## One slice at a time
 
-An item **has slices** when its size is M or larger and `kit-bin/stages/build-order <N>` exits 0 with two or more lines. With the autoloop off, a session builds one of them and names the next. An item without slices refuses `slice:<id>`: say so in one line that names `/build <N>`, and stop. XS, S and one slice go as "Steps" says.
+An item **has slices** when its size is M or larger and `kit-bin/slices/build-order <N>` exits 0 with two or more lines. With the autoloop off, a session builds one of them and names the next. An item without slices refuses `slice:<id>`: say so in one line that names `/build <N>`, and stop. XS, S and one slice go as "Steps" says.
 
 **Which sessions.** Claude Code (terminal and T3 Code), and Codex inside T3 Code (`T3CODE_THREAD_ID` is set). Codex elsewhere, Grok and Antigravity build every slice in one session, and refuse `slice:<id>` with one line: "`slice:<id>` does not work in Codex outside T3 Code, Grok or Antigravity; `/build <N>` builds every slice here."
 
@@ -98,22 +98,22 @@ These build every slice in one session too, with no claim: the loop (`AGENT_KIT_
 
 Intake comes first, as for any run: the sweep, the spec gate, `may-merge`, the mutation flag, the model question. Then steps 1 and 2 (another session may have made the integration branch and its worktree already: use them), and the claim:
 
-`kit-bin/stages/slice-run <N> --claim [<id>] --mode build --parent <integration branch> --worktree <integration worktree>`
+`kit-bin/slices/slice-run <N> --claim [<id>] --mode build --parent <integration branch> --worktree <integration worktree>`
 
 Without `<id>` it takes the first ready slice; with `slice:<id>`, give that id. It prints one of these:
 
 - `{"slice", "branch", "worktree", "base"}`: the slice is yours. Run step 3 for it only, in that worktree on that branch, with `brief.md` in `<handoff folder>/<slice id>/` and the integration branch as `Base:`. Announce `build-started` for the slice (not a `(local)` one), and for the item when no other slice has a record in `slice-run/`.
 - `{"finish": true, "branch", "worktree"}`: every slice is merged. Go to step 5 at once.
-- A refusal (exit 1: it waits, another session holds it, 3 slices run): show it as it is, show the ready slices from `kit-bin/stages/slice-run <N> --ready`, and stop with nothing built. When it says the claiming session is gone, repeat the claim with `--take-over` and say that you took it over. When it says another session holds the finish, stop; `--take-over` needs the owner's word.
+- A refusal (exit 1: it waits, another session holds it, 3 slices run): show it as it is, show the ready slices from `kit-bin/slices/slice-run <N> --ready`, and stop with nothing built. When it says the claiming session is gone, repeat the claim with `--take-over` and say that you took it over. When it says another session holds the finish, stop; `--take-over` needs the owner's word.
 - Exit 2 with `already running`: another session's call is at work. Run it again shortly.
 
-**Merge.** After `Verdict: merge`, run `kit-bin/stages/slice-run <N> --merge <id>` in place of the `git merge` and `sweep` of step 3. It checks, merges and cleans up. After the owner accepted the slice without that verdict (`stages.md`, "One round for XS and S"), add `--accepted "<reason>"`.
+**Merge.** After `Verdict: merge`, run `kit-bin/slices/slice-run <N> --merge <id>` in place of the `git merge` and `sweep` of step 3. It checks, merges and cleans up. After the owner accepted the slice without that verdict (`stages.md`, "One round for XS and S"), add `--accepted "<reason>"`.
 
 - Exit 0: merged. When its last line is `finish`, go to step 5 at once; else print the slice's stop block and stop.
 - Exit 1 with a conflict or a failed check: merge the integration branch into the slice branch in the slice's worktree (never rebase), have a builder repair it and a reviewer review it again, then run `--merge <id>` again. Another reason: fix what it names, then the same.
 - Exit 3 (`run again`): run the same command again.
 
-**Context runs low** inside a slice: commit what is green, write no `build-progress.md`, then give the claim back with `kit-bin/stages/slice-run <N> --release <id>` (it refuses uncommitted files, so commit them first). The resume stop block's command is `/build <N> slice:<id>`, and the next session takes over the same branch and worktree. Only a session that died without releasing leaves a claim, which `--take-over` replaces after `loop.stall` (20 minutes by default) without work.
+**Context runs low** inside a slice: commit what is green, write no `build-progress.md`, then give the claim back with `kit-bin/slices/slice-run <N> --release <id>` (it refuses uncommitted files, so commit them first). The resume stop block's command is `/build <N> slice:<id>`, and the next session takes over the same branch and worktree. Only a session that died without releasing leaves a claim, which `--take-over` replaces after `loop.stall` (20 minutes by default) without work.
 
 **Step 5** takes each slice's branch and merge commit from `slice-run/<id>.json` (`branch`, `merge`; its worktree is usually `removed`), and writes an `Owner accepted:` line for each record with `accepted`.
 
@@ -172,11 +172,11 @@ Print it as Markdown, never inside a code block, and nothing after run next (`ki
 **After a slice that is not the last** (`--merge` did not print `finish`), the block is this one, and it opens no thread, also with `thread_handoff` on. Only step 5's block hands over to `/playtest`.
 
 - Heading: `## build done: #<N> slice <id> <title>`.
-- Under "Review before continuing", from `kit-bin/stages/slice-run <N> --ready`: `May run at the same time: <ids>` when more than one is ready, and `Waits: <id> for <ids>` for each waiting slice.
+- Under "Review before continuing", from `kit-bin/slices/slice-run <N> --ready`: `May run at the same time: <ids>` when more than one is ready, and `Waits: <id> for <ids>` for each waiting slice.
 - Run next: 1. as above, 2. `/build <N> slice:<next ready id>` (Codex `$build`).
 - None ready because other sessions build the rest: Run next is `nothing`, followed by "The session that merges the last slice finishes the item."
 
-A ship run cannot take over slices built by sessions, so a block that follows a built slice never recommends one. Only a stop with no slice of #<N> claimed by any session (the first claim was refused) adds one plain line: the first line `kit-bin/stages/parent-command <N>` prints (in Codex `--tool codex --in-t3`), which names the ship command.
+A ship run cannot take over slices built by sessions, so a block that follows a built slice never recommends one. Only a stop with no slice of #<N> claimed by any session (the first claim was refused) adds one plain line: the first line `kit-bin/slices/parent-command <N>` prints (in Codex `--tool codex --in-t3`), which names the ship command.
 
 ## Gotchas
 

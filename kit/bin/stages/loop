@@ -182,8 +182,8 @@ readonly SLICES_WORK_LINE="Work: the stopped slices keep their branches and work
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
 source "$here/tracker-lib.sh"
-source "$here/session-lib.sh"
-sr="$here/$TOOL_SLICE_RUN"
+source "$here/../slices/session-lib.sh"
+sr="$here/../slices/$TOOL_SLICE_RUN"
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "loop: $*" >&2; exit "$EXIT_USAGE"; }
 # first_child PLAN: the id of the first list entry under `## Build order`, read as landing/handoff-archive reads it.
@@ -386,7 +386,7 @@ sliced_build() {
   [ "$provider" != codex ] || [ -n "$t3_provider" ] || return 1
   [ ! -f "$H/$HANDOFF_FILE" ] || return 1
   [ ! -f "$H/$PROGRESS_FILE" ] || [ -f "$H/$SLICE_DIR/$RUN_FILE" ] || return 1
-  out="$(cd "$main" && "$here/$TOOL_BUILD_ORDER" "$n" 2>/dev/null)" || return 1
+  out="$(cd "$main" && "$here/../slices/$TOOL_BUILD_ORDER" "$n" 2>/dev/null)" || return 1
   SLICE_IDS=()
   while IFS=$'\t' read -r id _; do [ -z "$id" ] || SLICE_IDS+=("$id"); done <<<"$out"
   [ "${#SLICE_IDS[@]}" -ge "$MIN_SLICES" ]

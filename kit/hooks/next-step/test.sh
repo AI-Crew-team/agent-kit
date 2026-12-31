@@ -382,7 +382,7 @@ done_msg() {   # done_msg STAGE ID: a closing message with a done heading and no
 }
 parent_done="$(done_msg planning "$ITEM_PARENT")"
 block "planning done, two slices, no Run next: the parent's command is asked for" "$NO_PARENT_PHRASE" "$parent_done"
-block "and the reason names the script" "kit-bin/stages/parent-command" "$parent_done"
+block "and the reason names the script" "kit-bin/slices/parent-command" "$parent_done"
 block_without "and it asks for no thread" "$NO_PARENT_PHRASE" "$NO_THREAD_PHRASE" "$parent_done"
 block_without "a single slice still asks for a thread" "$NO_THREAD_PHRASE" "$NO_PARENT_PHRASE" "$(done_msg planning "$ITEM_ONE_SLICE")"
 block_without "a build order with a cycle fails open to the thread" "$NO_THREAD_PHRASE" "$NO_PARENT_PHRASE" "$(done_msg planning "$ITEM_CYCLE")"
@@ -392,7 +392,7 @@ case "$got" in *"$NO_PARENT_PHRASE"*) echo "  a build done heading asks for no p
 
 # Once per turn: the feedback line the first block leaves in the transcript ends the check.
 cp "$tmp/tparent.jsonl" "$tmp/tparent-again.jsonl"
-jq -nc --arg c "Stop hook feedback:"$'\n'"next-step: ${NO_PARENT_PHRASE}. Run kit-bin/stages/parent-command ${ITEM_PARENT}." \
+jq -nc --arg c "Stop hook feedback:"$'\n'"next-step: ${NO_PARENT_PHRASE}. Run kit-bin/slices/parent-command ${ITEM_PARENT}." \
   '{type: "user", isMeta: true, message: {role: "user", content: $c}}' >>"$tmp/tparent-again.jsonl"
 for active_now in false true; do
   got="$(TRANSCRIPT="$tmp/tparent-again.jsonl" run "$parent_done" "$active_now")"
@@ -403,8 +403,8 @@ handoff off
 pass "handoff off: a done heading asks for nothing" "$parent_done"
 handoff on
 AGENT_KIT_LOOP=1 pass "in the loop: a done heading asks for nothing" "$parent_done"
-# A marked branch (stages/loop-branch) in the call's folder is the loop: what AGENT_KIT_LOOP=1 silences, the mark silences.
-lb="$here/../../bin/stages/loop-branch"
+# A marked branch (slices/loop-branch) in the call's folder is the loop: what AGENT_KIT_LOOP=1 silences, the mark silences.
+lb="$here/../../bin/slices/loop-branch"
 if [ -x "$lb" ]; then
   was="$(g branch --show-current)"
   g switch -q -c loop-work
@@ -414,7 +414,7 @@ if [ -x "$lb" ]; then
   case "$got" in *"$NO_THREAD_PHRASE"*) echo "  a marked branch still asks for a thread: $got"; fails=$((fails + 1)) ;; esac
   g switch -q "$was"
 else
-  echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails + 1))
+  echo "  marked branch: kit/bin/slices/loop-branch is missing"; fails=$((fails + 1))
 fi
 unset TRANSCRIPT
 

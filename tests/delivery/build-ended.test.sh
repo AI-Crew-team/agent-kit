@@ -215,7 +215,7 @@ export AGENT_KIT_CHECK_LOCK_DIR="$tmp/lock" AGENT_KIT_CHECK_LOG="$tmp/checklog.j
 mkdir -p "$tmp/lock"
 printf '#!/usr/bin/env bash\necho "[]"\n' >"$tmp/t3"; chmod +x "$tmp/t3"
 export AGENT_KIT_SLICE_T3="$tmp/t3"
-srun="$src/kit/bin/stages/slice-run"
+srun="$src/kit/bin/slices/slice-run"
 
 # slices_item N A B: the handoff folder of item N with slices A and B and its parent branch in a worktree. Sets H, pb, pwt.
 slices_item() {
@@ -273,7 +273,7 @@ finished_by() {
   held="$n"
 }
 if [ ! -x "$srun" ]; then
-  echo "  finish claim: kit/bin/stages/slice-run is missing"; fails=$((fails+1))
+  echo "  finish claim: kit/bin/slices/slice-run is missing"; fails=$((fails+1))
 else
   if finished_by "$ITEM_HELD" "$HELD_A" "$HELD_B" T3CODE_THREAD_ID="$FINISH_T3" CLAUDE_CODE_SESSION_ID="$FINISH_CLAUDE"; then
     out="$(as CLAUDE_CODE_SESSION_ID="$FINISH_CLAUDE")"; rc=$?; check "finish: the holder by its Claude session" 1 "$rc"

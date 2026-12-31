@@ -57,7 +57,7 @@ An API call that writes a tag or a release is refused. A refused merge prints th
 
 ### Who wrote a text
 
-`written_by` says whose the current text is: `owner`, `other` or `unknown`. `owner` only when the host shows that the signed-in account wrote it: that account is the author and nobody else edited it. `other`: another account is the author. `unknown`: it cannot be shown either way. The kit treats `unknown` as `other`, and so does a driver that prints no `written_by`. Text that is not `owner` reaches a ship run only through `kit-bin/host/read-item` and `read-talk`, which give it to a reader with no tools (`ship-workflow.md`, "Text written by others").
+`written_by` says whose the current text is: `owner`, `other` or `unknown`. `owner` only when the host shows that the signed-in account wrote it: that account is the author and nobody else edited it. `other`: another account is the author. `unknown`: it cannot be shown either way. The kit treats `unknown` as `other`, and so does a driver that prints no `written_by`. Text that is not `owner` reaches a ship run only through `kit-bin/reader/read-item` and `read-talk`, which give it to a reader with no tools (`ship-workflow.md`, "Text written by others").
 
 - **GitHub** shows the author, the last editor, the edit history and, for an issue, who renamed its title. An edit by another account, or a history too long to read, is `unknown`.
 - **GitLab** does not show who edited a description or a note, so only a text of the signed-in account that was never changed is `owner`. A note the session resolved counts as changed; the driver marks such a note `resolve_only`.

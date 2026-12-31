@@ -167,8 +167,8 @@ before="$(find "$repo/private" -type f | sort | xargs shasum -a "$CHECKSUM_BITS"
 run "$ITEM_LAST"; run --in-loop "$ITEM_LAST"
 [ "$before" = "$(find "$repo/private" -type f | sort | xargs shasum -a "$CHECKSUM_BITS" 2>/dev/null)" ] || { echo "  autoloop-on changed a file under private/"; fails=$((fails+1)); }
 
-# --- a marked branch is the loop too (stages/loop-branch): a T3 thread gets no environment variable ---------------------------
-lb="$src/kit/bin/stages/loop-branch"
+# --- a marked branch is the loop too (slices/loop-branch): a T3 thread gets no environment variable ---------------------------
+lb="$src/kit/bin/slices/loop-branch"
 if [ -x "$lb" ]; then
   git -C "$repo" switch -q -c loop-work
   item 8-y 'Autoloop: on (owner, /planning, 2026-12-13)\n'
@@ -179,7 +179,7 @@ if [ -x "$lb" ]; then
   answer "--in-loop on a marked branch, item off" 1 off --in-loop "$ITEM_LOOP"
   git -C "$repo" switch -q main
 else
-  echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails+1))
+  echo "  marked branch: kit/bin/slices/loop-branch is missing"; fails=$((fails+1))
 fi
 
 [ "$fails" = 0 ] && echo "autoloop-on: all tests pass"

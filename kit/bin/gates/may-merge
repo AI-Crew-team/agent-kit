@@ -10,7 +10,7 @@
 #   landed, one quiet `git fetch` of origin (when there is one; its failure is ignored) and the question is asked again,
 #   so a landing made on the host counts.
 #   An awaited id that the item's planning-handoff.md lists under `## Prerequisites in other repositories` (`- <id> in
-#   <name> (<reason>)`) is looked up only there: host/related-repo finds NAME, `git fetch` runs there, and origin's dev
+#   <name> (<reason>)`) is looked up only there: ship/related-repo finds NAME, `git fetch` runs there, and origin's dev
 #   branch, else its production branch, as its own adapter names them, must list the id. The same id landed here does not
 #   count. A repository that is not there, a failed fetch or lookup holds the merge (exit 1) with the reason.
 #   Exit 0, nothing printed: no folder for N, no item.md, no After line, `After: nothing`, or every id has landed.
@@ -26,7 +26,7 @@
 #   usage error.
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
-source "$(dirname "$0")/prerequisites.sh"
+source "$(dirname "$0")/../ship/prerequisites.sh"
 readonly TOOL=may-merge
 readonly EXIT_WAITS=1
 readonly EXIT_USAGE=2

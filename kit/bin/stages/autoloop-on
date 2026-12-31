@@ -6,7 +6,7 @@
 #   project's `autoloop` key in agent-kit.json decides: `true` or "on" is on; false, "off", any other value, a missing
 #   key and no adapter are off. The tracker-mcp project check reads the key too. Exit 0 and prints `on`; exit 1 and prints `off`.
 #   --in-loop: on only in the loop too: AGENT_KIT_LOOP=1, which `kit-bin/stages/loop` sets for the stage sessions it starts,
-#   or a branch that `kit-bin/stages/loop-branch` marked is checked out here.
+#   or a branch that `kit-bin/slices/loop-branch` marked is checked out here.
 #   The skills use it to skip questions in the loop. Exit 2 on a usage error or an id with other characters than
 #   letters, digits, `.`, `_` and `-`.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).

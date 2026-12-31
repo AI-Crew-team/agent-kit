@@ -98,8 +98,8 @@ case "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out")" in *"mo
 rm "$alt/tiers.json"
 [ -z "$(alt_run "#$ISSUE_MAIN r4 review")" ] || { echo "  no tiers.json must allow the call (fail open)"; fails=$((fails + 1)); }
 
-# A marked branch (stages/loop-branch) in the call's folder is the loop, which has nobody to ask: a small item keeps two rounds.
-lb="$here/../../bin/stages/loop-branch"
+# A marked branch (slices/loop-branch) in the call's folder is the loop, which has nobody to ask: a small item keeps two rounds.
+lb="$here/../../bin/slices/loop-branch"
 if [ -x "$lb" ]; then
   git -C "$proj" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one
   git -C "$proj" switch -q -c loop-work
@@ -107,7 +107,7 @@ if [ -x "$lb" ]; then
   (cd "$proj" && "$lb" add loop-work >/dev/null 2>&1) || { echo "  loop-branch add failed"; fails=$((fails + 1)); }
   [ -z "$(sized_round2 'Size: S (owner, 2026-01-02)')" ] || { echo "  a marked branch gates round 2 of a small item"; fails=$((fails + 1)); }
 else
-  echo "  marked branch: kit/bin/stages/loop-branch is missing"; fails=$((fails + 1))
+  echo "  marked branch: kit/bin/slices/loop-branch is missing"; fails=$((fails + 1))
 fi
 
 if [ "$fails" = 0 ]; then echo "round-limit: all tests pass"; else echo "round-limit: $fails failed"; fi

@@ -25,7 +25,7 @@ The script exits 0 when `"thread_handoff": true` is in the machine settings file
 Variants, with the setting on in T3 Code:
 
 - A normal stage end opens a thread.
-- One exception: `/planning` of an M or L item with two or more slices, with the autoloop off, opens no thread and prints the normal block with the lines of `kit-bin/stages/parent-command <N> --in-t3` (a ship command, and `/build <N> slice:<id>` for the first slice). The owner types the ship command, and a `/build` thread opened by itself would start slice by slice beside that recommendation. One slice, XS, S, a resume stop and an XL are handled as the other lines here say.
+- One exception: `/planning` of an M or L item with two or more slices, with the autoloop off, opens no thread and prints the normal block with the lines of `kit-bin/slices/parent-command <N> --in-t3` (a ship command, and `/build <N> slice:<id>` for the first slice). The owner types the ship command, and a `/build` thread opened by itself would start slice by slice beside that recommendation. One slice, XS, S, a resume stop and an XL are handled as the other lines here say.
 - The end of a slice that is not the last (`/build` with the autoloop off, `## build done: #N slice <id>`) opens no thread: the block names the next `/build <N> slice:<id>`, and several may run at the same time. Only step 5 of `/build` opens the `/playtest` thread.
 - A resume stop (context ran low, or the `/planning` checkpoint on L and XL) opens a thread with the same command.
 - `/planning` of an XL opens a thread for its first child's `/planning`, with the autoloop on too, since no loop starts for an XL.
