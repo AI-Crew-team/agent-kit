@@ -28,6 +28,8 @@
 #   `tracker-moment autoloop-stopped`, one notification `#N: <question>`, exit 5. A run past AGENT_KIT_LOOP_MAX_STAGES stage
 #   sessions (default 12) ends the same way. Running loop again after an owner stop announces autoloop-resumed and goes on
 #   from the files on disk. State is in <handoff>/loop-status.md (State:, Updated:, Question:, See:).
+#   A new start also goes on with each slice that a person stopped in Lanify: it answers it through `slice-run --answer`
+#   before anything else runs, and never later in the same run. A slice stopped for another reason stays stopped.
 #   Environment: AGENT_KIT_LOOP_CLAUDE (the claude command), AGENT_KIT_LOOP_NOTIFY (CMD "<message>"; default a macOS
 #   notification), AGENT_KIT_LOOP_MODEL and AGENT_KIT_LOOP_CRITIC_MODEL (default the strong tier, the standard tier for /build; a set one gets no effort), AGENT_KIT_LOOP_AUX_TIMEOUT (seconds for
 #   a critic or resolver session, default 1800; they have no stall check). The optional `loop` object in agent-kit.json sets
@@ -73,7 +75,7 @@ readonly EXIT_OWNER_STOP=5
 readonly EXIT_INTERRUPT=130 EXIT_TERMINATED=143
 readonly PROVIDER_ARGS=2
 readonly USAGE="usage: loop N [--provider claude|codex] [--t3-provider ID --t3-model ID] [--dry-run]"
-readonly HELP_LINES='2,66p'
+readonly HELP_LINES='2,68p'
 readonly DEFAULT_CLAUDE=claude
 readonly DEFAULT_TIER=strong
 # /build only orchestrates: its subagents and reviewers carry their own models.
@@ -178,6 +180,7 @@ readonly SLICE_MERGED=merged SLICE_STOPPED=stopped SLICE_RUNNING=running SLICE_C
 readonly RUNNER_T3=t3 RUNNER_CLAUDE=claude
 readonly STOPPED_SLICE_LABEL="Stopped slice: "
 readonly ANSWER_PREFIX="The cause is resolved: "
+readonly RESTART_ANSWER="The owner started the loop again: go on with the slice."
 readonly SLICES_WORK_LINE="Work: the stopped slices keep their branches and worktrees"
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
@@ -514,6 +517,17 @@ answer_stopped() {
   done
   stopped_ids=()
 }
+# Starting the loop again is the owner's word to go on with a slice a person stopped. Called once, at the start, so that
+# a stop during this run stands.
+resume_person_stopped() {
+  local id said
+  sliced_build || return 0
+  for id in "${SLICE_IDS[@]}"; do
+    [ "$(slice_record "$id" state)" = "$SLICE_STOPPED" ] && [ "$(slice_record "$id" question)" = "$PERSON_STOPPED_QUESTION" ] || continue
+    said="$(cd "$main" && printf '%s\n' "$RESTART_ANSWER" | "$sr" "$n" --answer "$id" 2>&1)" ||
+      stop_for_owner "slice-run refused the answer for slice $id: ${said:0:WHY_CHARS}"
+  done
+}
 # A rerun while a stopped slice has no answer says the same question again, with no critic and no second notification.
 repeat_open_question() {
   local q id
@@ -749,6 +763,8 @@ $work" || fail_driver "cannot write $status"
   echo "loop: #$n stopped by a request in Lanify"
   exit "$EXIT_OWNER_STOP"
 }
+
+resume_person_stopped
 
 # The loop.
 stages_run=0; resolves=0; last_stage_k=0
