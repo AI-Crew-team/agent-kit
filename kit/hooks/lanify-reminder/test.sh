@@ -16,7 +16,7 @@ readonly OLD_EXIT=2 HANG_SECONDS=30 MS_PER_SECOND=1000
 # No tool gets a field that blocks, denies or ends a turn.
 readonly BLOCKING='["decision", "continue", "stopReason", "terminationBehavior", "errorMessage"]'
 here="$(cd "$(dirname "$0")" && pwd)"
-kit="$(cd "$here/../.." && pwd)"
+kit="$(cd -P "$here/../.." && pwd)"
 readonly NO_COMMAND="bash '$kit/bin/host/lanify-sessions' no"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
