@@ -672,12 +672,15 @@ t3_authors() {   # t3_authors FILE
 # wrote only if it is newer than the floor. The floor starts LIB_T3_EARLY_S before the transcript and moves to each row
 # taken, or to the time of a record that matched none. So no record can borrow an earlier message of the owner's. A record left without a row gives "": it approves nothing and still ends an earlier approval. A session T3
 # does not know is a headless or loop run started from a T3 shell (it inherits the entrypoint) and counts as nothing.
+# T3 Code's composer writes a skill as $name, and its database keeps that, while Claude Code records the command as /name:
+# a row that starts with $name also has the same text as a record that starts with /name.
 # shellcheck disable=SC2016  # $t3 is a jq variable
 readonly LIB_OWNER_JQ='
   def text_of: if type == "string" then . elif type == "array" and all(.[]; .type != "tool_result")
       then ([.[] | select(.type == "text") | .text] | if length > 0 then join(" ") else empty end) else empty end;
   def injected: test("^\\s*(<(command-|local-command|task-notification|system-reminder)|Another Claude session)");
   def trimmed: gsub("^\\s+|\\s+$"; "");
+  def as_slash: sub("^\\$(?<n>[A-Za-z][A-Za-z0-9:_-]*)(?=\\s|$)"; "/\(.n)");
   def t3_text:
     select(.isCompactSummary != true and .isMeta != true and .isSidechain != true and ((.origin == null) or .origin.kind == "human"))
     | (if .type == "user" then .message.content
@@ -706,7 +709,7 @@ readonly LIB_OWNER_JQ='
                 | if $rows == null then .
                   else . as $state
                     | ([range(0; $rows | length) as $n | $rows[$n]
-                        | select((.text | trimmed) == ($t | trimmed) and .at <= ($r.timestamp // ""))
+                        | select((.text | trimmed | . == ($t | trimmed) or as_slash == ($t | trimmed)) and .at <= ($r.timestamp // ""))
                         | select($state.taken["\($s) \($n)"] | not)
                         | select(.by != "user" or .at > $state.floor)
                         | {n: $n, by, at}] | max_by(.at)) as $row
