@@ -83,6 +83,21 @@ listed "the word after in a title is no predecessor" $'- 13 Retry after a failur
 listed "a title with after and a real predecessor" $'- 13 One\n- 14 Clean up after import after 13 (x)' \
   "$(row 13 filed - One)"$'\n'"$(row 14 filed 13 'Clean up after import')"
 
+# --- a predecessor in a bracket -----------------------------------------------------------------------------------------------
+listed "a bracketed after with a listed id" $'- 13 One\n- 14 Two (after 13)' "$(row 13 filed - One)"$'\n'"$(row 14 filed 13 Two)"
+listed "a bracketed after with a comma" "$head2"'- 15 Three (after 13, 14)' "$both"
+listed "a bracketed after with and" "$head2"'- 15 Three (after 13 and 14)' "$both"
+listed "a bracketed after with #" $'- 13 One\n- 14 Two (after #13)' "$(row 13 filed - One)"$'\n'"$(row 14 filed 13 Two)"
+listed "the title ends before the bracketed after" $'- 13 One\n- 14 Two (after 13) | src/' \
+  "$(row 13 filed - One)"$'\n'"$(row 14 filed 13 Two)"
+listed "a bracketed after on a local slice" $'- 12.1 (local) One\n- 12.2 (local) Two (after 12.1)' \
+  "$(row 12.1 local - One)"$'\n'"$(row 12.2 local 12.1 Two)"
+listed "a bracketed after with no listed id stays title" $'- 13 Retry (after 3 failures)' "$(row 13 filed - 'Retry (after 3 failures)')"
+listed "a bracketed after with a word stays title" $'- 13 Clean up (after import)' "$(row 13 filed - 'Clean up (after import)')"
+plan $'- 14 Two (after 13)\n- 13 One'
+run "$ITEM" --first
+same "--first skips a slice with a bracketed after" "$(row 13 filed - One)" "$out"
+
 # --- the shape of the section -------------------------------------------------------------------------------------------------
 listed "an indented line belongs to the entry above" $'- 13 One\n- 14 Two | src/\n  after 13 (x)' \
   "$(row 13 filed - One)"$'\n'"$(row 14 filed 13 Two)"
@@ -106,6 +121,7 @@ broken "a cycle of two" $'- 13 One | after 14 (x)\n- 14 Two | after 13 (y)'; one
 broken "a cycle of three" $'- 13 One | after 15 (x)\n- 14 Two | after 13 (y)\n- 15 Three | after 14 (z)'
 broken "a slice after itself" $'- 13 One | after 13 (x)'
 broken "a cycle below a free slice" $'- 13 One\n- 14 Two | after 15 (x)\n- 15 Three | after 14 (y)'
+broken "a cycle through bracketed afters" $'- 13 One (after 14)\n- 14 Two (after 13)'
 broken "--first on a cycle" $'- 13 One\n- 14 Two | after 14 (x)' --first
 
 # --- nothing to list ----------------------------------------------------------------------------------------------------------

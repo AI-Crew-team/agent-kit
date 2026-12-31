@@ -30,6 +30,8 @@ needs "planning step 8" "$(line "$PLANNING" '8. **Stop block**')" "$NAME" --loop
 needs "planning stop block template" "$(section "$PLANNING" '## The stop block')" "$NAME"
 needs "planning autoloop section" "$(section "$PLANNING" '## The autoloop')" "$NAME" --loop
 needs "planning autoloop relay" "$(line "$PLANNING" '- Relay what the loop says.')" "$NAME" '<parent>'
+needs "planning autoloop relay before the merge" "$(line "$PLANNING" '- Relay what the loop says.')" --after
+needs "ship report of a run that left the item ready" "$(section "$SHIP" '## The report' | grep -F -- "$NAME")" 'left ready' --after
 needs "t3 handoff" "$(line "$T3" "$NAME")" slice
 needs "playtest after a merge of a child" "$(line "$PLAYTEST" "$NAME")" 'Parent:' '<parent>'
 needs "ship report" "$(section "$SHIP" '## The report')" "$NAME" 'Parent:' '<parent>'
