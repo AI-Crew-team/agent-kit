@@ -36,10 +36,11 @@
 # long-lived branch, and for `auto-land --now CR` the request record of CR (`<git common dir>/agent-kit/requests/`).
 # A bare "merge" approves whatever lands, whatever else the line holds.
 # A host command that publishes a tag (`gh release create|edit`, `glab release create`, an API write of a release or tag) is
-# held by the rules of ../push-guard/tags.sh; `--verify-tag` and reads are silent. gh makes a missing tag on the host's
-# default branch, so `gh release create` (and `gh release edit --tag`) without --verify-tag is refused. glab has no such
-# flag: `glab release create` of a tag that is here passes on the tag rules, also when the host has no such tag yet and
-# makes it on its default branch.
+# held by the rules of ../push-guard/tags.sh; reads, `gh release create --verify-tag` and `gh release edit --tag TAG
+# --verify-tag` are silent. gh makes a missing tag on the host's default branch, so `gh release create` (and `gh release
+# edit --tag`) without --verify-tag is refused. An edit with --verify-tag and no --tag is judged like one without it: gh
+# checks an edit's tag only when --tag names it. glab has no such flag: `glab release create` of a tag that is here passes
+# on the tag rules, also when the host has no such tag yet and makes it on its default branch.
 # After the word, what lands is compared with the commit the owner was shown (review.sh, kit/bin/gates/reviewed).
 # A merge of a pull or merge request is held too, in any folder, with or without agent-kit.json (lands.pl, mode merges: `gh pr
 # merge` (also --auto), `glab mr merge`, `glab mr create|update --auto-merge`, GitLab's merge option of `git push`, their API
@@ -101,6 +102,8 @@ readonly KIND_AUTO=auto
 readonly TAG_API=api
 readonly TAG_ELSEWHERE=elsewhere
 readonly TAG_VERIFIED=verified
+readonly TAG_GLAB=glab
+readonly TAG_EDIT=edit
 readonly TAG_UNVERIFIED=unverified
 # shellcheck disable=SC2016  # jq variables
 readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $p | ($p.tool_input | objects | .command | strings) as $cmd
@@ -379,29 +382,33 @@ request_reason() {
 }
 
 # host_tag_reason CMD ROWS TRANSCRIPT: prints why the first host command of ROWS (lands.pl, mode tags) that publishes a tag
-# is refused, nothing when every one may run. --verify-tag publishes no tag: the push that made it was judged.
+# is refused, nothing when every one may run. A verified release (lands.pl) publishes no tag: the push that made it was
+# judged.
 host_tag_reason() {
-  local cmd="$1" what tag repo dir how sha why
+  local cmd="$1" what tag repo dir how sha why create
   # shellcheck source=../push-guard/tags.sh
   source "$HERE/$TAGS_LIB" || return 1
   while IFS="$UNIT_SEP" read -r what tag repo dir how; do
     [ -n "$what" ] && [ "$how" != "$TAG_VERIFIED" ] || continue
     why=""
+    create="gh release create $tag --verify-tag"
+    [ "$what" != "$TAG_GLAB" ] || create="glab release create $tag"
     if [ "$what" = "$TAG_API" ]; then
       why="a release or a tag written through the host's API cannot be checked. After the owner's word, push the tag with git push <remote> <tag>, then run gh release create <tag> --verify-tag (GitLab: glab release create <tag>)"
     elif [ "$tag" = "$UNKNOWN" ]; then
       why="the hook cannot read which tag this releases: write its name out"
     elif [ "$how" = "$TAG_ELSEWHERE" ]; then
-      why="--target and --ref can create the tag on another commit than the one the owner was shown: push the tag with git push <remote> <tag>, then run gh release create $tag --verify-tag"
+      why="--target and --ref can create the tag on another commit than the one the owner was shown: push the tag with git push <remote> <tag>, then run $create"
     elif [ "$how" = "$TAG_UNVERIFIED" ]; then
       why="when the host has no tag $tag, gh makes one on its default branch, which may not be the commit the owner was shown: push the tag with git push <remote> $tag, then run gh release create $tag --verify-tag"
     elif [ "$dir" = "$UNKNOWN" ] || ! in_repository "$dir" || foreign_request "$dir" "" "" "$repo"; then
       why="the hook cannot check tag $tag of another repository, or of a folder it cannot tell: $REPO_HOW"
     elif ! sha="$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$tag^{commit}")"; then
-      why="there is no tag $tag here, so this would create one on whatever the host has. Make the tag in its own call, push it with git push <remote> $tag, then run gh release create $tag --verify-tag"
+      why="there is no tag $tag here, so this would create one on whatever the host has. Make the tag in its own call, push it with git push <remote> $tag, then run $create"
     else
       why="$(tag_refusal "$dir" "$tag" "$sha" "$3")" || return 1
     fi
+    [ -z "$why" ] || [ "$how" != "$TAG_EDIT" ] || why="${why%.}. When tag $tag is on the host already, the same command with --tag $tag --verify-tag publishes no tag and needs no word"
     [ -z "$why" ] || { printf 'merge-word: this publishes a release (%s) and waits: %s.' "${cmd:0:LOG_COMMAND_CHARS}" "${why%.}"; return 0; }
   done <<<"$2"
 }

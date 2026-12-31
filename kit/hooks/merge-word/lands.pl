@@ -904,20 +904,32 @@ sub named_repo {
 }
 
 # A host command that publishes a tag: a release made or edited with gh or glab, or a write of a release or tag through
-# the host's API. A release of a tag that is already on the host (--verify-tag) publishes none.
+# the host's API. A release of a tag that is already on the host publishes none: `gh release create --verify-tag`, or
+# `gh release edit --tag TAG --verify-tag` (gh checks an edit's tag only when --tag names it).
 my %HOSTS = map { $_ => 1 } qw(gh glab);
 my $RELEASE_GROUP = 'release';
 my %RELEASE_WRITES = map { $_ => 1 } qw(create new edit);
 my $RELEASE_EDIT = 'edit';
-my %RELEASE_VALUES = map { $_ => 1 } qw(-n --notes -F --notes-file -t --title -N --name -m --milestone -a --assets-links
-  -D --released-at -R --repo --discussion-category --notes-start-tag --latest);
-my $VERIFY_TAG = '--verify-tag';
+# The options that take the next word, each tool's own: the same letter is read differently by gh and glab.
+my %RELEASE_VALUES = (
+  gh   => {map { $_ => 1 } qw(-n --notes -F --notes-file -t --title -R --repo --discussion-category --notes-start-tag)},
+  glab => {map { $_ => 1 } qw(-n --name -N --notes -F --notes-file -m --milestone -a --assets-links -D --released-at -R --repo
+    -T --tag-message --package-name --experimental-notes-text-or-file)});
+my $VERIFY_FLAG = qr/^--verify-tag(?:=(.*))?$/s;
+my %TRUE_VALUES = map { $_ => 1 } qw(1 t T true TRUE True);
+my $HELP_SWITCH = qr/^--help(?:=(.*))?$/s;
 my $ELSEWHERE_FLAG = qr/^(?:--target|--ref|-r)(?:=|$)/;
+# glab's -r joined to other letters or to its value: (the letters before it, the value).
+my $JOINED_REF = qr/^-([A-Za-z]*?)r(.*)$/s;
+# What the shell may still expand a word by.
+my $EXPANSION = qr/[\$`*?{\[]/;
 my $RETAG_FLAG = '--tag';
 my $TAG_RELEASE = 'release';
 my $TAG_API = 'api';
+my $TAG_GLAB = 'glab';   # a release by glab, which has no --verify-tag
 my $TAG_ELSEWHERE = 'elsewhere';
 my $TAG_VERIFIED = 'verified';
+my $TAG_EDIT = 'edit';   # a gh edit that --tag with --verify-tag would let through
 my $TAG_UNVERIFIED = 'unverified';   # gh would make a missing tag on the host's default branch
 my $GH = 'gh';
 my $API_TAG_PATH = qr{(?:^|/)(?:repos/[^/]+/[^/]+/(?:releases|git/refs|git/tags)|projects/[^/]+/(?:releases|repository/tags))(?=[/?]|$)};
@@ -928,25 +940,70 @@ my $REF_MUTATION = qr/\b(?:createRef|updateRefs?|deleteRef|createRelease|updateR
 
 sub tagged { push @TAGGED, [$_[0], $_[1], $_[2] // '', $DIR // $UNKNOWN, $_[3] // ''] }
 
+# True when option A of a release command takes the next word. In joined short options (`-dn`) the first one that takes a
+# value ends the word: what follows it there is its value.
+sub takes_next {
+  my ($tool, $a) = @_;
+  return 1 if $RELEASE_VALUES{$tool}{$a};
+  return 0 unless $a =~ /^-([A-Za-z]+)$/;
+  my @letters = split //, $1;
+  while (defined(my $letter = shift @letters)) { return !@letters if $RELEASE_VALUES{$tool}{"-$letter"} }
+  return 0;
+}
+
+# True when the command writes WORD only in quotes, so the shell expands no pattern or brace in it.
+sub written_quoted {
+  my ($word) = @_;
+  my $cmd = $ENV{MW_CMD};
+  return 0 unless index($cmd, "'$word'") >= 0 || index($cmd, qq("$word")) >= 0;
+  return $cmd !~ /(?<![^\s;&|()<>])\Q$word\E(?![^\s;&|()<>])/;
+}
+
+# True when WORD may become an option once the shell has expanded it, so it can undo a --verify-tag before it. A backtick
+# leaves its word empty.
+sub may_bring_options {
+  my ($word) = @_;
+  return $UNREADABLE_ARGS if $word eq '';
+  return 0 unless $word =~ /^$EXPANSION/ || ($word =~ /^-/ && $word =~ $EXPANSION);
+  return $word =~ /[\$`]/ || !written_quoted($word);
+}
+
+# True when glab reads option A as --ref with more joined to it.
+sub joins_ref {
+  my ($tool, $a) = @_;
+  return () unless $tool eq $TAG_GLAB && $a =~ $JOINED_REF;
+  my ($before, $value) = ($1, $2);
+  return () if grep { $RELEASE_VALUES{$tool}{"-$_"} } split //, $before;
+  return (1, $value eq '');
+}
+
 # The release command of `gh` or `glab` with words POS (the positional ones) and ARGS.
 sub release_tag {
   my ($tool, @args) = @_;
-  my (@pos, $verify, $elsewhere, $retag);
+  my (@pos, $verify, $elsewhere, $retag, $help);
   for (my $i = 0; $i < @args; $i++) {
     my $a = $args[$i];
-    return () if $a eq '--help';
-    if ($a eq $VERIFY_TAG || $a eq "$VERIFY_TAG=true") { $verify = 1 }
+    if ($a eq '--') { push @pos, @args[$i + 1 .. $#args]; last }
+    $verify = 0 if may_bring_options($a);
+    if ($a =~ $HELP_SWITCH) { $help = !defined $1 || $TRUE_VALUES{$1} }
+    elsif ($a =~ $VERIFY_FLAG) { $verify = $tool eq $GH && (!defined $1 || $TRUE_VALUES{$1}) }
     elsif ($a =~ $ELSEWHERE_FLAG) { $elsewhere = 1; $i++ unless $a =~ /=/ }
+    elsif (my ($joined, $next) = joins_ref($tool, $a)) { $elsewhere = 1; $i++ if $next }
     elsif ($a =~ /^\Q$RETAG_FLAG\E(?:=(.*))?$/s) { $retag = $1 // $args[++$i] // '' }
-    elsif ($RELEASE_VALUES{$a}) { $i++ }
+    elsif (takes_next($tool, $a)) { $i++ }
     elsif ($a !~ /^-/) { push @pos, $a }
   }
+  return () if $help;
   return () unless @pos >= 2 && $pos[0] eq $RELEASE_GROUP && $RELEASE_WRITES{$pos[1]};
-  my $tag = $pos[2] // '';
-  $tag = $retag if defined $retag && $pos[1] eq $RELEASE_EDIT;
+  my $edit = $pos[1] eq $RELEASE_EDIT;
+  # An empty --tag is none to gh, but a backtick's output leaves its word empty too.
+  $retag = $UNREADABLE_ARGS ? $UNKNOWN : undef if defined $retag && $retag eq '';
+  my $tag = $edit && defined $retag ? $retag : $pos[2] // '';
+  $verify &&= !$edit || (defined $retag && $retag ne $UNKNOWN && $retag !~ $EXPANSION);
   # An edit of a release's text makes no tag; a new release, or a release moved to another tag, can.
-  my $makes = $tool eq $GH && ($pos[1] ne $RELEASE_EDIT || defined $retag);
-  return ($tag, $verify ? $TAG_VERIFIED : $elsewhere ? $TAG_ELSEWHERE : $makes ? $TAG_UNVERIFIED : '');
+  my $makes = $tool eq $GH && (!$edit || defined $retag);
+  my $edits = $tool eq $GH && !$makes;
+  return ($tag, $verify ? $TAG_VERIFIED : $elsewhere ? $TAG_ELSEWHERE : $makes ? $TAG_UNVERIFIED : $edits ? $TAG_EDIT : '');
 }
 
 sub tag_info {
@@ -981,8 +1038,8 @@ sub tag_info {
   }
   my ($tag, $how) = release_tag($tool, @args);
   return unless defined $tag;
-  $tag = $UNKNOWN if $tag eq '' || $tag =~ /[\$`*?{\[]/ || $UNREADABLE_ARGS;
-  tagged($TAG_RELEASE, $tag, named_repo(@_), $how);
+  $tag = $UNKNOWN if $tag eq '' || $tag =~ $EXPANSION || $UNREADABLE_ARGS;
+  tagged($tool eq $GH ? $TAG_RELEASE : $TAG_GLAB, $tag, named_repo(@_), $how);
 }
 
 # True when the words of one command merge a pull or merge request. In merges mode it only records the merge.
