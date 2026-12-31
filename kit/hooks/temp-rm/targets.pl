@@ -27,6 +27,8 @@ require File::Spec->catfile($RealBin, File::Spec->updir, 'push-guard', 'shell-re
 # Programs that run the command after them and that the shared table does not have.
 $WRAPPERS{busybox} = $WRAPPERS{toybox} = {};
 $WRAPPERS{parallel} = {value => qr/^(?:-[jPnNILa]|--jobs|--max-args|--max-procs|--arg-file|--delay|--timeout|--results|--joblog)$/, shell => 1};
+$WRAPPERS{runuser} = {value => qr/^(?:-[ugG]|--user|--group|--supp-group)$/, string => qr/^(?:-c|--command)$/};
+$WRAPPERS{gosu} = {operands => 1};
 $WRAPPERS{su} = {value => qr/^(?:-[sgGw]|--shell|--group)$/, operands => 1, string => qr/^(?:-c|--command)(?:=(.*))?$/s};
 # Short options that take no value, and those that take one: `-0I {}` is read as `-0 -I {}`.
 my %BUNDLES = (
@@ -43,7 +45,7 @@ my %SHELLS = map { $_ => 1 } qw(bash sh zsh dash ksh ash mksh fish);
 my %PRINTERS = map { $_ => 1 } qw(echo printf);
 my %KEYWORDS = map { $_ => 1 } ('if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}', 'fi', 'done',
   'esac', 'for', 'case', 'select', 'function');
-my %ELEVATORS = map { $_ => 1 } qw(sudo doas su xargs parallel);
+my %ELEVATORS = map { $_ => 1 } qw(sudo doas su runuser gosu xargs parallel);
 my %FOLDER_UNKNOWN = map { $_ => 1 } qw(pushd popd source .);
 # The operators that leave the folder of a `cd` certain.
 my %PLAIN_OPS = map { $_ => 1 } (';', '&&', "\n", '');
@@ -56,13 +58,20 @@ my $SHELL_STDIN = qr/^-(?:[A-Za-z]*s[A-Za-z]*)?$/;
 my $STDIN_FILE = '/dev/stdin';
 my $ONLY_SUBSTITUTION = qr/^\$\(.*\)$/s;
 my $LOOKUP = qr/^(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-P)\s+([^\s;&|)`]+)\s*[)`]$/;   # $(which rm)
-my $WITH_DEFAULT = qr/^\$\{[A-Za-z_][A-Za-z0-9_]*:?-(.+)\}$/s;
 my $MAY_BE_EMPTY = qr/^\$(?:[A-Za-z_][A-Za-z0-9_]*$|\{[^}]*\}$|\(.*\)$)/s;
-my $RUNS_ARGUMENTS = qr/(?:^|[;&|{(\n]|\b(?:if|then|else|do|exec|time|command|sudo))\s*"?\$\{?[\@*]/;   # "$@" as a command
+my $RUNS_ARGUMENTS = qr/(?:^|[;&|{(!\n]|\b(?:if|then|else|do|while|until|exec|time|command|sudo|nohup|eval|timeout\s+\S+))\s*"?\$\{?[\@*]/;   # "$@" as a command
+my $SHIFTS = qr/\bshift\b/;
+my $EVALS_ARGUMENTS = qr/\b(?:eval|(?:ba|z|da)?sh\s+-[A-Za-z]*c)\s+"?\$\{?[\@*1]/;
+my $ALL_ELEMENTS = qr/\[\@\]\}$/;
+my $PRINTED = qr/\becho\s+["']?([A-Za-z0-9_.\/-]+)/;
 my $SU_STRING = qr/^(?:-[A-Za-z]*c|--command)$/;
-my $VARIABLE = qr/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*]\])?\}|([A-Za-z_][A-Za-z0-9_]*))/;
+my $VARIABLE = qr/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*]\])?(:?[?-][^{}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))/;
+my $CURRENT_FOLDER = qr/^\$(?:PWD(?![A-Za-z0-9_])|\{PWD[}:]|\((?!.*\bmktemp\b)\s*(?:pwd\b|cd\s+"?\$\(\s*dirname\b|git\s+rev-parse\s+--show-toplevel))/s;
+my $TEMP_ROOT = qr/^\$(?:TMPDIR(?![A-Za-z0-9_])|\{TMPDIR[}:-])/;
+my %DECLARES = map { $_ => 1 } qw(export local declare typeset readonly);
+my %values;   # variable => what the command writes into it, a list of lists of elements
 # How often text that a variable holds is read, so that a variable that names itself ends.
-my $MOST_EXPANSIONS = 64;
+my $MOST_EXPANSIONS = 500;
 my ($SURE, $UNCLEAR) = ('sure', 'unclear');
 my $SHELL_C = qr/^-[A-Za-z]*c[A-Za-z]*$/;
 my $ASSIGNMENT = qr/^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -97,31 +106,78 @@ our @fed;           # the tokens of the commands that pipe into the one being re
 
 sub unclear { $unclear = 1; return }
 
-# The texts WORD can stand for with the values the command itself writes into its variables; none when it writes none.
-sub written_texts {
+# Notes what the command writes into its variables, wherever it does: only words that the shell reads as an assignment
+# count, so `--dir=web`, a URL, a script in another language and a heredoc written to a file do not.
+sub note_values {
   my ($text) = @_;
+  my (@cmd, $array);
+  for my $t (tokens($text), {t => 'op', v => ''}) {
+    if ($array) {
+      if ($t->{t} eq 'w') { push @{$array->[-1]}, $t->{v}; next }
+      if ($t->{t} eq 'op' && $t->{v} ne "\n") { $array = undef; next }
+    }
+    if ($t->{t} ne 'op') { push @cmd, $t; next }
+    my @w = grep { $_->{t} eq 'w' } @cmd;
+    if ($t->{v} eq '(' && @w && $w[-1]{v} =~ /^([A-Za-z_][A-Za-z0-9_]*)\+?=$/) {
+      push @{$array = $values{$1} //= []}, [];
+      next;
+    }
+    note_command(@cmd) if @cmd;
+    @cmd = ();
+  }
+}
+
+sub note_command {
+  my (@toks) = @_;
+  note_values($_->{v}) for grep { $_->{t} eq 'sub' } @toks;
+  my @w = map { $_->{v} } grep { $_->{t} eq 'w' } @toks;
+  while (@w && ($w[0] =~ $ASSIGNMENT || $KEYWORDS{$w[0]} || $DECLARES{$w[0]} || $w[0] =~ /^-/)) {
+    my $word = shift @w;
+    push @{$values{$1}}, [$2] if $word =~ /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s;
+  }
+  return unless @w;
+  (my $name = $w[0]) =~ s{.*/}{};
+  return unless $SHELLS{$name} || $name eq 'eval' || $name eq 'trap';
+  note_values($_) for grep { /=/ } @w[1 .. $#w], map { $_->{t} eq 'hd' ? $_->{body} : $_->{v} } grep { $_->{t} =~ /^h[ds]$/ } @toks;
+}
+
+# The texts TEXT can stand for with the values the command itself writes into its variables, and with the default of
+# ${NAME:-default}; none when it writes none. EACH: one text for every element of an array, else its elements in one text.
+sub written_texts {
+  my ($text, $each) = @_;
   my @texts;
   while ($text =~ /$VARIABLE/g) {
-    my ($name, $from, $length) = ($1 // $2, $-[0], $+[0] - $-[0]);
-    my $all = $ENV{TR_CMD} // '';
-    while ($all =~ /(?<![A-Za-z0-9_\$\{])\Q$name\E\+?=(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|\(([^)]*)\)|(\$\([^()]*\)|`[^`]*`|[^\s;&|()'"]*))/gs) {
+    my ($name, $default, $from, $length) = ($1 // $3, $2, $-[0], $+[0] - $-[0]);
+    my @written = map { $each ? @$_ : join(' ', @$_) } @{$values{$name} // []};
+    unshift @written, $1 if defined $default && $default =~ /^:?-(.*)$/s;
+    for my $value (@written) {
       return @texts if ++$expansions > $MOST_EXPANSIONS;
-      my $value = $1 // $2 // $3 // $4;
-      (my $filled = $text) =~ s/^(.{$from}).{$length}/$1$value/s;
-      push @texts, $filled;
+      push @texts, substr($text, 0, $from) . $value . substr($text, $from + $length);
     }
   }
   return @texts;
+}
+
+# Does TEXT start with a path the command names: a literal, the current folder, or a variable that holds one?
+sub names_path {
+  my ($text) = @_;
+  return 0 if $text eq '' || $text =~ $TEMP_ROOT;
+  return 1 if $text !~ /^[\$`]/ || $text =~ $CURRENT_FOLDER;
+  return 0 if $text !~ /^$VARIABLE/;
+  return 1 if grep { names_path($_) } written_texts($text, 1);
+  return 0;
 }
 
 # Reads TEXT as a shell of its own would; when it holds unknown parts, also with what the command writes into them.
 sub run_string {
   my ($text, $unknown, $elevated, $dir) = @_;
   unclear() if $unknown;
-  walk_apart($_, $elevated, $dir) for $text, $unknown ? written_texts($text) : ();
-  return unless $unknown && $text =~ $ONLY_SUBSTITUTION;
-  # bash -c "$(cat <<'END' ... END)" runs the heredoc.
-  walk_apart($_, $elevated, $dir) for map { $_->{body} } grep { $_->{t} eq 'hd' } map { tokens($_->{v}) } grep { $_->{t} eq 'sub' } tokens($text);
+  for my $run ($text, $unknown ? written_texts($text) : ()) {
+    walk_apart($run, $elevated, $dir);
+    next unless $unknown && $run =~ $ONLY_SUBSTITUTION;
+    # bash -c "$(cat <<'END' ... END)" runs the heredoc.
+    walk_apart($_, $elevated, $dir) for map { $_->{body} } grep { $_->{t} eq 'hd' } map { tokens($_->{v}) } grep { $_->{t} eq 'sub' } tokens($run);
+  }
 }
 
 # TEXT without what stands inside $( ) and backticks: those words are no words of the command around them.
@@ -136,8 +192,8 @@ sub without_substitutions {
 sub may_be_recursive {
   my ($word) = @_;
   my $v = without_substitutions($word->{v});
-  my @texts = map { without_substitutions($_) } written_texts($v);
-  @texts = map { split ' ' } @texts if $word->{bare} || $v =~ /\[\@\]/;
+  my @texts = map { without_substitutions($_) } written_texts($v, 1);
+  @texts = map { split ' ' } @texts if $word->{bare};
   return scalar grep { is_recursive($_) } $v, @texts;
 }
 
@@ -151,7 +207,8 @@ sub is_recursive {
 sub spelled_out {
   my ($base, @w) = @_;
   splice @w, 1, 1 if $base eq 'env' && @w > 1 && $w[1]{v} eq '-';
-  if ($base eq 'su') {
+  if ($base eq 'su' || $base eq 'runuser') {
+    @w = map { $_->{v} =~ /^--command=(.*)$/s ? ({%$_, v => '-c'}, {%$_, v => $1}) : $_ } @w;
     for my $i (1 .. $#w - 1) { return ($w[0], {%{$w[$i]}, v => '-c'}, $w[$i + 1]) if $w[$i]{v} =~ $SU_STRING }
   }
   my $bundle = $BUNDLES{$base} or return @w;
@@ -267,10 +324,12 @@ sub command {
     # `$CMD` or `$RM -rf x`: the rest of the words stand after what the variable holds. When nothing tells what that is, it
     # may be empty (`$SUDO rm -rf x`), and then the rest is the command.
     unclear();
-    my $first = $w[0]{v};
-    my @programs = $first =~ $LOOKUP || $first =~ $WITH_DEFAULT ? ($1) : written_texts($first);
-    @programs = ('') if !@programs && $w[0]{bare} && $first =~ $MAY_BE_EMPTY;
-    @programs = ('') if !@programs && $first =~ /^`/;
+    # The reader leaves the text of backticks out of the word.
+    my $first = $w[0]{v} eq '' && @subs ? "\$($subs[0]{v})" : $w[0]{v};
+    my @programs = $first =~ $LOOKUP ? ($1) : written_texts($first);
+    @programs = ('') if !@programs && ($w[0]{bare} || $w[0]{v} eq '' || $first =~ $ALL_ELEMENTS) && $first =~ $MAY_BE_EMPTY;
+    # $([ -f yarn.lock ] && echo yarn || echo npm) names its programs.
+    if ($first =~ $ONLY_SUBSTITUTION && (my @printed = $first =~ /$PRINTED/g)) { @programs = @printed }
     for my $program (@programs) { walk_apart("$program $rest", $elevated, $dir) if ++$expansions <= $MOST_EXPANSIONS }
     return;
   }
@@ -288,9 +347,12 @@ sub command {
   unclear() if grep { $_ =~ $RM_TEXT } @bodies;
   # A function of this command that runs its arguments: run() { "$@"; }; run rm -rf x
   my $all = $ENV{TR_CMD} // '';
-  if (@args && $all =~ $RUNS_ARGUMENTS && $all =~ /(?<![A-Za-z0-9_-])\Q$name\E\s*\(\s*\)/ && ++$expansions <= $MOST_EXPANSIONS) {
+  if (@args && ($all =~ $RUNS_ARGUMENTS || $all =~ $EVALS_ARGUMENTS) && $all =~ /(?<![A-Za-z0-9_-])(?:\Q$name\E\s*\(\s*\)|function\s+\Q$name\E(?![A-Za-z0-9_-]))/ && ++$expansions <= $MOST_EXPANSIONS) {
     unclear();
     walk_apart($rest, $elevated, $dir);
+    walk_apart(join(' ', map { $_->{v} } @args), $elevated, $dir) if $all =~ $EVALS_ARGUMENTS;
+    # retry() { shift; "$@"; }
+    walk_apart(join(' ', map { $_->{x} ? $_->{v} : quoted($_->{v}) } @args[1 .. $#args]), $elevated, $dir) if @args > 1 && $all =~ $SHIFTS;
   }
 }
 
@@ -312,7 +374,7 @@ sub unknown_in_trap {
   my ($word) = @_;
   return 0 unless $in_trap && ($word->{x} || ($trap_filled && $word->{v} =~ /[\$`]/));
   return 0 if defined expand($word);
-  return !grep { $_ ne '' && $_ !~ /^[\$`]/ } written_texts($word->{v});
+  return !names_path($word->{v});
 }
 
 # What a pipe hands to a shell: heredocs, here-strings and the words of an echo or printf.
@@ -405,6 +467,7 @@ sub remove {
   }
 }
 
+note_values($ENV{TR_CMD} // '');
 walk($ENV{TR_CMD} // '', 0);
 exit 0 unless $recursive;
 unclear() if $variable_set && $variable_used;

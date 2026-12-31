@@ -151,7 +151,15 @@ readonly -a UNCERTAIN_SPELLINGS=(
   "echo TARGET | xargs -I{} sh -c 'rm -vrf {}'" "echo TARGET | xargs sh -c 'rm -vrf \"\$@\"' _"
   'echo "rm -vrf TARGET" | bash' "printf 'cd /\\nrm -vrf %s' TARGET | sh" $'cat <<\'END\' | bash\nrm -vrf TARGET\nEND'
   "parallel rm -vrf ::: TARGET" "parallel -j 4 'rm -vrf {}' ::: TARGET" "su root -c 'rm -vrf TARGET'" "su -c 'rm -vrf TARGET'"
-  'F=-rf; rm $F TARGET' 'F=rf; rm -$F TARGET' 'F="-f -r"; rm $F TARGET' 'F=(-f -r); rm "${F[@]}" TARGET' 'R=rm; $R -rf TARGET' 'C="rm -vrf TARGET"; $C' '$SUDO rm -vrf TARGET' '${SUDO:-} rm TARGET -rf' 'SUDO=; $SUDO rm -vrf TARGET'
+  'F=-rf; rm $F TARGET' 'F=rf; rm -$F TARGET' 'F="-f -r"; rm $F TARGET' 'F=(-f -r); rm "${F[@]}" TARGET' 'R=rm; $R -rf TARGET' 'C="rm -vrf TARGET"; $C' '$SUDO rm -vrf TARGET' 'SUDO=$([ "$(id -u)" -eq 0 ] || echo sudo); $SUDO rm -vrf TARGET'
+  $'SUDO=$([ $(id -u) -ne 0 ] && echo sudo)\n$SUDO rm -vrf TARGET' 'SUDO="$([ "$(id -u)" = 0 ] || echo sudo)"; $SUDO rm -vrf TARGET'
+  '"${SUDO[@]}" rm -vrf TARGET' 'run() { eval "$1"; }; run "rm -vrf TARGET"' 'run() { bash -c "$1"; }; run "rm TARGET -rf"'
+  "runuser -l foo -c 'rm -vrf TARGET'" "su -l foo --command='rm -vrf TARGET'"
+  'SUDO=`which sudo`; $SUDO rm -vrf TARGET' '`which rm` -vrf TARGET' 'export SUDO=; $SUDO rm -vrf TARGET' 'rm ${F:--rf} TARGET'
+  'C=(rm -vrf TARGET); "${C[@]}"' 'function run { "$@"; }; run rm -vrf TARGET' 'run() { if ! "$@"; then exit 1; fi; }; run rm -vrf TARGET'
+  'run() { timeout 30 "$@"; }; run rm TARGET -rf' 'retry() { n=$1; shift; "$@"; }; retry 3 rm -vrf TARGET' 'run() { eval "$*"; }; run "rm -vrf TARGET"'
+  $'s="$(cat <<\'END\'\nrm -vrf TARGET\nEND\n)"; bash -c "$s"' 'runuser -u foo -- rm -vrf TARGET' 'gosu foo rm -vrf TARGET'
+  '${SUDO:-} rm TARGET -rf' 'SUDO=; $SUDO rm -vrf TARGET'
   'S=$(command -v sudo); $S rm -vrf TARGET' "su - foo -c 'rm -vrf TARGET'" "sudo su - foo -lc 'rm -vrf TARGET'"
   'run() { echo "+ $*"; "$@"; }; run rm -vrf TARGET' $'bash -c "$(cat <<\'END\'\nrm -vrf TARGET\nEND\n)"'
   '$(which rm) -vrf TARGET' '"$(command -v rm)" TARGET -r'
@@ -185,6 +193,13 @@ refused "trap 'rm -rf \"\$OUT\"' EXIT; OUT=$REAL_TARGET; make"
 refused "trap 'rm -rf $REAL_TARGET \"\$tmp\"' EXIT"
 refused "trap 'sudo rm -rf $REAL_TARGET' EXIT"
 refused "trap 'rm -rf $REAL_TARGET/*' EXIT"
+refused "ROOT=$proj; OUT=\"\$ROOT/src\"; trap 'rm -rf \"\$OUT\"' EXIT"
+refused "OUT=\"\$PWD/build\"; trap 'rm -rf \"\$OUT\"' EXIT"
+refused "OUT=\"\$(pwd)/build\"; trap 'rm -rf \"\$OUT\"' EXIT"
+refused "OUT=\"\$(git rev-parse --show-toplevel)/build\"; trap 'rm -rf \"\$OUT\"' EXIT"
+refused "D=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"; trap 'rm -rf \"\$D/build\"' EXIT"
+refused "trap 'rm -rf \"\${PWD}/dist\"' EXIT"
+refused "OUT=$REAL_TARGET; trap 'rm -rf \"\${OUT:?}\"' EXIT"
 says "OUT=$TEMP_TARGET; trap 'rm -rf \"\$OUT\"' EXIT; make" "$sc $TEMP_TARGET"
 # One spelling on a real path takes the exact command away from another on a temp path.
 refused "rm -rf $t/a && rm -vrf $proj"
@@ -209,6 +224,13 @@ readonly -a HARMLESS=(
   '$(which docker) rm -rf x' 'D=$(command -v docker); $D rm -rf x' '${DOCKER:-docker} rm -rf x' 'run() { "$@"; }; run git rm -r x' 'log() { echo "$@"; }; log rm -rf x'
   "tmp=\$(mktemp -d); trap 'rm -rf \"\$tmp\"' EXIT; ls" 'tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; ls' "tmp=\$(mktemp -d); trap \"rm -rf '\$tmp'\" EXIT; ls"
   "tmp=; trap 'rm -rf \"\$tmp\"' EXIT; tmp=\$(mktemp -d)" "trap 'rm -rf \"\${tmp:?}\"' EXIT"
+  "dir=\$(mktemp -d); trap 'rm -rf \"\$dir\"' EXIT; pnpm --dir=web build" "out=\$(mktemp -d); trap 'rm -rf \"\$out\"' EXIT; npx tsc --out=dist"
+  "d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; python3 -c \"import json; d=json.load(open('x')); print(d)\"" "t=\$(mktemp -d); trap 'rm -rf \"\$t\"' EXIT; curl -s 'http://x/a?t=5&b=1'"
+  $'tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT; cat >x <<END\ntmp=foo\nEND' "tmp=\`mktemp -d\`; trap 'rm -rf \"\$tmp\"' EXIT; ls"
+  "tmp=\$(mktemp -d); w=\"\$tmp/w\"; trap 'rm -rf \"\$w\"' EXIT" "tmp=\"\${TMPDIR:-/tmp}/x.\$\$\"; trap 'rm -rf \"\$tmp\"' EXIT"
+  'PM=$([ -f yarn.lock ] && echo yarn || echo npm); $PM rm -r x' "tmp=\"\$(cd \"\$(mktemp -d)\" && pwd -P)\"; trap 'rm -rf \"\$tmp\"' EXIT"
+  "tmp=\$(mktemp -d); tmp=\$(cd \"\$tmp\" && pwd -P); trap 'rm -rf \"\$tmp\"' EXIT"
+  "dirs=(); trap 'rm -rf \"\${dirs[@]}\"' EXIT; dirs+=(\"\$(mktemp -d)\")" 'files=("Report -r.pdf" "b.pdf"); rm "${files[@]}"' 'function log { echo "$@"; }; log rm -rf x'
   "jq -n --arg c 'rm -rf x' '\$c'" 'which rm' 'command -v rm' 'man rm' 'type rm' 'ls -r rm' "x='rm -rf y'" "x='rm -rf y'; echo \"\$x\"" "trap 'rm -f x' EXIT"
   'if [[ $x =~ ^(rm -rf)$ ]]; then echo y; fi' "case rm in rm) echo -r;; esac" 'for f in rm -rf; do echo $f; done' "bash -n -c 'echo rm -r'" 'bash x.sh rm -r'
   "ssh host 'rm -rf /srv/x'" "python3 -c 'print(\"rm -rf\")'" 'npm run format -r' 'tar -xf rm.tar -r' "bash tests/run.sh hooks/temp-rm" "$sc $t/a"
