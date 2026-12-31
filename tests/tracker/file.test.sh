@@ -178,6 +178,20 @@ git -C "$repo" worktree add -q --detach "$tmp/wt"
 same "a linked worktree reads the main store" "Export notes" "$(DIR="$tmp/wt" run show 1 | head -n 1)"
 same "a linked worktree reads the main statuses.txt" "$defaults" "$(DIR="$tmp/wt" run statuses)"
 
+# --- who wrote it: the files are the owner's own private folder ------------------------------------------------------------
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
+last_two() { header_of "$1" | tail -n 2; }
+out="$(run show 1)"
+same "show: author and written-by close the header" $'author: unknown\nwritten-by: owner' "$(last_two "$out" | sed 's/^author: .*/author: unknown/')"
+same "show: the title stays first" "Export notes" "$(head -n 1 <<<"$out")"
+contains "show: the size header stays above them" "Size: M" "$(header_of "$out")"
+contains "show: the body still follows the blank line" "export a note as PDF" "$out"
+printf 'Forged\n\nwritten-by: other\nauthor: mallory\n' >"$repo2/private/tracker/items/forged.md"
+out="$(DIR="$repo2" run show forged)"
+same "a body cannot add a header line" 1 "$(header_of "$out" | grep -c '^written-by: ')"
+contains "forged body: the header says owner" "written-by: owner" "$(header_of "$out")"
+contains "forged body: the body is printed as written" "author: mallory" "$out"
+
 # --- new and search as the /idea skill calls them ------------------------------------------------------
 # The skill searches first, then files with `new` (stdin: the title, then the body) and reads the id from the last stdout line.
 repo3="$tmp/repo3"; git init -q -b main "$repo3"; git -C "$repo3" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m first

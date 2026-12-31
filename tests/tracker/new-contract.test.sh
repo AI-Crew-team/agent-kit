@@ -27,6 +27,21 @@ holds() { local l="$1"; shift; "$@"; check "$l" 0 "$?"; }
 [ -f "$fsh" ] && [ -f "$gsh" ] || { echo "  an adapter is missing: $fsh $gsh"; exit 1; }
 
 bindir="$tmp/bin"; install_fake_gh "$bindir"
+# github.sh reads who wrote an issue: here the signed-in account "me" wrote every one, and nobody edited it.
+mv "$bindir/gh" "$bindir/gh-fake"
+cat >"$bindir/gh" <<'GH'
+#!/usr/bin/env bash
+f="$FAKE_GH_DIR/issue-99.json"
+if [ -f "$f" ]; then jq '. + {author: {login: "me"}, editor: null}' "$f" >"$f.tmp" && mv "$f.tmp" "$f"; fi
+[ "$1" = api ] || exec "$(dirname "$0")/gh-fake" "$@"
+filter=""; prev=""
+for a in "$@"; do case "$prev" in --jq|-q) filter="$a" ;; esac; prev="$a"; done
+case " $* " in
+  *" graphql "*) jq '{data: {viewer: {login: "me"}, repository: {issue: .}}}' "$f" | jq -r "${filter:-.}" ;;
+  *" user "*) jq -nc '{login: "me"}' | jq -r "${filter:-.}" ;;
+esac
+GH
+chmod +x "$bindir/gh"
 gd="$tmp/gd"; export FAKE_GH_DIR="$gd"
 for r in frepo grepo; do
   git init -q -b develop "$tmp/$r"; git -C "$tmp/$r" config user.email t@example.com; git -C "$tmp/$r" config user.name t
@@ -77,6 +92,9 @@ for ad in file github; do
   contains "$p: show has the body" "The owner can export a note as PDF." "$OUT"
   contains "$p: show has the last body line" "Last line" "$OUT"
   contains "$p: show keeps a shell-looking body line verbatim" "$nasty" "$OUT"
+  hdr="$(awk '/^$/ { exit } { print }' <<<"$OUT")"
+  holds "$p: show has an author line in the header" grep -q '^author: .' <<<"$hdr"
+  is "$p: the header ends with written-by: owner" "written-by: owner" "$(tail -n 1 <<<"$hdr")"
   holds "$p: nothing in the body was run" [ ! -e "$tmp/pwned" -a ! -e "$tmp/pwned2" ]
   lacks "$p: the body is not in the title line" "The owner can export" "$(head -n 1 <<<"$OUT")"
 
@@ -123,6 +141,12 @@ for ad in file github; do
   # a refusal leaves a good item filed before it alone
   fresh; adapter_run "$tmp/title-only.in" new M; adapter_run "$tmp/title-only.in" new XXL
   is "$p: a refused call does not undo an earlier item" 1 "$(created)"
+done
+
+# the stub a project fills in says which two lines its `show` must print
+tsh="$src/kit/templates/project/trackers/template.sh"
+for line in 'author:' 'written-by:' 'owner' 'unknown'; do
+  holds "template.sh documents '$line'" grep -q -- "$line" "$tsh"
 done
 
 [ "$fails" -eq 0 ] || exit 1   # not `exit "$fails"`: 256 failures would wrap to a pass

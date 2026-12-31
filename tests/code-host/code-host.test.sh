@@ -283,7 +283,26 @@ lacks "gitlab: an unapproved merge never reaches GitLab" "PUT projects/g%2Fp/mer
 
 # Items, reply.
 reset; printf '{"title":"Bug","description":"It breaks","web_url":"https://i","state":"opened"}' >"$FAKE/issue.json"
-contains "gitlab: item" '{"title":"Bug","body":"It breaks","url":"https://i","state":"open"}' "$(cd "$R" && "$ch" item "$ITEM")"
+contains "gitlab: item" 'Bug|It breaks|https://i|open' "$(cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.title)|\(.body)|\(.url)|\(.state)"')"
+# gl_item AUTHOR [EXTRA]: what `item` says about who wrote it, as "author written_by"; the signed-in account is "me"
+gl_item() {
+  jq -n --arg a "$1" --arg t "$T_1000" --argjson extra "${2:-{\}}" '{title: "Bug", description: "It breaks", web_url: "https://i", state: "opened",
+    author: (if $a == "" then null else {username: $a} end), created_at: $t, updated_at: $t} + $extra' >"$FAKE/issue.json"
+  (cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.author) \(.written_by)"')
+}
+out="$(gl_item alice)"; contains "gitlab item: another's author" "alice " "$out"; contains "gitlab item: another's is not the owner's" " other" "$out"
+case "$(gl_item me)" in "me owner"|"me unknown") ;; *) echo "  gitlab item: my own untouched issue: $(gl_item me)"; fails=$((fails+1)) ;; esac
+check "gitlab item: edited by someone else" "me unknown" "$(gl_item me '{"updated_at":"2026-01-11T10:00:00Z","last_edited_at":"2026-01-11T10:00:00Z","last_edited_by":{"username":"bob"}}')"
+check "gitlab item: maybe edited, by nobody the API names" "me unknown" "$(gl_item me '{"updated_at":"2026-01-11T10:00:00Z"}')"
+case "$(gl_item '')" in " unknown"|" other") ;; *) echo "  gitlab item: no author is not the owner's: '$(gl_item '')'"; fails=$((fails+1)) ;; esac
+# The snapshot says who wrote each note; `who` stays.
+reset; mr mergeable >"$FAKE/mr-1.json"
+printf '[{"id":"d1","individual_note":true,"notes":[{"id":%s,"system":false,"resolvable":false,"author":{"username":"alice"},"body":"a","created_at":"%s","updated_at":"%s"}]},
+  {"id":"d2","individual_note":true,"notes":[{"id":%s,"system":false,"resolvable":false,"author":{"username":"me"},"body":"b","created_at":"%s","updated_at":"%s"}]}]' \
+  "$NOTE_ID" "$T_1000" "$T_1000" "$NOTE_OPEN" "$T_1000" "$T_1000" >"$FAKE/discussions.json"
+s="$(snap)"
+check "gitlab talk: another's note" other "$(q '.talk[] | select(.who == "alice") | .written_by')"
+case "$(q '.talk[] | select(.who == "me") | .written_by')" in owner|unknown) ;; *) echo "  gitlab talk: my own note has no written_by"; fails=$((fails+1)) ;; esac
 reset; mr mergeable >"$FAKE/mr-1.json"; printf '{"id":%s}' "$NOTE_REPLY" >"$FAKE/note.json"
 contains "gitlab: reply link" "merge_requests/$IID#note_$NOTE_REPLY" "$(cd "$R" && printf 'ok' | "$ch" reply "$IID" d1)"
 contains "gitlab: reply in the thread" "discussions/d1/notes" "$(cat "$FAKE/calls")"
@@ -312,9 +331,14 @@ case "$1 $2" in
   "pr list") jq -c --arg b "$base" 'if $b == "" then . else map(select(.baseRefName == $b)) end' "$d/list.json" | jq -r "${filter:-.}" ;;
   "label list") jq -r "${filter:-.}" "$d/labels.json" ;;
   "label create") exit 0 ;;
+  "issue view") jq -r "${filter:-.}" "$d/issue.json" ;;
+  "api user") jq -nc '{login: "me"}' | jq -r "${filter:-.}" ;;
   "pr create") echo "https://github.com/o/r/pull/9" ;;
   "pr edit") exit 0 ;;
-  "api --hostname") if [[ "$*" == *mutation* ]]; then echo '{"data":{}}'; else cat "$d/graphql.json"; fi ;;
+  "api graphql") jq -r "${filter:-.}" "$d/graphql.json" ;;
+  "api --hostname") if [[ "$*" == *mutation* ]]; then echo '{"data":{}}'
+    elif [[ " $* " == *" user "* ]]; then jq -nc '{login: "me"}' | jq -r "${filter:-.}"
+    else jq -r "${filter:-.}" "$d/graphql.json"; fi ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
 esac
 EOF
@@ -378,6 +402,37 @@ check "github: labels" '["bug","ready"]' "$(jq -c .labels <<<"$s")"
 check "github: created" "2026-01-10T08:00:00Z" "$(jq -r .created <<<"$s")"
 jq '.data.repository.pullRequest.labels.nodes = []' "$FAKE/graphql.json" >"$FAKE/g2.json"; mv "$FAKE/g2.json" "$FAKE/graphql.json"
 s="$(cd "$R" && "$ch" snapshot "$PR")"; check "github: no labels is an empty array" '[]' "$(jq -c .labels <<<"$s")"
+
+# Who wrote the current text: the owner only when the author is the signed-in account and nobody else edited it.
+# gh_item AUTHOR EDITOR: what `item` says, as "author written_by"; an empty login is a deleted account or no edit
+gh_item() {
+  jq -n --arg a "$1" --arg e "$2" 'def who($l): if $l == "" then null else {login: $l} end;
+    {title: "Bug", body: "It breaks", url: "https://i", state: "OPEN", author: who($a), editor: who($e)}' >"$FAKE/issue.json"
+  jq -n --slurpfile i "$FAKE/issue.json" '{data: {viewer: {login: "me"}, repository: {issue: $i[0]}}}' >"$FAKE/graphql.json"
+  (cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.author) \(.written_by)"')
+}
+check "github item: mine, never edited" "me owner" "$(gh_item me '')"
+check "github item: mine, edited by me" "me owner" "$(gh_item me me)"
+check "github item: mine, edited by someone else" "me unknown" "$(gh_item me bob)"
+check "github item: another's" "alice other" "$(gh_item alice '')"
+case "$(gh_item alice me)" in "alice other"|"alice unknown") ;; *) echo "  github item: another's, edited by me, is not mine"; fails=$((fails+1)) ;; esac
+case "$(gh_item '' '')" in " unknown"|" other") ;; *) echo "  github item: a deleted author is not the owner: '$(gh_item '' '')'"; fails=$((fails+1)) ;; esac
+check "github item: the other fields stay" "Bug|It breaks|https://i|open" "$(cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.title)|\(.body)|\(.url)|\(.state)"')"
+# The snapshot's talk: comments, reviews and thread comments each say who wrote the current text.
+jq -n --arg t "$T_1000" 'def who($l): if $l == "" then null else {login: $l, __typename: "User"} end;
+  def c($a; $e; $n): {author: who($a), editor: who($e), publishedAt: $t, submittedAt: $t, lastEditedAt: null, url: $n, body: "words", state: "COMMENTED", commit: {oid: "x"}};
+  {data: {viewer: {login: "me"}, repository: {pullRequest: {url: "https://github.com/o/r/pull/5", state: "OPEN", title: "t", body: "",
+    isDraft: false, baseRefName: "main", headRefName: "fast/y", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: "abcdef1234567890abcdef1234567890abcdef12",
+    isInMergeQueue: false, autoMergeRequest: null, mergeCommit: null, createdAt: $t, labels: {nodes: []}, commits: {nodes: []},
+    comments: {nodes: [c("me"; ""; "c-own"), c("me"; "me"; "c-own-edited"), c("me"; "bob"; "c-touched"), c("alice"; ""; "c-other"), c(""; ""; "c-ghost")]},
+    reviews: {nodes: [c("me"; ""; "r-own"), c("me"; "bob"; "r-touched"), c("alice"; ""; "r-other")]},
+    reviewThreads: {nodes: [{id: "T", isResolved: false, path: "a", comments: {nodes: [c("me"; ""; "t-own"), c("me"; "bob"; "t-touched"), c("alice"; ""; "t-other")]}}]}}}}}' >"$FAKE/graphql.json"
+s="$(cd "$R" && "$ch" snapshot "$PR")"; check "github: talk snapshot" 0 "$?"
+wb() { jq -r --arg u "$1" '.talk[] | select(.url == $u) | "\(.who) \(.written_by)"' <<<"$s"; }
+for url in c-own c-own-edited r-own t-own; do check "github talk $url" "me owner" "$(wb "$url")"; done
+for url in c-touched r-touched t-touched; do check "github talk $url" "me unknown" "$(wb "$url")"; done
+for url in c-other r-other t-other; do check "github talk $url" "alice other" "$(wb "$url")"; done
+case "$(wb c-ghost)" in "ghost unknown"|"ghost other") ;; *) echo "  github talk: a deleted author is not the owner: $(wb c-ghost)"; fails=$((fails+1)) ;; esac
 
 # list BASE: the open requests into BASE, oldest first, drafts included, another base left out.
 printf '[]' >"$FAKE/list.json"
