@@ -111,6 +111,7 @@ These parts work in some tools only:
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
 | The message that a newer version is out | Claude Code | Run `agent-kit update` now and then |
+| A finished step opens the next step's thread in T3 Code, and the question about it on a new computer | Claude Code | The same steps, not yet tested by us in T3 Code. If the tool doesn't tell its commands the thread, nothing is asked and the step prints the next command |
 | Your own names for skills | Claude Code | Type the kit's name |
 | Private project files | Claude Code is sure to read them | The kit writes its section to `CLAUDE.local.md` in every tool. Choose committed files in `/scaffold` instead, so the section is in `AGENTS.md` |
 | Limited helpers | Claude Code | Some helpers, such as the one that looks things up, can only read in Claude Code. Elsewhere a helper gets the same instructions but not the limit |
