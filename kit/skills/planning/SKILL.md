@@ -46,7 +46,7 @@ If `planning-handoff.md` exists there with `Spec: approved`, this is a resume: r
 
 `<handoff folder>/item.md` holds the owner's per-item facts: `Title:`, `Size:` and `Mutation:` lines. The first stage that reads the item writes `Title: <title>`; do it at intake when the file has none. Look for the item's folder first (`<private_dir>/features/<N>-*/`), and only when there is none create it, with the slug from the item's title.
 
-- Read the size in this order: the `Size:` line of `item.md`, then `tracker.size`, else propose one and wait. Write the owner's confirmed size as `Size: <X> (owner, <date>)`. Never write a size to the tracker.
+- Read the size in this order: the `Size:` line of `item.md`, then `tracker.size`, else propose one and wait. A `Size estimate:` line in `item.md` is shown as the proposal (without one, estimate by `kit-docs/stages.md`, "Estimating a size"); the owner confirms it, and only then is `Size:` written. Write the owner's confirmed size as `Size: <X> (owner, <date>)`. Never write a size to the tracker.
 - Door guess, its own step at intake for an M or larger item, whoever gives the size (`tracker.size` too): write `Door: <one-way|two-way> (guess: <reason>, <date>)` to `item.md` from the item text, with the definition in `kit-docs/blast-radius.md`, section 9. Leave an existing guess line as it is. A project with no `one_way_paths` key still gets the guess. XS and S get theirs in `/build`.
 
 ## Tracker moments

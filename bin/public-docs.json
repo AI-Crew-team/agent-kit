@@ -40,7 +40,7 @@
     },
     "idea": {
       "group": "Small changes and ideas",
-      "summary": "Adds one idea to the project's task list and goes back to work."
+      "summary": "Adds one idea to the project's task list with a size, and goes back to work."
     },
     "concept": {
       "group": "Before there is a project",
