@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Usage: bin/check-formula [COMMIT] (default HEAD)
+# The Homebrew formula installs only the launcher, which downloads the newest release of the kit. So the formula at COMMIT
+# may name an older commit, as long as the launcher there is the same file as at COMMIT.
+# Exit codes: 0 it is, 1 it is not or the formula cannot be read, 2 bad call. Needs bash and git; works with bash 3.2.
+set -uo pipefail
+# A calling hook's GIT_DIR and friends must not send git to another repository.
+# shellcheck disable=SC2046  # one word per variable
+unset $(git rev-parse --local-env-vars)
+
+readonly EXIT_STOP=1 EXIT_USAGE=2
+readonly FORMULA=Formula/agent-kit.rb LAUNCHER=homebrew/agent-kit.sh
+readonly FULL_SHA_RE='^[0-9a-f]{40}$'
+readonly REMEDY="in a normal pull request before the release, point revision in $FORMULA at the commit on main that holds
+  the launcher to install, with a version line and no tag:"
+
+stop() {
+  echo "check-formula: $*" >&2
+  echo "  remedy: $REMEDY" >&2
+  exit "$EXIT_STOP"
+}
+usage() { echo "usage: bin/check-formula [COMMIT]" >&2; exit "$EXIT_USAGE"; }
+# value KEY: what the formula gives for `KEY: "..."`, comments left out; empty when it has none.
+value() { sed -n -e '/^[[:space:]]*#/d' -e "s/.*[[:space:]]$1:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" <<<"$formula"; }
+
+[ $# -le 1 ] || usage
+cd "$(dirname "$0")/.." || exit "$EXIT_STOP"
+commit="$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}")" || usage
+
+formula="$(git cat-file blob "$commit:$FORMULA" 2>/dev/null)" || stop "there is no $FORMULA at $commit"
+revision="$(value revision)"
+[ -n "$revision" ] || stop "the formula has no revision"
+[[ "$revision" =~ $FULL_SHA_RE ]] || stop "the revision is not a full 40-character SHA: $revision"
+[ "$(git cat-file -t "$revision" 2>/dev/null)" = commit ] || stop "the revision is no commit here: $revision"
+git merge-base --is-ancestor "$revision" "$commit" || stop "$commit does not contain the revision $revision"
+tag="$(value tag)"
+if [ -n "$tag" ]; then
+  tagged="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || stop "the formula's tag $tag does not exist here"
+  [ "$tagged" = "$revision" ] || stop "the formula's tag $tag is on $tagged, not on the revision $revision"
+fi
+old="$(git rev-parse --verify --quiet "$revision:$LAUNCHER")" || stop "the revision $revision has no $LAUNCHER"
+new="$(git rev-parse --verify --quiet "$commit:$LAUNCHER")" || stop "there is no $LAUNCHER at $commit"
+[ "$old" = "$new" ] || stop "the launcher $LAUNCHER at $commit differs from the one at the revision $revision"
+echo "check-formula: the launcher at the formula's revision $revision is the one at $commit"

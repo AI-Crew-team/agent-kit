@@ -1,5 +1,5 @@
 # Installs what a release published and sets the kit up: the packages in containers of each distribution, and with
-# from=release the README's install script line and the Windows zip. bin/release starts it by hand and looks for its
+# from=release the README's install script line, its Homebrew lines on a Mac and the Windows zip. bin/release starts it by hand and looks for its
 # run name. A push to a branch with published in its name tests the newest public release in both ways.
 name: published
 run-name: published ${{ inputs.version }} ${{ inputs.from }}
@@ -96,6 +96,29 @@ jobs:
           chmod +x "$RUNNER_TEMP/stub/claude"
           export HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/stub:$PATH"
           curl -fsSL https://raw.githubusercontent.com/AI-Crew-team/agent-kit/main/install.sh | bash
+          find "$HOME" -name manifest.json -exec cat {} + | grep -F '"release"' | grep -F "\"$VERSION\""
+
+  homebrew:
+    name: the README's Homebrew lines
+    needs: plan
+    if: ${{ inputs.from == 'release' || github.event_name == 'push' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the lines and set the kit up
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          AGENT_KIT_TOOLS: claude
+        run: |
+          bash packaging/homebrew-install.sh
+          mkdir -p "$RUNNER_TEMP/stub" "$RUNNER_TEMP/home"
+          printf '#!/bin/sh\necho stub\n' >"$RUNNER_TEMP/stub/claude"
+          chmod +x "$RUNNER_TEMP/stub/claude"
+          export HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/stub:$PATH"
+          agent-kit setup </dev/null
           find "$HOME" -name manifest.json -exec cat {} + | grep -F '"release"' | grep -F "\"$VERSION\""
 
   windows-zip:

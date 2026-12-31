@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # `bin/release finish vX`: after the tag is pushed, the linux run, the package tests, the page.
 readonly PUBLISH_JOB=publish
-readonly HOMEBREW_FORMULA=Formula/agent-kit.rb
 
 TAG_COMMIT="" LINUX_RUN="" LATEST=""
 
@@ -80,7 +79,7 @@ finish_rehearsal() {
 }
 
 run_finish() {
-  say "nothing has to be merged into main until the end; main may move on"
+  say "nothing has to be merged into main; main may move on"
   finish_tag
   finish_linux_run
   if [ "$REHEARSAL" -eq 1 ]; then finish_rehearsal; return 0; fi
@@ -100,5 +99,4 @@ run_finish() {
   say "  the tag:            $WEB/tree/$VERSION"
   say "  the Linux packages: $PACKAGES_WEB"
   say "  the release page:   $WEB/releases/tag/$VERSION"
-  say "  Homebrew:           not done here: point $HOMEBREW_FORMULA at $VERSION in a pull request"
 }

@@ -59,10 +59,13 @@ published_once() {   # published_once LABEL: the whole end state, whatever stopp
 new_case ok; tagged "$VERSION"
 changelog "$repo" "## v0.2.0" "" "- LATER-ON-MAIN" "" "## $VERSION" "" "- CHANGED-ON-MAIN"
 printf '#!/bin/sh\nexit 1\n' >"$repo/packaging/build-windows-package"
+echo "# changed after the tag" >>"$repo/homebrew/agent-kit.sh"
 commit_main "feat: later work" push
 refs="$(origin_refs)"
 release finish "$VERSION"
 published_once "finish"
+lacks "finish: no formula left to change" Formula "$out"
+lacks "finish: no revision left to change" revision "$out"
 is "finish: origin is untouched" "$refs" "$(origin_refs)"
 contains "finish: the page's link" "$PAGE_URL" "$out"
 before "the package test before the draft" "^dispatched published $VERSION repository" '^gh release create'

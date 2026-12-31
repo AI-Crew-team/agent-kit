@@ -37,6 +37,37 @@ has "the Windows zip is downloaded" 'windows\.zip' "$WORKFLOW"
 has "and its checksum checked" 'sha256' "$WORKFLOW"
 has "only for from=release" "inputs\.from.*release|FROM.*release" "$WORKFLOW"
 
+# Homebrew: a job on a Mac runs the README's two brew lines and checks the version of the kit they set up
+readonly BREW_SCRIPT="$src/packaging/homebrew-install.sh"
+readonly BREW_LINES_RE='^brew (tap|install) '
+readonly BREW_LINE_COUNT=2
+job() { awk -v name="  $1:" '$0 == name {on=1; print; next} on && /^  [^ #]/ {exit} on' "$WORKFLOW" 2>/dev/null; }
+job homebrew >"$tmp/homebrew.yml"
+[ -s "$tmp/homebrew.yml" ] || fail "published.yml has no homebrew job"
+has "homebrew: on a Mac" '^[[:space:]]+runs-on: macos-latest$' "$tmp/homebrew.yml"
+has "homebrew: only with from=release or on a push" \
+  "^[[:space:]]+if: .*inputs\.from == 'release' \|\| github\.event_name == 'push'" "$tmp/homebrew.yml"
+has "homebrew: the version through env" '^[[:space:]]+VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}$' "$tmp/homebrew.yml"
+has "homebrew: after plan" '^[[:space:]]+needs: .*plan' "$tmp/homebrew.yml"
+has "homebrew: runs the brew lines" 'packaging/homebrew-install\.sh' "$tmp/homebrew.yml"
+[ "$(grep -c '\${{ *needs\.' "$tmp/homebrew.yml")" -eq "$(grep -cE '^[[:space:]]+[A-Z_]+: \$\{\{ *needs\.' "$tmp/homebrew.yml")" ] \
+  || fail "homebrew: an output goes into a step without env"
+# the check of the version may be in the job itself or in a script of the repository that it runs
+cp "$tmp/homebrew.yml" "$tmp/homebrew.all"
+for file in $(grep -oE '(tests|packaging)/[A-Za-z0-9_./-]+\.sh' "$tmp/homebrew.yml" | sort -u); do
+  cat "$src/$file" >>"$tmp/homebrew.all" 2>/dev/null || fail "homebrew: runs $file, which is not there"
+done
+has "homebrew: sets the kit up" 'agent-kit setup' "$tmp/homebrew.all"
+has "homebrew: reads the manifest" 'manifest\.json' "$tmp/homebrew.all"
+has "homebrew: compares the version" '\$\{?(VERSION|version)' "$tmp/homebrew.all"
+
+bash -n "$BREW_SCRIPT" 2>/dev/null || fail "no packaging/homebrew-install.sh that bash can read"
+brew_lines="$(grep -E '^brew ' "$BREW_SCRIPT" 2>/dev/null)"
+[ "$(grep -c . <<<"$brew_lines")" -eq "$BREW_LINE_COUNT" ] || fail "homebrew-install.sh does not hold $BREW_LINE_COUNT brew lines"
+for doc in README.md docs/guide.md; do
+  [ "$(grep -E "$BREW_LINES_RE" "$src/$doc")" = "$brew_lines" ] || fail "the brew lines of $doc and homebrew-install.sh differ"
+done
+
 # the images are those of linux.yml's install job
 images() {   # images FILE: the entries of the first `image: [...]` list, which may go over lines, one per line
   awk '/^[[:space:]]*image: *\[/ {on=1} on {print} on && /\]/ {exit}' "$1" 2>/dev/null | grep -oE "'[^']+'" | tr -d "'" | LC_ALL=C sort

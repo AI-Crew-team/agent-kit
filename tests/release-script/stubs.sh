@@ -109,6 +109,12 @@ STUB
   chmod +x "$1/bin/release-gate" "$1/packaging/build-windows-package"
 }
 
+write_formula() {   # write_formula REPO REVISION: a formula that names this commit, with a version and no tag
+  mkdir -p "$1/Formula"
+  printf 'class AgentKit < Formula\n  url "https://github.com/AI-Crew-team/agent-kit.git",\n      revision: "%s"\n  version "%s"\nend\n' \
+    "$2" "${PREVIOUS#v}" >"$1/Formula/agent-kit.rb"
+}
+
 release_template() {
   local t="$work/template" r name
   r="$t/repo"
@@ -118,7 +124,8 @@ release_template() {
   "$REAL_GIT" -C "$r" symbolic-ref HEAD refs/heads/main
   "$REAL_GIT" -C "$r" config commit.gpgsign false
   "$REAL_GIT" -C "$r" config tag.gpgsign false
-  mkdir -p "$r/bin" "$r/packaging" "$r/kit/bin" "$r/.github"
+  mkdir -p "$r/bin" "$r/packaging" "$r/kit/bin" "$r/.github" "$r/homebrew"
+  cp -R "$src/homebrew/." "$r/homebrew/"
   cp -R "$src/bin/." "$r/bin/"
   cp -R "$src/packaging/." "$r/packaging/"
   cp -R "$src/kit/bin/." "$r/kit/bin/"
@@ -129,7 +136,9 @@ release_template() {
   "$REAL_GIT" -C "$r" add -A; "$REAL_GIT" -C "$r" commit -qm "chore: the last release"
   "$REAL_GIT" -C "$r" tag "$OLDER"; "$REAL_GIT" -C "$r" tag -a -m "$PREVIOUS" "$PREVIOUS"
   changelog "$r" "## $VERSION" "" "- $NOTE_LINE"
-  "$REAL_GIT" -C "$r" commit -qam "chore: prepare $VERSION"
+  write_formula "$r" "$("$REAL_GIT" -C "$r" rev-parse HEAD)"
+  "$REAL_GIT" -C "$r" add -A
+  "$REAL_GIT" -C "$r" commit -qm "chore: prepare $VERSION"
   "$REAL_GIT" -C "$r" push -q origin main "$OLDER" "$PREVIOUS"
   for name in $DEBS_AND_RPMS; do echo "package $name" >"$t/gh/artifact/$name"; done
   write_stubs "$work/stubs"
