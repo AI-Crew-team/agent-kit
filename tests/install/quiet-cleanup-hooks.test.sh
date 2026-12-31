@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# the files around the session-sweep (SessionStart) and cleanup-handback (Stop) hooks that scripts do not show: each hook's
+# the files around the session-sweep (SessionStart), cleanup-handback and leftovers (Stop) hooks that scripts do not show: each hook's
 # settings fragment, metadata and test.sh, a real install into a throwaway profile that registers both, the README and the
 # changelog. The hooks' behaviour is tested by their own test.sh files.
 source "$(dirname "$0")/../lib/lib.sh"
-readonly CASES="session-sweep:SessionStart:AGENT_KIT_SESSION_SWEEP cleanup-handback:Stop:AGENT_KIT_CLEANUP_HANDBACK"
+readonly CASES="session-sweep:SessionStart:AGENT_KIT_SESSION_SWEEP cleanup-handback:Stop:AGENT_KIT_CLEANUP_HANDBACK leftovers:Stop:AGENT_KIT_LEFTOVERS"
 cd "$src" || exit 1
 k=kit
 

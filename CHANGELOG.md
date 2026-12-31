@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A session cannot finish a release and leave its files behind unseen.** After a session landed or released work, the new hook `leftovers` looks in every repository it worked in, and in its temp folder. While the folder of a released task or a temp file is still there, the reply goes back once with the command for each. When that did not help, you read the list yourself. Work in progress is never interrupted. `kit-bin/cleanup/leftovers` does the same check by hand. The hook works in Claude Code only, and `AGENT_KIT_LEFTOVERS=off` turns it off.
+- Fix: the folder of a task that you merged on GitLab or GitHub stayed forever. The cleanup recognised a landing only by its `Refs:` line, and a code host that squashes the request keeps the title and drops that line. The cleanup now also takes a commit whose title ends with the task's id, such as `(ENG-42)`. A bare number does not count, because GitHub puts the request's number there. The checks before a merge or a build still want the `Refs:` line (`landed-refs --by-subject` is for the cleanup only). After the update, the next scans also archive such older tasks; everything they take waits 30 days in the holding folder.
+- `kit/README.md` names `leftovers` in its folder map.
 - Fix: two sentences of `docs/stages.md` about the merge question name no code host, so the host-neutral check passes.
 - Fix: the `temp-rm` hook test names the numbers in its sample commands, so the literal check passes again. It judges the same commands.
 - The playtest and release skills and `docs/stages.md` no longer say that a request to deliver ("ship it to develop") approves a merge or a land. It counts for the push guard only.

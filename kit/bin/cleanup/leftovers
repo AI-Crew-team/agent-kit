@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# What finished work left behind: the check that says whether a cleanup is complete. Changes nothing.
+# Usage: kit/bin/cleanup/leftovers [--scratch DIR] [REPO...]
+#   REPO is a folder in a git repository (default: the current one); a folder that is no project with an agent-kit.json is
+#   skipped. Prints one line for each thing left, with the command that cleans it:
+#   - a folder <private_dir>/features/<n>-* in the main worktree whose item production has. An item that was reverted or
+#     opened again after its landing is open work, and an XL parent waits for its children: neither is listed.
+#   - with --scratch, DIR when it holds anything.
+#   A landing is read as task-files reads it (task-files-lib.sh). `"clean_task_files": "none"` in the machine settings
+#   leaves the task folders out, as task-files does.
+#   Exit 0, nothing printed, when nothing is left; 1 when something is; 2 on a usage error or a missing jq.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+source "$(dirname "$0")/../stages/tracker-lib.sh"
+source "$(dirname "$0")/../landing/removal-setting.sh"
+source "$(dirname "$0")/../landing/task-files-lib.sh"
+readonly EXIT_LEFT=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,13p'
+readonly TOOL=leftovers
+readonly OPT_SCRATCH=--scratch
+readonly ARGS_FOR_SCRATCH=2
+readonly IGNORED_NAME=.DS_Store
+readonly ARCHIVE_COMMAND="kit-bin/landing/handoff-archive --apply"
+readonly SCRATCH_COMMAND=kit-bin/stages/scratch-clean
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+usage() { echo "usage: leftovers [--scratch DIR] [REPO...]" >&2; exit "$EXIT_USAGE"; }
+
+scratch=""
+if [ "${1:-}" = "$OPT_SCRATCH" ]; then
+  [ $# -ge "$ARGS_FOR_SCRATCH" ] && [ -n "$2" ] || usage
+  scratch="$2"; shift "$ARGS_FOR_SCRATCH"
+fi
+for arg in "$@"; do case "$arg" in -*) usage ;; esac; done
+command -v jq >/dev/null 2>&1 || { echo "$TOOL: jq is required (the adapter is JSON)" >&2; exit "$EXIT_USAGE"; }
+[ $# -gt 0 ] || set -- .
+
+# in_repo DIR: prints a line for each task folder left in DIR's project. Runs in a subshell of its own.
+in_repo() {
+  local common main private features dir ids
+  cd "$1" 2>/dev/null && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  main="$(dirname "$common")"
+  cd "$main" && [ -f "$LIB_ADAPTER_FILE" ] || return 0
+  private="$(project_key "$LIB_KEY_PRIVATE_DIR")"; private="${private:-$LIB_PRIVATE_DIR}"
+  features="$main/$private/$TF_PRIVATE_FEATURES"
+  [ -d "$features" ] && tf_inside "$main" "$main/$private" "$features" || return 0
+  tf_refs
+  [ ${#TF_PROD_REFS[@]} -gt 0 ] || return 0
+  ids=" $(tf_ids "${TF_PROD_REFS[@]}")"
+  for dir in "$features"/*/; do
+    dir="${dir%/}"
+    [ -d "$dir" ] && [ ! -L "$dir" ] && tf_id_of "${dir##*/}" || continue
+    case "$ids" in *" $TF_ID "*) ;; *) continue ;; esac
+    ! tf_is_xl "$dir" && tf_landing "$TF_ID" && tf_release_time "$TF_SHA" >/dev/null || continue
+    tf_state "$dir/$TF_STATE_FILE"
+    [ "$TF_STATE" != "$TF_REOPENED" ] || [ "$TF_CT" -gt "$TF_STATE_EPOCH" ] || continue
+    echo "task folder of released $TF_ID: $dir (in $main: $ARCHIVE_COMMAND $TF_ID)"
+  done
+}
+
+left=""
+if machine_setting_allows "$TASK_SETTING_KEY" "$TOOL" "task files stay"; then
+  for repo in "$@"; do left="$left$(in_repo "$repo")"$'\n'; done
+fi
+if [ -n "$scratch" ] && [ -d "$scratch" ] && [ -n "$(find "$scratch" -mindepth 1 ! -name "$IGNORED_NAME" -print 2>/dev/null | head -n 1)" ]; then
+  left="${left}temp folder of this session: $scratch ($SCRATCH_COMMAND $scratch)"
+fi
+left="$(awk 'NF && !seen[$0]++' <<<"$left")"
+[ -n "$left" ] || exit 0
+printf '%s\n' "$left"
+exit "$EXIT_LEFT"

@@ -1,0 +1,3 @@
+{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "bash @KIT@/hooks/leftovers/run.sh", "timeout": 15}]}]
+}}
