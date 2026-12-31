@@ -4,7 +4,7 @@
 
 # Every key a record may hold. A record is read back into R_<key>, and no other key of a file is evaluated.
 readonly REC_FIELDS="slice state mode runner attempt attempt_id branch from started thread pid pid_start head before merge check
-  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow t3_thread claude_session codex_thread accepted check_of check_run base answers"
+  question reason fixes run kind started_epoch last_epoch tip interrupt failed follow t3_thread claude_session codex_thread accepted check_of check_run base answers released"
 readonly QUESTION_MAX=400
 
 # --- the lock and the configuration -------------------------------------------------------------------------------------------
@@ -232,7 +232,7 @@ drive() {
     [ -z "$INTERRUPTS" ] || finish "$EXIT_INTERRUPT"
     if all_done; then finish "$EXIT_OK"; fi
     if [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -eq 0 ]; then
-      [ "$(count_in "$ST_STOPPED")" -gt 0 ] || die "nothing runs and nothing can start"
+      [ "$(count_in "$ST_STOPPED")" -gt 0 ] || die "nothing runs and nothing can start$(released_note)"
       finish "$EXIT_STOPPED"
     fi
     if [ "$CHANGED" -ne 0 ] || [ $((SECONDS - began)) -ge "$timeout" ]; then finish "$EXIT_AGAIN"; fi
@@ -244,7 +244,15 @@ start_ready() {
   for id in "${IDS[@]}"; do
     [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -lt "$MAX_RUNNING" ] || return 0
     [ "$(slice_state "$id")" = "$ST_READY" ] || continue
+    ! released "$id" || continue   # its branch holds a session's work: only a claim goes on with it
     start_slice "$id"
+  done
+}
+released() { rec_load "$1" && [ -n "$R_released" ]; }
+released_note() {
+  local id
+  for id in "${IDS[@]}"; do
+    ! released "$id" || { printf ': a session released slice %s, and /build %s slice:%s takes it over' "$id" "$n" "$id"; return 0; }
   done
 }
 # stop_slice ID QUESTION: the slice waits for the owner.

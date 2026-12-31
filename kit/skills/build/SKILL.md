@@ -113,7 +113,7 @@ Without `<id>` it takes the first ready slice; with `slice:<id>`, give that id. 
 - Exit 1 with a conflict or a failed check: merge the integration branch into the slice branch in the slice's worktree (never rebase), have a builder repair it and a reviewer review it again, then run `--merge <id>` again. Another reason: fix what it names, then the same.
 - Exit 3 (`run again`): run the same command again.
 
-**Context runs low** inside a slice: commit what is green and write no `build-progress.md`. The resume stop block's command is `/build <N> slice:<id>`. In a terminal, `/clear` starts a new session, so say under "Review before continuing" that the claim can be taken over only after `loop.stall` (20 minutes by default) without work.
+**Context runs low** inside a slice: commit what is green, write no `build-progress.md`, then give the claim back with `kit-bin/stages/slice-run <N> --release <id>` (it refuses uncommitted files, so commit them first). The resume stop block's command is `/build <N> slice:<id>`, and the next session takes over the same branch and worktree. Only a session that died without releasing leaves a claim, which `--take-over` replaces after `loop.stall` (20 minutes by default) without work.
 
 **Step 5** takes each slice's branch and merge commit from `slice-run/<id>.json` (`branch`, `merge`; its worktree is usually `removed`), and writes an `Owner accepted:` line for each record with `accepted`.
 

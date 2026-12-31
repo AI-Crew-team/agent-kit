@@ -6,6 +6,7 @@
 #        kit/bin/stages/slice-run N --status | --ready | --interrupted ID
 #        kit/bin/stages/slice-run N --merge ID [--accepted REASON]
 #        kit/bin/stages/slice-run N --claim [ID] --parent BRANCH --worktree PATH --mode build [--take-over]
+#        kit/bin/stages/slice-run N --release ID
 #        kit/bin/stages/slice-run N --answer ID          the answer to a stopped slice's question on stdin
 #        kit/bin/stages/slice-run N --halt
 #   A call starts what is ready, waits up to --timeout seconds (default 540) until a slice is merged or stopped, prints the
@@ -28,6 +29,8 @@
 #   instead ({"finish": true, ...}), the right to do the last step of the build. A claim is the session's by
 #   T3CODE_THREAD_ID, CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. --take-over replaces the claim of a session that is
 #   gone (a T3 Code thread that is not listed; any other session after loop.stall without work), or the finish claim.
+#   --release gives back the calling session's claim of a running slice (nothing uncommitted in its worktree): the slice
+#   is ready, keeps branch, worktree and base, and the next --claim takes it over. The driver never starts it.
 #   --merge merges a slice, a session's at the tip of its branch; after the last one its last line is `finish`.
 #   --accepted is the owner's acceptance of a session's slice whose review does not say merge: the review and the check
 #   are still needed, and the record keeps the reason. --interrupted says that the thread named by an `interrupt` line
@@ -42,9 +45,9 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
-readonly HELP_LINES='2,42p'
+readonly HELP_LINES='2,45p'
 readonly TOOL=slice-run
-readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID] [--take-over]|--merge ID [--accepted REASON]|--answer ID|--interrupted ID|--halt"
+readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID] [--take-over]|--merge ID [--accepted REASON]|--release ID|--answer ID|--interrupted ID|--halt"
 readonly DEFAULT_TIMEOUT=540 DEFAULT_POLL=2 DEFAULT_STAGE_TIMEOUT=5400 DEFAULT_STALL=1200
 readonly MAX_ATTEMPTS=2 MAX_FIXES=2
 readonly KEY_STAGE_TIMEOUT=.loop.stage_timeout KEY_STALL=.loop.stall
@@ -94,7 +97,7 @@ while [ $# -gt 0 ]; do
     --claim)
       set_action claim; shift
       case "${1:-}" in ""|-*) ;; *) target="$1"; shift ;; esac ;;
-    --merge|--answer|--interrupted)
+    --merge|--release|--answer|--interrupted)
       [ $# -ge "$PAIR_WORDS" ] || die_usage "$1 needs a slice"; set_action "${1#--}"; target="$2"; shift "$PAIR_WORDS" ;;
     -*) die_usage "unknown argument: $1 ($USAGE)" ;;
     *) [ -z "$n" ] || die_usage "$USAGE"; n="${1#\#}"; shift ;;
@@ -139,7 +142,7 @@ load_order
 case "$action" in
   drive) require_drive ;;
   claim) [ -n "$PARENT" ] && [ -n "$PWT" ] && [ -n "$MODE" ] || die_usage "--claim needs --parent, --worktree and --mode" ;;
-  merge|answer|interrupted) [ -f "$STATE/$RUN_FILE" ] || die_usage "no run for #$n yet" ;;
+  merge|release|answer|interrupted) [ -f "$STATE/$RUN_FILE" ] || die_usage "no run for #$n yet" ;;
 esac
 take_lock
 
@@ -154,6 +157,7 @@ case "$action" in
   ready) show_ready ;;
   claim) claim ;;
   merge) merge_one "$target" ;;
+  release) release_slice "$target" ;;
   answer) answer "$target" ;;
   interrupted) interrupted "$target" ;;
   halt) halt_slices ;;

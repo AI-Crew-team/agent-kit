@@ -89,6 +89,26 @@ claim_finish() {
   exit "$EXIT_OK"
 }
 
+# renew_claim ID: a new claim of the loaded record, whose old session's result no longer counts.
+renew_claim() {
+  set_aside_result "$1" "$R_attempt_id"
+  rec_set "$1" state "$ST_RUNNING" attempt_id "$(new_attempt_id "$1" "$R_attempt")" started_epoch "$(now_epoch)" question "" released ""
+}
+
+# release_slice ID: the session that holds a running claim gives it back.
+release_slice() {
+  local id="$1" wt
+  reconcile "$id"
+  rec_load "$id" && [ "$R_state" = "$ST_RUNNING" ] || die "slice $id is ${R_released:+released, }${R_state:-not claimed}: only a claimed, running slice can be released"
+  [ "$R_runner" = "$RUNNER_SESSION" ] || die "slice $id is built by the driver ($R_runner): no session claimed it"
+  session_holds "$(rec_file "$id")" || die "slice $id is held by another session"
+  wt="$(worktree_of "$R_branch")"
+  [ -z "$wt" ] || [ ! -d "$wt" ] || (cd "$wt" && tree_clean) || die "the worktree $wt has uncommitted changes: commit them, then release"
+  rec_set "$id" state "$ST_READY" released "$(date -u "+$LIB_LOOP_STAMP")" worktree "$wt" t3_thread "" claude_session "" codex_thread ""
+  echo "released $id"
+  exit "$EXIT_OK"
+}
+
 claim() {
   local id="$target" each waits branch
   for each in "${IDS[@]}"; do reconcile "$each"; done
@@ -106,11 +126,14 @@ claim() {
   if rec_load "$id"; then
     [ "$R_state" != "$ST_MERGED" ] || die "slice $id is merged"
     [ "$R_runner" = "$RUNNER_SESSION" ] || die "slice $id is built by the driver ($R_runner, $R_state)"
-    if ! session_holds "$(rec_file "$id")"; then
+    if [ -n "$R_released" ]; then
+      [ "$(count_in "$ST_RUNNING" "$ST_CHECKING")" -lt "$MAX_RUNNING" ] || die "$MAX_RUNNING slices already run"
+      rec_load "$id"
+      renew_claim "$id"
+    elif ! session_holds "$(rec_file "$id")"; then
       require_gone "$id"
       [ "$take_over" -eq 1 ] || die "slice $id is claimed by a session that is gone; --claim $id --take-over replaces it"
-      set_aside_result "$id" "$R_attempt_id"
-      rec_set "$id" state "$ST_RUNNING" attempt_id "$(new_attempt_id "$id" "$R_attempt")" started_epoch "$(now_epoch)" question ""
+      renew_claim "$id"
     fi
     hold_slice "$id"
   else
