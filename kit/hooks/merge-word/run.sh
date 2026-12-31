@@ -373,7 +373,8 @@ pair_allows() {   # pair_allows ID REF REPO RUNS_IN
 # ship_rule ID MERGES: the run opens its own request. With
 # an id, a request that a record or a branch name ties to another item is refused; with none, the run's request is that of the
 # branch the session works on, and a request tied to an item on another branch is refused once that branch has a record. A
-# request whose item cannot be told passes.
+# request whose item cannot be told passes. With an id and a known home, a request of the home repository merged from a folder
+# that is not of it is read in the home folder: the same number there is another request.
 ship_rule() {   # ship_rule ID MERGES
   local id="$1" kind ref repo runs_in dir number item branch record other
   while IFS=$'\x1f' read -r kind ref _ repo runs_in _; do
@@ -386,6 +387,7 @@ ship_rule() {   # ship_rule ID MERGES
     [ -n "$dir" ] && [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
     number="$(request_number "$ref")"
     if [ -n "$id" ]; then
+      if [[ "${SHIP_HOME:-}" == /* ]] && repo_dir "$SHIP_HOME" >/dev/null 2>&1 && ! request_in "" "$runs_in" "$SHIP_HOME"; then dir="$SHIP_HOME"; fi
       while IFS= read -r item; do
         [ -z "$item" ] || items_cover "$id" "$item" || return 1
       done < <(
