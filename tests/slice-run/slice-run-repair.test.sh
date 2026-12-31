@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run, the merge when something went wrong: a --merge that always ends, a failed merge the parent has
 # moved past (it stops every other merge until it is repaired), one merge at a time over all sessions, and a review that
-# counts only for the head it names. Stubs from tests/slices/slice-run-lib.sh.
+# counts only for the head it names. Stubs from tests/slice-run/slice-run-lib.sh.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 sr_missing
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository

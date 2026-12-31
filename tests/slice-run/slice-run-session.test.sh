@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run with sessions as workers (/build with the autoloop off): --ready, --claim, --merge, the finish
 # claim, whose claim it is (T3CODE_THREAD_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID) and --take-over. The order comes from
-# the real build-order. Stubs from tests/slices/slice-run-lib.sh.
+# the real build-order. Stubs from tests/slice-run/slice-run-lib.sh.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 sr_missing
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository

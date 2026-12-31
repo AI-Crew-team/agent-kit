@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run: the order of slices, the claim before a launch, the launch with `t3` or `claude`, watching, the
 # limits and the stops. Merging and the session claims are in slice-run-merge.test.sh. Every worker, `t3` and `claude` is a
-# stub (tests/slices/slice-run-lib.sh). Scenes run side by side.
+# stub (tests/slice-run/slice-run-lib.sh). Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 readonly LONG_QUESTION_CHARS=600 QUESTION_MAX=400 NAP=0.2
 # The limits a scene runs into: long enough for a stub to start on a loaded machine, shorter than the `slow` worker writes.
 # The check lock is held past the stall, from the moment the worker queues.

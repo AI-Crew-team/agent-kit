@@ -64,7 +64,7 @@ missing=""
 [ -x "$SNAPSHOT_TOOL" ] || { bad "kit/bin/slices/children-snapshot is missing: the fixture run is skipped"; missing=1; }
 if [ -z "$missing" ]; then
   # shellcheck source=../slices/slice-run-lib.sh
-  source "$src/tests/slices/slice-run-lib.sh"
+  source "$src/tests/slice-run/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup
   cd "$tmp" || exit 1   # scene runs git init from here, and the library refuses git outside the temp folder

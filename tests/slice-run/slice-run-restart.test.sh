@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run, how a worker goes on: a T3 Code thread with a background task still running is not over, every
 # stopped slice goes on through --answer, a replacement is told the owner's answers, and a driver killed in the start of an
-# attempt starts that same attempt. Stubs from tests/slices/slice-run-lib.sh.
+# attempt starts that same attempt. Stubs from tests/slice-run/slice-run-lib.sh.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 sr_missing
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository

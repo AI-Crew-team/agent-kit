@@ -2,9 +2,9 @@
 # kit/bin/stages/loop on an item with two or more slices: briefs session, then `slice-run`, then finish session, then playtest; one
 # critic for all stopped slices, resolve, answers, halt on TERM, a stop from Lanify, --dry-run and the T3 flags. The loop's own
 # sessions are a stub (AGENT_KIT_LOOP_CLAUDE, AGENT_KIT_LOOP_CODEX); the slice workers and `t3` are the stubs of
-# tests/slices/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
+# tests/slice-run/slice-run-lib.sh. No model or host is reached. Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 

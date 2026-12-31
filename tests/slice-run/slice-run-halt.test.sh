@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run: `--halt`, a changed runner, provider, model or loop in run.json, and a stop from Lanify for a claude
-# worker. Every worker, `t3` and `claude` is a stub (tests/slices/slice-run-lib.sh). Scenes run side by side.
+# worker. Every worker, `t3` and `claude` is a stub (tests/slice-run/slice-run-lib.sh). Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 
 sr_missing
 sr_setup

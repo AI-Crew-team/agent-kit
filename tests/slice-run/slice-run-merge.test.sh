@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # kit/bin/slices/slice-run: merging into the parent branch (reviewed head, passed check, one at a time, conflict, failed
-# check), and sessions as workers (--ready, --claim, --merge, --answer). Stubs from tests/slices/slice-run-lib.sh. The check
+# check), and sessions as workers (--ready, --claim, --merge, --answer). Stubs from tests/slice-run/slice-run-lib.sh. The check
 # fails on broken.txt, or when a.txt and b.txt are both there: two slices that each pass alone.
 source "$(dirname "$0")/../lib/lib.sh"
-source "$src/tests/slices/slice-run-lib.sh"
+source "$src/tests/slice-run/slice-run-lib.sh"
 readonly SETTLE_NAPS=100 NAP=0.2 SESSION_ONE=thr-session-one SESSION_TWO=thr-session-two CHECKS_AFTER_CRASH=1
 readonly SENT_BACK_LAUNCHES=3 MERGE_WORDS=3 NAME_ARGS=2 KILL_FLAG=-9
 readonly NO_SUCH_SHA=1111111111111111111111111111111111111111
