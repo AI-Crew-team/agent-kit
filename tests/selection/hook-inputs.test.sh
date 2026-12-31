@@ -63,12 +63,18 @@ kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check
 kit/bin/models/tier|round-limit
 kit/bin/open-repos.pl|command-guard push-guard
+kit/bin/ship/prerequisites|next-step
+kit/bin/ship/prerequisites.sh|next-step
+kit/bin/ship/related-repo|next-step
+kit/bin/slices/build-order|next-step
+kit/bin/slices/parent-command|next-step
+kit/bin/slices/session-ids.sh|next-step
 kit/bin/stages/autoloop-on|next-step
 kit/bin/stages/held|session-sweep
 kit/bin/stages/live-note|next-step
 kit/bin/stages/scratch-clean|command-guard temp-rm
 kit/bin/stages/thread-handoff|next-step
-kit/bin/stages/tracker-lib.sh|leftovers update-check
+kit/bin/stages/tracker-lib.sh|leftovers next-step update-check
 kit/models.json|round-limit update-check
 kit/project-checks/code/lib/wired.sh|update-check
 kit/project-checks/tracker-mcp.sh|update-check
