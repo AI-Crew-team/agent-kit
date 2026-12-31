@@ -444,6 +444,8 @@ v0.0.6 is out (you have v0.0.5). Run: agent-kit update
 
 It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.
 
+Some releases change the script that merges a release in your projects. The update then opens a merge request with the new script in each project where you turned on automatic merging, and prints its link. It replaces only a copy that nobody edited. In a project without checks on GitHub or GitLab, the request waits until the project's check has run, and the update prints where.
+
 To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew or the Linux package installed with the kit. After the script, install them yourself.
 
 If you installed with Homebrew, `agent-kit update` is still the way to get a new version of the kit. `brew upgrade agent-kit` renews only the small command that starts it.

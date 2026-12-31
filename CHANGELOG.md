@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An update brings the new merge script to your projects.** When a kit release changes the script that merges a release, `agent-kit update` opens a merge request with the new one in each project of the hourly merge. It replaces only a copy that nobody edited and never touches your main folder. Before, each session in such a project warned until you copied the script by hand. `kit-bin/projects/refresh-merge-script DIR` does it for one project, and `AGENT_KIT_REFRESH_MERGE_SCRIPT=off` turns it off.
 - `doctor` no longer reports the test of the Lanify reminder as failed when the kit lies behind a symbolic link, such as in a Mac's temporary folder.
 
 ## v0.0.7

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# refresh-merge-script: gives a project the kit's current release merge script, as a merge request into its dev branch.
+# Usage: kit/bin/projects/refresh-merge-script [--dry-run] [DIR...]
+#   DIR is a project's main folder. Without one: every project on the hourly merge's list (`auto-land --list`).
+#   `agent-kit update` runs it, because a kit release that changes the script leaves each project with an old copy.
+#   $AGENT_KIT_REFRESH_MERGE_SCRIPT=off turns it off.
+# A project takes part when its committed agent-kit.json on origin's dev branch has `auto_merge` on, and its
+# `code_host.merge` runs a script of the repository. Only a copy that nobody edited is replaced: its sha256 is one of
+# templates/project/code-hosts/released.sha256. The check release-merge-current keeps naming every other copy.
+# What it does
+#   Commits the current script on the branch chore/0-merge-script-<hash>, in a worktree under the project's .worktrees/ (which must
+#   be gitignored), and opens the request with `open-request --part --no-check`. The main folder's files and branches stay
+#   as they are. It runs no project check: a project whose code host runs none waits for `kit-bin/checks/check-commit` of
+#   that commit, and the `merge:` line of open-request, printed after the link, says so. A branch of that name, here or on origin, means it was done before.
+# Output: lines `<folder name>: <text>` for each project that takes part. A project that is current gives none.
+# Exit codes: 0 every project was read, 1 a project failed (the others are still tried), 2 bad arguments or no jq.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+source "$here/../lib.sh"
+readonly EXIT_FAILED=1 EXIT_USAGE=2
+readonly HELP_LINES='2,16p'
+readonly SWITCHED_OFF=off
+readonly TEMPLATES="$here/../../templates/project/code-hosts"
+readonly RELEASED="$TEMPLATES/released.sha256"
+readonly MERGE_RE='^(bash +)?(\./)?([a-zA-Z0-9_][a-zA-Z0-9_/.-]*\.sh) +merge$' SCRIPT_GROUP=3
+readonly REMOTE=origin WORKTREES=.worktrees ITEM=0 SHORT_HASH=8
+readonly BRANCH_PREFIX="chore/$ITEM-merge-script-"
+readonly TITLE="chore: take the kit's current merge script"
+readonly NETWORK_SECONDS=10
+readonly RELAY_RE='^(merge|open-request): '
+
+die() { echo "refresh-merge-script: $*" >&2; exit "$EXIT_USAGE"; }
+remote_git() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=$NETWORK_SECONDS" git "$@" 2>/dev/null; }
+sha() { shasum -a "$LIB_SHA_BITS" | cut -d' ' -f1; }
+request_text() {   # request_text SCRIPT
+  cat <<TEXT
+$TITLE
+
+## Why
+
+A kit release changed the script that merges a release. The release check \`release-merge-current\` refuses an older copy, and each session starts with a warning about it.
+
+## What changes
+
+- \`$1\` is the kit's current script, unmodified. The copy it replaces was unmodified too.
+
+## Can it be undone
+
+Two-way
+
+## How to check it
+
+Run \`kit-bin/checks/project-checks . --only release-merge-current\` from the project's folder. It prints nothing and exits 0.
+TEXT
+}
+
+# refresh DIR: prints the project's line. Runs in a subshell, so its folder and variables stay its own.
+refresh() (
+  name="$(basename "$1")"
+  say() { echo "$name: $*"; }
+  failed() { say "failed: $*"; exit "$EXIT_FAILED"; }
+  unset AGENT_KIT_PROJECT
+  cd "$1" 2>/dev/null || failed "no such folder"
+  dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+  [ -n "$dev" ] || exit 0
+  remote_git fetch --quiet "$REMOTE" "$dev" || failed "could not fetch $dev"
+  from="$REMOTE/$dev"
+  adapter="$(git show "$from:$LIB_ADAPTER_FILE" 2>/dev/null)" || exit 0
+  merge="$(jq -r 'select(.auto_merge | type == "object") | .code_host.merge | strings' <<<"$adapter" 2>/dev/null)" || failed "$LIB_ADAPTER_FILE cannot be read"
+  [[ "$merge" =~ $MERGE_RE ]] || exit 0
+  script="${BASH_REMATCH[$SCRIPT_GROUP]}"
+  git cat-file -e "$from:$script" 2>/dev/null || exit 0
+  old="$(git show "$from:$script" | sha)"
+  host="$(awk -v h="$old" '$1 == h { print $2; exit }' "$RELEASED")"
+  [ -n "$host" ] || { say "kept $script: it is edited, or older than the kit's list"; exit 0; }
+  new="$(sha <"$TEMPLATES/$host")"
+  [ "$old" != "$new" ] || exit 0
+
+  branch="$BRANCH_PREFIX${new:0:SHORT_HASH}"
+  if git show-ref --verify --quiet "refs/heads/$branch"; then say "waits: the branch $branch is already there"; exit 0; fi
+  on_remote() { remote_git ls-remote "$REMOTE" "refs/heads/$branch"; }
+  there="$(on_remote)" || failed "could not read the branches of $REMOTE"
+  [ -z "$there" ] || { say "waits: the branch $branch is already on $REMOTE"; exit 0; }
+  git check-ignore -q "$WORKTREES/x" || { say "kept $script: add $WORKTREES/ to .gitignore first"; exit 0; }
+  [ "$dry" -eq 0 ] || { say "would replace $script"; exit 0; }
+
+  tree="$WORKTREES/${branch#*/}"
+  main="$PWD"
+  # Nothing is pushed yet when this runs, so a later try starts from nothing.
+  undo() { git -C "$main" worktree remove --force "$tree" >/dev/null 2>&1; git -C "$main" branch -D "$branch" >/dev/null 2>&1; failed "$1"; }
+  # A post-checkout hook that fails makes this fail after the branch and the worktree are there.
+  git worktree add --quiet --no-track -b "$branch" "$tree" "$from" >/dev/null 2>&1 || undo "could not make the worktree $tree"
+  cd "$tree" || undo "could not enter $tree"
+  cat "$TEMPLATES/$host" >"$script" || undo "could not write $script"
+  why="$(git commit --quiet -m "$TITLE" -m "The release check refuses the older copy." -- "$script" 2>&1)" ||
+    undo "the commit was refused: $(tail -n 1 <<<"$why")"
+  if ! out="$(request_text "$script" | "$here/../host/open-request" --part --no-check 2>&1)"; then
+    [ -n "$(on_remote)" ] || undo "no request was opened: $(tail -n 1 <<<"$out")"
+    failed "the change is on $branch, but no request was opened: $(tail -n 1 <<<"$out")"
+  fi
+  link="$(grep -m 1 -E '^https?://' <<<"$out")" || { say "the change is on $branch: $(tail -n 1 <<<"$out")"; exit 0; }
+  say "opened $link (worktree $main/$tree)"
+  # What open-request says about the merge: why it waits, or that nothing merges it by itself.
+  while IFS= read -r line; do say "$line"; done < <(grep -E "$RELAY_RE" <<<"$out")
+  exit 0
+)
+
+dry=0 dirs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1 ;;
+    -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown argument: $1 (try --help)" ;;
+    *) dirs+=("$1") ;;
+  esac
+  shift
+done
+[ "${AGENT_KIT_REFRESH_MERGE_SCRIPT:-}" != "$SWITCHED_OFF" ] || exit 0
+command -v jq >/dev/null 2>&1 || die "jq is required"
+if [ "${#dirs[@]}" -eq 0 ]; then
+  while IFS= read -r dir; do dirs+=("$dir"); done < <("$here/../landing/auto-land" --list)
+fi
+rc=0
+for dir in ${dirs[@]+"${dirs[@]}"}; do refresh "$dir" </dev/null || rc="$EXIT_FAILED"; done
+exit "$rc"

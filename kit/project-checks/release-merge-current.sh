@@ -37,4 +37,5 @@ if [[ "$merge" =~ $COMMAND_RE ]]; then
 fi
 echo "The configured code_host.merge does not point to a current pinned release adapter."
 echo "Copy the current host script from templates/project/code-hosts/ into scripts/code-host.sh and set code_host.merge to 'bash scripts/code-host.sh merge'."
+echo "For a copy that nobody edited, kit-bin/projects/refresh-merge-script DIR (the project's main folder) opens a request that does it."
 exit 1
