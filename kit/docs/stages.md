@@ -130,7 +130,7 @@ Run next names one stage command: the next stage for this item, never a chain ("
 
 The word to type names the item: "merge #6". An item that is not ready and appears in the same message says "do not merge" next to its link.
 
-**Record first, ask once.** A question that asks for a merge of requests comes from `kit-bin/host/code-host ask [--dir FOLDER] <cr> [--outcome TEXT]...`. It works in any project, with or without `agent-kit.json`, on GitHub and GitLab, for requests of several repositories at once. It checks that each request is open, no draft, mergeable and pushed, records its commit (`kit-bin/gates/reviewed set`), and prints every request with its link, short commit and outcome, then one question: "Can I merge <links>?". End the message with that text, unchanged, with nothing after it. Name every request that is ready in that one call. A stop block that offers "merge #<N>" keeps its own form.
+**Record first, ask once.** A question that asks for a merge of requests comes from `kit-bin/host/code-host ask [--dir FOLDER] <cr> [--outcome TEXT]...`. It works in any project, with or without `agent-kit.json`, on either built-in code host, for requests of several repositories at once. It checks that each request is open, no draft, mergeable and pushed, records its commit (`kit-bin/gates/reviewed set`), and prints every request with its link, short commit and outcome, then one question: "Can I merge <links>?". End the message with that text, unchanged, with nothing after it. Name every request that is ready in that one call. A stop block that offers "merge #<N>" keeps its own form.
 
 **What the owner's answer covers.**
 
@@ -146,7 +146,7 @@ The word to type names the item: "merge #6". An item that is not ready and appea
 | "Merge and run a new thread", "merge them, then remove the mute" | the merge: an order at the start of a longer message counts when an everyday order follows (run, open, start, remove, update, continue, release, deploy, report) |
 | a question, a negation, a condition ("merge when CI is green"), a quotation, pasted text, a description | nothing |
 
-A "yes" counts only when it answers the agent's message directly before it, that message asks to merge requests named by link or number, it is clear which question is answered, and each commit was recorded before the question was sent. A later record does not help a "yes". A link counts when the owner sees its address: bare, not behind a label. A list of questions has to be numbered in order. After a "yes", more orders may follow only as "then ..." or "also ...", and none may leave a request out.
+A "yes" counts only when it answers the agent's message directly before it, that message asks to merge one or more requests, named by link or number, it is clear which question is answered, and each commit was recorded before the question was sent. A later record does not help a "yes". A link counts when the owner sees its address: bare, not behind a label. A list of questions has to be numbered in order. After a "yes", more orders may follow only as "then ..." or "also ...", and none may leave a request out.
 
 **What stays approved.** An approval of named requests holds, for those requests at those commits, until they are merged. A new commit needs a new approval. A later message ends it by four rules.
 
