@@ -182,6 +182,21 @@ contains "route with an agent: size gives the instruction" "ask the tracker abou
 route "route after --tracker-size" "$EXIT_OK" "build: #$ITEM is S (tracker)" --tracker-size S
 route "route after --tracker-size none" "$EXIT_NO_SIZE" "size: #$ITEM has no size" --tracker-size none
 
+# --- --route --has-subtasks: open subtasks in the tracker count as slices -----------------------------------------------------------
+adapter ''
+for size in M L; do
+  item "$ITEM" 'Title: a parent' "Size: $size (owner, 2026-01-02)"
+  run "$ITEM" --route --has-subtasks; check "--has-subtasks: $size builds without a plan" "$EXIT_OK" "$rc"
+  case "$out" in "build: #$ITEM is $size (item)"*) ;; *) echo "  --has-subtasks $size: expected 'build: #$ITEM is $size (item)...', got '$out'"; fails=$((fails+1)) ;; esac
+done
+item "$ITEM" 'Title: a parent' 'Size: XL (owner, 2026-01-02)'
+run "$ITEM" --route --has-subtasks; check "--has-subtasks: XL still stops" "$EXIT_REFUSED" "$rc"
+contains "--has-subtasks: XL names the size" "plan: #$ITEM is XL." "$out"
+item "$ITEM" 'Title: a parent' 'Size: S (owner, 2026-01-02)'
+route "--has-subtasks: S as before" "$EXIT_OK" "build: #$ITEM is S (item)" --has-subtasks
+item "$ITEM" 'Title: a parent'
+route "--has-subtasks: still needs a size" "$EXIT_NO_SIZE" "size: #$ITEM has no size" --has-subtasks
+
 # --- --estimate ----------------------------------------------------------------------------------------------------------
 adapter ''
 item "$ITEM" 'Title: a thing' 'Mutation: off (owner, /build, 2026-01-02)' 'Door: two-way (guess: text only, 2026-01-02)'

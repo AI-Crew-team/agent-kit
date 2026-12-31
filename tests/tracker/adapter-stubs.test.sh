@@ -40,7 +40,7 @@ no_stdin() {   # no_stdin NAME FILE "CMD ARGS" ...: the stub exits without readi
 stub_tests "trackers/template.sh" "$src/kit/templates/project/trackers/template.sh" \
   "show $ITEM" "size $ITEM" "create-slice $ITEM" "create-slice $ITEM item" "move $ITEM review" "move $ITEM dev-testing" "move $ITEM done --close" "move $ITEM In-QA" \
   "statuses" "search dark" "check" "file-bug Bug" "file-bug Critical" "write-spec $ITEM" \
-  "show ABC-12" "move ABC-12 done" "new" "new S" "new XL"
+  "show ABC-12" "move ABC-12 done" "new" "new S" "new XL" "children $ITEM" "children ABC-12"
 no_stdin "trackers/template.sh" "$src/kit/templates/project/trackers/template.sh" "new" "new S"
 
 # release-items is gone from the stub (it is `kit-bin/landing/release-items` now): an unknown command, not a "not set up" one.
@@ -67,7 +67,9 @@ for f in "$src"/kit/templates/project/trackers/*.sh; do
   if grep -Eq '^#[[:space:]]+release-items([[:space:]]|$)' <<<"$header"; then
     echo "  $n: the header still lists release-items (it is kit-bin/landing/release-items now)"; fails=$((fails+1))
   fi
+  cmd_listed "$f" children || { echo "  $n: the header does not list the command 'children'"; fails=$((fails+1)); }
   out="$(cd "$tmp" && bash "$f" 2>&1 </dev/null)"; rc=$?; check "$n: no command" "$EXIT_USAGE" "$rc"
+  grep -q 'children' <<<"$out" || { echo "  $n: the usage line does not name children: $out"; fails=$((fails+1)); }
   for w in move statuses; do grep -q "$w" <<<"$out" || { echo "  $n: the usage line does not name $w: $out"; fails=$((fails+1)); }; done
   out="$(cd "$tmp" && bash "$f" frobnicate 2>&1 </dev/null)"; rc=$?; check "$n: unknown command" "$EXIT_USAGE" "$rc"
   out="$(cd "$tmp" && bash "$f" release-items 2>&1 </dev/null)"; rc=$?; check "$n: release-items is an unknown command" "$EXIT_USAGE" "$rc"
