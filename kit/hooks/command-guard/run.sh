@@ -12,8 +12,9 @@
 # Refuses, in this order, and the first refusal wins:
 #   - a call it cannot read whole: a command over MAX_COMMAND_BYTES (the matchers are slow on one), and a shell or file
 #     write that the tool cut short (Grok above 131072 bytes). A file write of any size still has its path checked.
-#   - an rm the deny list refuses, of temp files only (../temp-rm): the answer is the command to run instead. temp-rm
-#     refuses nothing the list does not, and when it fails or says nothing the checks go on.
+#   - a recursive rm, however its options are written (../temp-rm): the answer is the command to run instead for temp
+#     files, else to list the paths and ask the owner. When temp-rm breaks off, the deny list below is asked first, and
+#     what it lets through is refused unchecked.
 #   - what settings/claude/deny.json lists, all of it (a tool's own rules drop some entries): ../agy-guard/denied.pl holds
 #     commands against the Bash entries, and paths and command words against the Read entries. An Edit entry applies to the
 #     files a writing call names, anchored at the tool's own settings folder where Claude's entry is anchored at its own,
@@ -31,7 +32,7 @@
 # PowerShell text, and so is every call of TOOL claude. powershell.pl turns it into the Bash form the checks above read; a
 # command it cannot read for certain, or a failure of the reader, is refused. The paths it writes are held against the Edit
 # entries and the settings files too.
-# AGENT_KIT_MERGE_WORD, AGENT_KIT_PUSH_GUARD, AGENT_KIT_KILL_GUARD and AGENT_KIT_BG_JOB=off turn their refusals off. Without jq
+# AGENT_KIT_TEMP_RM, AGENT_KIT_MERGE_WORD, AGENT_KIT_PUSH_GUARD, AGENT_KIT_KILL_GUARD and AGENT_KIT_BG_JOB=off turn their refusals off. Without jq
 # or perl a call that names a land, a merge or a push is refused, and any other passes. A payload it cannot read, or a TOOL it
 # does not know: no output, exit 0. Works with bash 3.2.
 #
@@ -73,7 +74,7 @@ readonly GUARDS="merge-word push-guard kill-guard bg-job"
 readonly SHAPE_NESTED=nested
 readonly PUSH_GUARD=push-guard
 readonly TEMP_RM=temp-rm
-readonly TEMP_RM_WORD=rm
+readonly TEMP_RM_WORD='[rR][mM]|\$['"'"'"]'   # a word written with $'...' can be an rm too
 readonly OWNER_GUARDS=" merge-word push-guard "   # the guards the owner's word opens
 readonly LIB_REL=../../bin/lib.sh
 readonly OWNER_READER_REL=../../bin/landing/owner-record.sh
@@ -217,11 +218,11 @@ ask_guard() {
   jq -r '.hookSpecificOutput | select(.permissionDecision == "deny") | .permissionDecisionReason' <<<"$answer"
 }
 
-# temp_rm_reason COMMAND FOLDER: what temp-rm says about an rm; nothing when it says nothing or breaks off.
+# temp_rm_reason COMMAND FOLDER: what temp-rm says about an rm; nothing when it says nothing. Exit 1 when it broke off.
 temp_rm_reason() {
   local input answer
-  input="$(jq -nc --arg c "$1" --arg d "$2" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}')" || return 0
-  answer="$(ask_guard "$TEMP_RM" "$input")" || return 0
+  input="$(jq -nc --arg c "$1" --arg d "$2" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}')" || return 1
+  answer="$(ask_guard "$TEMP_RM" "$input")" || return 1
   printf '%s' "${answer#"$TEMP_RM: "}"
 }
 
@@ -269,10 +270,11 @@ check() {
   local paths
   paths="$(jq -r -L "$HERE/$MAPS_DIR" --arg d "$cwd" --arg h "$HOME" 'include "common"; .paths[] | path_forms($d; $h)[]' <<<"$request")" || exit 1
 
-  # Before the deny list, which refuses the same commands with no other way.
-  if [[ "$cmd" == *"$TEMP_RM_WORD"* ]] && ! reads_powershell; then
+  # Before the deny list, which refuses the common spellings with no other way.
+  local rm_unchecked=""
+  if [[ "$cmd" =~ $TEMP_RM_WORD ]] && ! reads_powershell; then
     local instead
-    instead="$(temp_rm_reason "$cmd" "$cwd")"
+    instead="$(temp_rm_reason "$cmd" "$cwd")" || rm_unchecked=1
     [ -z "$instead" ] || deny "$shape" "command-guard ($TEMP_RM): $instead"
   fi
 
@@ -294,6 +296,7 @@ check() {
       deny "$shape" "$(deny_list_reason "${shown:-$rule}")"
     fi
   done
+  [ -z "$rm_unchecked" ] || exit 1
 
   [ -n "$cmd" ] || return 0
   # A folder that cannot be read is no reason to let a land or a push through: the guards run from NO_FOLDER.
