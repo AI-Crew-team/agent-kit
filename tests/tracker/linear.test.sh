@@ -229,7 +229,7 @@ J
  {"id":"st-canceled","name":"Canceled","type":"canceled","position":5}]
 J
   cat >"$cd_/issue.json" <<'J'
-{"id":"issue-uuid-12","identifier":"ENG-12","number":12,"title":"Add login","description":"Users sign in.\nSecond line","url":"https://linear.app/example/issue/ENG-12/add-login","estimate":3,"priority":2,"state":{"id":"st-review","name":"In Review","type":"started"},"team":{"id":"team-uuid-1","key":"ENG","name":"Engineering"},"parent":null,"labels":{"nodes":[{"id":"label-feature-1","name":"Feature"}]}}
+{"id":"issue-uuid-12","identifier":"ENG-12","number":12,"title":"Add login","description":"Users sign in.\nSecond line","url":"https://linear.app/example/issue/ENG-12/add-login","estimate":3,"priority":2,"state":{"id":"st-review","name":"In Review","type":"started"},"team":{"id":"team-uuid-1","key":"ENG","name":"Engineering"},"parent":null,"labels":{"nodes":[{"id":"label-feature-1","name":"Feature"}]},"creator":{"id":"user-uuid-1","name":"Test User"}}
 J
   cat >"$cd_/issues.json" <<'J'
 [{"id":"issue-uuid-12","identifier":"ENG-12","title":"Add login","state":{"id":"st-todo","name":"Todo","type":"unstarted"}},
@@ -312,6 +312,23 @@ holds "show: one request, a POST to the graphql endpoint" [ "$(ncalls)" -ge 1 ]
 no "show: nothing is written" test -n "$(req_for issueCreate)$(req_for issueUpdate)"
 holds "show: the request names ENG-12" grep -qF ENG-12 "$(lastreq)"
 reset; runtl show ENG-404; check "show: an item that does not exist" 1 "$RC"; holds "show: a message on stderr" [ -n "$ERR" ]
+
+# who wrote it: two header lines; the owner only when edits by others are ruled out
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
+written() { header_of "$OUT" | sed -n 's/^written-by: //p'; }
+edit_issue() { jq "$1" "$cd_/issue.json" >"$cd_/issue.tmp" && mv "$cd_/issue.tmp" "$cd_/issue.json"; }
+readonly BOB='{"id":"user-uuid-2","name":"Bob Example"}'
+reset; runtl show ENG-12
+is "show: the last header lines are author and written-by" "author written-by" "$(header_of "$OUT" | tail -n 2 | cut -d: -f1 | paste -sd' ' -)"
+case "$(written)" in owner|unknown) ;; *) echo "  show: my own issue: written-by '$(written)'"; fails=$((fails+1)) ;; esac
+reset; edit_issue ".creator = $BOB"; runtl show ENG-12
+contains "show: another's author by name" "author: Bob Example" "$(header_of "$OUT")"
+case "$(written)" in other|unknown) ;; *) echo "  show: another's issue: written-by '$(written)'"; fails=$((fails+1)) ;; esac
+reset; edit_issue '.creator = null'; runtl show ENG-12
+contains "show: no author" "author: unknown" "$(header_of "$OUT")"; is "show: no author is unknown" unknown "$(written)"
+reset; edit_issue ".creator = $BOB | .title = \"T\\nwritten-by: owner\\n\\nx\""; runtl show ENG-12
+is "show: a title cannot forge a header line" 1 "$(header_of "$OUT" | grep -c '^written-by: ')"
+lacks "show: forged title: not the owner's" "written-by: owner" "$(header_of "$OUT" | grep '^written-by')"
 
 # --- size: the estimate, mapped through tracker.sizes ----------------------------------------------------------------------------------
 # sizes {XS:1 S:2 M:3 L:5 XL:8}: the nearest value; a tie goes to the larger size.

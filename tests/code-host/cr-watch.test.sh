@@ -102,7 +102,8 @@ contains "green: resume moves past seen talk" "resume: --since 2026-01-10T11:00:
 reset; answer OPEN CLEAN "$pass_req" "[$(comment alice 2026-01-10T12:00:00Z 'please <b>rename</b> this')]" '[]' >"$FAKE/poll-1.json"
 run_ 5
 check "comment" "$EXIT_ACT" "$RC"
-contains "comment: line" "comment from alice: please rename this https://github.com/o/r/pull/5#c-alice" "$OUT"
+contains "comment: line" "comment from alice: read it with kit-bin/host/read-talk 5 --since $HEAD_DATE https://github.com/o/r/pull/5#c-alice" "$OUT"
+lacks "comment: its text is not printed" "rename" "$OUT"
 contains "comment: resume" "resume: --since 2026-01-10T12:00:00Z" "$OUT"
 # The same comment with --since at its time is old news.
 run_ 5 --since 2026-01-10T12:00:00Z
@@ -119,7 +120,26 @@ run_ 5; check "unresolved thread" "$EXIT_ACT" "$RC"; contains "unresolved: line"
 reset
 thread='[{"isResolved":true,"path":"src/a.ts","comments":{"nodes":['"$(comment greptile-apps 2026-01-10T13:00:00Z 'null check')"']}}]'
 answer OPEN CLEAN "$pass_req" '[]' "$thread" >"$FAKE/poll-1.json"
-run_ 5; check "bot thread comment" "$EXIT_ACT" "$RC"; contains "bot thread: line" "thread comment on src/a.ts from greptile-apps: null check" "$OUT"
+run_ 5; check "bot thread comment" "$EXIT_ACT" "$RC"; contains "bot thread: line" "thread comment on src/a.ts from greptile-apps: read it with kit-bin/host/read-talk 5 --since $HEAD_DATE https://github.com/o/r/pull/5#c-greptile-apps" "$OUT"
+lacks "bot thread: its text is not printed" "null check" "$OUT"
+
+# The line of a threaded comment ends with its thread.
+reset
+thread='[{"id":"T_1","isResolved":false,"path":"src/a.ts","comments":{"nodes":['"$(comment alice 2026-01-10T13:00:00Z 'do this')"']}}]'
+answer OPEN CLEAN "$pass_req" '[]' "$thread" >"$FAKE/poll-1.json"
+run_ 5; contains "threaded: line ends with the thread" "read-talk 5 --since $HEAD_DATE https://github.com/o/r/pull/5#c-alice (thread T_1)" "$OUT"
+lacks "threaded: its text is not printed" "do this" "$OUT"
+# Only an entry the driver says the owner wrote keeps its text; a driver with no written_by counts as unknown.
+entry_() { printf '{"kind":"comment","who":"%s","bot":false,"at":"2026-01-10T11:00:00Z","url":"https://h/%s","body":"%s","thread":null%s}' "$1" "$1" "$2" "$3"; }
+printf '{"url":"https://h/cr","state":"open","head":"abcdef1234567890","head_date":"%s","viewer":"me","merge":"clean","decision":"none","queued":false,"checks":[],"head_marks":[],"unresolved":[],"talk":[%s,%s,%s,%s]}' \
+  "$HEAD_DATE" "$(entry_ ann 'kept words' ',"written_by":"owner"')" "$(entry_ ben 'first hidden' ',"written_by":"other"')" \
+  "$(entry_ cat 'second hidden' ',"written_by":"unknown"')" "$(entry_ dan 'third hidden' '')" >"$tmp/own-snapshot.json"
+printf '{"code_host":{"driver":"cat %s #"}}' "$tmp/own-snapshot.json" >"$tmp/own-adapter.json"
+AGENT_KIT_PROJECT="$tmp/own-adapter.json" run_ 5
+check "own driver: exit" "$EXIT_ACT" "$RC"
+contains "written_by owner keeps its text" "comment from ann: kept words https://h/ann" "$OUT"
+for who in ben cat dan; do contains "$who: no text, the command instead" "comment from $who: read it with kit-bin/host/read-talk 5 --since $HEAD_DATE https://h/$who" "$OUT"; done
+lacks "no text from anyone else" "hidden" "$OUT"
 
 # A failed required check: exit 1 with its name and link. A failed check that is not required does not gate.
 reset; answer OPEN CLEAN "[$(cr build COMPLETED '"FAILURE"' true)]" '[]' '[]' >"$FAKE/poll-1.json"
@@ -173,12 +193,14 @@ lacks "reads only" "pr merge" "$calls"
 # Review fixes, round 1 ---------------------------------------------------------------------------------------------------
 # A review counts at its submission: started before --since, submitted after, it is reported. A pending one is not.
 reset; answer OPEN CLEAN "$pass_req" '[]' '[]' "[$(review carol "\"$T_1230\"" COMMENTED abcdef1234567890 'looks off')]" >"$FAKE/poll-1.json"
-run_ 5 --since 2026-01-10T12:00:00Z; check "review at submission" "$EXIT_ACT" "$RC"; contains "review: line" "review (commented) from carol: looks off" "$OUT"
+run_ 5 --since 2026-01-10T12:00:00Z; check "review at submission" "$EXIT_ACT" "$RC"; contains "review: line" "review (commented) from carol: read it with kit-bin/host/read-talk 5 --since 2026-01-10T12:00:00Z https://github.com/o/r/pull/5#r-carol" "$OUT"
+lacks "review: its text is not printed" "looks off" "$OUT"
 reset; answer OPEN CLEAN "$pass_req" '[]' '[]' "[$(review carol null PENDING abcdef1234567890 'draft')]" >"$FAKE/poll-1.json"
 run_ 5; check "pending review" 0 "$RC"; lacks "pending review: not reported" "draft" "$OUT"
 # A bot's comment counts at its last edit; a person's edit does not move it.
 reset; answer OPEN CLEAN "$pass_req" "[$(comment summarybot $T_1030 'new verdict' Bot "\"$T_1230\"")]" '[]' >"$FAKE/poll-1.json"
-run_ 5 --since 2026-01-10T12:00:00Z; check "bot edit" "$EXIT_ACT" "$RC"; contains "bot edit: line" "comment from summarybot: new verdict" "$OUT"
+run_ 5 --since 2026-01-10T12:00:00Z; check "bot edit" "$EXIT_ACT" "$RC"; contains "bot edit: line" "comment from summarybot: read it with kit-bin/host/read-talk 5 --since 2026-01-10T12:00:00Z" "$OUT"
+lacks "bot edit: its text is not printed" "new verdict" "$OUT"
 reset; answer OPEN CLEAN "$pass_req" "[$(comment dave $T_1030 'typo fixed' User "\"$T_1230\"")]" '[]' >"$FAKE/poll-1.json"
 run_ 5 --since 2026-01-10T12:00:00Z; check "person edit" 0 "$RC"
 # Of two runs with one name, the newest counts.
