@@ -13,8 +13,9 @@
 # Commands (an id is any string of letters, digits, `.`, `_` and `-`, not starting with `.`)
 #   new [SIZE]        for the owner: stdin is the title on the first line, then the body. Files an item with the next
 #                     number, status `backlog`, and the size when given (XS S M L XL). Prints the id.
-#   show N            print the item file, with `status: <status>` under the title when the item has one. Exit 1 when it is
-#                     not found.
+#   show N            print the item file, with `status: <status>` under the title when the item has one, and `author:` and
+#                     `written-by: owner` as the last header lines: the files are the owner's own private folder. Exit 1 when it
+#                     is not found.
 #   size N            print its size. Exit 1, printing nothing, when it has none.
 #   create-slice N    stdin: the slice's title, then its brief. Files slice `N.<k>` under item N. Prints its id.
 #   create-slice N item  the same for a child item of an XL: the next number, with `Child of: N`, not a slice.
@@ -268,7 +269,14 @@ case "$cmd" in
   "$CMD_SHOW")
     [ $# -eq 1 ] || die "usage: file.sh show N"
     need_item "$1"
-    STATE="$(status_of "$1" || true)" awk '{ print } NR == 1 && ENVIRON["STATE"] != "" { print "status: " ENVIRON["STATE"] }' "$(item_file "$1")"
+    author="$(git config user.name 2>/dev/null | tr -d '[:cntrl:]')" || author=""
+    STATE="$(status_of "$1" || true)" AUTHOR="${author:-unknown}" awk '
+      function who() { print "author: " ENVIRON["AUTHOR"]; print "written-by: owner"; said = 1 }
+      NR > 1 && !said && /^\r?$/ { who(); print ""; next }
+      NR > 1 && !said && /^(author|written-by): / { next }
+      { print }
+      NR == 1 && ENVIRON["STATE"] != "" { print "status: " ENVIRON["STATE"] }
+      END { if (!said) who() }' "$(item_file "$1")"
     ;;
   "$CMD_SIZE")
     [ $# -eq 1 ] || die "usage: file.sh size N"

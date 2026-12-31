@@ -11,11 +11,12 @@
 #
 # Commands (CR is a change request's link or number)
 #   info                   JSON: driver, change_requests, viewer, default_branch, merge_methods, closes
-#   item N                 JSON: title, body, url, state (open or closed)
+#   item N                 JSON: title, body, url, state (open or closed), author, written_by (owner, other or unknown:
+#                          owner only when the signed-in account wrote the current text and nobody else edited it)
 #   find BRANCH            the link of the open CR from BRANCH, or nothing
 #   list BASE              the links of the open CRs into BASE, one per line, oldest first, drafts included
 #   open BASE              stdin: title, then description. Push the branch (never forced), open or update the CR into BASE
-#   snapshot CR            JSON: the CR's state, labels, created time, checks, talk and threads
+#   snapshot CR            JSON: the CR's state, labels, created time, checks, talk (each entry with written_by) and threads
 #   merge CR --method M [--message TEXT]   `merged <commit>` or `queued`
 #   hold CR                `held` or `nothing to hold`
 #   draft CR on|off        the link

@@ -26,7 +26,9 @@
 # Commands (N is a Lanify identifier such as LAN-12; letters, digits, `.`, `_` and `-`, not starting with `.`)
 #   new [SIZE]        read the item from stdin (first line the title, the rest the description) and create a task in the first
 #                     lane whose status is BACKLOG. SIZE is XS S M L XL. Prints the new identifier.
-#   show N            print the title on the first line, then the identifier, the lane name, the size and the description.
+#   show N            print the title on the first line, then the identifier, the lane name, the size, `author: unknown`,
+#                     `written-by: unknown`, a blank line and the description. Lanify's API, as this adapter reads it, names no
+#                     author and no editor, so no task is shown to be the owner's.
 #   size N            print the size, or exit 1 printing nothing when the task has none.
 #   create-slice N    read a slice from stdin and create a subtask under N in the backlog lane (`parentId`), whose description
 #                     starts "Slice of N.". Prints the new identifier.
@@ -553,7 +555,8 @@ case "$cmd" in
   "$CMD_SHOW")
     load_project
     load_task "$1"
-    jq -r '"\(.title)\nissue: \(.identifier)\nstatus: \(.lane.name)\nsize: \(.size // "none")\n\n\(.description // "")"' <<<"$TASK"
+    jq -r 'def line: gsub("[\\p{Cc}]+"; " ");
+      "\(.title | line)\nissue: \(.identifier)\nstatus: \(.lane.name | line)\nsize: \(.size // "none")\nauthor: unknown\nwritten-by: unknown\n\n\(.description // "")"' <<<"$TASK"
     ;;
 
   "$CMD_SIZE")

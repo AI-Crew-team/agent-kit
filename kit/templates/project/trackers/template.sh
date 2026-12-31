@@ -8,7 +8,11 @@
 #   new [SIZE]        for the owner. stdin: the title on the first line, then the body. File an item with status backlog, and
 #                     the size when SIZE (XS S M L XL) is given. Print the new id on the last line of stdout. Exit 2, creating
 #                     nothing, for an empty title or a size outside the five.
-#   show N            print the item, its title on the first line. Exit non-zero when it is not found.
+#   show N            print the item: its title on the first line (one line, no newline inside it), header lines, a blank line,
+#                     then the body. The last two header lines are `author: <name or unknown>` and
+#                     `written-by: owner|other|unknown`. `owner` only when the tracker shows that the signed-in account wrote the
+#                     current title and body; `unknown` when edits by others cannot be ruled out. Without the two lines the
+#                     item counts as `unknown`. Exit non-zero when it is not found.
 #   size N            print one of XS S M L XL. Exit 1, printing nothing, when the item has no size.
 #   create-slice N    stdin: the slice's title on the first line, then its brief. Create it under item N as a sub-task where the
 #                     tracker has sub-tasks, else as a separate item marked as a slice (a label where there are labels). Print

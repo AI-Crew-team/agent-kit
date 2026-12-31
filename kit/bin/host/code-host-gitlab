@@ -97,6 +97,15 @@ def utc: if . == null then null else sub("\\.[0-9]+"; "") |
       (($c.t + "Z") | fromdateiso8601) - (($c.s + "1" | tonumber) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60))
       | todateiso8601 end end end;'
 
+# GitLab does not show who edited a text, so only the signed-in account's untouched one is shown to be its writing.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly WRITTEN_BY_DEF='
+def written_by($me):
+  if .author.username == null then "unknown"
+  elif .author.username != $me then "other"
+  elif .created_at == null or (.created_at | utc) != (.updated_at | utc) or (.last_edited_by != null and .last_edited_by.username != $me) then "unknown"
+  else "owner" end;'
+
 # GitLab's answers as the contract's snapshot. $mr, $jobs, $notes (the discussions), $user, $commit, $plparents (the parents
 # of a merged-results pipeline's merge commit, else []).
 # A bot's note counts at its last edit, but resolving its thread also moves updated_at: an edit no later than resolved_at
@@ -132,7 +141,8 @@ $mr.sha as $head | ($head[0:$short]) as $sh | ($mr.head_pipeline // null) as $pl
   talk: [$notes[] | .id as $t | (.notes[0].position.new_path // null) as $path | (.notes | any(.resolvable)) as $resolvable
     | .notes[] | select(.system | not)
     | {kind: (if $path then "thread comment on " + $path elif $resolvable then "thread comment" else "comment" end),
-       who: (.author.username // "ghost"), bot: ((.author.username // "") | isbot),
+       who: (.author.username // "ghost"), bot: ((.author.username // "") | isbot), written_by: written_by($user.username),
+       resolve_only: ((.resolved_at // null) != null and .created_at != .updated_at and (.updated_at | utc) <= (.resolved_at | utc)),
        at: ((if ((.author.username // "") | isbot)
              and ((.resolved_at // null) == null or ((.updated_at // "") | utc) > ((.resolved_at // "") | utc))
              then ([.created_at, .updated_at] | map(select(. != null)) | max) else .created_at end) | utc),
@@ -229,7 +239,7 @@ cmd_snapshot() {
   user="$(api user)"
   commit="$(api "$P/repository/commits/$(jq -r .sha <<<"$mr")")"
   jq -nc --argjson mr "$mr" --argjson jobs "$jobs" --argjson notes "$notes" --argjson user "$user" --argjson commit "$commit" \
-    --argjson plparents "$plparents" --argjson short "$SHORT_SHA" "$UTC_DEF$SNAPSHOT"
+    --argjson plparents "$plparents" --argjson short "$SHORT_SHA" "$UTC_DEF$WRITTEN_BY_DEF$SNAPSHOT"
 }
 
 cmd_info() {
@@ -244,10 +254,14 @@ cmd_info() {
 }
 
 cmd_item() {
-  local n
+  local n issue user
   [[ "${1:-}" =~ $NUM_RE ]] || die "an item here is an issue number, got '${1:-}'"
   n="${BASH_REMATCH[1]}"; origin
-  api "$P/issues/$n" | jq -c '{title, body: (.description // ""), url: .web_url, state: (if .state == "opened" then "open" else "closed" end)}'
+  issue="$(api "$P/issues/$n")"
+  user="$(api user)"
+  jq -c --argjson u "$user" "$UTC_DEF$WRITTEN_BY_DEF"'
+    {title, body: (.description // ""), url: .web_url, state: (if .state == "opened" then "open" else "closed" end),
+     author: (.author.username // ""), written_by: written_by($u.username)}' <<<"$issue"
 }
 
 cmd_find() {
