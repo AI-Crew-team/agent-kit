@@ -57,6 +57,8 @@ readonly NETWORK_ON=sandbox_workspace_write.network_access=true
 readonly STAGE_MODEL=stage-model
 readonly CLAUDE_DEFAULT_MODEL=opus
 readonly CODEX_STRONG_MODEL=fixture-sol
+# the standard tier is the same model as the strong one, with no effort of its own
+readonly CODEX_STANDARD_MODEL=fixture-sol
 readonly CODEX_STRONG_EFFORT='model_reasoning_effort="high"'
 readonly PROVIDER_CODEX=codex
 readonly PROVIDER_CLAUDE=claude
@@ -420,9 +422,11 @@ s_codex_model_unset() {
   new_scene codex-nomodel
   unset AGENT_KIT_LOOP_MODEL AGENT_KIT_LOOP_CRITIC_MODEL
   drive "$LIMIT_LONG" "$ITEM" --provider "$PROVIDER_CODEX"; check "codex without AGENT_KIT_LOOP_MODEL: exit" 0 "$rc"
-  WANT_MODEL="$CODEX_STRONG_MODEL" codex_session "codex without a model: build" 1 build
-  [ "$(optval "$STUB_DIR/codex/call-1.argv" --model -m)" = "$CODEX_STRONG_MODEL" ] || bad "codex without AGENT_KIT_LOOP_MODEL: model is '$(optval "$STUB_DIR/codex/call-1.argv" --model -m)', want the strong tier's $CODEX_STRONG_MODEL"
-  { flagargs "$STUB_DIR/codex/call-1.argv" --config; flagargs "$STUB_DIR/codex/call-1.argv" -c; } | grep -qxF -- "$CODEX_STRONG_EFFORT" || bad "codex without AGENT_KIT_LOOP_MODEL: no $CODEX_STRONG_EFFORT"
+  WANT_MODEL="$CODEX_STANDARD_MODEL" codex_session "codex without a model: build" 1 build
+  [ "$(optval "$STUB_DIR/codex/call-1.argv" --model -m)" = "$CODEX_STANDARD_MODEL" ] || bad "codex without AGENT_KIT_LOOP_MODEL: the build's model is '$(optval "$STUB_DIR/codex/call-1.argv" --model -m)', want the standard tier's $CODEX_STANDARD_MODEL"
+  { flagargs "$STUB_DIR/codex/call-1.argv" --config; flagargs "$STUB_DIR/codex/call-1.argv" -c; } | grep -q '^model_reasoning_effort' && bad "codex without AGENT_KIT_LOOP_MODEL: the build got an effort the standard tier does not name"
+  [ "$(optval "$STUB_DIR/codex/call-$CALL_SECOND.argv" --model -m)" = "$CODEX_STRONG_MODEL" ] || bad "codex without AGENT_KIT_LOOP_MODEL: playtest's model is '$(optval "$STUB_DIR/codex/call-$CALL_SECOND.argv" --model -m)', want the strong tier's $CODEX_STRONG_MODEL"
+  { flagargs "$STUB_DIR/codex/call-$CALL_SECOND.argv" --config; flagargs "$STUB_DIR/codex/call-$CALL_SECOND.argv" -c; } | grep -qxF -- "$CODEX_STRONG_EFFORT" || bad "codex without AGENT_KIT_LOOP_MODEL: playtest got no $CODEX_STRONG_EFFORT"
   [ "$(cat "$STUB_DIR/codex/call-1.tool")" = codex ] || bad "codex session ran with AGENT_KIT_TOOL '$(cat "$STUB_DIR/codex/call-1.tool")', want codex"
 }
 s_codex_model_set_no_effort() {

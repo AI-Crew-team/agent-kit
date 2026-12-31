@@ -599,23 +599,24 @@ s_after_unreadable() {
   grep -q '^Merge waits: .*features/7-x/item.md' "$H/loop-status.md" || { bad "after-unreadable: loop-status.md has no 'Merge waits:' line that names the item.md"; fails=$((fails+1)); }
 }
 
-# the default models, and the default of the critic's model, are opus (no AGENT_KIT_LOOP_MODEL set)
+# by default /build runs on sonnet; playtest, the resolver and the critic on opus (no AGENT_KIT_LOOP_MODEL set)
 s_defaults() {
   new_scene defaults
   unset AGENT_KIT_LOOP_MODEL AGENT_KIT_LOOP_CRITIC_MODEL AGENT_KIT_LOOP_STAGE_TIMEOUT AGENT_KIT_LOOP_STALL
   script build.1 fail; script critic.default env
   drive "$LIMIT_LONG" "$ITEM"; check "defaults: exit 0 after one resolve" 0 "$rc"
   kinds_are "defaults" "build critic resolver build playtest"
-  for k in 1 "$CALL_THIRD" "$CALL_FOURTH" "$CALL_FIFTH"; do [ "$(flagval "$STUB_DIR/call-$k.argv" --model)" = opus ] || { bad "defaults: call $k --model is '$(flagval "$STUB_DIR/call-$k.argv" --model)', want opus"; fails=$((fails+1)); }; done
+  for k in "$CALL_THIRD" "$CALL_FIFTH"; do [ "$(flagval "$STUB_DIR/call-$k.argv" --model)" = opus ] || { bad "defaults: call $k --model is '$(flagval "$STUB_DIR/call-$k.argv" --model)', want opus"; fails=$((fails+1)); }; done
+  for k in 1 "$CALL_FOURTH"; do [ "$(flagval "$STUB_DIR/call-$k.argv" --model)" = sonnet ] || { bad "defaults: the build's call $k --model is '$(flagval "$STUB_DIR/call-$k.argv" --model)', want sonnet"; fails=$((fails+1)); }; done
   [ "$(flagval "$STUB_DIR/call-2.argv" --model)" = opus ] || { bad "defaults: the critic's --model is '$(flagval "$STUB_DIR/call-2.argv" --model)', want opus"; fails=$((fails+1)); }
   for k in 1 "$CALL_CRITIC"; do [ "$(cat "$STUB_DIR/call-$k.tool")" = claude ] || { bad "defaults: call $k ran with AGENT_KIT_TOOL '$(cat "$STUB_DIR/call-$k.tool")', want claude"; fails=$((fails+1)); }; done
-  # the default is the strong tier read from tiers.json, not a model written in the driver
+  # the defaults are tiers read from tiers.json, not a model written in the driver
   new_scene tiers-file
   unset AGENT_KIT_LOOP_MODEL AGENT_KIT_LOOP_CRITIC_MODEL
-  echo '{"claude": {"strong": {"model": "claude-opus-5-5"}}}' >"$tmp/tiers-strong.json"
+  echo '{"claude": {"strong": {"model": "claude-opus-5-5"}, "standard": {"model": "claude-sonnet-5-5"}}}' >"$tmp/tiers-strong.json"
   script build.1 fail; script critic.default env
   AGENT_KIT_TIERS="$tmp/tiers-strong.json" drive "$LIMIT_LONG" "$ITEM"
-  [ "$(flagval "$STUB_DIR/call-1.argv" --model)" = claude-opus-5-5 ] || { bad "tiers-file: the build's --model is '$(flagval "$STUB_DIR/call-1.argv" --model)', want claude-opus-5-5"; fails=$((fails+1)); }
+  [ "$(flagval "$STUB_DIR/call-1.argv" --model)" = claude-sonnet-5-5 ] || { bad "tiers-file: the build's --model is '$(flagval "$STUB_DIR/call-1.argv" --model)', want claude-sonnet-5-5"; fails=$((fails+1)); }
   [ "$(flagval "$STUB_DIR/call-2.argv" --model)" = opus ] || { bad "tiers-file: the critic's --model is '$(flagval "$STUB_DIR/call-2.argv" --model)', want opus (the models.json name comes before the tier)"; fails=$((fails+1)); }
   # AGENT_KIT_LOOP_MODEL and the critic's model are separate settings
   new_scene models
@@ -635,7 +636,8 @@ s_models_off() {
   script build.1 fail; script critic.default env
   drive "$LIMIT_LONG" "$ITEM"; check "models-off: exit 0 after one resolve" 0 "$rc"
   kinds_are "models-off" "build critic resolver build playtest"
-  for k in 1 "$CALL_CRITIC" "$CALL_THIRD" "$CALL_FOURTH" "$CALL_FIFTH"; do
+  for k in 1 "$CALL_FOURTH"; do [ "$(flagval "$STUB_DIR/call-$k.argv" --model)" = sonnet ] || { bad "models-off: the build's call $k --model is '$(flagval "$STUB_DIR/call-$k.argv" --model)', want sonnet"; fails=$((fails+1)); }; done
+  for k in "$CALL_CRITIC" "$CALL_THIRD" "$CALL_FIFTH"; do
     has_arg "$STUB_DIR/call-$k.argv" --model && { bad "models-off: call $k was given --model ('$(flagval "$STUB_DIR/call-$k.argv" --model)'), want none"; fails=$((fails+1)); }
   done
   new_scene models-off-critic
@@ -644,7 +646,7 @@ s_models_off() {
   script build.1 fail; script critic.default env
   drive "$LIMIT_LONG" "$ITEM"
   [ "$(flagval "$STUB_DIR/call-2.argv" --model)" = haiku ] || { bad "models-off-critic: the critic's --model is '$(flagval "$STUB_DIR/call-2.argv" --model)', want haiku (the variable wins)"; fails=$((fails+1)); }
-  has_arg "$STUB_DIR/call-1.argv" --model && { bad "models-off-critic: the build session was given --model"; fails=$((fails+1)); }
+  [ "$(flagval "$STUB_DIR/call-1.argv" --model)" = sonnet ] || { bad "models-off-critic: the build's --model is '$(flagval "$STUB_DIR/call-1.argv" --model)', want sonnet"; fails=$((fails+1)); }
   # a list with a comment and blank lines only keeps every default
   new_scene models-off-none
   unset AGENT_KIT_LOOP_MODEL AGENT_KIT_LOOP_CRITIC_MODEL
@@ -652,7 +654,7 @@ s_models_off() {
   script build.1 fail; script critic.default env
   drive "$LIMIT_LONG" "$ITEM"
   [ "$(flagval "$STUB_DIR/call-2.argv" --model)" = opus ] || { bad "models-off-none: the critic's --model is '$(flagval "$STUB_DIR/call-2.argv" --model)', want opus"; fails=$((fails+1)); }
-  [ "$(flagval "$STUB_DIR/call-1.argv" --model)" = opus ] || { bad "models-off-none: the build's --model is '$(flagval "$STUB_DIR/call-1.argv" --model)', want opus"; fails=$((fails+1)); }
+  [ "$(flagval "$STUB_DIR/call-1.argv" --model)" = sonnet ] || { bad "models-off-none: the build's --model is '$(flagval "$STUB_DIR/call-1.argv" --model)', want sonnet"; fails=$((fails+1)); }
 }
 
 # =============================================================================================================================

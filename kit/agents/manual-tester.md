@@ -1,8 +1,8 @@
 ---
 name: manual-tester
 description: "Build step 4: uses the running app the way the owner would (a browser driven through the Playwright MCP server) and reports pass or fail for each Done when line with what it tried and saw. Never fixes anything. Started by the playtest skill before a top-level issue's last merge, or by the release flow on dev for every Done when line of the release, the lines left for the release among them."
-tier: strong
-model: opus
+tier: standard
+model: sonnet
 metadata:
   origin: own
   licence: MIT
