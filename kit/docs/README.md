@@ -35,6 +35,7 @@ People start at the [README](https://github.com/AI-Crew-team/agent-kit#readme) a
 | [change-requests.md](change-requests.md) | You write the title or text of a change request |
 | [ship-workflow.md](ship-workflow.md) | `/approve-ship` or `/auto-ship` runs, or you write the plan file one of them starts from |
 | [t3-handoff.md](t3-handoff.md) | A stage ends in T3 Code with `thread_handoff` on, and opens the next stage's thread |
+| [slice-worker.md](slice-worker.md) | `kit-bin/stages/slice-run` started you to build one slice |
 | [portable-handoff.md](portable-handoff.md) | You pass one task to another tool or a chat outside the project |
 
 ## Start other agents

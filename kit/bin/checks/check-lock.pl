@@ -26,6 +26,9 @@
 #     timeout <N>   the lock was not free after N seconds: nothing ran, exit code 75, and a message naming the PID in LOCKFILE
 #     error         the lock file could not be opened or the arguments were wrong: nothing ran, exit code 70
 #   A missing or empty STATUSFILE means the runner itself failed; the caller treats it as an error.
+#   With AGENT_KIT_CHECK_QUEUE_FILE set, a runner that has to wait appends `<its PID> <epoch it began>` to that file, and
+#   `<PID> <began> <ended>` when it gets the lock or gives up, so that a watcher counts the wait as no idle time.
+#   COMMAND does not get the variable.
 use strict;
 use warnings;
 use Fcntl qw(:flock O_RDWR O_WRONLY O_CREAT O_EXCL F_GETFD F_SETFD FD_CLOEXEC);
@@ -49,6 +52,16 @@ use constant USEC_PER_SEC      => 1_000_000;
 use constant STAT_MTIME        => 9;
 
 my ($lockfile, $timeout, $poll, $statusfile, $dashes, @cmd) = @ARGV;
+
+my $waits_file = delete $ENV{AGENT_KIT_CHECK_QUEUE_FILE};
+sub note_wait {
+    my (@fields) = @_;
+    return unless defined $waits_file && length $waits_file;
+    open(my $fh, '>>', $waits_file) or return;
+    print $fh "@fields\n";
+    close $fh;
+    return;
+}
 
 sub status { my ($text) = @_; open(my $fh, '>', $statusfile) or return; print $fh "$text\n"; close $fh; return; }
 
@@ -141,6 +154,7 @@ until (!older_waiter() && flock($fh, LOCK_EX | LOCK_NB)) {
         my ($pid, $since) = defined $line ? split(' ', $line) : ();
         my $held = defined $since ? (time() - $since) . 's' : 'an unknown time';
         leave_queue();
+        note_wait($$, $began, time()) if $polled;
         status("timeout $waited");
         print STDERR 'check lock: gave up after ' . $waited . 's; the lock file names PID ' . ($pid // 'unknown') . " (held for $held), which may be gone: `lsof $lockfile` shows who holds the lock\n";
         exit EXIT_TIMEOUT;
@@ -150,6 +164,7 @@ until (!older_waiter() && flock($fh, LOCK_EX | LOCK_NB)) {
         my $line = <$fh>;
         my ($pid) = defined $line ? split(' ', $line) : ();
         print STDERR 'check lock: waiting for PID ' . ($pid // 'unknown') . "\n";
+        note_wait($$, $began);
     }
     $polled = 1;
     select(undef, undef, undef, $poll);
@@ -157,6 +172,7 @@ until (!older_waiter() && flock($fh, LOCK_EX | LOCK_NB)) {
 leave_queue();
 my $waited = time() - $began;
 $waited = 1 if $polled && $waited < 1;
+note_wait($$, $began, time()) if $polled;
 truncate($fh, 0);
 seek($fh, 0, 0);
 { my $old = select($fh); $| = 1; select($old); }

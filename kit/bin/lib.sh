@@ -121,11 +121,60 @@ require_owner_landing() {
   fi
 }
 
+# --- branches of the autoloop (stages/loop-branch) -----------------------------------------------------------------------------
+# A T3 Code thread gets no environment variable, so a marker file says that a branch is the autoloop's. It lies in the git
+# common dir, holds the branch name, the time and whether the branch has existed yet. A marker made before its branch waits
+# for it; once the branch was there, the marker ends with it.
+loop_marker_dir() {   # loop_marker_dir [DIR]: the folder of the markers of the repository DIR is in
+  local common
+  common="$(git -C "${1:-.}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  printf '%s/%s\n' "$common" "$LIB_LOOP_BRANCHES_SUBDIR"
+}
+# The file name of a branch: `%` first, so that no written `%2F` can look like a slash.
+readonly LIB_PERCENT_CODE=%25 LIB_SLASH_CODE=%2F
+loop_marker_name() { local name="${1//%/$LIB_PERCENT_CODE}"; printf '%s\n' "${name//\//$LIB_SLASH_CODE}"; }
+loop_branch_exists() { git -C "${2:-.}" show-ref --verify --quiet "$LIB_HEADS_PREFIX$1"; }
+loop_marker_write() {   # loop_marker_write FILE BRANCH SEEN
+  local tmp
+  mkdir -p "$(dirname "$1")" && tmp="$(mktemp "$1.XXXXXX")" || return 1
+  printf '%s\n%s\n%s\n' "$2" "$(date -u +"$LIB_LOOP_STAMP")" "$3" >"$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+}
+# loop_marked BRANCH [DIR]: the branch is marked and has not gone since it was seen.
+loop_marked() {
+  local file name="" at="" seen=""
+  file="$(loop_marker_dir "${2:-.}")/$(loop_marker_name "$1")" || return 1
+  [ -f "$file" ] || return 1
+  { IFS= read -r name; IFS= read -r at; IFS= read -r seen; } <"$file"
+  [ "$name" = "$1" ] || return 1
+  if loop_branch_exists "$1" "${2:-.}"; then
+    [ "$seen" = "$LIB_LOOP_SEEN" ] || loop_marker_write "$file" "$1" "$LIB_LOOP_SEEN"
+    return 0
+  fi
+  [ "$seen" != "$LIB_LOOP_SEEN" ]
+}
+# loop_branch_prune [DIR]: drops the markers of branches that are gone.
+loop_branch_prune() {
+  local dir file name
+  dir="$(loop_marker_dir "${1:-.}")" || return 0
+  for file in "$dir"/*; do
+    [ -f "$file" ] || continue
+    IFS= read -r name <"$file" || continue
+    loop_marked "$name" "${1:-.}" || rm -f "$file"
+  done
+}
+# in_loop [DIR]: a headless loop session (AGENT_KIT_LOOP=1), or the branch checked out in DIR (default: the current folder) is marked.
+in_loop() {
+  local ref
+  [ "${AGENT_KIT_LOOP:-}" != "$LIB_LOOP_ON" ] || return 0
+  ref="$(git -C "${1:-.}" symbolic-ref -q HEAD 2>/dev/null)" || return 1
+  loop_marked "${ref#"$LIB_HEADS_PREFIX"}" "${1:-.}"
+}
+
 # Ends the script in a headless loop and in those sessions, whatever the owner typed: for what is no landing of one change,
 # such as the timer's own settings and its pass over every project.
 require_owner_terminal() {
   local above why="the owner must land outside Codex, Grok, Antigravity and the headless loop"
-  if [ "${AGENT_KIT_LOOP:-}" != 1 ] && [ "${GROK_AGENT:-}" != 1 ] && [ -z "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${GROK_SESSION_ID:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+  if ! in_loop && [ "${GROK_AGENT:-}" != 1 ] && [ -z "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${GROK_SESSION_ID:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
     if ! above="$(source "$(dirname "${BASH_SOURCE[0]}")/landing/owner-record.sh" && or_tool_above)"; then
       why="the owner must land, and the processes above this one cannot be read (it needs ps and perl), so nothing shows that no agent runs it"
     elif [ -z "$above" ]; then return 0; fi
@@ -138,6 +187,8 @@ require_owner_terminal() {
 if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_LOADED=1
   readonly LIB_SHA_BITS=256
+  readonly LIB_LOOP_ON=1 LIB_LOOP_BRANCHES_SUBDIR=agent-kit/loop-branches LIB_LOOP_SEEN=present
+  readonly LIB_LOOP_STAMP=%Y-%m-%dT%H:%M:%SZ LIB_QUEUE_NAME=agent-kit-check-queue
   readonly LIB_HASH_ABSENT=absent LIB_HASH_UNREADABLE=unreadable
   readonly LIB_DS_STORE=.DS_Store
   readonly LIB_TIER_INHERIT=inherit
@@ -1699,7 +1750,7 @@ lock_perl() {
 # shellcheck disable=SC2034  # LIB_LOCK_WAITED, _FAILED and _REASON are read by check-commit and test-first
 check_lock_run() {
   # a LIB_ name: a local named like a variable the caller exported would replace its value for the command
-  local perl statusfile word n rc timeout poll LIB_SAMPLER_PATH
+  local perl statusfile word n rc timeout poll LIB_SAMPLER_PATH LIB_QUEUE_FILE
   LIB_LOCK_WAITED=0; LIB_LOCK_FAILED=0; LIB_LOCK_REASON=; LIB_SAMPLE_START=; LIB_SAMPLE_END=
   LIB_SAMPLER_PATH="$(kit_tool "$LIB_LOAD_SAMPLER")"
   if [ "${AGENT_KIT_CHECK_LOCK:-}" = "$LIB_LOCK_OFF" ]; then
@@ -1716,7 +1767,9 @@ check_lock_run() {
     return "$LIB_RC_ERROR"
   fi
   statusfile="$(mktemp)" || { echo "check lock: cannot make a temp file; the check was not run. Set AGENT_KIT_CHECK_LOCK=off to run it without the lock." >&2; return "$LIB_RC_ERROR"; }
-  "$perl" "$(kit_tool "$LIB_LOCK_RUNNER")" "$(lock_dir)/$LIB_LOCK_FILE" "$timeout" "$poll" "$statusfile" -- sh -c "$LIB_SAMPLE_THEN_RUN" sh "$LIB_SAMPLER_PATH" "$statusfile" "$1"
+  # the runner notes a wait in the git dir of the folder, which stages/slice-run reads as activity
+  LIB_QUEUE_FILE="$(git rev-parse --absolute-git-dir 2>/dev/null)" && LIB_QUEUE_FILE="$LIB_QUEUE_FILE/$LIB_QUEUE_NAME" || LIB_QUEUE_FILE=""
+  AGENT_KIT_CHECK_QUEUE_FILE="$LIB_QUEUE_FILE" "$perl" "$(kit_tool "$LIB_LOCK_RUNNER")" "$(lock_dir)/$LIB_LOCK_FILE" "$timeout" "$poll" "$statusfile" -- sh -c "$LIB_SAMPLE_THEN_RUN" sh "$LIB_SAMPLER_PATH" "$statusfile" "$1"
   rc=$?
   # the runner writes the first line, the command's wrapper the second
   { read -r word n; read -r LIB_SAMPLE_START; } <"$statusfile"
