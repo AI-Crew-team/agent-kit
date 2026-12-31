@@ -67,6 +67,7 @@ if [ -z "$missing" ]; then
   source "$src/tests/lib/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup
+  cd "$tmp" || exit 1   # scene runs git init from here, and the library refuses git outside the temp folder
   readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3
   export TD="$tmp/tracker-data" TMPDIR="$tmp/tmpdir"; mkdir -p "$TD" "$TMPDIR"
   reader_start; reader_reset
