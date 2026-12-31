@@ -6,6 +6,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 cd "$src" || exit 1
 readonly NAME=parent-command
+readonly TAKEN_ARGS=2
 readonly PLANNING=kit/skills/planning/SKILL.md
 readonly PLAYTEST=kit/skills/playtest/SKILL.md
 readonly SHIP=kit/docs/ship-workflow.md
@@ -21,7 +22,7 @@ done
 section() { awk -v h="$2" '$0 == h { on = 1; next } on && /^## / { exit } on' "$1"; }   # section FILE HEADING
 line() { grep -F -- "$2" "$1"; }   # line FILE START: the lines holding START
 needs() {   # needs LABEL TEXT TOKEN...: TEXT is not empty and holds every token
-  local label="$1" text="$2" t; shift 2
+  local label="$1" text="$2" t; shift ${TAKEN_ARGS}
   [ -n "$text" ] || { echo "  $label: the place to check was not found"; fails=$((fails+1)); return; }
   for t in "$@"; do contains "$label" "$t" "$text"; done
 }

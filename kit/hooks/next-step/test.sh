@@ -18,6 +18,8 @@ readonly ITEM_NEVER_BUILT=99
 readonly ITEM_INCIDENT=669
 readonly ITEM_RELEASE_PARENT=635
 readonly ITEM_AFTER_INCIDENT=670
+# the slices of the parent items
+readonly ITEM_IMPORT=24 ITEM_EXPORT=25 ITEM_ONLY=26 ITEM_LOOP_ONE=27 ITEM_LOOP_TWO=28 ITEM_CYCLE_ONE=29 ITEM_CYCLE_TWO=30
 readonly READY_BRANCH=feature/7-ready
 readonly READY_DIR=7-ready
 readonly UNBUILT_DIR=8-unbuilt
@@ -338,10 +340,10 @@ parent_item() {   # parent_item ID BUILD-ORDER [AUTOLOOP-LINE]: an approved L it
   printf 'Spec: approved\n\n## Build order\n\n%s\n' "$2" >"$d/planning-handoff.md"
   printf 'Title: parent\nSize: L\n%s\n' "${3:-}" >"$d/item.md"
 }
-parent_item "$ITEM_PARENT" $'- 24 Import screen\n- 25 Export button | after 24 (x)'
-parent_item "$ITEM_ONE_SLICE" $'- 26 Only one'
-parent_item "$ITEM_LOOPED" $'- 27 One\n- 28 Two' 'Autoloop: on (owner, /planning, 2026-12-01)'
-parent_item "$ITEM_CYCLE" $'- 29 One | after 30 (x)\n- 30 Two | after 29 (y)'
+parent_item "$ITEM_PARENT" "- ${ITEM_IMPORT} Import screen"$'\n'"- ${ITEM_EXPORT} Export button | after ${ITEM_IMPORT} (x)"
+parent_item "$ITEM_ONE_SLICE" "- ${ITEM_ONLY} Only one"
+parent_item "$ITEM_LOOPED" "- ${ITEM_LOOP_ONE} One"$'\n'"- ${ITEM_LOOP_TWO} Two" 'Autoloop: on (owner, /planning, 2026-12-01)'
+parent_item "$ITEM_CYCLE" "- ${ITEM_CYCLE_ONE} One | after ${ITEM_CYCLE_TWO} (x)"$'\n'"- ${ITEM_CYCLE_TWO} Two | after ${ITEM_CYCLE_ONE} (y)"
 printf '{"thread_handoff": true}\n' >"$tmp/handoff-on.json"
 printf '{"thread_handoff": false}\n' >"$tmp/handoff-off.json"
 unset AGENT_KIT_LOOP

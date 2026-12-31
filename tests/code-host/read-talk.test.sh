@@ -11,6 +11,7 @@ readonly EXIT_NO_READER=5
 readonly CR=5
 readonly TRIES=2
 readonly OTHERS=3
+readonly INDEX_SHIFT=100
 readonly T_0900="2026-01-10T09:00:00Z"
 readonly T_1100="2026-01-10T11:00:00Z"
 readonly T_1200="2026-01-10T12:00:00Z"
@@ -85,7 +86,7 @@ is "one index for each entry" "$OTHERS" "$(jq -r 'unique | length' <<<"${idx:-[]
 good="$(jq -c '{entries: map({index: ., finding: "f", place: "", asks: "none", open_questions: []})}' <<<"${idx:-[]}")"
 damaged=(
   "$(jq -c 'del(.entries[0])' <<<"$good")"
-  "$(jq -c '.entries += [.entries[0] | .index += 100]' <<<"$good")"
+  "$(jq -c --argjson shift "$INDEX_SHIFT" '.entries += [.entries[0] | .index += $shift]' <<<"$good")"
   "$(jq -c '.entries += [.entries[0]]' <<<"$good")"
   "$(jq -c '.entries[1].index = .entries[0].index' <<<"$good")"
   "$(jq -c --arg p "$PLANTED" '.entries[0].asks = $p' <<<"$good")"

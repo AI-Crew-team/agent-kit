@@ -14,7 +14,6 @@ readonly CLAUDE_ONE=claude-session-one CLAUDE_TWO=claude-session-two CLAUDE_THRE
 readonly CODEX_ONE=codex-thread-one CODEX_TWO=codex-thread-two
 readonly FINISH_LINE=finish FINISH_FILE=finish.json HANDOFF_FILE=playtest-handoff.md
 readonly FLAG_TAKE_OVER=--take-over
-readonly SL_A=13 SL_B=14 SL_C=15 SL_D=16 SL_E=17   # the slices of the scenes
 
 # item NAME [ID:BLOCKERS]...: a scene whose order is a build order in planning-handoff.md, with no brief.md yet (the
 # session writes it after the claim). The T3 threads of the scene exist, all but T3_GONE.

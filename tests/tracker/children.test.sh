@@ -7,6 +7,10 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/lanify-stub.sh"
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2
 readonly TAB=$'\t' ITEM=12 HTTP_SERVER_ERROR=500
+readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3 SUB_10=$ITEM.10 CHILD=13 ABSENT=99
+# items filed before the parent, the first and last of the numbered slices, and ids a reason names that block nothing
+readonly FILED_BEFORE=11 SLICE_FIRST=4 SLICE_LAST=9 OTHER_ITEM=3 UNRELATED_A=7 UNRELATED_B=8 SECOND_FIELD=2
+readonly ISS_CLOSED=21 ISS_LINKED=22 ISS_THIRD=23 ISS_MARKED=24 ISS_ELSEWHERE=25 ISS_MENTION=26 ISS_OTHER_CHILD=27 OTHER_PARENT=120
 tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; stubpid=""
 trap '[ -n "$stubpid" ] && kill "$stubpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; mkdir -p "$HOME"
@@ -18,8 +22,8 @@ line() { printf '%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4"; }
 lines() { local IFS=$'\n'; printf '%s' "$*"; }
 # sorted_blockers: the third field of each line in sorted order, so a test does not fix the order of several blockers
 sorted_blockers() {
-  awk -F '\t' -v OFS='\t' '{ n = split($3, a, ","); for (i = 2; i <= n; i++) { v = a[i]; for (j = i - 1; j > 0 && a[j] > v; j--) a[j+1] = a[j]; a[j+1] = v }
-    s = a[1]; for (i = 2; i <= n; i++) s = s "," a[i]; $3 = s; print }'
+  awk -F '\t' -v OFS='\t' -v second="$SECOND_FIELD" '{ n = split($3, a, ","); for (i = second; i <= n; i++) { v = a[i]; for (j = i - 1; j > 0 && a[j] > v; j--) a[j+1] = a[j]; a[j+1] = v }
+    s = a[1]; for (i = second; i <= n; i++) s = s "," a[i]; $3 = s; print }'
 }
 repo() {   # repo DIR: a project with one commit
   git init -q -b main "$1"
@@ -31,23 +35,23 @@ err=""
 F="$tmp/filerepo"; repo "$F"
 file() { out="$(cd "$F" && bash "$adapters/file.sh" "$@" 2>"$tmp/err")"; rc=$?; err="$(cat "$tmp/err")"; }
 filed() { printf "$1" | (cd "$F" && bash "$adapters/file.sh" "${@:2}"); }
-for i in 1 2 3 4 5 6 7 8 9 10 11; do filed "Item $i\nbody\n" new >/dev/null; done
+for i in $(seq 1 "$FILED_BEFORE"); do filed "Item $i\nbody\n" new >/dev/null; done
 filed 'Parent\nbody\n' new >/dev/null
 file children "$ITEM"; check "file: no subtask" "$EXIT_OK" "$rc"; is "file: no subtask prints nothing" "" "$out"
 filed 'First slice\nBrief.\n\nAfter: nothing\n' create-slice "$ITEM" >/dev/null
-filed 'Second\tslice\nBrief.\n\nAfter: 12.1 (uses it, not 7, 8)\n' create-slice "$ITEM" >/dev/null
-filed 'Third slice\nBrief.\n\nAfter: 3 (other item), 12.2 (same page)\n' create-slice "$ITEM" >/dev/null
-for i in 4 5 6 7 8 9; do filed "Slice $i\nBrief.\n" create-slice "$ITEM" >/dev/null; done
+filed "Second\\tslice\\nBrief.\\n\\nAfter: ${SUB_1} (uses it, not ${UNRELATED_A}, ${UNRELATED_B})\\n" create-slice "$ITEM" >/dev/null
+filed "Third slice\\nBrief.\\n\\nAfter: ${OTHER_ITEM} (other item), ${SUB_2} (same page)\\n" create-slice "$ITEM" >/dev/null
+for i in $(seq "$SLICE_FIRST" "$SLICE_LAST"); do filed "Slice $i\nBrief.\n" create-slice "$ITEM" >/dev/null; done
 filed 'Tenth slice\nBrief.\n' create-slice "$ITEM" >/dev/null
 filed 'A child item\nBrief.\n\nAfter: nothing\n' create-slice "$ITEM" item >/dev/null
 filed 'Slice of another\nBrief.\n' create-slice 1 >/dev/null
 file statuses; last="$(tail -n 1 <<<"$out")"
-file move 12.1 "$last"; check "file: close a slice" "$EXIT_OK" "$rc"
+file move ${SUB_1} "$last"; check "file: close a slice" "$EXIT_OK" "$rc"
 file children "$ITEM"; check "file: children" "$EXIT_OK" "$rc"
-want="$(lines "$(line 12.1 closed - 'First slice')" "$(line 12.2 open 12.1 'Second slice')" "$(line 12.3 open 12.2,3 'Third slice')" \
-  "$(for i in 4 5 6 7 8 9; do line "12.$i" open - "Slice $i"; echo; done)" "$(line 12.10 open - 'Tenth slice')" "$(line 13 open - 'A child item')")"
+want="$(lines "$(line ${SUB_1} closed - 'First slice')" "$(line ${SUB_2} open ${SUB_1} 'Second slice')" "$(line ${SUB_3} open ${SUB_2},${OTHER_ITEM} 'Third slice')" \
+  "$(for i in $(seq "$SLICE_FIRST" "$SLICE_LAST"); do line "$ITEM.$i" open - "Slice $i"; echo; done)" "$(line ${SUB_10} open - 'Tenth slice')" "$(line ${CHILD} open - 'A child item')")"
 is "file: slices and child items, in the order filed, closed ones kept, a tab in a title is a space" "$(sorted_blockers <<<"$want")" "$(sorted_blockers <<<"$out")"
-file children 99; check "file: no such item" "$EXIT_FAILED" "$rc"
+file children ${ABSENT}; check "file: no such item" "$EXIT_FAILED" "$rc"
 file children ../x; check "file: a bad id" "$EXIT_USAGE" "$rc"
 file children; check "file: no id" "$EXIT_USAGE" "$rc"
 
@@ -103,20 +107,20 @@ iss() {
 issues() { jq -sc . >"$gd/issues.json"; }
 gh_() { out="$(cd "$G" && PATH="$gd/bin:$PATH" bash "$adapters/github.sh" "$@" 2>"$tmp/err" </dev/null)"; rc=$?; err="$(cat "$tmp/err")"; }
 {
-  iss 12 OPEN Parent 'The parent.'
-  iss 21 CLOSED 'Linked and marked' $'Brief.\n\nAfter: nothing\n\nPart of #12' 12
-  iss 22 OPEN 'Only linked' $'Brief.\n\nAfter: #21 (uses it)' 12
-  iss 23 OPEN 'Third linked' $'Brief.\n\nAfter: #22 (same page), #7 (elsewhere)' 12
-  iss 24 OPEN $'Only\tmarked' $'Brief.\n\nAfter: #22 (x)\n\nPart of #12'
-  iss 25 OPEN 'Part of another' $'Part of #120'
-  iss 26 OPEN 'Mentions it' $'Part of #12\n\nMore prose after it.'
-  iss 27 OPEN 'Child of another' $'Part of #13'
+  iss ${ITEM} OPEN Parent 'The parent.'
+  iss ${ISS_CLOSED} CLOSED 'Linked and marked' "Brief."$'\n\n'"After: nothing"$'\n\n'"Part of #${ITEM}" ${ITEM}
+  iss ${ISS_LINKED} OPEN 'Only linked' "Brief."$'\n\n'"After: #${ISS_CLOSED} (uses it)" ${ITEM}
+  iss ${ISS_THIRD} OPEN 'Third linked' "Brief."$'\n\n'"After: #${ISS_LINKED} (same page), #${UNRELATED_A} (elsewhere)" ${ITEM}
+  iss ${ISS_MARKED} OPEN $'Only\tmarked' "Brief."$'\n\n'"After: #${ISS_LINKED} (x)"$'\n\n'"Part of #${ITEM}"
+  iss ${ISS_ELSEWHERE} OPEN 'Part of another' "Part of #${OTHER_PARENT}"
+  iss ${ISS_MENTION} OPEN 'Mentions it' "Part of #${ITEM}"$'\n\n'"More prose after it."
+  iss ${ISS_OTHER_CHILD} OPEN 'Child of another' "Part of #${CHILD}"
 } | issues
-jq -c '[.[] | select(.number == 21 or .number == 22 or .number == 23)]' "$gd/issues.json" >"$gd/sub.json"
+jq -c "[.[] | select(.number == ${ISS_CLOSED} or .number == ${ISS_LINKED} or .number == ${ISS_THIRD})]" "$gd/issues.json" >"$gd/sub.json"
 gh_ children "$ITEM"; check "github: children" "$EXIT_OK" "$rc"
-want="$(lines "$(line 21 closed - 'Linked and marked')" "$(line 22 open 21 'Only linked')" "$(line 23 open 22,7 'Third linked')" "$(line 24 open 22 'Only marked')")"
+want="$(lines "$(line ${ISS_CLOSED} closed - 'Linked and marked')" "$(line ${ISS_LINKED} open ${ISS_CLOSED} 'Only linked')" "$(line ${ISS_THIRD} open ${ISS_LINKED},${UNRELATED_A} 'Third linked')" "$(line ${ISS_MARKED} open ${ISS_LINKED} 'Only marked')")"
 is "github: sub-issues of every page and 'Part of' issues, each once" "$(sorted_blockers <<<"$want" | LC_ALL=C sort)" "$(sorted_blockers <<<"$out" | LC_ALL=C sort)"
-{ iss 12 OPEN Parent 'The parent.'; } | issues; echo '[]' >"$gd/sub.json"
+{ iss ${ITEM} OPEN Parent 'The parent.'; } | issues; echo '[]' >"$gd/sub.json"
 gh_ children "$ITEM"; check "github: no subtask" "$EXIT_OK" "$rc"; is "github: no subtask prints nothing" "" "$out"
 FAKE_GH_FAIL=1 gh_ children "$ITEM"; check "github: a failing gh" "$EXIT_FAILED" "$rc"; is "github: a failing gh prints nothing" "" "$out"
 gh_ children ABC-12; check "github: a bad id" "$EXIT_USAGE" "$rc"

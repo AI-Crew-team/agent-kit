@@ -4,6 +4,7 @@
 # checked out there; sweep drops the markers of branches that are gone. Fixture repo and branch names are made up.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly OK=0 NO=1 USAGE=2
+readonly TAKEN_ARGS=2
 readonly DEV=develop PROD=production DEFAULT=main
 readonly BRANCH='feature/12-x--13' LOOKALIKE='feature/12-x--14' NESTED='a/b' FLAT='a-b' PERCENT='a%2Fb'
 readonly TIME_RE='20[0-9]{2}-[0-9]{2}-[0-9]{2}|[0-9]{10}'
@@ -21,7 +22,7 @@ git -C "$repo" add -A; git -C "$repo" commit -qm first
 for b in "$DEV" "$PROD" "$BRANCH" "$LOOKALIKE" "$NESTED" "$FLAT" "$PERCENT"; do git -C "$repo" branch "$b"; done
 marks="$repo/.git/agent-kit/loop-branches"
 run() { out="$(cd "${DIR:-$repo}" && "$tool" "$@" 2>&1)"; rc=$?; }
-want() { local label="$1" code="$2"; shift 2; run "$@"; check "$label" "$code" "$rc"; }
+want() { local label="$1" code="$2"; shift ${TAKEN_ARGS}; run "$@"; check "$label" "$code" "$rc"; }
 count() { find "$marks" -type f 2>/dev/null | wc -l | tr -d ' '; }
 in_loop_of() { (cd "${2:-$repo}" && source "$src/kit/bin/lib.sh" && in_loop ${1:+"$1"}) >/dev/null 2>&1; }
 

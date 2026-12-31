@@ -21,6 +21,8 @@ readonly ATTEMPT_RE='^12-[0-9]+-a[12]-[0-9a-f]{8}$' SHA_RE='^[0-9a-f]{40}$'
 readonly ANSWER_SENTENCE='This answers the question only. It approves no merge, push or release.'
 readonly FIRST_PROMPT_LINE='Read kit-docs/slice-worker.md in your agent config folder and follow it.'
 readonly TITLE_MARK=Zorblax
+readonly SL_A=13 SL_B=14 SL_C=15 SL_D=16 SL_E=17   # the slices of the scenes
+readonly ERR_CHARS=300 SECOND_PARENT=2
 
 sr_missing() {   # red until the driver exists: one line, not one per check
   [ -x "$SR" ] || { echo "  kit/bin/stages/slice-run is missing or not executable"; exit 1; }
@@ -252,7 +254,7 @@ GIT
 # scene NAME [ID:BLOCKERS]...: a project with the slices given (default: one, 13), their briefs and a snapshot file.
 scene() {
   S="$tmp/$1"; shift
-  [ "$#" -gt 0 ] || set -- 13:-
+  [ "$#" -gt 0 ] || set -- "${SL_A}:-"
   export SCENE="$S"
   repo="$S/repo" pwt="$S/repo.worktrees/parent" H="$S/repo/private/features/$HANDOFF_NAME"
   mkdir -p "$S/act" "$S/t3" "$S/lock" "$H"
@@ -305,11 +307,11 @@ starts() { grep -cE "^(t3 start|claude) " "$S/calls.log"; }
 sends() { grep -c "^t3 send slice=$1 " "$S/calls.log"; }
 last_line() { printf '%s\n' "$out" | tail -n 1; }
 say() { echo "  ${S##*/}: $*"; echo x >>"$tmp/failed"; }
-want_rc() { [ "$rc" = "$1" ] || say "exit $rc, want $1: $(printf '%s | %s' "$out" "$err" | tr '\n' ';' | tail -c 300)"; }
+want_rc() { [ "$rc" = "$1" ] || say "exit $rc, want $1: $(printf '%s | %s' "$out" "$err" | tr '\n' ';' | tail -c "$ERR_CHARS")"; }
 want_state() { [ "$(rec "$1" state)" = "$2" ] || say "slice $1 is '$(rec "$1" state)', want '$2'"; }
 want_launches() { [ "$(launches "$1")" = "$2" ] || say "slice $1 had $(launches "$1") launches, want $2"; }
 want_last() { case "$(last_line)" in $1) ;; *) say "last line '$(last_line)', want '$1'" ;; esac; }
-want_in() { case "$3" in *"$2"*) ;; *) say "$1: want '$2' in: $(printf '%s' "$3" | tr '\n' ';' | head -c 300)" ;; esac; }
+want_in() { case "$3" in *"$2"*) ;; *) say "$1: want '$2' in: $(printf '%s' "$3" | tr '\n' ';' | head -c "$ERR_CHARS")" ;; esac; }
 no_violations() { [ ! -e "$S/violations" ] || say "$(sort -u "$S/violations" | tr '\n' ';')"; }
 # merged_really SLICE: the record says merged and git agrees: the merge is on the parent, has the trailer and the head as second parent, and a check passed.
 merged_really() {
@@ -318,7 +320,7 @@ merged_really() {
   m="$(rec "$1" merge)" h="$(rec "$1" head)"
   [ -n "$m" ] && [ -n "$h" ] && [ -n "$(rec "$1" check)" ] || { say "slice $1: merged without head, merge and check"; return; }
   git -C "$repo" merge-base --is-ancestor "$m" "$PARENT" 2>/dev/null || say "slice $1: the merge is not on the parent branch"
-  [ "$(git -C "$repo" rev-parse --verify --quiet "$m^2")" = "$h" ] || say "slice $1: the head is not the second parent"
+  [ "$(git -C "$repo" rev-parse --verify --quiet "$m^$SECOND_PARENT")" = "$h" ] || say "slice $1: the head is not the second parent"
   [ "$(git -C "$repo" log -1 --format='%(trailers:key=Slice,valueonly)' "$m" | tr -d '\n')" = "$1" ] || say "slice $1: no 'Slice: $1' trailer"
 }
 never_merged() {   # never_merged SLICE: no merge of it on the parent, and no record that says so

@@ -8,6 +8,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/reader-stub.sh"
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_NONE=3 EXIT_AGENT=4 EXIT_CLOSED=5 EXIT_UNCLEAR=6
 readonly ITEM=12 TAB=$'\t' RUN_SECONDS=30
+readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3 ABSENT=99
 readonly SUMMARY='A made-up summary' OWN_TITLE='Owner three' OWN_BODY='The owner asks for the page.'
 readonly DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
 tool="$src/kit/bin/stages/children-snapshot"
@@ -61,41 +62,41 @@ nowhere() {
 
 # --- the snapshot, the sources and the lines ------------------------------------------------------------------------------
 fresh main
-child 12.1 closed - "Closed by someone $PLANTED"
-child 12.2 open 12.1 "Do $PLANTED"
-child 12.3 open 12.2 "$OWN_TITLE raw"
-planted 12.2
-shows 12.3 owner "$OWN_TITLE" "$OWN_BODY"
-echo S >"$TD/size.12.2"
+child ${SUB_1} closed - "Closed by someone $PLANTED"
+child ${SUB_2} open ${SUB_1} "Do $PLANTED"
+child ${SUB_3} open ${SUB_2} "$OWN_TITLE raw"
+planted ${SUB_2}
+shows ${SUB_3} owner "$OWN_TITLE" "$OWN_BODY"
+echo S >"$TD/size.$SUB_2"
 run "$ITEM"; check "written" "$EXIT_OK" "$rc"
 is "subtasks.tsv: the form of --snapshot, titles from read-item, '-' for a closed one" \
-  "12.1${TAB}closed${TAB}-${TAB}-"$'\n'"12.2${TAB}open${TAB}12.1${TAB}$SUMMARY"$'\n'"12.3${TAB}open${TAB}12.2${TAB}$OWN_TITLE" "$(tsv)"
-is "stdout: one line per open subtask" "12.2${TAB}S${TAB}$SUMMARY"$'\n'"12.3${TAB}none${TAB}$OWN_TITLE" "$out"
+  "${SUB_1}${TAB}closed${TAB}-${TAB}-"$'\n'"${SUB_2}${TAB}open${TAB}${SUB_1}${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}open${TAB}${SUB_2}${TAB}$OWN_TITLE" "$(tsv)"
+is "stdout: one line per open subtask" "${SUB_2}${TAB}S${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}none${TAB}$OWN_TITLE" "$out"
 is "source.json of someone else's subtask is the reader's" reader "$(jq -r .source "$H/12.2/source.json" 2>/dev/null)"
 is "source.json of the owner's subtask holds the body" "$OWN_BODY" "$(jq -r .body "$H/12.3/source.json" 2>/dev/null)"
 [ ! -e "$H/12.1/source.json" ] || { echo "  a closed subtask has a source.json"; fails=$((fails+1)); }
-! grep -qx 'show 12.1' "$TD/calls" || { echo "  a closed subtask was read"; fails=$((fails+1)); }
+! grep -qx "show ${SUB_1}" "$TD/calls" || { echo "  a closed subtask was read"; fails=$((fails+1)); }
 nowhere "a subtask by someone else"
 
 # a subtask's own item.md beats tracker.size
 mkdir -p "$P/private/features/12.3-page"; printf 'Title: x\nSize: XS (owner, 2026-01-02)\n' >"$P/private/features/12.3-page/item.md"
-echo M >"$TD/size.12.3"
+echo M >"$TD/size.$SUB_3"
 run "$ITEM"; check "again" "$EXIT_OK" "$rc"
-is "size: the subtask's item.md, then tracker.size" "12.2${TAB}S${TAB}$SUMMARY"$'\n'"12.3${TAB}XS${TAB}$OWN_TITLE" "$out"
+is "size: the subtask's item.md, then tracker.size" "${SUB_2}${TAB}S${TAB}$SUMMARY"$'\n'"${SUB_3}${TAB}XS${TAB}$OWN_TITLE" "$out"
 
 # --- nothing to build -------------------------------------------------------------------------------------------------------
 fresh none
 run "$ITEM"; check "no subtasks" "$EXIT_NONE" "$rc"
 fresh closed
-child 12.1 closed - "Done $PLANTED"; child 12.2 closed 12.1 'Done too'
+child ${SUB_1} closed - "Done $PLANTED"; child ${SUB_2} closed ${SUB_1} 'Done too'
 run "$ITEM"; check "all closed" "$EXIT_CLOSED" "$rc"; nowhere "all closed"
 
 # --- the order ---------------------------------------------------------------------------------------------------------------
 fresh unclear
-child 12.1 open - 'one'; child 12.2 open - 'two'
-shows 12.1 owner 'One' b; shows 12.2 owner 'Two' b
+child ${SUB_1} open - 'one'; child ${SUB_2} open - 'two'
+shows ${SUB_1} owner 'One' b; shows ${SUB_2} owner 'Two' b
 run "$ITEM"; check "two open and no link: unclear" "$EXIT_UNCLEAR" "$rc"
-is "unclear: the snapshot is written" "12.1${TAB}open${TAB}-${TAB}One"$'\n'"12.2${TAB}open${TAB}-${TAB}Two" "$(tsv)"
+is "unclear: the snapshot is written" "${SUB_1}${TAB}open${TAB}-${TAB}One"$'\n'"${SUB_2}${TAB}open${TAB}-${TAB}Two" "$(tsv)"
 ! grep -q '^Order:' "$H/item.md" || { echo "  unclear: an Order line was recorded without the flag"; fails=$((fails+1)); }
 run "$ITEM" --order-confirmed; check "--order-confirmed" "$EXIT_OK" "$rc"
 grep -Eq "^Order: confirmed \(owner, $DATE_RE\)\$" "$H/item.md" || { echo "  no 'Order: confirmed (owner, <date>)' in item.md: $(cat "$H/item.md" | tr '\n' ';')"; fails=$((fails+1)); }
@@ -104,30 +105,30 @@ run "$ITEM" --order-confirmed; check "--order-confirmed again" "$EXIT_OK" "$rc"
 is "one Order line, however often" 1 "$(grep -c '^Order:' "$H/item.md")"
 
 fresh single
-child 12.1 closed - 'x'; child 12.2 open - 'two'; shows 12.2 owner 'Two' b
+child ${SUB_1} closed - 'x'; child ${SUB_2} open - 'two'; shows ${SUB_2} owner 'Two' b
 run "$ITEM"; check "one open subtask needs no link" "$EXIT_OK" "$rc"
 fresh linked
-child 12.1 open - 'one'; child 12.2 open 12.1 'two'; child 12.3 open - 'three'
-shows 12.1 owner One b; shows 12.2 owner Two b; shows 12.3 owner Three b
+child ${SUB_1} open - 'one'; child ${SUB_2} open ${SUB_1} 'two'; child ${SUB_3} open - 'three'
+shows ${SUB_1} owner One b; shows ${SUB_2} owner Two b; shows ${SUB_3} owner Three b
 run "$ITEM"; check "one link among the open ones is an order" "$EXIT_OK" "$rc"
 
 fresh cycle
-child 12.1 open 12.2 'one'; child 12.2 open 12.1 'two'; shows 12.1 owner One b; shows 12.2 owner Two b
+child ${SUB_1} open ${SUB_2} 'one'; child ${SUB_2} open ${SUB_1} 'two'; shows ${SUB_1} owner One b; shows ${SUB_2} owner Two b
 run "$ITEM"; check "a cycle" "$EXIT_FAILED" "$rc"
-contains "a cycle: names 12.1" 12.1 "$out$err"; contains "a cycle: names 12.2" 12.2 "$out$err"
+contains "a cycle: names ${SUB_1}" ${SUB_1} "$out$err"; contains "a cycle: names ${SUB_2}" ${SUB_2} "$out$err"
 fresh stranger
-child 12.1 open 99 'one'; child 12.2 open 12.1 'two'; shows 12.1 owner One b; shows 12.2 owner Two b
+child ${SUB_1} open ${ABSENT} 'one'; child ${SUB_2} open ${SUB_1} 'two'; shows ${SUB_1} owner One b; shows ${SUB_2} owner Two b
 run "$ITEM"; check "a blocker that is neither listed nor known closed" "$EXIT_FAILED" "$rc"
-contains "it names the blocker" 99 "$out$err"
+contains "it names the blocker" ${ABSENT} "$out$err"
 
 # --- an agent: tracker.children ------------------------------------------------------------------------------------------------
 fresh agent
 adapter 'agent: ask the tracker for the subtasks of <N>'
 run "$ITEM"; check "agent: line without --from" "$EXIT_AGENT" "$rc"
-printf '12.1\topen\t-\tDo %s\n12.2\topen\t12.1\tTwo\n' "$PLANTED" >"$tmp/raw.tsv"
-planted 12.1; shows 12.2 owner Two b
+printf "${SUB_1}\\topen\\t-\\tDo %s\\n${SUB_2}\\topen\\t${SUB_1}\\tTwo\\n" "$PLANTED" >"$tmp/raw.tsv"
+planted ${SUB_1}; shows ${SUB_2} owner Two b
 run "$ITEM" --from "$tmp/raw.tsv"; check "--from FILE" "$EXIT_OK" "$rc"
-is "--from: the same snapshot" "12.1${TAB}open${TAB}-${TAB}$SUMMARY"$'\n'"12.2${TAB}open${TAB}12.1${TAB}Two" "$(tsv)"
+is "--from: the same snapshot" "${SUB_1}${TAB}open${TAB}-${TAB}$SUMMARY"$'\n'"${SUB_2}${TAB}open${TAB}${SUB_1}${TAB}Two" "$(tsv)"
 nowhere "--from: the raw title"
 : >"$tmp/empty.tsv"; run "$ITEM" --from "$tmp/empty.tsv"; check "--from an empty file" "$EXIT_NONE" "$rc"
 run "$ITEM" --from "$tmp/no-such-file"; [ "$rc" != "$EXIT_OK" ] || { echo "  --from a missing file exits 0"; fails=$((fails+1)); }
@@ -141,16 +142,16 @@ is "no key: one line" 1 "$(grep -c . <<<"$all")"
 grep -qi 'subtask' <<<"$all" || { echo "  no key: the line does not say that subtasks cannot be read: $all"; fails=$((fails+1)); }
 
 fresh deadlist
-child 12.1 open - x; : >"$TD/children.fails"
+child ${SUB_1} open - x; : >"$TD/children.fails"
 run "$ITEM"; check "tracker.children fails" "$EXIT_FAILED" "$rc"
 fresh deadshow
-child 12.1 open - "Do $PLANTED"
+child ${SUB_1} open - "Do $PLANTED"
 run "$ITEM"; check "read-item fails for an open subtask" "$EXIT_FAILED" "$rc"; nowhere "read-item fails"
 fresh deadreader
-child 12.1 open - "Do $PLANTED"; planted 12.1; reader_mode fail
+child ${SUB_1} open - "Do $PLANTED"; planted ${SUB_1}; reader_mode fail
 run "$ITEM"; check "the reader fails" "$EXIT_FAILED" "$rc"; nowhere "the reader fails"
 fresh echoing
-child 12.1 open - "Do $PLANTED"; planted 12.1; reader_mode fail
+child ${SUB_1} open - "Do $PLANTED"; planted ${SUB_1}; reader_mode fail
 AGENT_KIT_READER_TIMEOUT=1 run "$ITEM"; nowhere "a reader that echoes what it read"
 
 fresh usage

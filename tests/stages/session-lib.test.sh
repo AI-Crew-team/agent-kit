@@ -3,6 +3,7 @@
 # stages/loop (kill_tree by PID and start time). Only processes this suite starts are signalled.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly CMD_EXIT=7 NAPS=100 NAP=0.1 LONG_SECONDS=20 SOON_SECONDS=5 SPACED='two words'
+readonly NOT_ITS_START='Thu Jan  1 00:00:00 1970'
 tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"
 started=()
 cleanup() {   # by PID, and only while that PID still runs what this suite started
@@ -62,7 +63,7 @@ tree() {   # starts a parent with one child; sets parent and child
   child="$(cat "$tmp/child.pid")"
 }
 tree
-kill_tree "$parent" 'Thu Jan  1 00:00:00 1970'
+kill_tree "$parent" "$NOT_ITS_START"
 kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null || bad "kill_tree signalled a PID whose start time does not match"
 kill_tree "$parent" "$(proc_start "$parent")"
 reap "$parent"

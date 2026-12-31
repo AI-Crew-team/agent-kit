@@ -8,6 +8,7 @@ readonly ROOT_UID=0
 readonly STEP_LIST=1
 readonly STEP_REQUEST=7
 readonly DATE=2027-01-02
+readonly GAP_SHORT=80 GAP=120 GAP_LONG=200 GAP_WIDE=300   # how far apart two words of one sentence may stand
 readonly WHAT="customer emails cannot be unsent"
 readonly WHAT_OTHER="the old column's contents do not come back"
 readonly DOOR_ONE="Door: one-way ($WHAT) (fast track, $DATE)"
@@ -158,9 +159,9 @@ s1="$(step "$STEP_LIST")"; s7="$(step "$STEP_REQUEST")"
 contains "step 1 runs the command" "$COMMAND" "$s1"
 contains "step 7 names the command" "$COMMAND" "$s7"
 contains "step 7 has the label" "$LABEL" "$s7"
-has "step 7: none when empty" 'cannot be undone\*\*.{0,200}none' "$s7"
-has "step 7: a failure of the command stops the release" '(one-way|cannot be undone).{0,300}(fail|non-zero).{0,80}stop|(fail|non-zero)[^.]{0,120}(one-way|cannot be undone)[^.]{0,120}stop' "$s7"
-has "step 7: the release request's description holds the same lines" 'description.{0,200}(cannot be undone|--one-way|same lines)|(cannot be undone|--one-way|same lines).{0,200}description' "$s7"
+has "step 7: none when empty" "cannot be undone\\*\\*.{0,${GAP_LONG}}none" "$s7"
+has "step 7: a failure of the command stops the release" "(one-way|cannot be undone).{0,${GAP_WIDE}}(fail|non-zero).{0,${GAP_SHORT}}stop|(fail|non-zero)[^.]{0,${GAP}}(one-way|cannot be undone)[^.]{0,${GAP}}stop" "$s7"
+has "step 7: the release request's description holds the same lines" "description.{0,${GAP_LONG}}(cannot be undone|--one-way|same lines)|(cannot be undone|--one-way|same lines).{0,${GAP_LONG}}description" "$s7"
 # the lines are shown before the owner is asked for the word
 before="${s7%%"$ASKS"*}"
 contains "step 7: the label comes before the question" "$LABEL" "$before"

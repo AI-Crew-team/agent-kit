@@ -10,6 +10,7 @@ readonly EXIT_NONE=3
 readonly EXIT_APPROVAL=4
 readonly RUN_LIMIT=30
 readonly IID=7
+readonly FILE_MODE=100644
 readonly PIPELINE=900
 readonly JOB_TEST=901
 readonly JOB_LINT=902
@@ -710,7 +711,7 @@ contains "After, landed, --record from another folder: the driver merged" "merge
 git init -q --bare -b main "$tmp/shared-origin.git"; git -C "$PM" remote add origin "$tmp/shared-origin.git"
 published="docs/features/$AFTER_OWN-x/spec.md"
 blob="$(git -C "$PM" hash-object -w --stdin <<<"Spec")"
-tree="$(GIT_INDEX_FILE="$tmp/shared-index" bash -c 'git -C "$1" read-tree main && git -C "$1" update-index --add --cacheinfo "100644,$2,$3" && git -C "$1" write-tree' _ "$PM" "$blob" "$published")"
+tree="$(GIT_INDEX_FILE="$tmp/shared-index" bash -c 'git -C "$1" read-tree main && git -C "$1" update-index --add --cacheinfo "$4,$2,$3" && git -C "$1" write-tree' _ "$PM" "$blob" "$published" "$FILE_MODE")"
 git -C "$PM" push -q origin "$(git -C "$PM" commit-tree "$tree" -p main -m "docs: publish"):refs/heads/main" 2>/dev/null
 shared='{"code_host": {"driver": "sh scripts/drv.sh"}, "feature_docs": "shared"}'
 plain="$(cat "$PM/agent-kit.json")"

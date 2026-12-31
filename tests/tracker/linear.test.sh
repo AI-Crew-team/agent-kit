@@ -56,6 +56,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_USAGE=2
 readonly HTTP_RATE_LIMITED=429
+readonly HEADER_TAIL=2   # author and written-by
 readonly HTTP_SERVER_ERROR=500
 readonly SIZES_DEFAULT_JSON='{"tracker":{"sizes":{"XS":1,"S":2,"M":3,"L":5,"XL":8}}}'
 readonly SIZES_OTHER_JSON='{"tracker":{"sizes":{"XS":10,"S":20,"M":30,"L":40,"XL":50}}}'
@@ -319,7 +320,7 @@ written() { header_of "$OUT" | sed -n 's/^written-by: //p'; }
 edit_issue() { jq "$1" "$cd_/issue.json" >"$cd_/issue.tmp" && mv "$cd_/issue.tmp" "$cd_/issue.json"; }
 readonly BOB='{"id":"user-uuid-2","name":"Bob Example"}'
 reset; runtl show ENG-12
-is "show: the last header lines are author and written-by" "author written-by" "$(header_of "$OUT" | tail -n 2 | cut -d: -f1 | paste -sd' ' -)"
+is "show: the last header lines are author and written-by" "author written-by" "$(header_of "$OUT" | tail -n ${HEADER_TAIL} | cut -d: -f1 | paste -sd' ' -)"
 case "$(written)" in owner|unknown) ;; *) echo "  show: my own issue: written-by '$(written)'"; fails=$((fails+1)) ;; esac
 reset; edit_issue ".creator = $BOB"; runtl show ENG-12
 contains "show: another's author by name" "author: Bob Example" "$(header_of "$OUT")"
