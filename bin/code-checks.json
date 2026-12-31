@@ -2,6 +2,7 @@
   "literals": {
     "exclude": [
       "kit/evals/*/fixture/**",
+      "kit/skills/playtest/scripts/vendor/**",
       "tests/fixtures/check-skill/**",
       "tests/fixtures/land-*-template.sh",
       "tests/fixtures/overview/greet.*",

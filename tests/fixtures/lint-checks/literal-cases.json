@@ -664,14 +664,14 @@
   "findings": [
    "'abc'"
   ]
- }, {
+ },
+ {
   "id": "define-model-method-is-not-the-macro",
   "code": "db.defineModel(\"orders\");",
   "findings": [
    "\"orders\""
   ]
  },
-
  {
   "id": "import-attributes",
   "code": "import data from './a.json' with { type: 'json' }; export { default as more } from './b.json' with { type: 'json' }; export * from './c.json' with { type: 'json' };",
@@ -682,5 +682,453 @@
   "code": "import fs = require('fs');",
   "findings": [],
   "ext": "ts"
+ },
+ {
+  "id": "vue-emit-in-function",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); emit('clear'); function f() { emit('change'); }\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-array",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits(['clear']); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-array-with-other-names",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits([...names]); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-object-with-other-names",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ ...names }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-object",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-other-name",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst send = defineEmits({ clear: null }); send('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ clear: []; change: [value: string] }>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-call-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: 'clear'): void }>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-named-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ninterface Emits { clear: [] } const emit = defineEmits<Emits>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-named-alias",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ntype Name = 'clear' | 'change'; type Emits = { (e: Name): void } & { shut: [] }; const emit = defineEmits<Emits>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-function-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<(e: 'clear' | 'change') => void>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-imported-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nimport type { Emits } from './events'; const emit = defineEmits<Emits>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-named-any-string",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ninterface Emits { (e: string): void } const emit = defineEmits<Emits>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-named-string",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ntype Name = string; const emit = defineEmits<{ (e: Name): void }>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-extended-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ninterface Emits extends Record<string, []> { shut: [] } const emit = defineEmits<Emits>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-own-circle",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\ntype Emits = Emits; const emit = defineEmits<Emits>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-union-with-string",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: 'shut' | string): void }>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-union-with-open-string",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: 'shut' | (string & {})): void }>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-rest-parameter",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (...a: any[]): void }>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-mapped-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ [K in string]: [] }>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-partial-record",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<Partial<Record<string, []>>>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-any-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<any>(); emit(\"clear\");\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "\"clear\""
+  ]
+ },
+ {
+  "id": "vue-emit-empty-object",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({}); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-plain-script",
+  "ext": "vue",
+  "code": "<script lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-generic-tag",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup generic=\"T extends Map<string, X>\" lang=\"ts\">\nconst emit = defineEmits<{ clear: [] }>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-emit-second-argument",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); emit('change', 'open');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'open'"
+  ]
+ },
+ {
+  "id": "vue-emit-template-string",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); emit(`clear`);\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "`clear`"
+  ]
+ },
+ {
+  "id": "vue-emit-ternary",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); emit(a ? 'clear' : 'change');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'",
+   "'change'"
+  ]
+ },
+ {
+  "id": "vue-emit-event-bus",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { emit } from './bus'; emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-undeclared",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nemit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-member",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); bus.emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-shadowed",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits({ clear: null, change: null }); function f(emit) { emit('clear'); }\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-own-macro",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { defineEmits } from './mine'; const emit = defineEmits({ clear: null }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-let",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nlet emit = defineEmits({ clear: null }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-names-elsewhere",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits(names); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-any-string",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ (e: string): void }>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-index-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<{ [name: string]: [] }>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-record-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nconst emit = defineEmits<Record<string, []>>(); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-plain-js",
+  "ext": "vue",
+  "code": "<script setup>\nconst emit = defineEmits({ clear: null, change: null }); emit('clear');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-emit-not-in-a-component",
+  "ext": "js",
+  "code": "const emit = defineEmits({ clear: null }); emit('clear');",
+  "findings": [
+   "'clear'"
+  ]
+ },
+ {
+  "id": "vue-ref",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-ref-template-string",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef(`bar`);\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "`bar`"
+  ]
+ },
+ {
+  "id": "vue-ref-second-argument",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar', 'open');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'open'"
+  ]
+ },
+ {
+  "id": "vue-ref-not-from-vue",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from './mine'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-no-import",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nconst bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-other-name",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef as refTo } from 'vue'; const bar = refTo('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-renamed-to-it",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { ref as useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-own-type",
+  "ext": "vue",
+  "typed": true,
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef<HTMLInputElement>('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-in-function",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; function f() { const bar = useTemplateRef('bar'); return bar; }\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-no-ref-in-template",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input :ref=\"name\" data-ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-unquoted",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=bar></template>\n",
+  "findings": []
+ },
+ {
+  "id": "vue-ref-commented-out",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><!-- <input ref=\"bar\" /> --><input /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-in-text",
+  "ext": "vue",
+  "code": "<script setup lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><p title=' ref=\"bar\"'> ref=\"bar\" </p></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-plain-script",
+  "ext": "vue",
+  "code": "<script lang=\"ts\">\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-plain-js",
+  "ext": "vue",
+  "code": "<script setup>\nimport { useTemplateRef } from 'vue'; const bar = useTemplateRef('bar');\n</script>\n<template><input ref=\"bar\" /></template>\n",
+  "findings": [
+   "'bar'"
+  ]
+ },
+ {
+  "id": "vue-ref-composable",
+  "ext": "js",
+  "code": "import { useTemplateRef } from 'vue'; export const bar = useTemplateRef('bar');",
+  "findings": [
+   "'bar'"
+  ]
  }
 ]

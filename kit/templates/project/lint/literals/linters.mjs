@@ -339,7 +339,7 @@ function disabledIn(root, setup, file) {
   });
 }
 
-function runOxlint(root, setup, files, options, temp) {
+function runOxlint(root, setup, files, options, temp, ignored) {
   const patterns = setup.config ? ignorePatterns(setup.config) : [];
   const config = join(temp, OXLINT_CONFIG_NAME);
   writeFileSync(config, JSON.stringify({
@@ -364,11 +364,12 @@ function runOxlint(root, setup, files, options, temp) {
     const enough = patterns.length ? data.number_of_files <= batch.length : data.number_of_files === batch.length;
     if (!enough) throw broken();
   }
-  const ignored = ignoredBy(patterns);
-  return found.concat(files.filter((file) => !ignored(file)).flatMap((file) => disabledIn(root, setup, file)));
+  const isIgnored = ignoredBy(patterns);
+  ignored.push(...files.filter(isIgnored).map((file) => posix(relative(root, resolve(setup.folder, file)))));
+  return found.concat(files.filter((file) => !isIgnored(file)).flatMap((file) => disabledIn(root, setup, file)));
 }
 
-/** The findings in the JavaScript, TypeScript and Vue files, and the files ESLint ignored (paths relative to root). */
+/** The findings in the JavaScript, TypeScript and Vue files, and the files its config ignores (paths relative to root). */
 export function lintScripts(root, files, { override, options }) {
   const temp = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
   const ignored = [];

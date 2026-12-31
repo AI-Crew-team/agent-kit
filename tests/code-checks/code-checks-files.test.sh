@@ -16,22 +16,92 @@ unset GOFLAGS GOWORK
 
 new_repo files
 put .gitignore 'ignored/'
-for path in tracked.py untracked.py ignored/x.py node_modules/p/x.py dist/x.py vendor/x.py deep/vendor/x.py gen/x.py; do
-  calls "$path" open 1
-done
+for path in tracked.py untracked.py ignored/x.py node_modules/p/x.py gen/x.py; do calls "$path" open 1; done
 git -C "$R" add .gitignore tracked.py
-git -C "$R" add -f node_modules dist vendor deep/vendor
 run
 finds "a tracked file" "tracked.py:1"
 finds "an untracked file" "untracked.py:1"
 finds "gen/ is read until excluded" "gen/x.py:1"
-for path in ignored/x.py node_modules/p/x.py dist/x.py vendor/x.py deep/vendor/x.py; do no_path "left out: $path" "$path"; done
+for path in ignored/x.py node_modules/p/x.py; do no_path "left out: $path" "$path"; done
 settings '{"code_checks":{"literals":{"exclude":["gen/**"]}}}'
 run
 no_path "excluded by the settings" gen/x.py
 finds "the rest stays" "tracked.py:1"
 
+# a folder with the name of build output or checked-in code: what git tracks there is read, also under an ignore rule
+readonly OUTPUT_FOLDERS=(build dist coverage vendor .output .nuxt deep/build deep/vendor)
+new_repo output
+put .gitignore 'dist/'
+for folder in "${OUTPUT_FOLDERS[@]}"; do calls "$folder/x.py" open 1; done
+git -C "$R" add -f .
+run
+for folder in "${OUTPUT_FOLDERS[@]}"; do finds "tracked in $folder/" "$folder/x.py:1"; done
+total "tracked files in output folders" "${#OUTPUT_FOLDERS[@]}"
+lacks "nothing skipped, no note" "$NOTE_PREFIX" "$out"
+settings '{"code_checks":{"literals":{"exclude":["{build,dist,coverage,vendor,.output,.nuxt}/**","deep/**"]}}}'
+run
+clean "exclude leaves them out"
+lacks "an exclusion is no note" "$NOTE_PREFIX" "$out"
+rm -f "${R:?}/$CONFIG_NAME"
+git -C "$R" rm -rq --cached build vendor
+put build/notes.txt 'no code'
+run
+no_path "untracked in build/" build/x.py
+no_path "untracked in vendor/" vendor/x.py
+finds "the same name elsewhere" "deep/build/x.py:1"
+contains "the output names what it skipped" "2 file(s) that git does not track in build, vendor" "$out"
+
+# what a package manager wrote is not the project's code, tracked or not; the run says so
+new_repo dependencies
+calls node_modules/p/x.py open 1
+calls web/node_modules/p/x.py open 1
+calls server/vendor/m/x.py open 1
+calls web/vendor/m/x.py open 1
+put server/vendor/modules.txt '# example.com/m v1.0.0'
+stage
+run
+finds "a vendor folder without modules.txt" "web/vendor/m/x.py:1"
+total "dependencies are left out" 1
+contains "the output names the dependency folders" "3 dependency file(s) in node_modules, server/vendor, web/node_modules" "$out"
+run --update-baseline
+contains "the note stands beside a written baseline" "3 dependency file(s)" "$out"
+
+new_repo minified
+put a.min.js 'send("open")'
+put a.py 'LIMIT = 1'
+stage
+run
+clean "a minified file"
+contains "the output names it" "1 minified file(s) were not checked: a.min.js" "$out"
+
+# files that were skipped before now bring cases: the old baseline refuses them, one under a new name takes them
+new_repo upgrade
+put a.py 'send("open")' 'send("first")' 'send("second")' 'send("third")'
+stage
+run --update-baseline
+calls build/b.py shut 1
+base_commit
+run
+finds "upgrade: the new case" "build/b.py:1"
+total "upgrade: only the new case" 1
+run --update-baseline
+exits "upgrade: the old baseline does not grow" "$EXIT_FINDINGS"
+readonly NEXT_BASELINE=literals-baseline-2.json
+git -C "$R" rm -q --cached "$LITERALS_BASELINE"; rm -f "${R:?}/$LITERALS_BASELINE"
+run --update-baseline --baseline "$R/$NEXT_BASELINE"
+exits "upgrade: written under a new name" "$EXIT_CLEAN"
+commit upgrade
+run --baseline "$R/$NEXT_BASELINE"; clean "upgrade: the check passes"
+is "upgrade: a reviewer sees a renamed file" "$LITERALS_BASELINE $NEXT_BASELINE" "$(git -C "$R" diff --name-status main | awk '$1 ~ /^R/ { print $2, $3 }')"
+is "upgrade: with one added case" 1 "$(git -C "$R" diff main | grep -c '^+{.*shut')"
+git -C "$R" checkout -q main; git -C "$R" merge -q work; git -C "$R" checkout -q -b later
+calls build/c.py shut 1
+stage
+run --baseline "$R/$NEXT_BASELINE"
+exits "upgrade: later growth still fails" "$EXIT_FINDINGS"
+
 # ROOT defaults to the current folder
+R="$tmp/repo-files"
 out="$(cd "$R" && node "$CHECK" literals 2>"$tmp/stderr")"; rc=$?; all="$out$(<"$tmp/stderr")"
 exits "no ROOT" "$EXIT_FINDINGS"
 finds "no ROOT: paths from there" "tracked.py:1"

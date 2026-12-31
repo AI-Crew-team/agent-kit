@@ -96,6 +96,21 @@ put app/walk/src/notes.md "$BAD_COND"
 run "$tmp/app" --json walk;       check "walk: exit" "$EXIT_FINDINGS" "$rc"; count "walk skips node_modules, dist, dot folders" "$ONE"
 run "$tmp/app/walk" --json;       check "no path: the current folder" "$EXIT_FINDINGS" "$rc"; count "no path" "$ONE"
 
+# in a git repository the walk reads what is tracked in the folders it skips, and names those it skipped
+repo="$tmp/app/repo"
+put app/repo/dist/D.vue "$BAD_COND"
+put app/repo/.theme/T.vue "$BAD_COND"
+put app/repo/node_modules/pkg/C.vue "$BAD_COND"
+put app/repo/.cache/E.vue "$BAD_COND"
+git -C "$repo" init -q; git -C "$repo" add -f dist .theme node_modules
+run "$tmp/app" --json repo;       check "walk in a repository: exit" "$EXIT_FINDINGS" "$rc"; count "tracked files in dist and a dot folder" "$TWO"
+contains "the skipped folders are named" "repo/node_modules" "$err"
+contains "a skipped dot folder is named" "repo/.cache" "$err"
+lacks "a folder that was read is not" "repo/dist" "$err"
+put app/repo/dist/Un.vue "$BAD_COND"
+run "$tmp/app" --json repo;       count "an untracked file beside a tracked one is not read" "$TWO"
+contains "the output says so" "untracked files in repo/dist" "$err"
+
 # --- cannot run --------------------------------------------------------------------------------------------------------------
 run "$tmp/app" does-not-exist.vue; check "a path that is not there" "$EXIT_CANNOT" "$rc"
 put app/broken/X.vue '<template><p></template><template><p/></template>'
