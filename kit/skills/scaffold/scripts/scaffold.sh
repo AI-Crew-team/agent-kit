@@ -146,6 +146,10 @@ readonly CODE_PROJECT_CHECKS="../project-checks/code"
 readonly LITERALS_PROJECT_CHECK="code-literals.sh" VUE_PROJECT_CHECK="vue-template.sh"
 readonly CHECK_NOT_APPLICABLE=2
 readonly ADAPTER_FILE="agent-kit.json"
+# A project's own tracker script has `children`: a case arm for it (as written out, or as the kit's adapters name it),
+# or it is the Lanify launcher, which hands every command to the kit's adapter. Comments do not count.
+readonly CHILDREN_ARM_RE='^[^#]*(\$\{?CMD_CHILDREN\}?"|(^[[:space:]]*|\||;;|[[:space:]]in[[:space:]]+)\(?["'\'']?children["'\'']?)[[:space:]]*[)|]'
+readonly LANIFY_LAUNCHER_MARK="kit-bin/host/lanify"
 # the state file is written beside itself first and then moved into place
 readonly STATE_TMP_SUFFIX=.tmp
 # read by the candidates, never written by the kit-files step
@@ -294,7 +298,7 @@ commit") and a committed layout on a working tree with uncommitted changes (nami
   private layout    private/agent-kit.json, private/scripts/, the Task tracking section in CLAUDE.local.md, the ignore lines
                     (private/, .worktrees/, CLAUDE.local.md) in .git/info/exclude. No commit, no branch.
   In the private layout every kit command in agent-kit.json, the moments too, is written with private/scripts/ for scripts/.
-  An existing agent-kit.json keeps every key the answers do not cover, and gains every tracker key it lacks. A script is copied only when its path does not exist; one
+  An existing agent-kit.json keeps every key the answers do not cover, and gains every tracker key it lacks (children only where its script has that command). A script is copied only when its path does not exist; one
   that exists and differs from the kit's template is left alone and listed with the diff. The section sits between the lines
   <!-- agent-kit:task-tracking:start --> and <!-- agent-kit:task-tracking:end -->, and a rerun replaces what is between them.
 
@@ -2246,16 +2250,26 @@ adapt_check_target() {
   die "$target is not a git repository. Adapt mode needs one and never runs git init. Run git init there and make a first commit, then run this again."
 }
 
+# adapt_wants_children SETTINGS: whether an adapter that lacks tracker.children may gain it. A project's own script may
+# lack the command, and then the key would stop its ship runs.
+adapt_wants_children() {
+  local script="${csrc:-$target}/$scripts_rel/tracker.sh"
+  if [ -n "$tracker_name" ]; then return 0; fi
+  if [ -f "$script" ]; then grep -qE "$CHILDREN_ARM_RE" "$script" || grep -qF "$LANIFY_LAUNCHER_MARK" "$script"; return; fi
+  [ ! -f "$1" ]
+}
+
 # adapt_ak_candidate: the new agent-kit.json. An existing one keeps every key the answers do not cover.
 adapt_ak_candidate() {
-  local src="${csrc:-$target}/$ak_rel" ex='{}' agent=null
+  local src="${csrc:-$target}/$ak_rel" ex='{}' agent=null children=false
   if [ -f "$src" ]; then
     ex="$(jq -c 'if type == "object" then . else error("not an object") end' "$src" 2>/dev/null)" ||
       die "$ak_rel is not one JSON object, so I cannot change it. Fix it or move it away, then run this again."
   fi
   if [ -n "$tracker_name" ]; then agent="$(agent_tracker_json)"; fi
   adapt_profiles "$src"
-  jq -n --argjson ex "$ex" --slurpfile t "$tpl/agent-kit.json" --slurpfile a "$answers" --arg lp "$lp" --argjson agent "$agent" \
+  if adapt_wants_children "$src"; then children=true; fi
+  jq -n --argjson children "$children" --argjson ex "$ex" --slurpfile t "$tpl/agent-kit.json" --slurpfile a "$answers" --arg lp "$lp" --argjson agent "$agent" \
     --argjson prof "$profiles_json" --arg chk "$(adapt_check)" \
     --arg tn "$tracker_text" --argjson mutation "$(mutation_json)" --arg migrate "$(jq -r '.migrate_old_keys // ""' "$answers")" --arg since "$(date -u "$UTC_STAMP")" \
     --arg own "$own_machine" --arg da "$dev_address" --arg pa "$prod_address" --arg tk "$adapt_tag_kind" --arg tkt "$(jq -r '.tag_format_text // ""' "$answers")" --arg tkown "$TAG_FORMAT_OWN" \
@@ -2276,6 +2290,7 @@ adapt_ak_candidate() {
         elif ($new == "" or $new == $ph) then (if ($old == null or $old == $ph or $old == "") then $cmd else $old end) else $new end;
       ($t.tracker | del(.moments, .sizes)
         | (if $agent != null then del(.show, .new, .create_slice, .file_bug, .size, .children) + $agent else . end)
+        | (if $children then . else del(.children) end)
         | map_values(pfx)
         | .name = $tn | .writes = $an.writes | .moments = $mo
         | (if ($an.sizes | length) > 0 then .sizes = $an.sizes else . end)) as $dt
@@ -2758,6 +2773,9 @@ adapt_handover() {
       fi
     fi
   done < <(adapt_scripts)
+  if jq -e '.tracker | has("children") | not' "$ak" >/dev/null; then
+    say "  tracker.children: left out, as $scripts_rel/tracker.sh may lack the command. By hand: copy the newer adapter from kit/templates/project/trackers/ over $scripts_rel/tracker.sh if you never edited yours, and add \"children\": \"$scripts_rel/tracker.sh children <N>\" to tracker in $ak_rel."
+  fi
   profiles_says "$ak"
   code_checks_unrun_say "$target"
   feature_docs_says "$(jq -r '.feature_docs // ""' "$ak")" "$(jq 'if has("feature_docs_approvers") then 1 else 0 end' "$ak")" \
