@@ -54,9 +54,21 @@ def view(t):
     lane = next(l for l in lanes if l["id"] == t["lane_id"])
     return {"id": t["id"], "identifier": t["identifier"], "title": t["title"], "description": t["description"],
             "size": t["size"], "done": lane["status"] == "DONE", "parentId": t["parent_id"],
+            "parentIdentifier": next((x["identifier"] for x in tasks if x["id"] == t["parent_id"]), None),
             "revision": t.get("revision", 0),
             "lane": {"id": lane["id"], "name": lane["name"], "status": lane["status"]},
             "labelIds": list(t["label_ids"])}
+
+def relations(t):
+    # $state/relations.json: {"DEM-6": [{"kind": "BLOCKS", "outgoing": false, "other": "DEM-5"}]}
+    try:
+        listed = json.load(open(os.path.join(state_dir, "relations.json"))).get(t["identifier"], [])
+    except OSError:
+        return []
+    return [{"id": "relation-%d" % i, "kind": r["kind"], "outgoing": r["outgoing"],
+             "other": view(next((x for x in tasks if x["identifier"] == r["other"]), t) )
+             if any(x["identifier"] == r["other"] for x in tasks) else {"identifier": r["other"]}}
+            for i, r in enumerate(listed)]
 
 def project(pid):
     return {"id": pid, "name": "Project " + PROJECTS[pid], "key": PROJECTS[pid], "lanes": lanes, "labels": labels}
@@ -70,14 +82,20 @@ def access():
     except OSError:
         return "READ_WRITE"
 
-def read(name, v):
+def read(name, v, q=""):
+    # an adapter may name its own operation: the field it asks decides
+    if name not in ("AgentWorkspace", "AgentProject", "TaskByIdentifier", "ProjectTasks"):
+        name = "TaskByIdentifier" if "taskByIdentifier" in q else "ProjectTasks" if "tasks(" in q else name
     if name == "AgentWorkspace":
         return {"data": {"agentViewer": {"connection": {"access": access()}, "workspace": {"slug": "demo", "name": "Demo Team"}}}}
     if name == "AgentProject":
         return {"data": {"agentViewer": {"workspace": {"id": "ws-1", "slug": "demo", "projects": [project(pid) for pid in PROJECTS]}}}}
     if name == "TaskByIdentifier":
         found = next((t for t in tasks if t["project_id"] == v.get("projectId") and t["identifier"] == v.get("identifier")), None)
-        return {"data": {"taskByIdentifier": {"task": view(found)} if found else None}}
+        if not found:
+            return {"data": {"taskByIdentifier": None}}
+        return {"data": {"taskByIdentifier": {"task": view(found), "relations": relations(found),
+                                             "subtasks": [view(t) for t in tasks if t["parent_id"] == found["id"]]}}}
     if name == "ProjectTasks":
         if v.get("projectId") not in PROJECTS:
             return err("project not found", "NOT_FOUND")
@@ -162,7 +180,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"data": {"agentViewer": {"workspace": {"id": "ws-1", "slug": "demo", "projects": [
                 {"id": "project-1", "key": "DEM", "lanes": "none", "labels": []}]}}}})
         if f.group(1) == "query":
-            return self.send(200, read(f.group(2), v))
+            return self.send(200, read(f.group(2), v, q))
         if m == "http502":
             return self.send(502, {"error": "bad gateway"})
         if m == "gqlerror":

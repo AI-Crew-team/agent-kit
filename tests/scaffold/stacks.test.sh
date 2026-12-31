@@ -334,6 +334,10 @@ if need_file "$options"; then
         have="${have//'<tracker name>'/$tracker_name}"
         [ "$have" = "$want_line" ] || bad "options.md Agent wordings '$key' differs from scaffold.sh's wording (with <tracker name> for the name): expected '$want_line', got '$have'"
       done
+      want_line="$(jq -r '.children // empty' <<<"$made")"
+      [ -n "$want_line" ] || bad "scaffold.sh's agent_tracker_json has no 'children' wording"
+      have="$(wording "$options" children)"
+      [ "${have//'<tracker name>'/$tracker_name}" = "$want_line" ] || bad "options.md Agent wordings 'children' differs from scaffold.sh's wording: expected '$want_line', got '$have'"
       for key in set_status release_items; do
         [ "$(jq --arg k "$key" 'has($k)' <<<"$made")" = false ] || bad "scaffold.sh's agent_tracker_json still writes '$key' (2b drops it)"
         [ -z "$(wording "$options" "$key")" ] || bad "options.md Agent wordings still has a '$key' line (2b drops it)"
