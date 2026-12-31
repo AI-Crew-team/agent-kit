@@ -166,6 +166,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
+  # The kit hooks of those three tools that are no guard: their scripts, and the session reminder's member in Antigravity.
+  # shellcheck disable=SC2034  # read by install
+  readonly LIB_REMINDER_HOOKS=lanify-reminder LIB_REMINDER_RUN=hooks/lanify-reminder/run.sh LIB_ANTIGRAVITY_REMINDER=agent-kit-lanify
   # Grok: its hooks file of the kit's own, the settings file that holds its permission rules and shell variables, and where
   # the kit writes in it.
   # shellcheck disable=SC2034  # read by install, update and doctor
@@ -869,7 +872,7 @@ owner_items() {   # owner_items ORDER FILE [BRANCH...]
   local f="$1" here; shift
   # perl reads a relative path from its own list of folders, so the path is made whole.
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
-  owner_last_message "$f" | OSM_REST="$here/landing/rest.pl" OSM_ORDER="$order" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
+  owner_last_message "$f" | OSM_REST="$here/../hooks/merge-word/rest.pl" OSM_ORDER="$order" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
     my @n = (qw(develop dev main master production prod), grep { length } split(" ", $ENV{OSM_BRANCHES} // ""));
     my $names = join "|", map { quotemeta } sort { length($b) <=> length($a) } @n;
     my $apos = "(?:\x27|\xe2\x80\x99)";
@@ -1545,6 +1548,12 @@ def win_hooks($exec_form; $bash; $run; $kit; $profile):
       end
     else . end);
 '
+
+# --- messages of a script that changes a profile ----------------------------------------------------------------------
+# Shows one message, and never fails: under `set -e` a message that cannot be written would leave a half-done profile.
+# bash 3.2 gives up a write when a signal arrives during it, so the write is tried once more. Each try is a subshell: the
+# text of a failed write would otherwise stay in bash's buffer and turn up in a later $(...).
+lib_say() { (printf '%s\n' "$*") 2>/dev/null || (printf '%s\n' "$*") 2>/dev/null || true; }
 
 # --- replacing a file in one step ---------------------------------------------------------------------------------
 # The temp file a replace_file has open, for the caller's exit trap: an interrupt leaves it otherwise.

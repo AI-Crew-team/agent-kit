@@ -1,0 +1,14 @@
+{
+  "name": "astro-worker",
+  "status": "proven",
+  "summary": "An Astro site with a worker.",
+  "languages": ["typescript", "javascript", "astro", "css", "sql", "graphql"],
+  "builds": ["package.json"],
+  "modules": [],
+  "familyRoots": ["src/components", "src/worker"],
+  "routes": [{"path": "src/pages", "extensions": [".astro", ".ts", ".js", ".md", ".mdx"], "privatePrefix": "_"}],
+  "fixed": [],
+  "tests": [{"files": "\\.(spec|test|testing)\\.[^.]+$", "below": ["__tests__"], "rootBelow": ["e2e", "tests", "test"]}],
+  "goCounts": false,
+  "uncounted": []
+}

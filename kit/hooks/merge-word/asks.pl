@@ -28,7 +28,7 @@ use strict;
 use warnings;
 use Encode qw(decode);
 use File::Basename qw(dirname);
-require(dirname(__FILE__) . '/../../bin/landing/rest.pl');
+require(dirname(__FILE__) . '/rest.pl');
 
 my $FIELD = "\x1f";
 my $LINE = "\x1e";

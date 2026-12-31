@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The `build` job: two test packages (OLD and NEW, from this commit), a throwaway signing key, the sites the install jobs
-# serve, and the two package suites with the real tools. It runs on the Ubuntu runner and installs createrepo-c there.
+# serve, and the package, repository and publish suites with the real tools. It runs on the Ubuntu runner and installs
+# createrepo-c there. The publish job needs this job, so nothing is published unless these suites ran and passed.
 # Usage: tests/linux/build.sh OUT_DIR     OUT_DIR gets site-old, site-new, site-tampered and site-badmeta.
 # The secret keys stay in a temp folder that is removed; only the public keys are in OUT_DIR (site/agent-kit.asc and
 # site/apk/agent-kit.rsa.pub).
@@ -9,6 +10,8 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 readonly KEY_TYPE=rsa4096 KEY_NAME="agent-kit CI <ci@example.invalid>" NEW_SITE_GAP_SECONDS=2 NEW_PACKAGE_FILES=6 MIDDLE=2 APK_KEY_BITS=4096
 readonly BYTE_AS_OCTAL='%03o'
+# The last line of a suite that ran to its end. A suite that skips as a whole exits 0 without it.
+readonly SUITE_DONE_LINE=ok
 
 stop() { echo "build: $*" >&2; exit 1; }
 out="$1"
@@ -88,10 +91,14 @@ for arch in $ARCHES; do
   flip "$index" "$(($(stat -c %s "$index") / MIDDLE))"
 done
 
-echo "== package and repository suites with the real tools"
-failed=""
-for suite in tests/linux-package.test.sh tests/linux-repo.test.sh; do
+echo "== package, repository and publish suites with the real tools"
+failed="" skipped=""
+for suite in tests/linux-package.test.sh tests/linux-repo.test.sh tests/linux-publish.test.sh; do
   echo "== $suite"
-  bash "$suite" || failed="$failed $suite"
+  if ! bash "$suite" 2>&1 | tee "$work/suite.log"; then
+    failed="$failed $suite"
+  elif ! grep -qxF -- "$SUITE_DONE_LINE" "$work/suite.log"; then
+    skipped="$skipped $suite"
+  fi
 done
-[ -z "$failed" ] || stop "failed:$failed"
+[ -z "$failed$skipped" ] || stop "failed:${failed:- none}; skipped:${skipped:- none}"

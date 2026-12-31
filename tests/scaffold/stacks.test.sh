@@ -209,9 +209,9 @@ proof_answers() {
   local gen; gen="$(val "$stacks" "$h" generator)"; gen="${gen//<name>/$PROOF_NAME}"
   jq -n --arg t "$t" --arg plat "$plat" --arg gen "$gen" --arg name "$PROOF_NAME" --argjson m "$moments" \
     --arg chk "$(val "$stacks" "$h" check)" --arg tf "$(val "$stacks" "$h" test_file)" --arg pm "$(val "$stacks" "$h" package_manager)" \
-    --arg pv "$(val "$stacks" "$h" preview)" --arg ps "$(val "$stacks" "$h" preview_stop)" \
+    --arg pv "$(val "$stacks" "$h" preview)" --arg ps "$(val "$stacks" "$h" preview_stop)" --arg prof "$(val "$stacks" "$h" profile)" \
     --argjson needs "$(val "$stacks" "$h" needs)" --argjson tp "$(val "$stacks" "$h" test_paths)" --argjson rp "$(val "$stacks" "$h" runtime_paths)" '
-    { name: $name, target: $t, goal: "A small proof that the house stack row works.", platform: $plat, package_manager: $pm,
+    { name: $name, target: $t, goal: "A small proof that the house stack row works.", platform: $plat, package_manager: $pm, profile: $prof,
       generator: $gen, needs: $needs, check: $chk, test_paths: $tp, test_file: $tf, runtime_paths: $rp,
       preview: $pv, preview_stop: $ps, tracker: "file", writes: "auto", moments: $m, code_host: "git", account: "me",
       visibility: "private", design: "no", tag_format: "default", tag_format_text: "", mutation: "off", lookups: [] }'

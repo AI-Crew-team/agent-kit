@@ -12,20 +12,20 @@
 #   --target codex (DIR is a Codex home, e.g. ~/.codex or CODEX_HOME) writes AGENTS.md (the claude render), links
 #   kit-bin, kit-docs, kit-agents and the skills whose metadata.tools has codex (kit, brain), and renders
 #   DIR/rules/kit.rules from kit/settings/claude/deny.json (one forbidden prefix rule per Bash deny entry). It merges
-#   kit/settings/codex/*.json into DIR/hooks.json, which registers the guard hook (hooks/command-guard); Codex skips it until
-#   the person trusts it with /hooks. No rendered agents, CLAUDE.md, settings or config.toml; --project is refused. With a
+#   kit/settings/codex/*.json into DIR/hooks.json: the guard (hooks/command-guard) and hooks/lanify-reminder. Codex skips each
+#   until the person trusts it with /hooks. No rendered agents, CLAUDE.md, settings or config.toml; --project is refused. With a
 #   brain it also keeps one BRAIN_DIR line in DIR/.env, which Codex loads; other lines there are left alone.
 #   --target antigravity (DIR is the Gemini folder, ~/.gemini) writes config/AGENTS.md (the claude render plus an
 #   Antigravity section), links config/kit-bin, config/kit-docs, config/kit-agents and config/skills/<name> for the skills
 #   whose metadata.tools has antigravity (kit, brain), and merges the deny list, as command() and read_file() rules, into
 #   antigravity-cli/settings.json. Entries with no such form are printed: the guard hook enforces them. It also merges
-#   kit/settings/antigravity/*.json into config/hooks.json, which registers that hook (hooks/command-guard). --project is refused.
+#   kit/settings/antigravity/*.json into config/hooks.json: that hook (hooks/command-guard) and hooks/lanify-reminder. --project is refused.
 #   When DIR is ~/.gemini it also merges them into config/hooks.json of every T3 Code Antigravity folder that has a config/
 #   (<T3HOME>/<userdata|dev>/providers/antigravity/<64 hex>), because T3 Code runs agy with --gemini-dir there. Those
 #   files are recorded by absolute path; install never makes a T3 folder, and --uninstall takes the kit's entries out again.
 #   --target grok (DIR is a Grok home, ~/.grok or GROK_HOME) writes AGENTS.md (the claude render), links kit-bin, kit-docs,
 #   kit-agents and the skills whose metadata.tools has grok (kit, brain), and merges kit/settings/grok/*.json into
-#   DIR/hooks/agent-kit.json, the guard hook. In DIR/config.toml it adds the deny list to permission.deny and, with a brain,
+#   DIR/hooks/agent-kit.json: the guard hook and hooks/lanify-reminder. In DIR/config.toml it adds the deny list to permission.deny and, with a brain,
 #   sets env.BRAIN_DIR (bin/toml-entries.pl; every other byte stays, and the file is never backed up: it may hold keys).
 #   Entries Grok has no rule for are printed: the guard hook enforces them. --project is refused.
 #
@@ -136,6 +136,10 @@ readonly UNMIX_GUARD_JQ='
   if (try (.[$g].PreToolUse | type) catch null) != "array" then . else
     .[$g].PreToolUse |= map(if (.hooks | type) == "array" and any(.hooks[]; ours | not) then .hooks |= map(select(ours | not)) else . end)
   end'
+# The commands of one record of the manifest: of a group of hooks, or of a single handler (Antigravity's SessionStart).
+# shellcheck disable=SC2016  # jq variables
+readonly ITEM_COMMANDS_JQ='def item_commands: [.item | objects | (.command?), (.hooks? | arrays | .[] | .command?) | strings];
+'
 readonly MANIFEST_FILE=manifest.json PENDING_FILE=manifest.pending REMEMBERED_FILE=remembered.json RELEASE_FILE=RELEASE
 readonly SKILLS_FOLDER=skills AGENTS_FOLDER=agents PROJECTS_FOLDER=projects HOOKS_FOLDER=hooks
 readonly KIT_BIN=kit-bin KIT_DOCS=kit-docs
@@ -192,6 +196,7 @@ if [ "$brain_flag" = "$FLAG_GIVEN" ]; then
   brain="$(cd "$brain" && pwd)"
 fi
 
+. "$(dirname "$0")/lib.sh"
 kit="$(cd "$(dirname "$0")/.." && pwd)"
 # Run through PROFILE/kit-bin, ".." is the profile: then follow the link to the kit.
 [ -f "$kit/bin/${0##*/}" ] || kit="$(cd -P "$(dirname "$0")/.." && pwd)"
@@ -214,7 +219,7 @@ union_jq='.[0] as $a | .[1] as $b | $a + $b + {
   toml: (($a.toml // []) + ($b.toml // []) | unique)}'
 if [ -f "$pending" ]; then
   jq -e -s 'length == 1 and .[0]' >/dev/null 2>&1 <"$pending" || { echo "install: pending manifest is not valid JSON: $pending" >&2; exit "$EXIT_USAGE"; }
-  echo "install: a previous run did not finish; taking over what it owned"
+  lib_say "install: a previous run did not finish; taking over what it owned"
   old="$(jq -s "$union_jq" <(cat <<<"$old") "$pending")"
 fi
 was="$(jq -r '.target // "claude"' <<<"$old")"
@@ -250,7 +255,7 @@ if [ "$uninstall" -eq 0 ] && [ ! -f "$manifest" ] && [ -f "$remembered" ]; then
     for pr in $projects; do used="$used --project $pr"; done
   fi
   used="$(echo $used)"
-  [ -z "$used" ] || echo "install: using what uninstall remembered: $used"
+  [ -z "$used" ] || lib_say "install: using what uninstall remembered: $used"
 fi
 # Where a project's folder is.
 project_dir() { echo "$brain/$PROJECTS_FOLDER/$1"; }
@@ -265,7 +270,6 @@ if [ -f "$manifest" ] && [ "$was" != "$target" ]; then
   echo "install: $profile was installed as --target $was; uninstall that first" >&2; exit "$EXIT_USAGE"
 fi
 
-. "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/landing/timer-linux.sh"
 if [ "$target" = "$TARGET_ANTIGRAVITY" ] && [ "$uninstall" -eq 0 ] && is_windows; then
   echo "install: --target antigravity is not supported on Windows yet, because its hooks fail open; nothing written" >&2
@@ -281,7 +285,7 @@ shown() {   # a link source as the plan shows it: kit-relative, brain/..., or as
 }
 
 conflicts=0
-say() { echo "  $*"; }
+say() { lib_say "  $*"; }
 # The auto-land timer is one launchd job per user, and its plist names the kit-bin link of the profile that installed it. Uninstall
 # takes it out only when that link is in this profile's agent folder, compared with links resolved; another profile's timer stays,
 # with a line saying so. A step that fails is reported and never ends the uninstall.
@@ -362,14 +366,14 @@ fi
 
 if [ -n "$dropped_private" ] && [ "$uninstall" -eq 0 ]; then
   # shellcheck disable=SC2059  # GONE_NOTICE is the format
-  printf "$GONE_NOTICE\n" "$dropped_private"
+  lib_say "$(printf "$GONE_NOTICE" "$dropped_private")"
 fi
-echo "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstall" -eq 1 ] && echo ' (uninstall)')"
+lib_say "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstall" -eq 1 ] && echo ' (uninstall)')"
 
 if [ "$target" = "$TARGET_CODEX" ] && [ "$uninstall" -eq 0 ]; then
   say "· by hand: run a Codex session once to confirm AGENTS.md and the skills load (README, Codex section)"
   [ ! -d "$kit/$LIB_CODEX_SETTINGS_FOLDER" ] ||
-    say "· by hand: in a Codex session run /hooks and trust the kit's guard (command-guard); Codex skips it until then"
+    say "· by hand: in a Codex session run /hooks and trust the kit's guard (command-guard) and its session reminder (lanify-reminder); Codex skips each until then"
 fi
 if [ "$target" = "$TARGET_GROK" ] && [ "$uninstall" -eq 0 ]; then
   say "· by hand: run a Grok session once to confirm AGENTS.md, the skills and the deny list load (README, Grok section)"
@@ -776,10 +780,13 @@ while IFS= read -r pair; do
   # What the file holds before the merge: in a T3 file, the kit's guard command comes out of a group it shares.
   unmixed="$current"
   case "$name" in /*)
-    # In a T3 file the guard of any release is the kit's own, recorded or not (a rollback forgets it).
-    had="$(jq --argjson mine "$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" '
-      ((try .[$g].PreToolUse catch null) // []) | if type == "array" then
-        map(select(((.hooks // []) | length) > 0 and all(.hooks[]?; (.command // "") | contains($run)))) | map({path: [$g, "PreToolUse"], item: .}) else [] end' <<<"$current")" \
+    # In a T3 file the guard and the session reminder of any release are the kit's own, recorded or not (a rollback forgets them).
+    had="$(jq --argjson mine "$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" --arg m "$LIB_ANTIGRAVITY_REMINDER" \
+      --arg remind "$LIB_REMINDER_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ"'
+      (((try .[$g].PreToolUse catch null) // []) | if type == "array" then
+        map(select(((.hooks // []) | length) > 0 and all(.hooks[]?; (.command // "") | contains($run)))) | map({path: [$g, "PreToolUse"], item: .}) else [] end)
+      + (((try .[$m].SessionStart catch null) // []) | if type == "array" then
+        map(select(type == "object" and ((.command // "") | kit_command($remind)))) | map({path: [$m, "SessionStart"], item: .}) else [] end)' <<<"$current")" \
       '. + $mine | unique' <<<"$had")"
     unmixed="$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ$UNMIX_GUARD_JQ" <<<"$current")" ;;
   esac
@@ -800,19 +807,22 @@ while IFS= read -r pair; do
       . as $file | [($r | split(" "))[] | . as $p | select(any($file | .. | objects | .command? | strings; kit_command($p)))] | join(" ")' <<<"$unmixed")"
     [ -z "$removed_hooks" ] || say "- $name hooks: $removed_hooks (retired hooks)"
   else cleaned="$current"; fi
-  # The guard's own command is the kit's also when a person put a hook beside it in its group or changed its limit: it comes
-  # out, and the merge below adds the kit's group again or, at uninstall, does not. A leftover would refuse every call in Codex.
+  # The command of the guard, or of the session reminder, is the kit's also when a person put a hook beside it in its group or
+  # changed its limit: it comes out, and the merge below adds the kit's entry again or, at uninstall, does not. A leftover guard
+  # would refuse every call in Codex.
   if [ "$target" != "$TARGET_CLAUDE" ] && [ "$name" != "$ANTIGRAVITY_SETTINGS" ]; then
-    edited="$(jq -c --argjson had "$had" '. as $file | [$had[] | . as $e | [.item | objects | .hooks | arrays | .[] | .command? // empty] as $cmds
+    edited="$(jq -c --argjson had "$had" "$ITEM_COMMANDS_JQ"'. as $file | [$had[] | . as $e | item_commands as $cmds
       | select(any((try ($file | getpath($e.path)) catch null) | arrays | .[];
-          . != $e.item and ((.hooks? // null) | type) == "array" and any(.hooks[]; (.command? // "") | IN($cmds[]))))]' <<<"$cleaned")"
+          . != $e.item and any(.. | objects | .command? | strings; IN($cmds[]))))]' <<<"$cleaned")"
     if [ "$edited" != "$EMPTY_LIST" ]; then
-      if jq -e --argjson edited "$edited" "$LIB_DROP_HOOKS_JQ"'. as $file | any($edited[]; . as $e | [.item.hooks[].command] as $cmds | $file | getpath($e.path) | shared_group(IN($cmds[])))' <<<"$cleaned" >/dev/null; then
-        say "~ $name: took the kit's guard out of a group that also holds a hook of yours; yours stays$([ "$target" != "$TARGET_CODEX" ] || echo ' (run /hooks in Codex and trust it again)')"
-      else say "~ $name: the kit's guard entry was changed by hand"; fi
+      noun="session reminder"
+      jq -e --arg run "$LIB_GUARD_RUN" "$ITEM_COMMANDS_JQ"'any(.[]; any(item_commands[]; contains($run)))' <<<"$edited" >/dev/null && noun=guard
+      if jq -e --argjson edited "$edited" "$LIB_DROP_HOOKS_JQ$ITEM_COMMANDS_JQ"'. as $file | any($edited[]; . as $e | item_commands as $cmds | $file | getpath($e.path) | shared_group(IN($cmds[])))' <<<"$cleaned" >/dev/null; then
+        say "~ $name: took the kit's $noun out of a group that also holds a hook of yours; yours stays$([ "$target" != "$TARGET_CODEX" ] || echo ' (run /hooks in Codex and trust it again)')"
+      else say "~ $name: the kit's $noun entry was changed by hand"; fi
       hold=false; [ "$target" != "$TARGET_CODEX" ] || hold=true
-      cleaned="$(jq --argjson edited "$edited" --argjson hold "$hold" "$LIB_DROP_HOOKS_JQ"'
-        reduce $edited[] as $e (.; [$e.item.hooks[].command] as $cmds | drop_hooks_at($e.path; IN($cmds[]); $hold))' <<<"$cleaned")"
+      cleaned="$(jq --argjson edited "$edited" --argjson hold "$hold" "$LIB_DROP_HOOKS_JQ$ITEM_COMMANDS_JQ"'
+        reduce $edited[] as $e (.; ($e | item_commands) as $cmds | drop_hooks_at($e.path; IN($cmds[]); $hold))' <<<"$cleaned")"
       had="$(jq --argjson edited "$edited" '. - $edited' <<<"$had")"
     fi
   fi
@@ -950,7 +960,7 @@ if [ "$target" = "$TARGET_CLAUDE" ] && [ "$uninstall" -eq 0 ] && [ "${AGENT_KIT_
     say "git: ${hooks_state#commit-hooks: }"
   fi
 fi
-if [ "$dry" -eq 1 ]; then echo "install: dry run; nothing written"; exit 0; fi
+if [ "$dry" -eq 1 ]; then lib_say "install: dry run; nothing written"; exit 0; fi
 
 # --- apply ------------------------------------------------------------------
 mkdir -p "$state"
@@ -1003,10 +1013,10 @@ else
   # shellcheck disable=SC2086  # the project globs must expand here
   hooks_json="$(for d in "$kit/$HOOKS_FOLDER"/*/ $project_hooks; do
     [ -d "$d" ] || continue   # no hooks: the glob stays literal
-    # A Claude profile runs every hook, the other targets the ones behind their guard.
+    # A Claude profile runs every hook, the other targets the ones behind their guard and the session reminder.
     case "$target" in
       ("$TARGET_CLAUDE") ;;
-      (*) case " $LIB_GUARD_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
+      (*) case " $LIB_GUARD_HOOKS $LIB_REMINDER_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
           [ -d "$kit/settings/$target" ] || continue ;;
     esac
     jq -n --arg p "${d%/}" --arg h "$(tree_hash "${d%/}")" '{path: $p, hash: $h}'
@@ -1152,9 +1162,9 @@ if [ "$uninstall" -eq 1 ]; then
       >"$remembered$TMP_SUFFIX"
     mv "$remembered$TMP_SUFFIX" "$remembered"
     flags="$([ -z "$brain" ] || echo "--brain $brain")"; for pr in $projects; do flags="$flags --project $pr"; done
-    echo "install: remembered for the next install: $(echo $flags)"
+    lib_say "install: remembered for the next install: $(echo $flags)"
   fi
-  echo "install: uninstalled (settings backups kept in $state/backups)"
+  lib_say "install: uninstalled (settings backups kept in $state/backups)"
   exit 0
 fi
 printf '%s\n' "$new" >"$manifest$TMP_SUFFIX"
@@ -1165,4 +1175,4 @@ if [ "$machine_hooks" -eq 1 ]; then
   if hooks_out="$("$kit/bin/checks/commit-hooks" machine 2>&1)"; then say "git: ${hooks_out//commit-hooks: /}"
   else say "! git: ${hooks_out//commit-hooks: /}"; fi
 fi
-echo "install: done; manifest $manifest"
+lib_say "install: done; manifest $manifest"

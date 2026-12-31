@@ -15,6 +15,7 @@ The kit is developed, tested and released in this repository. It is written for 
 - While working, run only the affected suites: `bin/tests-affected` (`--list` shows them). A commit runs no suite.
 - The full run happens at a release: pushing a tag runs every suite without a valid pass on that commit (`bin/release-gate`) and refuses the push when one fails.
 - Suites live one folder deep by area (`tests/<area>/*.test.sh`). `tests/live/` calls real services and runs only at a tag. `tests/launcher.test.sh` and `tests/package.test.sh` test the installer and the Windows package.
+- The suites of the code checks that need oxlint or Vue skip without them. To run them, set `AGENT_KIT_TEST_NODE_MODULES` to a `node_modules` folder that holds `oxlint` and `vue`; it is only read. Set it for a release run too (the tag push); nothing sets it for you.
 - `.github/workflows/windows.yml` runs the kit on a real Windows computer, for branches with `windows` in their name.
 
 ## Set up a clone
@@ -24,6 +25,6 @@ git clone https://github.com/AI-Crew-team/agent-kit.git
 cd agent-kit
 ```
 
-Install [mise](https://mise.jdx.dev), [lefthook](https://github.com/evilmartians/lefthook), [gitleaks](https://github.com/gitleaks/gitleaks), `node`, `python3` and the [programs the kit needs](README.md#linux). Then run `mise install` and `lefthook install`.
+Install [mise](https://mise.jdx.dev), [lefthook](https://github.com/evilmartians/lefthook), [gitleaks](https://github.com/gitleaks/gitleaks), `node`, `python3`, `go` (the code checks read the kit's one Go file with it, and their suites need it) and the [programs the kit needs](README.md#linux). Then run `mise install` and `lefthook install`.
 
 The report service in [services/bug-report/](services/bug-report/README.md) has its own README and `npm test`.

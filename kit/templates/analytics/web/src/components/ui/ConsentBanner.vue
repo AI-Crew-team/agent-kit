@@ -3,6 +3,13 @@ import { ref } from "vue";
 import { CONSENT_DENIED, CONSENT_GRANTED, getConsent, setConsent } from "../../analytics/consent";
 import type { Consent } from "../../analytics/consent";
 
+const CONSENT_TEXT = Object.freeze({
+  region: "Cookies",
+  notice: "This app counts visits with cookies. Nothing is collected unless you accept.",
+  accept: "Accept",
+  decline: "Decline",
+});
+
 const answered = ref(getConsent() !== null);
 
 function choose(choice: Consent): void {
@@ -12,10 +19,10 @@ function choose(choice: Consent): void {
 </script>
 
 <template>
-  <aside v-if="!answered" class="consent-banner" role="region" aria-label="Cookies">
-    <p>This app counts visits with cookies. Nothing is collected unless you accept.</p>
-    <button type="button" @click="choose(CONSENT_GRANTED)">Accept</button>
-    <button type="button" @click="choose(CONSENT_DENIED)">Decline</button>
+  <aside v-if="!answered" class="consent-banner" role="region" :aria-label="CONSENT_TEXT.region">
+    <p>{{ CONSENT_TEXT.notice }}</p>
+    <button type="button" @click="choose(CONSENT_GRANTED)">{{ CONSENT_TEXT.accept }}</button>
+    <button type="button" @click="choose(CONSENT_DENIED)">{{ CONSENT_TEXT.decline }}</button>
   </aside>
 </template>
 

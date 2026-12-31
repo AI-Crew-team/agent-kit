@@ -21,6 +21,8 @@
 #   8. kit/docs/digests/README.md has a `## Waiting` section that lists a Design pattern names digest; the owner's reminder bullet in
 #      brain/index.md names every waiting area. (The brain/ part is red until the owner's own commit adds the words.)
 source "$(dirname "$0")/../lib/lib.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_FOUND=1
 readonly PREVIEW_BYTES=300
@@ -104,7 +106,8 @@ job() {
   esac
 }
 
-printf '#!/bin/sh\nsh %s/gen.sh\nprintf "module demo-app\\n\\ngo %s\\n" >go.mod\n' "$FIX" "$GO_VERSION" >"$tmp/gogen.sh"
+# a Go project: no package.json beside go.mod, so the answers' profile is the only one
+printf '#!/bin/sh\nsh %s/gen.sh\nrm -f package.json\nprintf "module demo-app\\n\\ngo %s\\n" >go.mod\n' "$FIX" "$GO_VERSION" >"$tmp/gogen.sh"
 
 # --- 1. the pipeline installs dependencies and fetches the history -------------------------------------------------------------------
 for host in github gitlab; do
@@ -117,7 +120,7 @@ for host in github gitlab; do
   before "pipeline pnpm/$host: install before the check" "$body" "pnpm install --frozen-lockfile" "scripts/pipeline.sh check"
   if [ "$host" = github ]; then contains "pipeline pnpm/github: the check job checks out the full history" "fetch-depth: 0" "$body"; fi
 
-  mk "pl-go-$host" ".platform = \"server\" | .needs = [\"sh\", \"go\"] | .generator = \"sh $tmp/gogen.sh\" | .code_host = \"$host\" | $OWN"; go "pl-go-$host"
+  mk "pl-go-$host" ".platform = \"server\" | .needs = [\"sh\", \"go\"] | .generator = \"sh $tmp/gogen.sh\" | .profile = \"go-server\" | .code_host = \"$host\" | $OWN"; go "pl-go-$host"
   is "pipeline go/$host: both calls succeed" "0 0" "$r1 $r2"
   body="$(job "$P/$pf" "$host")"
   contains "pipeline go/$host: the check job downloads the Go modules" "go mod download" "$body"
@@ -202,6 +205,41 @@ for host in github gitlab; do
   else contains "adapt gitlab: jobs run on the dev branch" "== \"$OWN_DEV_BRANCH\"" "$body"; fi
   # no tag_format in the answers: the tag filter matches the default format of /release
   matches "adapt $host with no tag_format: the tag filter matches release-YYYY-MM-DD.N" 'release-' "$body"
+done
+# dev and prod branches of the project's own, with the default tag filter: the branch and tag lines, to the character
+readonly OWN_DEV=integration OWN_PROD=stable
+readonly BRANCH_AND_TAG_LINE='branches:|tags: \[.release|github\.ref == |CI_COMMIT_BRANCH|CI_COMMIT_TAG =~|AGENT_KIT_RELEASE_BASE'
+lines_github="$(cat <<'LINES'
+branches: [integration, stable]
+tags: ['release-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9]*']
+if: github.event_name == 'pull_request' || github.ref == 'refs/heads/integration'
+if: github.event_name == 'push' && github.ref_protected && github.ref == 'refs/heads/integration'
+if: github.event_name == 'push' && github.ref_protected && github.ref == 'refs/heads/integration'
+if: github.ref == 'refs/heads/stable'
+AGENT_KIT_RELEASE_BASE: origin/stable
+AGENT_KIT_RELEASE_BASE: origin/stable
+LINES
+)"
+lines_gitlab="$(cat <<'LINES'
+- if: '$CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "integration"'
+- if: '$CI_COMMIT_BRANCH == "stable"'
+AGENT_KIT_RELEASE_BASE: origin/stable
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^release-\d{4}-\d{2}-\d{2}\.\d+$/'
+AGENT_KIT_RELEASE_BASE: origin/stable
+- if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^release-\d{4}-\d{2}-\d{2}\.\d+$/'
+LINES
+)"
+for host in github gitlab; do
+  case "$host" in github) pf=".github/workflows/pipeline.yml" want="$lines_github" ;; gitlab) pf=".gitlab-ci.yml" want="$lines_gitlab" ;; esac
+  arepo "ad-own-$host"; git -C "$tmp/ws/ad-own-$host/proj" branch "$OWN_PROD"; git -C "$tmp/ws/ad-own-$host/proj" branch "$OWN_DEV"
+  aans "ad-own-$host" "$host" ".dev_branch = \"$OWN_DEV\" | .prod_branch = \"$OWN_PROD\""
+  SC="$fksc" sc "ad-own-$host" --answers "$AA" --yes; unset SC
+  is "adapt $host, branches of its own: exit" 0 "$rc"
+  ktree "ad-own-$host"
+  is "adapt $host, branches of its own: the branch and tag lines" "$want" \
+    "$(nocomment "$KT/$pf" 2>/dev/null | grep -E -- "$BRANCH_AND_TAG_LINE" | sed 's/^[[:space:]]*//')"
 done
 arepo ad-tag-def; aans ad-tag-def github '.tag_format = "default"'
 SC="$fksc" sc ad-tag-def --answers "$AA" --yes; unset SC

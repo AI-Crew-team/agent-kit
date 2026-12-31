@@ -110,6 +110,7 @@ These parts work in some tools only:
 | Merging and releasing after your "merge" | Claude Code, Codex and Grok | Antigravity: ready, not yet tested by us in a real Antigravity session. [What counts as your word](refusals.md#merging) |
 | Approving once: "yes" to the agent's question, and an approval that stays after a later message | Claude Code, also inside T3 Code | Codex, Grok and Antigravity: only your latest message counts. Their records hold your messages, not the question before them |
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
+| The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
 | The message that a newer version is out | Claude Code | Run `agent-kit update` now and then |
 | Your own names for skills | Claude Code | Type the kit's name |
 | Private project files | Claude Code is sure to read them | The kit writes its section to `CLAUDE.local.md` in every tool. Choose committed files in `/scaffold` instead, so the section is in `AGENTS.md` |

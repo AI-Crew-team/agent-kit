@@ -28,6 +28,13 @@
 # the end run the real script and the real doctor.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/../lib/cases.sh"
+# shellcheck source=../fixtures/scaffold/lint-tools.sh
+source "$src/tests/fixtures/scaffold/lint-tools.sh"
+# project_checks_pass LABEL DIR: every kit project check passes or does not apply
+project_checks_pass() {
+  local report
+  report="$("$src/kit/bin/checks/project-checks" "$2" 2>&1)" || { echo "  $1: $report"; fails=$((fails+1)); }
+}
 readonly EXIT_USAGE=2
 readonly UTC_TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
 readonly SHIFT_LABEL_ARGS=2
@@ -46,7 +53,7 @@ readonly PREVIEW_PORT=4173
 readonly SIZES_JSON='{"XS":1,"S":2,"M":3,"L":5,"XL":8}'
 readonly CUSTOM_NESTED_JSON='[1, 2, 3]'
 readonly BAD_NUMBER=3
-readonly START_WAIT_POLLS=300
+readonly START_WAIT_POLLS=3000   # a busy computer can need minutes to get to the install
 readonly START_POLL_SECONDS=0.1
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
@@ -284,7 +291,7 @@ added="$(git -C "$P" diff --name-only --diff-filter=A main kit-setup | LC_ALL=C 
 for f in agent-kit.json scripts/land.sh scripts/tracker.sh scripts/code-host.sh; do
   case " $added " in *" $f "*) ;; *) echo "  1: kit-setup does not add $f (adds: $added)"; fails=$((fails+1)) ;; esac
 done
-for f in $added; do case "$f" in agent-kit.json|scripts/*) ;; *) echo "  1: kit-setup adds $f, which is no kit file"; fails=$((fails+1)) ;; esac; done
+for f in $added; do case "$f" in agent-kit.json|scripts/*|structure-baseline.json|literals-baseline.json|vue-template-baseline.json) ;; *) echo "  1: kit-setup adds $f, which is no kit file"; fails=$((fails+1)) ;; esac; done
 for f in scripts/land.sh scripts/tracker.sh scripts/code-host.sh; do is "1: $f mode in git" "$GIT_MODE_EXECUTABLE" "$(git -C "$P" ls-tree kit-setup -- "$f" | awk '{print $1}')"; done
 scripts_check "1" "$K/scripts"
 akcheck "1" "$K/agent-kit.json" "$A" "" "$K"
@@ -316,7 +323,7 @@ is "3: still one commit on kit-setup" 1 "$(git -C "$P" rev-list --count main..ki
 # 9: the kit's project checks pass on the result
 git -C "$P" checkout -q kit-setup 2>/dev/null
 is "1: a clean tree on kit-setup" "" "$(git -C "$P" status --porcelain 2>&1)"
-yes_ "9: every kit project check passes (committed layout)" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes (committed layout)" "$P"
 }
 
 # =============================================================================================================================
@@ -356,7 +363,7 @@ check "3: the second run, private layout" 0 "$rc"
 snap "$P" "$tmp/b/$c.snap2"
 yes_ "3: the second run changed nothing, private layout" cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2"
 cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2" || diff "$tmp/b/$c.snap1" "$tmp/b/$c.snap2" | head -n "$HEAD_LINES_DIFF" | sed 's/^/    /'
-yes_ "9: every kit project check passes (private layout)" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes (private layout)" "$P"
 }
 # a CLAUDE.local.md that exists already (and is already ignored): its text stays, the section is added, the line is not doubled
 t_private_local() {
@@ -407,6 +414,14 @@ migrate_case() {
   want="$(jq -S --argjson m "$(jq -c .moments "$A")" --arg yn "$yn" --arg cs "$cs" '
     (if $yn == "yes" then .tracker |= del(.set_status, .release_items) else . end)
     | .tracker.writes = "ask" | .tracker.moments = $m | .mutation = false | .tag_format = "default" | .commits_since = $cs' "$tmp/o/$c.existing.json")"
+  # the check gets the new calls in front, and the project a profile (tests/scaffold-checks/ holds which)
+  local prefix="" new_check old_check
+  [ "$lay" != private ] || prefix="private/"
+  old_check="$(jq -r .check <<<"$want")"
+  new_check="$(jq -r .check "$f" 2>/dev/null | tr '\n' ' ')"; new_check="${new_check% }"
+  [[ "$new_check" == *"${prefix}scripts/structure/check-structure.sh"*"$old_check"* ]] ||
+    { echo "  5: $lay layout, migrate_old_keys $yn: check is not the structure check, then '$old_check': $new_check"; fails=$((fails+1)); }
+  want="$(jq -S --arg c "$(jq -r .check "$f" 2>/dev/null)" '.check = $c | .layout.profile = "scripts"' <<<"$want")"
   have="$(jq -S . "$f" 2>&1)"
   if [ "$want" != "$have" ]; then
     echo "  5: $lay layout, migrate_old_keys $yn: agent-kit.json is not the old one plus the answers' keys:"
@@ -595,15 +610,18 @@ for f in private/scaffold-answers.json private/scaffold-state.json; do
 done
 }
 
-# N2: the mutation install fails in the committed layout. The script leaves the original branch checked out and clean.
-t_mutation_fail_rollback() {
+# N2: the mutation install fails in the committed layout. The script stops where it is: its files stay uncommitted on
+# kit-setup, main is untouched, and the same command finishes.
+t_mutation_fail_stop() {
 amk mfr committed std "$MUT | .mutation_install = \"sh \\(\$fix)/mutation-install.sh \\(\$tmp)/mfr.marker\""; local c=mfr
 main0="$(git -C "$P" rev-parse main)"
 sc $c --answers "$A" --yes
 check "N2: the install fails" 1 "$rc"
-is "N2: HEAD is on the original branch" main "$(git -C "$P" symbolic-ref --short HEAD 2>&1)"
-is "N2: git status --porcelain is empty (no uncommitted kit files)" "" "$(git -C "$P" status --porcelain 2>&1)"
+is "N2: HEAD stays on kit-setup" kit-setup "$(git -C "$P" symbolic-ref --short HEAD 2>&1)"
+is "N2: nothing is committed" 0 "$(git -C "$P" rev-list --count main..kit-setup 2>&1)"
 is "N2: main is where it was" "$main0" "$(git -C "$P" rev-parse main 2>&1)"
+yes_ "N2: the kit's agent-kit.json stays" test -f "$P/agent-kit.json"
+contains "N2: the message points to git status" "git status" "$out"
 yes_ "N2: the state file is there" test -f "$P/private/scaffold-state.json"
 no_ "N2: the state file does not record mutation-tool" jq -e '.steps | index("mutation-tool") != null' "$P/private/scaffold-state.json"
 sc $c --answers "$A" --yes
@@ -812,7 +830,7 @@ sc $c --answers "$A" --yes
 check "mutation on: a rerun" 0 "$rc"
 is "mutation on: the rerun does not install again" 1 "$(installs $c)"
 git -C "$P" checkout -q kit-setup 2>/dev/null
-yes_ "9: every kit project check passes with the mutation object" bash "$src/kit/bin/checks/project-checks" "$P"
+project_checks_pass "9: every kit project check passes with the mutation object" "$P"
 }
 t_mutation_ready() {
 amk mrd committed std "$MUT | .mutation = \"ready\""; local c=mrd
@@ -845,7 +863,7 @@ yes_ "mutation install fails: agent-kit.json is on kit-setup" git -C "$P" cat-fi
 }
 
 # =============================================================================================================================
-# Round 2 of the review: the rollback must never touch what the owner made. It may act only on what the script wrote itself.
+# Round 2 of the review: a failed run and its rerun never touch what the owner made.
 # =============================================================================================================================
 # owner_work P: an edit to a tracked file and a new untracked file, as the owner makes them between two runs
 owner_work() { printf 'owner edit\n' >>"$1/src/app.sh"; printf 'owner untracked\n' >"$1/owner-new.txt"; }
@@ -858,14 +876,13 @@ owner_kept() {
 INST_FAIL='echo mutation-install >>"$FIXTURE_LOG"; echo "mutation install: no network" >&2; exit 1'
 inst_kill() { echo "if [ -f '$1' ]; then echo mutation-install >>\"\$FIXTURE_LOG\"; echo 'mutation install: no network' >&2; exit 1; else touch '$1'; echo partial >mutation-tool.lock; kill -9 \$PPID; fi"; }
 
-# R5: the install fails and the rollback leaves main clean. The owner then works on main and reruns, the install failing again.
-# A rerun holds a state file, and the dirty-tree check must still run: the state records no branch yet.
+# R5: the install fails and the script stops on kit-setup. The owner then works there and reruns, the install failing again.
+# A rerun holds a state file and the tree is not as the script left it: it refuses.
 t_rollback_rerun_fails() {
 INST="$INST_FAIL" amk rrf committed std "$MUT | .mutation_install = \$ENV.INST"; local c=rrf a n
 sc $c --answers "$A" --yes
 check "R5: the first run fails" 1 "$rc"
-is "R5: the rollback left main clean" "" "$(git -C "$P" status --porcelain 2>&1)"
-no_ "R5: the state records no branch" jq -e 'has("branch")' "$P/private/scaffold-state.json"
+is "R5: the stop stays on kit-setup" kit-setup "$(git -C "$P" symbolic-ref --short HEAD 2>&1)"
 owner_work "$P"
 a="$(shasum <"$P/src/app.sh")"; n="$(shasum <"$P/owner-new.txt")"
 snap "$P" "$tmp/b/$c.snap1"
@@ -878,7 +895,7 @@ owner_kept "R5" "$P" "$a" "$n"
 snap "$P" "$tmp/b/$c.snap2"
 yes_ "R5: the rerun changed nothing (refs, HEAD, status, files)" cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2"
 is "R5: the install did not run again" 1 "$(installs $c)"
-is "R5: no branch kit-setup" "" "$(git -C "$P" branch --list kit-setup 2>&1)"
+is "R5: nothing is committed" 0 "$(git -C "$P" rev-list --count main..kit-setup 2>&1)"
 }
 # The same, the install passing on the rerun: the owner's work must not go into the kit's commit or be wiped either.
 t_rollback_rerun_passes() {
@@ -895,11 +912,11 @@ owner_kept "R5 (install passes)" "$P" "$a" "$n"
 snap "$P" "$tmp/b/$c.snap2"
 yes_ "R5: the rerun changed nothing (refs, HEAD, status, files)" cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2"
 is "R5: the install did not run again" 1 "$(installs $c)"
-is "R5: no branch kit-setup" "" "$(git -C "$P" branch --list kit-setup 2>&1)"
-# the owner commits the work: the dirty-tree refusal does not stick
-git -C "$P" add -A; git -C "$P" commit -q -m "owner work"
+is "R5: nothing is committed" 0 "$(git -C "$P" rev-list --count main..kit-setup 2>&1)"
+# the owner takes the work out again: the same command picks up where it stopped
+git -C "$P" checkout -q -- src/app.sh; mv "$P/owner-new.txt" "$tmp/b/$c.owner-new"
 sc $c --answers "$A" --yes
-check "R5: after the owner commits, the rerun goes through" 0 "$rc"
+check "R5: without the owner's changes the rerun goes through" 0 "$rc"
 is "R5: one commit on kit-setup" 1 "$(git -C "$P" rev-list --count main..kit-setup 2>&1)"
 }
 
@@ -950,11 +967,8 @@ yes_ "R3: the rerun changed nothing (refs, HEAD, status, files)" cmp -s "$tmp/b/
 }
 
 # =============================================================================================================================
-# Round 3 of the review: the rollback undoes only what the script can prove it made. No git reset --hard, no git clean. It
-# records the path and content hash of each file it wrote; on a failed install it undoes a path only when the file still has
-# that content (a new file is removed, a modified tracked file gets its content back from the kit-setup base commit). Every
-# other uncommitted path stays exactly as it is and is listed as "left alone". Then it returns to the original branch and
-# removes kit-setup only when kit-setup still points at its base.
+# A stop undoes nothing: no restore, no delete, no reset, no checkout. A rerun that finds the files changed refuses, names
+# them and leaves the owner's lines as they are.
 # =============================================================================================================================
 # left_alone LABEL TEXT: the message says the owner's files were left as they were
 left_alone() {
@@ -983,32 +997,35 @@ contains "V7b: the message names .gitignore" ".gitignore" "$out"
 left_alone "V7b" "$out"
 }
 
-# V8: the owner edits a tracked file and adds a file while the install runs, and the install fails. Both must survive byte for
-# byte, the message names them, and what the script made is gone: back on the original branch, only the owner's two paths show.
+# V8: the owner edits a tracked file and adds a file while the install runs, and the install fails. Both survive byte for
+# byte and are not listed as the script's; nothing is undone, and a rerun refuses and names them.
 t_rollback_owner_edits_during_install() {
-local c=roi; INST="touch '$tmp/$c.started'; sleep 3; echo 'mutation install: no network' >&2; exit 1" amk $c committed std "$MUT | .mutation_install = \$ENV.INST"
+local c=roi path; INST="touch '$tmp/$c.started'; sleep 3; echo 'mutation install: no network' >&2; exit 1" amk $c committed std "$MUT | .mutation_install = \$ENV.INST"
 ( i=0; while [ ! -f "$tmp/$c.started" ] && [ "$i" -lt "$START_WAIT_POLLS" ]; do sleep "$START_POLL_SECONDS"; i=$((i+1)); done
   printf 'EDIT DURING INSTALL\n' >>"$P/src/app.sh"; printf 'note\n' >"$P/notes.txt" ) &
 local bg=$!
 sc $c --answers "$A" --yes
 wait "$bg"
-isnt "V8: the install fails, so does the run" 0 "$rc"
+check "V8: the install fails, so does the run" 1 "$rc"
 is "V8: src/app.sh is as the owner left it" "$(printf 'echo hello\nEDIT DURING INSTALL\n' | shasum)" "$(shasum <"$P/src/app.sh" 2>&1)"
 is "V8: notes.txt is as the owner left it" "$(printf 'note\n' | shasum)" "$(shasum <"$P/notes.txt" 2>&1)"
-contains "V8: the message names src/app.sh" "src/app.sh" "$out"
-contains "V8: the message names notes.txt" "notes.txt" "$out"
-left_alone "V8" "$out"
-is "V8: HEAD is on the original branch" main "$(git -C "$P" symbolic-ref --short HEAD 2>&1)"
-is "V8: no branch kit-setup" "" "$(git -C "$P" branch --list kit-setup 2>&1)"
-is "V8: only the owner's two paths show in git status" " M src/app.sh
-?? notes.txt" "$(git -C "$P" status --porcelain 2>&1)"
-[ ! -e "$P/agent-kit.json" ] || { echo "  V8: the kit's agent-kit.json is still there"; fails=$((fails+1)); }
-[ ! -e "$P/scripts" ] || { echo "  V8: the kit's scripts/ folder is still there"; fails=$((fails+1)); }
+for path in 'src/app\.sh' 'notes\.txt'; do
+  no_ "V8: $path is listed as the script's" grep -qE "^[[:space:]]*([-*][[:space:]]+)?${path}[[:space:]]*\$" <<<"$out"
+done
+is "V8: HEAD stays on kit-setup" kit-setup "$(git -C "$P" symbolic-ref --short HEAD 2>&1)"
+[ -f "$P/agent-kit.json" ] || { echo "  V8: the kit's agent-kit.json is gone"; fails=$((fails+1)); }
 no_ "V8: the state file does not record mutation-tool" jq -e '.steps | index("mutation-tool") != null' "$P/private/scaffold-state.json"
+snap "$P" "$tmp/b/$c.snap1"
+sc $c --answers "$A" --yes
+check "V8: the rerun refuses" "$EXIT_USAGE" "$rc"
+contains "V8: the rerun names src/app.sh" "src/app.sh" "$out"
+contains "V8: the rerun names notes.txt" "notes.txt" "$out"
+snap "$P" "$tmp/b/$c.snap2"
+yes_ "V8: the rerun changed nothing (refs, HEAD, status, files)" cmp -s "$tmp/b/$c.snap1" "$tmp/b/$c.snap2"
 }
 
 # V9: killed during the install; the owner adds a file under .worktrees/, which only the kit's new .gitignore line hides.
-# The rerun's install fails and the rollback takes that line back. The owner's file must survive.
+# The rerun's install fails. The owner's file must survive.
 t_rollback_ignored_owner_file() {
 local c=rig inst
 # the install leaves no partial file, so the tree is as the script recorded it and the rerun goes on to the install
@@ -1152,8 +1169,11 @@ sc $c --answers "$A" --yes
 check "9: adapt mode, committed layout" 0 "$rc"
 git -C "$P" checkout -q kit-setup 2>/dev/null
 ( cd "$tmp/cwd" && "$src/kit/bin/doctor" --project "$P" ) >"$tmp/b/$c.doctor" 2>&1
-contains "9: doctor --project reports the project checks as passing" "project checks" "$(cat "$tmp/b/$c.doctor")"
-lacks "9: doctor --project reports no failed project check" "FAIL project check" "$(cat "$tmp/b/$c.doctor")"
+# doctor fails exactly the checks that fail when run directly, and those are only the unwired ones
+project_checks_pass "9: every kit project check passes (real doctor)" "$P"
+is "9: doctor --project reports the failed project checks, and no other" \
+  "$("$src/kit/bin/checks/project-checks" "$P" 2>&1 | sed -n 's/^FAIL \([a-z0-9-]*\):.*/\1/p' | sort)" \
+  "$(sed -n 's/.*FAIL project check \([a-z0-9-]*\):.*/\1/p' "$tmp/b/$c.doctor" | sort)"
 lacks "9: doctor --project ran the project checks on a project with an agent-kit.json" "project checks: 0 pass" "$(cat "$tmp/b/$c.doctor")"
 }
 

@@ -38,7 +38,8 @@ run_key() {
   [ -n "$cmd" ] || die "$name is not set in $ADAPTER"
   if [[ "$cmd" =~ $PLACEHOLDER_RE ]]; then die "$name still holds the kit's placeholder: set it in $ADAPTER"; fi
   # the pipeline checks every part, not only the parts of the last commit
-  if [[ "$cmd" == *"$PARTS_SCRIPT"* && "$cmd" != *"$ALL_FLAG"* ]]; then cmd="${cmd//"$PARTS_SCRIPT"/"$PARTS_SCRIPT $ALL_FLAG"}"; fi
+  # no outer quotes on the assignment: bash 3.2 would write the inner quotes into the command
+  if [[ "$cmd" == *"$PARTS_SCRIPT"* && "$cmd" != *"$ALL_FLAG"* ]]; then cmd=${cmd//"$PARTS_SCRIPT"/"$PARTS_SCRIPT $ALL_FLAG"}; fi
   sh -c "$cmd"
 }
 

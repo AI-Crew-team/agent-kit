@@ -1,0 +1,14 @@
+{
+  "name": "python",
+  "status": "unproven",
+  "summary": "A Python application or library.",
+  "languages": ["python", "sql"],
+  "builds": ["pyproject.toml"],
+  "modules": [{"path": "src/*/*", "layers": ["domain", "app", "adapters"], "strict": false, "entry": null, "except": []}],
+  "familyRoots": ["src/*/*/domain", "src/*/*/app", "src/*/*/adapters"],
+  "routes": [],
+  "fixed": [],
+  "tests": [{"files": "^test_.*\\.py$|_test\\.py$", "below": ["tests", "test"]}],
+  "goCounts": false,
+  "uncounted": []
+}

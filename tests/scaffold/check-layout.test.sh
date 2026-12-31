@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kit/templates/project/check-layout.sh and `scaffold/scripts/audit.sh layout DIR`.
 # check-layout.sh [DIR] (default the git toplevel) exits 1 with one line per problem, in a project whose agent-kit.json has `parts`:
-#   (a) a top-level folder outside server web site clients contracts services docs scripts private node_modules and dot-folders;
+#   (a) a top-level folder outside server web site clients contracts services packages docs scripts private node_modules and dot-folders;
 #   (b) a clients/ subfolder that is no plain lowercase name (letters, digits, hyphens), or a vague one: apple mobile desktop native.
 #       The line says which names to use, and for apple the git mv and the files to change;
 #   (c) a module named differently between parts (equal after lowercasing, removing - and _, and one trailing s, but not equal);
@@ -31,7 +31,7 @@ mk() {
 run() { out="$(bash "$CL" "$R" 2>&1)"; rc=$?; lines="$(grep -c . <<<"$out")"; }
 GOOD="server/internal/tasks web/src/modules/tasks contracts docs scripts private node_modules .github .claude"
 
-mk clean $GOOD site/src/modules/tasks clients/macos clients/iphone clients/ipad clients/android clients/windows clients/linux clients/ios clients/web clients/apple-tv clients/tizen9 services/billing/internal/invoices
+mk clean $GOOD site/src/modules/tasks clients/macos clients/iphone clients/ipad clients/android clients/windows clients/linux clients/ios clients/web clients/apple-tv clients/tizen9 services/billing/internal/invoices packages/apple
 run
 is "clean project: exit" 0 "$rc"
 is "clean project: no output" "" "$out"
@@ -96,7 +96,7 @@ is "default DIR: exit from a subfolder" 1 "$rc"; contains "default DIR: names ba
 
 # --- audit.sh layout ----------------------------------------------------------------------------------------------------------
 aud() { aout="$(bash "$AUDIT" layout "$R" 2>&1)"; arc=$?; }
-mk au1 $GOOD site/src/modules/tasks clients/macos
+mk au1 $GOOD site/src/modules/tasks clients/macos packages/apple
 mkdir -p "$R/server/internal/tasks/domain" "$R/server/internal/tasks/app" "$R/server/internal/tasks/adapters"
 aud
 is "audit layout, clean: exit" 0 "$arc"

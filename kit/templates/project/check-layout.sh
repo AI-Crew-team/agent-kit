@@ -12,7 +12,7 @@
 readonly EXIT_FOUND=1
 readonly EXIT_USAGE=2
 readonly ADAPTER_NAME="agent-kit.json"
-readonly TOP_ALLOWED="server web site clients contracts services docs scripts private node_modules"
+readonly TOP_ALLOWED="server web site clients contracts services packages docs scripts private node_modules"
 readonly MODULE_GLOBS="server/internal/* web/src/modules/* site/src/modules/* services/*/internal/*"
 readonly CLIENTS_DIR="clients"
 readonly CLIENT_NAME_RE='^[a-z0-9]+(-[a-z0-9]+)*$'

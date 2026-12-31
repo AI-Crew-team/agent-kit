@@ -1,0 +1,14 @@
+{
+  "name": "js-service",
+  "status": "proven",
+  "summary": "A JavaScript or TypeScript service.",
+  "languages": ["typescript", "javascript", "sql", "css", "graphql"],
+  "builds": ["package.json"],
+  "modules": [{"path": "src/modules/*", "layers": ["domain", "app", "adapters"], "strict": false, "entry": null, "except": []}],
+  "familyRoots": ["src/modules/*/domain", "src/modules/*/app", "src/modules/*/adapters", "src/platform"],
+  "routes": [],
+  "fixed": [],
+  "tests": [{"files": "\\.(spec|test|testing)\\.[^.]+$", "below": ["tests", "test", "__tests__"]}],
+  "goCounts": false,
+  "uncounted": []
+}

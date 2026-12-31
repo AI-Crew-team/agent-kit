@@ -3,6 +3,7 @@
 # Usage: bash tests/launcher.test.sh
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
+source "$(dirname "$0")/lib/dead-run.sh"
 picked=""   # set by pick_close
 
 readonly V1=v9.0.0 V2=v9.0.1 V_TEST=v9.0.2-rc1
@@ -142,13 +143,16 @@ git -C "$tmp/dist" add -A; gitc -C "$tmp/dist" commit -qm second; gitc -C "$tmp/
 echo third >"$tmp/dist/kit/third.txt"
 git -C "$tmp/dist" add -A; gitc -C "$tmp/dist" commit -qm third; gitc -C "$tmp/dist" tag "$V_TEST"
 git -C "$tmp/dist" push -q origin main "$V2" "$V_TEST"
-out="$(kit update)"; ok_exit "update" 0 $?
+lost_messages_tools "$tmp/lost"
+# each account's line is written at the second try, and a line that is never written leaves no account behind
+out="$(losing first "$tmp/lost" "[a-z]+-[a-z]+: v" kit update)"; ok_exit "update" 0 $?
 for name in codex-main claude-work; do
   contains "update" "$name: $V2" "$out"
   [ "$(jq -r .release "$home/.$name/.agent-kit/manifest.json")" = "$V2" ] || fail "update: $name is not on $V2"
 done
 json="$(kit inspect codex-main --json)"
 jsonq '.version == $v' "$V2"
+out="$(losing every "$tmp/lost" "[a-z]+-[a-z]+: v" kit update)"; ok_exit "update with no message written" 0 $?
 
 # --- remove ----------------------------------------------------------------------------------------------------------
 out="$(kit remove claude-work)"; ok_exit "remove one" 0 $?

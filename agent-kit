@@ -95,6 +95,9 @@ antigravity|agy||.gemini|Antigravity|$READY|$ONE|config/hooks.json|antigravity a
 grok|grok|GROK_HOME|.grok|Grok|$READY|$MANY|hooks/agent-kit.json|config.toml auth.json AGENTS.md sessions hooks/agent-kit.json agent-host"
 
 stop() { echo "agent-kit: $*" >&2; exit 1; }
+# A message between two steps that change an account. It never fails, so no step after it is left out: the same as lib_say in
+# kit/bin/lib.sh, which says why it is written this way.
+say() { (printf '%s\n' "$*") 2>/dev/null || (printf '%s\n' "$*") 2>/dev/null || true; }
 
 # list_row NAME ABOUT: one account in a list.
 list_row() { printf '%-*s %s' "$NAME_WIDTH" "$1" "$2"; }
@@ -442,7 +445,7 @@ install_into() {
   case "$brain" in
     "") ;;
     "$NO_BRAIN") flags=(--no-brain) ;;
-    *) [ -e "$brain" ] || { cp -R "$SOURCE/brain-template" "$brain"; echo "Made a brain in $brain"; }
+    *) [ -e "$brain" ] || { cp -R "$SOURCE/brain-template" "$brain"; say "Made a brain in $brain"; }
        flags=(--brain "$brain") ;;
   esac
   mkdir -p "$folder"
@@ -488,12 +491,12 @@ add() {
   other="$(owner_of "$folder")"
   [ -z "$other" ] || stop "$folder already belongs to $other"
   [ -n "${version:-}" ] || newest
-  [ ! -d "$folder" ] || echo "Using the folder you have: $folder"
+  [ ! -d "$folder" ] || say "Using the folder you have: $folder"
   trust_notes=""
   install_into "$tool" "$folder" "$brain"
   put "$ACCOUNTS" "$name" "$tool" "$folder"
   unhide "$folder" || true
-  echo "Added $name"
+  say "Added $name"
   [ -z "$trust_notes" ] || sed 's/^/  One step for you: /' <<<"$trust_notes"
 }
 
@@ -737,7 +740,7 @@ setup() {
 update() {
   local name
   newest
-  for name in $(names); do account_row "$name"; install_into "$a_tool" "$a_folder" ""; echo "$name: $version"; done
+  for name in $(names); do account_row "$name"; install_into "$a_tool" "$a_folder" ""; say "$name: $version"; done
   tell_lanify
   [ -z "${AGENT_KIT_FROM_PACKAGE:-}" ] || say_package_updates
 }
@@ -776,7 +779,7 @@ remove() {
     account_row "$name"
     quiet "$SOURCE/kit/bin/install" --target "$a_tool" --profile "$a_folder" --uninstall
     put "$ACCOUNTS" "$name"
-    echo "Took the kit out of $name. Its folder $a_folder stays, with your login."
+    say "Took the kit out of $name. Its folder $a_folder stays, with your login."
   done
   [ ! -s "$ACCOUNTS" ] || return 0
   if [ -n "${AGENT_KIT_FROM_BREW:-}" ]; then echo "Remove the command too: brew uninstall agent-kit"

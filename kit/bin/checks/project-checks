@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every kit/project-checks/*.sh, and every *.sh in the owner-local folder, against one project and report the ones that fail
+# Run every kit/project-checks/*.sh, those one folder down (not in lib/), and every *.sh in the owner-local folder, against one project and report the ones that fail
 # (see kit/project-checks/README.md).
 #
 # Usage: kit/bin/checks/project-checks DIR [--all] [--only NAME]
@@ -18,6 +18,7 @@ readonly USAGE_LINE='4p'
 readonly OPT_ALL=--all
 readonly CHECKS_DIR=project-checks
 readonly CHECK_SUFFIX=.sh
+readonly SHARED_DIR=lib
 readonly FROM_SECOND_LINE=+2
 readonly DEFAULT_LOCAL_CHECKS_DIR="$HOME/.config/agent-kit/project-checks"
 local_dir="${AGENT_KIT_LOCAL_PROJECT_CHECKS:-$DEFAULT_LOCAL_CHECKS_DIR}"
@@ -42,16 +43,28 @@ done
 [ -n "$dir" ] || { echo "usage: kit/bin/checks/project-checks DIR [--all] [--only NAME]" >&2; exit "$EXIT_USAGE"; }
 [ -d "$dir" ] || { echo "project-checks: not a folder: $dir" >&2; exit "$EXIT_USAGE"; }
 dir="$(cd "$dir" && pwd)"
-if [ -n "$only" ] && [ ! -f "$kit/$CHECKS_DIR/$only$CHECK_SUFFIX" ] && [ ! -f "$local_dir/$only$CHECK_SUFFIX" ]; then
+# the kit's checks: the files of the folder, then those of its subfolders except the shared lib folders
+kit_checks=()
+for c in "$kit/$CHECKS_DIR"/*"$CHECK_SUFFIX" "$kit/$CHECKS_DIR"/*/*"$CHECK_SUFFIX"; do
+  group="$(basename "$(dirname "$c")")"
+  [ -f "$c" ] && [ "$group" != "$SHARED_DIR" ] && kit_checks+=("$c")
+done
+# kit_has NAME: a kit check of that name
+kit_has() {
+  local c
+  for c in ${kit_checks[@]+"${kit_checks[@]}"}; do [ "${c##*/}" != "$1$CHECK_SUFFIX" ] || return 0; done
+  return 1
+}
+if [ -n "$only" ] && ! kit_has "$only" && [ ! -f "$local_dir/$only$CHECK_SUFFIX" ]; then
   echo "project-checks: unknown check $only" >&2
   exit "$EXIT_USAGE"
 fi
 failed=0
-for c in "$kit/$CHECKS_DIR"/*"$CHECK_SUFFIX" "$local_dir"/*"$CHECK_SUFFIX"; do
+for c in ${kit_checks[@]+"${kit_checks[@]}"} "$local_dir"/*"$CHECK_SUFFIX"; do
   [ -f "$c" ] || continue
   name="$(basename "$c" "$CHECK_SUFFIX")"
   # A local check never replaces or doubles a kit check of the same name.
-  if [ "$(dirname "$c")" = "$local_dir" ] && [ -f "$kit/$CHECKS_DIR/$name$CHECK_SUFFIX" ]; then continue; fi
+  if [ "$(dirname "$c")" = "$local_dir" ] && kit_has "$name"; then continue; fi
   [ -z "$only" ] || [ "$name" = "$only" ] || continue
   out="$(bash "$c" "$dir" 2>/dev/null)"; rc=$?
   case "$rc" in

@@ -5,9 +5,10 @@ pre-commit:
       run: gitleaks git --staged --redact --no-banner --log-level warn
     changelog-and-names:
       run: bin/check-staged
+    structure:
+      run: bin/check-structure
     literals:
-      glob: "{bin/**/*,kit/**/*,tests/**/*,eslint.config.mjs}"
-      run: bin/lint-literals {staged_files}
+      run: bin/lint-literals
     shellcheck:
       glob: "{bin/*,kit/bin/**/*,kit/hooks/**/*,tests/**/*,.lefthook/**/*}"
       run: bin/lint-shell {staged_files}

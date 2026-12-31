@@ -142,7 +142,7 @@ jq -n --arg c "bash '$tmp/releases-old/v0/kit/hooks/agy-guard/run.sh'" --argjson
   '{"agent-kit-guard": {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $c, timeout: $t}]}]}, mine: {PreToolUse: []}}' >"$old/config/hooks.json"
 out="$("$kit/bin/install" --target "$TARGET" --profile "$old" 2>&1)"; check "over an old guard" 0 $?
 contains "says it dropped the old guard" "hooks/agy-guard/run.sh" "$out"
-jq -e --arg run "$kit/hooks/command-guard/run.sh" '[.. | .command? // empty] as $c | ($c | length) == 1 and ($c[0] | contains($run)) and has("mine")' "$old/config/hooks.json" >/dev/null ||
+jq -e --arg run "$kit/hooks/command-guard/run.sh" '[.. | .command? // empty | select(contains("lanify-reminder") | not)] as $c | ($c | length) == 1 and ($c[0] | contains($run)) and has("mine")' "$old/config/hooks.json" >/dev/null ||
   { echo "  the old guard was not replaced:"; sed 's/^/    /' "$old/config/hooks.json"; fails=$((fails+1)); }
 
 # A retired hook is taken out one command at a time: the person's hooks and matchers stay, inside the kit's own member
@@ -163,7 +163,7 @@ want="$(jq -S --arg guard "bash '$oldkit/hooks/agy-guard/run.sh'" --arg live "ba
 out="$("$kit/bin/install" --target "$TARGET" --profile "$mixed" 2>&1)"; check "over a mixed hooks file" 0 $?
 contains "says it dropped the retired hooks" "hooks/agy-guard/run.sh" "$out"
 got="$(jq -S --arg run "$kit/hooks/command-guard/run.sh" \
-  '."agent-kit-guard".PreToolUse |= map(select(any(.hooks[]; .command | contains($run)) | not))' "$mixed/config/hooks.json")"
+  'del(."agent-kit-lanify") | ."agent-kit-guard".PreToolUse |= map(select(any(.hooks[]; .command | contains($run)) | not))' "$mixed/config/hooks.json")"
 [ "$want" = "$got" ] || { echo "  the person's hooks did not survive the retire step:"; diff <(echo "$want") <(echo "$got") | sed 's/^/    /'; fails=$((fails+1)); }
 jq -e --arg run "$kit/hooks/command-guard/run.sh" '[.. | .command? // empty | select(contains($run))] | length == 1' "$mixed/config/hooks.json" >/dev/null ||
   { echo "  the new guard is not there once"; fails=$((fails+1)); }

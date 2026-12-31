@@ -35,7 +35,7 @@ EOL_FILE="$(cd "$(dirname "$0")" && pwd)/../references/eol.json"
 readonly EOL_FILE
 readonly PRUNE_DIRS="node_modules .git vendor dist build"
 readonly LAYOUT_PARTS="server web site clients contracts services"
-readonly LAYOUT_ALLOWED="server web site clients contracts services docs scripts private node_modules"
+readonly LAYOUT_ALLOWED="server web site clients contracts services packages docs scripts private node_modules"
 readonly LAYOUT_SHAPE="domain, app and adapters folders"
 readonly LAYOUT_SHAPE_DIRS="domain app adapters"
 
@@ -142,7 +142,8 @@ check_vulnerable() {
   if [ -n "${AGENT_KIT_AUDIT_VULN_CMD+set}" ]; then cmd="$AGENT_KIT_AUDIT_VULN_CMD"
   else
     cmd="$(default_vuln_cmd)"
-    [ -z "$cmd" ] || command -v "${cmd%% *}" >/dev/null 2>&1 || cmd=""   # a missing tool is not a finding
+    # a missing tool is not a finding, and one that does not answer its version call is missing
+    [ -z "$cmd" ] || (cd "$dir" && "${cmd%% *}" --version) >/dev/null 2>&1 || cmd=""
   fi
   [ -n "$cmd" ] || return 0
   (cd "$dir" && sh -c "$cmd") >/dev/null 2>&1 || rc=$?

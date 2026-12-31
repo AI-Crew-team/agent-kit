@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The folder structure check of this repository, with its settings and baseline in bin/. Rules: kit/docs/structure.md.
+#   bin/check-structure [--list] [--update-baseline] [--base REF]
+# AGENT_KIT_STRUCTURE_BASE=REF does the same for the commit hook, on a branch stacked on another branch.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+readonly root
+base=()
+[ -z "${AGENT_KIT_STRUCTURE_BASE:-}" ] || base=(--base "$AGENT_KIT_STRUCTURE_BASE")
+exec bash "$root/kit/templates/project/structure/check-structure.sh" "$root" --config "$root/bin/structure.json" ${base[@]+"${base[@]}"} "$@"
