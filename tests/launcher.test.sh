@@ -145,7 +145,10 @@ git -C "$tmp/dist" add -A; gitc -C "$tmp/dist" commit -qm third; gitc -C "$tmp/d
 git -C "$tmp/dist" push -q origin main "$V2" "$V_TEST"
 lost_messages_tools "$tmp/lost"
 # each account's line is written at the second try, and a line that is never written leaves no account behind
-out="$(losing first "$tmp/lost" "[a-z]+-[a-z]+: v" kit update)"; ok_exit "update" 0 $?
+# a project of the hourly merge that cannot be read: the update names it and still succeeds
+printf '%s\n' "$tmp/gone-project" >"$tmp/auto-land-projects"
+out="$(AGENT_KIT_AUTO_LAND_PROJECTS="$tmp/auto-land-projects" losing first "$tmp/lost" "[a-z]+-[a-z]+: v" kit update)"; ok_exit "update" 0 $?
+contains "update offers the projects the new merge script" "gone-project: failed: no such folder" "$out"
 for name in codex-main claude-work; do
   contains "update" "$name: $V2" "$out"
   [ "$(jq -r .release "$home/.$name/.agent-kit/manifest.json")" = "$V2" ] || fail "update: $name is not on $V2"

@@ -47,9 +47,49 @@ brew install AI-Crew-team/agent-kit/agent-kit
 
 Then type `agent-kit`, which downloads the kit on the first start.
 
-Without Homebrew, use the [install script](#linux) from step 2 of the Linux part. On a Mac it needs only `git` and `jq`.
+Without Homebrew, use the [install script](#other-linux-the-install-script), from its step 2. On a Mac it needs only `git` and `jq`.
 
 ### Linux
+
+One command installs agent-kit and the programs it needs. It is for x86_64 and aarch64 computers with one of the systems below. For any other Linux, use the [install script](#other-linux-the-install-script).
+
+Ubuntu 24.04 and 26.04, Debian 12 and 13:
+
+```sh
+d=$(mktemp -d) && chmod 755 "$d" && wget -qO "$d/agent-kit.deb" https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit_$(dpkg --print-architecture).deb && sudo apt-get update && sudo apt-get install "$d/agent-kit.deb"
+```
+
+If you are root, leave out `sudo`. A bare container has no `wget`, so run `apt-get update && apt-get install -y wget ca-certificates` there first.
+
+Fedora 44 and 45, RHEL 10, AlmaLinux 10 and Rocky Linux 10:
+
+```sh
+sudo dnf install https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit.$(uname -m).rpm
+```
+
+openSUSE Leap 16:
+
+```sh
+sudo rpm --import https://packages.ai-crew.dev/agent-kit.asc && sudo zypper install https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit.$(uname -m).rpm
+```
+
+Alpine 3.22 and later, as root:
+
+```sh
+wget -qO /etc/apk/keys/agent-kit.rsa.pub https://packages.ai-crew.dev/apk/agent-kit.rsa.pub && echo https://packages.ai-crew.dev/apk/stable >>/etc/apk/repositories && apk -U add agent-kit
+```
+
+Then type `agent-kit`.
+
+The first install trusts HTTPS: the package comes from GitHub, and the signing key for openSUSE and Alpine comes from `packages.ai-crew.dev`. Updates are checked by signature.
+
+**Updates** come with your system's updates: `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade`, `sudo zypper refresh && sudo zypper update`, or `apk -U upgrade` as root. Then type `agent-kit update` to move your accounts to the new version.
+
+**To remove it**, type `agent-kit remove` first and then remove the package. [Troubleshooting](docs/reference/troubleshooting.md#remove-the-linux-package) has the command for each system.
+
+#### Other Linux: the install script
+
+Use this on a Linux that the list above does not name, such as Ubuntu 22.04, Debian 11 or RHEL 9.
 
 **Step 1.** Install the programs that agent-kit needs.
 
@@ -106,7 +146,7 @@ The kit lists the settings folders your coding tools already use, such as `~/.cl
 ## What changes on your computer
 
 - `~/brain` holds your notes. It is made if you have none.
-- `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder, and Windows in `%LOCALAPPDATA%\Programs\agent-kit\bin`. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
+- `~/.local/share/agent-kit` holds the downloaded kit, and the script puts the command at `~/.local/bin/agent-kit`. Homebrew keeps it in its own folder, a Linux package puts the command at `/usr/bin/agent-kit`, and Windows in `%LOCALAPPDATA%\Programs\agent-kit\bin`. Settings and logs go to `~/.config/agent-kit` and `~/.local/state/agent-kit`.
 - The kit goes into the settings folders you pick, such as `~/.claude`. They stay where they are, with your login, sessions and settings. A new account gets a folder of its own, such as `~/.claude-work`, where you log in once. Antigravity has only one folder, `~/.gemini`.
 - A project stays as it is until you type `/scaffold` in it.
 

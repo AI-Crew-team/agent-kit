@@ -31,7 +31,9 @@ while read -r lref lsha _rref _rsha; do
   case "$lsha" in *[!0]*) ;; *) continue ;; esac   # deleting a remote tag
   tag="${lref#"$TAG_REFS"}"
   commit="$(git rev-parse --verify --quiet "$lsha^{commit}")" || { echo "release-gate: $tag names no commit" >&2; status=1; continue; }
-  wt="$(mktemp -d)/$WORKTREE_DIR"
+  # by its real path: on a Mac the temporary folder lies behind a link, and a path with one fails tests that compare paths
+  hold="$(mktemp -d)" && hold="$(cd "$hold" && pwd -P)" || { echo "release-gate: no temporary folder for $tag" >&2; status=1; continue; }
+  wt="$hold/$WORKTREE_DIR"
   git -C "$top" worktree add -q --detach "$wt" "$commit" || { echo "release-gate: no worktree for $tag" >&2; status=1; continue; }
   ledger="$wt/$LEDGER_PATH"; use_ledger=0
   # every suite by name, tests/live/ included: run.sh with no names leaves live/ out

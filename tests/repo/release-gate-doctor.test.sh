@@ -30,6 +30,7 @@ chmod +x "$repo/tests/run.sh"
 cat >"$repo/kit/bin/doctor" <<'STUB'
 #!/usr/bin/env bash
 echo "doctor $* in $(basename "$(pwd)")" >>"$FAKE_DOCTOR_LOG"
+[ -z "${FAKE_DOCTOR_PWD:-}" ] || pwd >"$FAKE_DOCTOR_PWD"
 echo "  FAIL fake doctor finding"
 exit "${FAKE_DOCTOR_RC:-0}"
 STUB
@@ -54,6 +55,15 @@ is "no suite is missing after the push" "" "$( cd "$repo" && kit/bin/checks/chec
 g commit -q --allow-empty -m c2; g tag v2
 out="$(tagpush v2)"; rc=$?; check "nothing to run, doctor passes" 0 "$rc"
 is "nothing to run: doctor still ran once" 1 "$(doctor_runs)"
+
+# a temporary folder behind a link, as on a Mac: doctor gets the real path
+readonly LINK_FOLDERS="$tmp/real" LINK="$tmp/link" SHIMS="$tmp/shims"
+mkdir "$LINK_FOLDERS" "$SHIMS"; ln -s "$LINK_FOLDERS" "$LINK"
+printf '#!/bin/sh\nmkdir "%s/hold" && echo "%s/hold"\n' "$LINK" "$LINK" >"$SHIMS/mktemp"; chmod +x "$SHIMS/mktemp"
+out="$(FAKE_DOCTOR_PWD="$tmp/doctor.pwd" PATH="$SHIMS:$PATH" tagpush v2)"; rc=$?; check "a linked temporary folder" 0 "$rc"
+is "a linked temporary folder: doctor runs at the real path" "$LINK_FOLDERS/hold/wt" "$(/bin/cat "$tmp/doctor.pwd")"
+is "a linked temporary folder: doctor ran once" 1 "$(doctor_runs)"
+is "a linked temporary folder: nothing is left in it" "" "$(/bin/ls "$LINK_FOLDERS")"
 
 # a failing doctor refuses the push
 export FAKE_DOCTOR_RC=$DOCTOR_FAIL_RC

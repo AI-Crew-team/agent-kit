@@ -28,9 +28,49 @@ brew tap AI-Crew-team/agent-kit https://github.com/AI-Crew-team/agent-kit.git
 brew install AI-Crew-team/agent-kit/agent-kit
 ```
 
-Without Homebrew, use the [install script](#linux) from step 2 of the Linux part. On a Mac it needs only `git` and `jq`.
+Without Homebrew, use the [install script](#other-linux-the-install-script), from its step 2. On a Mac it needs only `git` and `jq`.
 
 ### Linux
+
+One command installs agent-kit and the programs it needs. It is for x86_64 and aarch64 computers with one of the systems below. For any other Linux, use the [install script](#other-linux-the-install-script).
+
+Ubuntu 24.04 and 26.04, Debian 12 and 13:
+
+```sh
+d=$(mktemp -d) && chmod 755 "$d" && wget -qO "$d/agent-kit.deb" https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit_$(dpkg --print-architecture).deb && sudo apt-get update && sudo apt-get install "$d/agent-kit.deb"
+```
+
+If you are root, leave out `sudo`. A bare container has no `wget`, so run `apt-get update && apt-get install -y wget ca-certificates` there first.
+
+Fedora 44 and 45, RHEL 10, AlmaLinux 10 and Rocky Linux 10:
+
+```sh
+sudo dnf install https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit.$(uname -m).rpm
+```
+
+openSUSE Leap 16:
+
+```sh
+sudo rpm --import https://packages.ai-crew.dev/agent-kit.asc && sudo zypper install https://github.com/AI-Crew-team/agent-kit/releases/latest/download/agent-kit.$(uname -m).rpm
+```
+
+Alpine 3.22 and later, as root:
+
+```sh
+wget -qO /etc/apk/keys/agent-kit.rsa.pub https://packages.ai-crew.dev/apk/agent-kit.rsa.pub && echo https://packages.ai-crew.dev/apk/stable >>/etc/apk/repositories && apk -U add agent-kit
+```
+
+Then type `agent-kit`.
+
+The first install trusts HTTPS: the package comes from GitHub, and the signing key for openSUSE and Alpine comes from `packages.ai-crew.dev`. Updates are checked by signature.
+
+**Updates** come with your system's updates: `sudo apt update && sudo apt upgrade`, `sudo dnf upgrade`, `sudo zypper refresh && sudo zypper update`, or `apk -U upgrade` as root. Then type `agent-kit update` to move your accounts to the new version.
+
+**To remove it**, type `agent-kit remove` first and then remove the package. [Troubleshooting](reference/troubleshooting.md#remove-the-linux-package) has the command for each system.
+
+#### Other Linux: the install script
+
+Use this on a Linux that the list above does not name, such as Ubuntu 22.04, Debian 11 or RHEL 9.
 
 **Step 1.** Install the programs that agent-kit needs.
 
@@ -99,9 +139,9 @@ In T3 Code's settings, add another provider for that tool and put the printed fo
 
 ### First start
 
-1. With Homebrew, type `agent-kit` in a project folder. This first start downloads the kit. The script downloads it by itself.
+1. With Homebrew or a Linux package, type `agent-kit` in a project folder. This first start fetches the kit: Homebrew downloads it, and a Linux package already has it. The script downloads it by itself.
 2. The kit lists the settings folders your coding tools already use, and offers a new account to a tool that has none. All rows are ticked: press Enter to keep them all, or untick one with Space first. It connects each account to the brain in `~/brain`, and makes an empty one if you have none. A folder that has the kit already keeps its brain. For another choice, see [Choose a brain](#choose-a-brain) before you start. [Folders you already have](#folders-you-already-have) says what is found.
-3. With Homebrew, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
+3. With Homebrew or a Linux package, the list of accounts comes next. With the script, type `agent-kit` in a project folder to see it.
 4. Pick an account, and log in to your tool when it asks.
 5. In Codex and Grok, turn the kit's check on. The install names this step too:
    - **Codex:** type `/hooks` in a session and trust the entry with `command-guard`. Until then Codex skips it, and only the blocked commands in its own rules file are refused.
@@ -256,7 +296,7 @@ You choose when you add the account:
 
 The examples use Claude Code. For another tool, start the name with `codex`, `grok` or `antigravity`.
 
-**If you installed with Homebrew and have not started the kit yet,** `agent-kit add` as your first command makes only the account you name, with the brain you choose. A bare `agent-kit` would instead connect every account you pick to `~/brain`, except a folder that has the kit already. The install script does that as part of installing. To change the choice afterwards, see [Change an account's brain](#change-an-accounts-brain).
+**If you installed with Homebrew or a Linux package and have not started the kit yet,** `agent-kit add` as your first command makes only the account you name, with the brain you choose. A bare `agent-kit` would instead connect every account you pick to `~/brain`, except a folder that has the kit already. The install script does that as part of installing. To change the choice afterwards, see [Change an account's brain](#change-an-accounts-brain).
 
 ### Example 1: make a new brain
 
@@ -404,9 +444,13 @@ v0.0.6 is out (you have v0.0.5). Run: agent-kit update
 
 It asks GitHub at most once a day and in the background, so the line can first show the next time you run the command. If GitHub can't be reached or you are not signed in, nothing shows. In Claude Code the kit also tells you at the start of a session. You can [delay the message in the session](reference/commands.md#settings-for-this-computer) by some days.
 
-To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew installed with the kit. After the script, install them yourself.
+Some releases change the script that merges a release in your projects. The update then opens a merge request with the new script in each project where you turned on automatic merging, and prints its link. It replaces only a copy that nobody edited. In a project without checks on GitHub or GitLab, the request waits until the project's check has run, and the update prints where.
+
+To check that everything arrived, type `agent-kit check` in the terminal, or `/check-update` in a Claude Code session. `agent-kit check` takes a few minutes and needs `gitleaks` and `node`, which Homebrew or the Linux package installed with the kit. After the script, install them yourself.
 
 If you installed with Homebrew, `agent-kit update` is still the way to get a new version of the kit. `brew upgrade agent-kit` renews only the small command that starts it.
+
+With a Linux package, the new version of the kit comes with your system's updates, as under [Linux](#linux). `agent-kit update` then moves your accounts to it. The line about a newer version then shows after your system has installed the new package.
 
 ## Remove it
 
@@ -423,6 +467,8 @@ brew uninstall agent-kit
 ```
 
 `jq`, `gitleaks` and `node` stay if you had them before.
+
+With a Linux package, remove it after `agent-kit remove` too. [Troubleshooting](reference/troubleshooting.md#remove-the-linux-package) has the command for each system.
 
 If you want the kit back later, install it again. It asks which tools to set up and uses the account folders that are still there.
 
