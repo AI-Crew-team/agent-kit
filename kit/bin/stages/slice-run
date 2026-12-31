@@ -6,10 +6,12 @@
 #        kit/bin/stages/slice-run N --status | --ready | --merge ID | --interrupted ID
 #        kit/bin/stages/slice-run N --claim [ID] --parent BRANCH --worktree PATH --mode build [--take-over]
 #        kit/bin/stages/slice-run N --answer ID          the answer to a stopped slice's question on stdin
+#        kit/bin/stages/slice-run N --halt
 #   A call starts what is ready, waits up to --timeout seconds (default 540) until a slice is merged or stopped, prints the
 #   state and exits; run it again while the last line says `run again`. There is no daemon. The state is in
 #   <handoff folder>/slice-run/, and a later call needs none of the flags of the first one; a flag that contradicts it is
-#   refused. One call per item at a time.
+#   refused. The runner, provider, model and --loop may change while no slice is running or
+#   checking; the parent, worktree and mode never. One call per item at a time.
 #   The order: the `## Build order` of the item's planning handoff (stages/build-order), else --snapshot FILE with the lines
 #   `<id> <open|closed> <blocker ids, comma separated, or -> <title>`, tab separated. A slice starts when every slice it
 #   comes after is merged or closed, at most 3 at once. Every slice needs brief.md in <handoff folder>/<slice>/.
@@ -17,6 +19,9 @@
 #   docs/slice-worker.md and writes result.md; a failed one is replaced once. A slice is merged into the parent branch,
 #   in the parent worktree, only with its head as result.md names it, a last review that ends `Verdict: merge`, and a
 #   passed check of the head and of the merge. A refused slice goes back to its worker at most twice.
+#   --halt stops the claude workers (by PID and start time) and leaves their slices ready: the next call goes on with the
+#   same attempt on the same branch. A t3 thread cannot be stopped from here: it prints `interrupt <slice> <thread>` and
+#   changes nothing. A claude worker gets a Lanify note; one that a person stopped from Lanify is never replaced.
 #   --ready lists what could start and what waits. --claim makes a branch and a worktree for a session that builds the
 #   slice itself; --merge merges it. --interrupted says that the thread named by an `interrupt` line was stopped.
 #   Output: one line per slice `<id> <state> <thread or pid or -> <title>`, then the last line.
@@ -29,11 +34,11 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_STOPPED=5
-readonly HELP_LINES='2,29p'
+readonly HELP_LINES='2,34p'
 readonly TOOL=slice-run
-readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID]|--merge ID|--answer ID|--interrupted ID"
+readonly USAGE="usage: slice-run N [--mode build|ship --parent BRANCH --worktree PATH --runner t3|claude ...] | N --status|--ready|--claim [ID]|--merge ID|--answer ID|--interrupted ID|--halt"
 readonly DEFAULT_TIMEOUT=540 DEFAULT_POLL=2 DEFAULT_STAGE_TIMEOUT=5400 DEFAULT_STALL=1200
-readonly MAX_RUNNING=3 MAX_ATTEMPTS=2 MAX_FIXES=2
+readonly MAX_ATTEMPTS=2 MAX_FIXES=2
 readonly KEY_STAGE_TIMEOUT=.loop.stage_timeout KEY_STALL=.loop.stall
 readonly WHOLE_RE='^[0-9]+$'
 readonly RUN_DIR=slice-run RUN_FILE=run.json SNAPSHOT_FILE=snapshot LOCK_DIR=lock LOCK_PID_FILE=pid
@@ -73,7 +78,7 @@ while [ $# -gt 0 ]; do
       printf -v "o_${1#--}" '%s' "$2"; shift "$PAIR_WORDS" ;;
     --loop) o_loop=1; shift ;;
     --take-over) take_over=1; shift ;;
-    --status|--ready) set_action "${1#--}"; shift ;;
+    --status|--ready|--halt) set_action "${1#--}"; shift ;;
     --claim)
       set_action claim; shift
       case "${1:-}" in ""|-*) ;; *) target="$1"; shift ;; esac ;;
@@ -115,6 +120,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+[ "$action" != halt ] || [ -f "$STATE/$RUN_FILE" ] || exit "$EXIT_OK"   # nothing was ever started
 load_config
 load_order
 case "$action" in
@@ -137,4 +143,5 @@ case "$action" in
   merge) merge_one "$target" ;;
   answer) answer "$target" ;;
   interrupted) interrupted "$target" ;;
+  halt) halt_slices ;;
 esac
