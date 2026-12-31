@@ -26,15 +26,34 @@ sr_missing() {   # red until the driver exists: one line, not one per check
   [ -x "$SR" ] || { echo "  kit/bin/stages/slice-run is missing or not executable"; exit 1; }
 }
 
+# Every git call and every write of a suite stays inside its temp folder: a folder read from a failed call is empty, and
+# `git -C ""` or `cd ""` would then act on the checkout the suite runs from.
+sr_own() {   # sr_own FOLDER: end the scene, with one line, unless FOLDER is inside this run's temp folder
+  local real="" name="${S:-suite}"
+  [ -z "$1" ] || real="$(cd "$1" 2>/dev/null && pwd -P)"
+  if [ -n "$tmp" ]; then case "$real/" in "$tmp"/*) return 0 ;; esac; fi
+  echo "  ${name##*/}: refused git or a write in '$1': not a folder inside the test's temp folder" >&9
+  echo x >>"$tmp/failed"
+  exit 1
+}
+git() {
+  local dir="$PWD"
+  [ "${1:-}" != -C ] || dir="${2:-}"
+  sr_own "$dir"
+  command git "$@"
+}
+
 sr_setup() {
-  tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
+  tmp="$(mktemp -d)" || exit 1
+  tmp="$(cd "$tmp" && pwd -P)"
+  exec 9>&2   # sr_own's line gets out of a call whose own stderr is thrown away
   export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
   export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=t@example.invalid
   unset AGENT_KIT_PROJECT T3CODE_THREAD_ID CLAUDE_CONFIG_DIR
   local v; for v in $(env | sed -n 's/=.*//;/^AGENT_KIT_LOOP_/p;/^AGENT_KIT_SLICE_/p'); do unset "$v"; done
   mkdir -p "$HOME" "$tmp/bin"
   : >"$tmp/pids"
-  REAL_GIT="$(command -v git)"; export REAL_GIT
+  REAL_GIT="$(type -P git)"; export REAL_GIT
   export SR_SRC="$src"
   write_stubs
   trap sr_cleanup EXIT
@@ -55,6 +74,11 @@ write_stubs() {
 #!/usr/bin/env bash
 # worker SCENE SLICE ATTEMPT SLICEDIR PARENT CALL, run in the slice's worktree. Exit 0 ended, 1 died.
 S="$1" slice="$2" attempt="$3" dir="$4" parent="$5" call="$6"
+here="$(pwd -P)"
+case "${S:+$here}" in
+  "${S%/*}"/*) ;;
+  *) echo "stub worker: not in the test's temp folder: $here" >>"$S/violations"; exit 1 ;;
+esac
 readonly NAP=0.2 HOLD_NAPS=200 SLOW_STEPS=7 SLOW_NAP=1 KEPT=30
 echo "$$" >>"$S/../pids"
 if [ -f "$S/active.$slice" ] && kill -0 "$(cat "$S/active.$slice")" 2>/dev/null; then echo "two workers on $slice" >>"$S/violations"; fi
@@ -257,6 +281,7 @@ release() { : >"$S/release${1:+.$1}"; }
 
 # sr ARGS...: one call of the driver from the main folder, ended by an alarm so that no call hangs a suite. Sets out, rc.
 sr() {
+  sr_own "$repo"
   (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$@" </dev/null >"$S/out" 2>"$S/err") &
   echo "$!" >"$S/driver.pid"
   wait "$!" 2>/dev/null; rc=$?
@@ -307,7 +332,7 @@ parent_kept() {   # the parent branch is never rebased
 # scenes NAME...: each function scene_NAME in its own subshell, side by side. Sets fails.
 scenes() {
   local n
-  for n in "$@"; do ( "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 & done
+  for n in "$@"; do ( exec 9>&1; "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 & done
   wait
   for n in "$@"; do cat "$tmp/$n.log"; done
   fails=0; [ ! -f "$tmp/failed" ] || fails="$(grep -c . "$tmp/failed")"

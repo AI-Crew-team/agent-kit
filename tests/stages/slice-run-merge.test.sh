@@ -7,6 +7,7 @@ source "$src/tests/lib/slice-run-lib.sh"
 readonly SETTLE_NAPS=100 NAP=0.2 SESSION_ONE=thr-session-one SESSION_TWO=thr-session-two CHECKS_AFTER_CRASH=1
 sr_missing
 sr_setup
+cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
 settle() { local i=0; while ! "$@" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt "$SETTLE_NAPS" ] || return 1; sleep "$NAP"; done; }
 # every commit on the parent's own line passes the check: a failed merge is taken out again
@@ -163,6 +164,7 @@ scene_dirty_parent() {
 # --- sessions as workers -----------------------------------------------------------------------------------------------------
 claim() { local who="$1"; shift; T3CODE_THREAD_ID="$who" sr "$ITEM" --claim "$@" --parent "$PARENT" --worktree "$pwt" --mode build --snapshot "$S/snapshot"; }
 work_in() {   # work_in SLICE FILE WORKTREE: what a session does in its claim: a commit, a review and a result
+  sr_own "$3"
   echo "$1" >"$3/$2"; git -C "$3" add "$2"; git -C "$3" commit -qm "slice $1"
   printf 'Verdict: merge\n' >"$H/$1/review-1.md"
   printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(rec "$1" attempt_id)" "$(git -C "$3" rev-parse HEAD)" >"$H/$1/result.md"

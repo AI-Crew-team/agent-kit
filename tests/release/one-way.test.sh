@@ -27,7 +27,7 @@ readonly ID_PAIR=10
 readonly ID_BARE=11
 readonly ID_SLICE=8
 readonly KEY_ID=ABC-7
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT

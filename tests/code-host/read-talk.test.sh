@@ -15,7 +15,7 @@ readonly T_0900="2026-01-10T09:00:00Z"
 readonly T_1100="2026-01-10T11:00:00Z"
 readonly T_1200="2026-01-10T12:00:00Z"
 readonly T_1300="2026-01-10T13:00:00Z"
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT AGENT_KIT_READER_TIMEOUT
 rt="$src/kit/bin/host/read-talk"

@@ -15,7 +15,7 @@ readonly NO_ITEM=99
 readonly WHY="adds the endpoint"
 readonly TAB=$'\t'
 readonly GATE="$src/kit/bin/gates/prerequisites"
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 
 app=""; api=""; web=""; world=0
 # trio: `app` with the approved feature, which needs FIRST and THIRD in api and SECOND in web. web knows app as `shop`.

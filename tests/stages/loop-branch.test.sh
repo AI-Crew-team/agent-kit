@@ -7,7 +7,7 @@ readonly OK=0 NO=1 USAGE=2
 readonly DEV=develop PROD=production DEFAULT=main
 readonly BRANCH='feature/12-x--13' LOOKALIKE='feature/12-x--14' NESTED='a/b' FLAT='a-b' PERCENT='a%2Fb'
 readonly TIME_RE='20[0-9]{2}-[0-9]{2}-[0-9]{2}|[0-9]{10}'
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 unset AGENT_KIT_PROJECT AGENT_KIT_LOOP

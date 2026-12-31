@@ -28,7 +28,7 @@ readonly EFFECT_WORD="One-way effect: later (not one of the three words)"
 readonly OUT_PROD="one-way, effect in production: $WHAT"
 readonly OUT_TWO=two-way
 readonly ASK_PREFIX="ask: "
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 owa="$src/kit/bin/gates/one-way-ask"

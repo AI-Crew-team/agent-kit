@@ -12,7 +12,7 @@ readonly SUMMARY='A made-up summary' OWN_TITLE='Owner three' OWN_BODY='The owner
 readonly DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
 tool="$src/kit/bin/stages/children-snapshot"
 [ -x "$tool" ] || { echo "  kit/bin/stages/children-snapshot is missing or not executable"; exit 1; }
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; mkdir -p "$HOME"
 unset AGENT_KIT_PROJECT AGENT_KIT_READER_TIMEOUT
 export TD="$tmp/tracker-data" TMPDIR="$tmp/tmpdir"; mkdir -p "$TD" "$TMPDIR"

@@ -63,7 +63,7 @@ has "project-adapter: the tracker.size row names item-size" 'item-size' "$(grep 
 has "kit/README.md names item-size" 'item-size' "$(flat kit/README.md)"
 
 # --- the routes on a fixture project with the file tracker ---------------------------------------------------------------
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT

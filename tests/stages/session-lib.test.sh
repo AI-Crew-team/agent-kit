@@ -3,7 +3,7 @@
 # stages/loop (kill_tree by PID and start time). Only processes this suite starts are signalled.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly CMD_EXIT=7 NAPS=100 NAP=0.1 LONG_SECONDS=20 SOON_SECONDS=5 SPACED='two words'
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"
 started=()
 cleanup() {   # by PID, and only while that PID still runs what this suite started
   local p

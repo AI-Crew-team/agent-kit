@@ -8,6 +8,7 @@ readonly LONG_QUESTION_CHARS=600 QUESTION_MAX=400 QUEUE_HOLD=8 HOLDER_LEAD=1 SET
 readonly QUEUE_LINE_RE='^[0-9]+( [0-9]+)+'
 sr_missing
 sr_setup
+cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 
 order_of() { grep -oE '^(t3 start|claude) slice=[0-9]+' "$S/calls.log" | sed 's/.*=//' | tr '\n' ' '; }
 launched_before() {   # launched_before FIRST LATER: and FIRST was merged when LATER's branch was cut

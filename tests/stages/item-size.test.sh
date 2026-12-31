@@ -10,7 +10,7 @@ readonly ITEM=12 OTHER=13 KEYED=ABC-7 NO_FOLDER=99
 readonly TAB=$'\t'
 readonly AGENT_LINE='agent: ask the tracker about item <N>'
 readonly DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT

@@ -6,6 +6,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/slice-run-lib.sh"
 sr_missing
 sr_setup
+cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID AGENT_KIT_SESSION_ID AGENT_KIT_LOOP
 
 readonly T3_ONE=thr-one T3_TWO=thr-two T3_THREE=thr-three T3_GONE=thr-gone
@@ -22,6 +23,7 @@ item() {
   scene "$@"
   shift
   [ "$#" -gt 0 ] || set -- ${SL_A}:-
+  sr_own "$H"
   rm -f "$H"/*/brief.md
   { printf 'Spec: approved\n\n## Build order\n\n'
     for s in "$@"; do
@@ -58,16 +60,18 @@ ready_line() { printf '%s\t%s slice %s' "$1" "$TITLE_MARK" "$1"; }
 waits_line() { printf 'waits\t%s\t%s' "$1" "$2"; }
 no_record() { [ ! -e "$H/slice-run/$1.json" ] || [ "$(rec "$1" state)" != running ] || say "slice $1 has a running record after a refusal"; }
 # commit_in ID FILE CONTENT: a commit in the slice's claimed worktree. CWT holds the worktree of the last claim by take.
-commit_in() { echo "$3" >"$CWT/$2"; git -C "$CWT" add "$2"; git -C "$CWT" commit -qm "slice $1: $2"; }
+commit_in() { sr_own "$CWT"; echo "$3" >"$CWT/$2"; git -C "$CWT" add "$2"; git -C "$CWT" commit -qm "slice $1: $2"; }
 # verdict ID VERDICT: what the session leaves in the slice folder after a round: brief, the next review and the result.
 verdict() {
+  sr_own "$H"
   local d="$H/$1" k=1
   mkdir -p "$d"; printf 'brief of %s\n' "$1" >"$d/brief.md"
   while [ -e "$d/review-$k.md" ]; do k=$((k + 1)); done
   printf 'Review\n\n%s\n' "$2" >"$d/review-$k.md"
   printf 'Result: done\nAttempt: %s\nHead: %s\nQuestion: \n' "$(rec "$1" attempt_id)" "$(git -C "$CWT" rev-parse HEAD)" >"$d/result.md"
 }
-take() { claim "$1"; want_rc "$EXIT_OK"; CWT="$(said worktree)"; }   # take ID: claim it and keep its worktree
+# take ID: claim it and keep its worktree; a claim that gave none ends the scene here.
+take() { claim "$1"; CWT="$(said worktree)"; sr_own "$CWT"; want_rc "$EXIT_OK"; }
 built() { take "$1"; commit_in "$1" "slice-$1.txt" work; verdict "$1" 'Verdict: merge'; }
 parent_tip() { git -C "$repo" rev-parse "$PARENT"; }
 parent_clean() { [ -z "$(git -C "$pwt" status --porcelain)" ] || say "the parent worktree is not clean: $(git -C "$pwt" status --porcelain | tr '\n' ' ')"; }
@@ -212,6 +216,7 @@ scene_merge_conflict() {
   # the session brings the parent into its slice branch, repairs, has it reviewed again and calls --merge again
   CWT="$second"
   git -C "$CWT" merge -q --no-edit "$PARENT" >/dev/null 2>&1
+  sr_own "$CWT"
   echo both >"$CWT/shared.txt"; git -C "$CWT" add shared.txt; git -C "$CWT" commit -qm repair
   verdict ${SL_B} 'Verdict: merge'
   merge ${SL_B}; want_rc "$EXIT_OK"; merged_really ${SL_B}; merged_really ${SL_A}; parent_kept; no_launch

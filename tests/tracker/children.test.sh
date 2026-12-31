@@ -7,7 +7,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/lanify-stub.sh"
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2
 readonly TAB=$'\t' ITEM=12 HTTP_SERVER_ERROR=500
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; stubpid=""
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; stubpid=""
 trap '[ -n "$stubpid" ] && kill "$stubpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; mkdir -p "$HOME"
 unset AGENT_KIT_PROJECT

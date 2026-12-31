@@ -17,7 +17,7 @@ readonly MAX_CHARS=300
 readonly MAX_ENTRIES=12
 readonly TRIES=2
 readonly HANG_BOUND=15
-tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d)" || exit 1; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset AGENT_KIT_PROJECT AGENT_KIT_READER_TIMEOUT
 ri="$src/kit/bin/host/read-item"
