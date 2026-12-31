@@ -39,7 +39,7 @@ If it says that your download is newer than the package, your download stays as 
 
 ### "found none of Claude Code, Codex, Antigravity or Grok"
 
-Install one of the supported tools first ([Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download)) and check that you can start it in the terminal. Then type `agent-kit` again if you used Homebrew, or paste the script line again.
+Install one of the supported tools first ([Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex), [Grok](https://docs.grok.com/build/overview) or [Antigravity](https://antigravity.google/download)) and check that you can start it in the terminal. Then type `agent-kit` again if you used Homebrew or a Linux package, or paste the script line again.
 
 ### "the download failed"
 
