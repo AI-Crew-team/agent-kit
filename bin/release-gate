@@ -5,7 +5,9 @@
 # the main tree (other sessions' work) neither help nor break the run. Each suite that passes is recorded. A tag commit
 # without kit/bin/checks/check-ledger, or a ledger that cannot answer, runs every suite.
 # It then runs the full kit/bin/doctor (no options) in that worktree, once, after the suites, and refuses the push when it fails;
-# a tag commit without kit/bin/doctor skips it. A suite is read from the second field of a `pass <suite> <N>s` line.
+# a tag commit without kit/bin/doctor skips it. A doctor that passed is recorded in the ledger for the tree (identity
+# release-doctor) and not run again on the same tree; a failing one is never recorded, and without a ledger, or one that
+# cannot answer, doctor runs. A suite is read from the second field of a `pass <suite> <N>s` line.
 # It also runs bin/lint-shell over every shell file there, since a commit lints only its staged files.
 # A push without a tag runs nothing here. Commits run no suite; bin/tests-affected runs the affected ones while working.
 # Reads git's pre-push lines on stdin: <local ref> <local sha> <remote ref> <remote sha>.
@@ -24,7 +26,11 @@ readonly SUITE_FIELD=2
 readonly FAIL_LINE='^FAIL '
 readonly LINT_PATH=bin/lint-shell
 readonly DOCTOR_PATH=kit/bin/doctor
+readonly DOCTOR_IDENTITY=release-doctor
 top="$(git rev-parse --show-toplevel)" || exit 1
+# a push from a linked worktree sets GIT_DIR: left in place, the ledger is read for that worktree's commit, not the tag's
+# shellcheck disable=SC2046  # one word per variable
+unset $(git rev-parse --local-env-vars)
 status=0
 while read -r lref lsha _rref _rsha; do
   case "$lref" in "$TAG_REFS"*) ;; *) continue ;; esac
@@ -67,9 +73,16 @@ while read -r lref lsha _rref _rsha; do
     status=1
   fi
   # the full doctor stays at the tag push; a commit runs doctor --staged
-  if [ -x "$wt/$DOCTOR_PATH" ] && ! (cd "$wt" && "$DOCTOR_PATH"); then
-    echo "release-gate: doctor fails on $tag; push refused" >&2
-    status=1
+  if [ -x "$wt/$DOCTOR_PATH" ]; then
+    if [ -x "$ledger" ] && (cd "$wt" && "$ledger" has --tree --identity "$DOCTOR_IDENTITY") >/dev/null 2>&1; then
+      echo "release-gate: doctor passed on these files already; not run again for $tag"
+    elif (cd "$wt" && "$DOCTOR_PATH"); then
+      [ ! -x "$ledger" ] || (cd "$wt" && "$ledger" "$LEDGER_RECORD" --tree --identity "$DOCTOR_IDENTITY") >/dev/null 2>&1 ||
+        echo "release-gate: the pass of doctor was not recorded, so the next push runs it again" >&2
+    else
+      echo "release-gate: doctor fails on $tag; push refused" >&2
+      status=1
+    fi
   fi
   rm -f "$wt/../$RUN_OUT"
   git -C "$top" worktree remove --force "$wt"; rmdir "$(dirname "$wt")" 2>/dev/null

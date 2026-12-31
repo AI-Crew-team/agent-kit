@@ -18,6 +18,16 @@ The kit is developed, tested and released in this repository. It is written for 
 - The suites of the code checks that need oxlint or Vue skip without them. To run them, set `AGENT_KIT_TEST_NODE_MODULES` to a `node_modules` folder that holds `oxlint` and `vue`; it is only read. Set it for a release run too (the tag push); nothing sets it for you.
 - `.github/workflows/windows.yml` runs the kit on a real Windows computer, for branches with `windows` in their name.
 
+## Release
+
+This repository releases with `bin/release`, not with the kit's `/release` skill. Start when the owner's latest message is `release vX` (`vX.Y.Z-rcN` is a rehearsal), on a Mac, on a clean checkout of the tip of `main`:
+
+1. `bin/release check vX`, in the background.
+2. `git push origin vX`, as a call of its own, so the push guard judges it by the owner's word. The pre-push hook runs the release gate.
+3. `bin/release finish vX`, in the background.
+
+Exit 3 from `finish` means the run waits for the approval: give the owner the link and the click it prints. After the click, run `finish vX` again (`--wait` polls until the click). After a failure, fix what it names and run the command it prints; it goes on from there. [CONTRIBUTING.md](CONTRIBUTING.md#release) has what each call does.
+
 ## Set up a clone
 
 ```sh
