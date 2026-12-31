@@ -4,6 +4,7 @@
 #
 # The WHOLE message has to be in this short list, or it approves nothing: yes, thanks and the like; "merge", alone or with
 # it, them, all, both or requests; "don't merge 9" beside a named order; one further everyday order without a number.
+# Once, at the start: a report of a finished step ("merged !9, merge"); its requests are not approved by the message.
 use strict;
 use warnings;
 use Encode qw(decode encode);
@@ -23,8 +24,11 @@ my $PURPOSE = qr/(?:\s+on\s+$MODEL)?(?:\s+to\s+(?:fix|solve|check|do|handle)\s+(
 my $ORDER = qr/(?:continue(?:\s+with\s+(?:the\s+)?(?:next|rest)(?:\s+one)?)?(?:\s+with\s+it)?|carry\s+on|run\s+\/[a-z][a-z-]*|(?:release|deploy|push|ship|report|tell\s+me)(?:\s+(?:it|them|this))?|(?:run|open|start|create|make|launch|spawn|do|send|write|update|check|finish|move|add|fix)\s+(?:(?:it|them)\b|$NOUN$PURPOSE)|(?:close|delete|remove|clean\s+up)\s+$NOUN$PURPOSE)/i;
 my $FURTHER = qr/(?:after\s+the\s+merge\b\s*,?\s*)?$ORDER(?:[\s,]+(?:please|pls|now|thanks)\b)*/i;
 
+my $REFS = qr/$REF(?:(?:\s*,\s*|\s+and\s+)$REF)*/i;
+my $REPORT = qr/^\s*(?:(?:i(?:\x27ve|\s+have)?|we)\s+)?(?:already\s+)?(?:merged|done|finished|deployed|released|landed)(?:\s+(?:it|them|that|($REFS)))?(?:\s*[,.]|[ \t]*\n|\s+and\b)/i;
+
 # (\%read) for TEXT, or nothing when any part of it is not read. yes: it says yes; merge: it says merge; all, both: the
-# words; ids: named by a merge; loose: named on their own; no: named by a refusal.
+# words; ids: named by a merge; loose: named on their own; no: named by a refusal; done: named by the report.
 sub read_message {
   my ($t) = @_;
   my $chars = decode('UTF-8', $t);
@@ -40,9 +44,11 @@ sub read_message {
   return if $t =~ /\?/;
   # A picking word beside a number: which one is meant is not parsed.
   return if $t =~ /\b(?:only|just|except|alone|but\s+not)\b/i && $t =~ /\d/;
-  my %m = (yes => 0, merge => 0, all => 0, both => 0, ids => [], loose => [], no => []);
+  my %m = (yes => 0, merge => 0, all => 0, both => 0, ids => [], loose => [], no => [], done => []);
   my $orders = 0;
   my $ids = sub { return map { uc } $_[0] =~ /($ID)/g };
+  my $reported = $t =~ s/$REPORT//;
+  push @{ $m{done} }, $ids->($1) if $reported && defined $1;
   for my $sentence (split /(?:[;]|!(?!\d)|(?<!\d)\.|\.(?!\d))+|\n+/, $t) {
     (my $s = $sentence) =~ s/^[\s,:()*_-]+|[\s,:()*_-]+$//g;
     next unless $s =~ /\S/;
@@ -77,6 +83,8 @@ sub read_message {
     }
   }
   return if $orders > 1;
+  # What follows a report has to be an approval by itself.
+  return if $reported && !($m{yes} || $m{merge} || $m{all} || $m{both});
   return \%m;
 }
 
@@ -88,6 +96,10 @@ sub main {
   my $m = defined $t && read_message($t) or return 1;
   return 1 unless $m->{merge} && !$m->{both};
   my %named = map { $_ => 1 } @{ $m->{ids} } ? @{ $m->{ids} } : @{ $m->{loose} };
+  # A request reported as finished is not approved.
+  my $count = keys %named;
+  delete @named{ @{ $m->{done} } };
+  return 1 if $count && !%named;
   # A refusal stands only beside a named order, and may not take back what that order names.
   my $number = sub { (my $n = $_[0]) =~ s/^(?:REQUESTNO|LINK\d+)-//; return $n };
   my %refused = map { $number->($_) => 1 } @{ $m->{no} };

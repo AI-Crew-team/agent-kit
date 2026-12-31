@@ -19,12 +19,12 @@ Type "merge". "merge #6" or "merge PR 12" allows only that one. The whole messag
 
 In Claude Code, also inside T3 Code, you approve once. When the agent asks "Can I merge these?" with links, "yes" or numbered answers approve those requests at the commits shown. The approval stays until the requests are merged, and a new commit needs a new one. Four rules:
 
-1. A stop word anywhere in a later message cancels every approval, also "stop the dev server" or "why did it stop?": stop, wait, hold, pause, halt, hang on, cancel, abort, revert, undo, roll back, withdraw, revoke, retract, rescind, never mind, not yet, not now, scratch that, forget it, call it off, take it back, second thoughts, changed my mind. A "no", "don't merge" or "merge later" cancels too. **"stop" is the sure way.**
+1. A stop word anywhere in a later message cancels every approval, also "stop the dev server" or "why did it stop?": stop, wait, hold, pause, halt, hang on, cancel, abort, revert, undo, roll back, withdraw, revoke, retract, rescind, withhold, suspend, freeze, never mind, not yet, not now, not today, hang tight, skip the merge, scratch that, forget it, call it off, take it back, second thoughts, changed my mind. A "no", "don't merge" or "merge later" cancels too. **"stop" is the sure way.**
 2. "only", "just", "except", "but not" or "alone" beside a request number or link cancels every approval.
 3. An approval counts only when the whole message is one.
-4. "merge" after a stop approves what the agent last asked about, and lasts like any other approval.
+4. "merge" after a stop approves the requests the agent named last, and lasts like any other approval.
 
-A bare "merge" never covers more than the last question asked for, and leaves out what you refused since.
+A bare "merge" never covers more than the requests the agent named last, at the commits they had then, and leaves out what you refused since. A number without a link counts in the repository the agent asked from; from outside one, it has to give the link.
 
 A message that only names a request takes that one back ("close #9"). Other messages keep the approval: after "tests are red" the hook does not stop the merge, the agent has to. In Codex, Grok and Antigravity only your latest message counts, and it has to say "merge". Tags, releases and pushes to long-lived branches need the word in your latest message in every tool. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
 

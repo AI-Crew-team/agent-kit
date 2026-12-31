@@ -77,7 +77,8 @@ readonly TAGS_LIB=../push-guard/tags.sh
 readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
 readonly GRANTS_LIB=grants.sh
-readonly BEYOND_QUESTION="the owner's word does not cover this: the last question did not ask for it, or they took it back since."
+readonly BEYOND_QUESTION="the owner's word does not cover this: your last message that names requests did not name it, or they took it back since."
+readonly ASK_WITH_LINK="A number alone counts only in the repository it was asked from, and this one was asked from outside any: ask again with the request's link."
 readonly ASK_BOTH="The owner answered \"both\", but the question before it did not name exactly two requests."
 readonly WORKING_WORDS="\"merge\", \"merge !6\" or \"merge !6 and !7\" (with their own numbers), or \"yes\" to the question code-host ask prints"
 readonly QUOTE_CHARS=80
@@ -482,6 +483,14 @@ check() {
     reason="$(land_reason "$cmd" "$transcript" "$names")" || exit 1
   fi
   if [ -z "$reason" ] && [ -n "$merges" ]; then reason="$(request_reason "$cmd" "$merges" "$transcript" "$subagent" "$names")" || exit 1; fi
+  # A bare "merge" covers what the latest naming message asked for, less what was refused since, at its commits.
+  GRANT_WORD_AT=""
+  if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
+    grants_read "$transcript" "$names" || exit 1
+    if beyond_question "$merges" "$landings"; then
+      reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
+    fi
+  fi
   # Where the hook holds no command and the owner approved nothing, it stays silent; a running /auto-ship merges its own
   # request as before, since the run commits after the word by design.
   # shellcheck disable=SC2086  # the branch names are separate arguments
@@ -490,13 +499,6 @@ check() {
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
     [ -z "$reason" ] || worded=1
   fi
-  # A bare "merge" covers what the last question asked for, less what was refused since.
-  if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
-    grants_read "$transcript" "$names" || exit 1
-    if beyond_question "$merges" "$landings"; then
-      reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
-    fi
-  fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.
   if [ -n "$reason" ] && [ -n "$merges$landings" ]; then
     GRANT_SEEN="" GRANT_WHY=""
@@ -504,6 +506,7 @@ check() {
     if all_granted "$merges" "$landings" "$names" "$lands_here"; then reason=""
     # With the word there and only the commit in question, that deny says what to do.
     elif [ -z "$worded" ]; then reason="$(granted_reason "$cmd" "$reason")"; fi
+    [ -z "$reason" ] || [ -z "$GRANT_UNBOUND" ] || reason="$reason $ASK_WITH_LINK"
   fi
   if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
   [ -n "$reason" ] || return 0

@@ -100,7 +100,7 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
         printf 'no reviewed commit is recorded for request %s. Next step, you (the agent): record the commit with kit-bin/gates/reviewed set --branch <branch> --cr %s and run the same command again. Do not ask the owner: their word still holds when the commit is older than it' "$ref" "$ref"; return 0; }
       # The tool merges the newest recorded commit: an earlier approval covers it only when that is the one it was given for.
       # The tool itself compares with the latest message's time, which is later than this approval.
-      if [ -n "$REVIEW_GRANT" ] && ! { sha="$(REVIEW_STRICT=""; reviewed_in "$dir" show "${select[@]}" --head 2>/dev/null)" &&
+      if [ -n "$REVIEW_GRANT$GRANT_WORD_AT" ] && ! { sha="$(REVIEW_STRICT=""; reviewed_in "$dir" show "${select[@]}" --head 2>/dev/null)" &&
           reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" >/dev/null 2>&1; }; then
         printf 'request %s holds another commit than the one the owner approved. Next step, you (the agent): ask once more for this request, with the question kit-bin/host/code-host ask prints' "$ref"
       fi ;;
@@ -150,7 +150,7 @@ land_review() {   # land_review KIND FOLDER TARGET REWRITTEN WORD
 # commit, or nothing.
 review_reason() {
   local cmd="$1" merges="$2" landings="$3" word why="" kind ref repo runs_in pin dir target rewritten
-  word="$(owner_last_time "$4")"
+  word="${GRANT_WORD_AT:-$(owner_last_time "$4")}"
   while IFS=$'\x1f' read -r kind ref _ repo runs_in pin; do
     [ -n "$kind" ] || continue
     why="$(merge_review "$kind" "$ref" "$repo" "$runs_in" "$pin" "$word")" || return 1

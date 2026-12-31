@@ -61,16 +61,17 @@ gl_open() {
 }
 for r in ra rb rc rd; do mk_repo "$r" "$GL_HOST"; done
 gl_open ra "$A"; gl_open rb "$B"; gl_open rc "$C"; gl_open rd "$D"
-readonly REPO_OF=(- ra rb rc rd)
+# Each request has its repository and branch; `one_repo` puts A, B and C on three branches of one.
+REPO_OF=(- ra rb rc rd) NAME_OF=(- ra rb rc rd)
 LA="$(gl_link ra "$A")"; LB="$(gl_link rb "$B")"; LC="$(gl_link rc "$C")"; LD="$(gl_link rd "$D")"
 forget_records() { local r; for r in ra rb rc rd; do rm -rf "$tmp/$r/.git/agent-kit"; done; rm -f "$FAKE_HOST/merged"; }
 record() {   # record NUMBER...: the head of each request is on record, as `code-host ask` leaves it
   local n r
-  for n in "$@"; do r="${REPO_OF[$n]}"; (cd "$tmp/$r" && "$REVIEWED" set --branch "feat/$r" --cr "$(gl_link "$r" "$n")" >/dev/null) || fails=$((fails + 1)); done
+  for n in "$@"; do r="${REPO_OF[$n]}"; (cd "$tmp/$r" && "$REVIEWED" set --branch "feat/${NAME_OF[$n]}" --cr "$(gl_link "$r" "$n")" >/dev/null) || fails=$((fails + 1)); done
 }
 merge_cmd() {   # merge_cmd NUMBER [SHA]
   local r="${REPO_OF[$1]}"
-  printf 'cd %s && glab mr merge %s --sha %s' "$tmp/$r" "$1" "${2:-$(head_of "$r")}"
+  printf 'cd %s && glab mr merge %s --sha %s' "$tmp/$r" "$1" "${2:-$(git -C "$tmp/$r" rev-parse "feat/${NAME_OF[$1]}")}"
 }
 
 # --- Transcript records as Claude Code writes them. ----------------------------------------------------------------------
@@ -673,6 +674,139 @@ for branch in staging production release/1; do
   add "$(says "Can I merge $LA?")" "$(owner yes)"; held "a yes for a release ($branch)" "$A"
   git -C "$tmp/ra" branch -D -q "$branch"
 done
+
+# --- The latest agent message that names requests bounds a bare "merge". ------------------------------------------------
+notice() { rec user '{"role": "user", "content": "<task-notification>done</task-notification>"}' '{"origin": {"kind": "task-notification"}}'; }
+# said_merge ROW FIRST MESSAGE...: the owner's messages after the agent's FIRST, with and without an agent "ok" between
+# them. Only A merges, as the latest message and again after "thanks".
+said_merge() {
+  local row="$1" first="$2" between w; shift "$NOW_AND_LATER_ARGS"
+  for between in ok ''; do
+    setup "$first"
+    for w in "$@"; do add "$(owner "$w")"; [ -z "$between" ] || [ "$w" = merge ] || add "$(says "$between")"; done
+    pass "$row ($between)" "$A"; held "$row ($between)" "$B" "$C"
+    add "$(says ok)" "$(owner thanks)"; pass "$row ($between), later" "$A"; held "$row ($between), later" "$B" "$C"
+  done
+}
+# owner_said FIRST MESSAGE...: the same messages in one session, with an agent "ok" between them when BETWEEN is set.
+owner_said() {
+  local first="$1" w n=0; shift
+  setup "$first"
+  for w in "$@"; do [ "$n" = 0 ] || [ -z "$BETWEEN" ] || add "$(says "$BETWEEN")"; add "$(owner "$w")"; n=1; done
+}
+# new_commit NUMBER: a commit after the question, on record.
+new_commit() {
+  local dir="$tmp/${REPO_OF[$1]}"
+  git -C "$dir" checkout -q "feat/${NAME_OF[$1]}"; old_head="$(git -C "$dir" rev-parse HEAD)"
+  GIT_COMMITTER_DATE="$(now)" git -C "$dir" commit -q --allow-empty -m 'after the question'
+  record "$1"
+}
+old_commit() { git -C "$tmp/${REPO_OF[$1]}" reset -q --hard "$old_head"; }
+
+bound_rows() {
+  local later w first
+  said_merge 'asked in other words' "Can I merge these two: $LA and $LB?" "$DONT merge $B" merge
+  said_merge 'told what to type' "Playtest passed for $LA and $LB. Type \"merge #$A\" or \"merge #$B\"." "close $B" merge
+  for later in "$(notice)${nl}$(says 'The background check passed.')" "$(says 'Nothing else changed.')"; do
+    setup "$ask_ab"; add "$later" "$(owner merge)"; now_and_later 'names none, look further back' pass "$A" "$B"; held 'not the unasked one' "$C"
+  done
+  setup "Both are ready: $LA and $LB."; add "$(owner merge)"; now_and_later 'named without a question' pass "$A" "$B"; held 'named without a question, unasked' "$C"
+  setup 'Done.'; add "$(owner merge)"; pass 'no message names a request' "$A" "$B" "$C"
+  setup "Playtest passed for $LA."; add "$(owner yes)"; held 'a yes without a question' "$A"
+  setup "Look at issue $OTHER_REQUEST and item $MINUTES."; add "$(owner merge)"; pass 'an issue number is no request' "$A" "$B" "$C"
+
+  # A turned-down answer that is not read whole cancels, and a bare "merge" restores nothing.
+  for BETWEEN in ok ''; do
+    for w in '1. yes 2. no, it is broken' '1. yes 2. close it' "Yes to $A, no to $B"; do
+      owner_said "$ask_two" "$w" merge; now_and_later "half read ($w, $BETWEEN)" held "$A" "$B"
+    done
+    owner_said "Which of these are ready?${nl}$ask_two" '1. yes 2. no' merge; now_and_later "a list under a question ($BETWEEN)" held "$B"
+    owner_said "$ask_two" '1. yes 2. no, it is broken' "merge #$B"; pass "named afterwards ($BETWEEN)" "$B"
+  done
+  setup "$ask_two"; add "$(owner '1. yes 2. no, it is broken')" "$(says "$ask_ab")" "$(owner merge)"; now_and_later 'asked again' pass "$A" "$B"
+
+  # "merge" covers what the naming message asked about, at the commits of its time.
+  for first in merge yes; do
+    setup "$ask_ab"; [ "$first" = merge ] || add "$(owner "$first")" "$(says ok)"
+    new_commit "$A"; add "$(owner merge)"; now_and_later "a commit after the question ($first)" held "$A"; pass "the unchanged one ($first)" "$B"
+    old_commit "$A"
+  done
+
+  # A named order lasts like any other approval.
+  for BETWEEN in ok ''; do
+    owner_said "$ask_ab" yes "close #$B" "merge #$B"; add "$(says ok)" "$(owner thanks)"; pass "a named order lasts ($BETWEEN)" "$A" "$B"
+    owner_said "$ask_two" '1. yes 2. no, it is broken' "merge #$A and #$B"
+    now_and_later "a named order after a half read answer ($BETWEEN)" pass "$A" "$B"; held "nothing unasked ($BETWEEN)" "$C"
+  done
+}
+
+# set_links: the links and questions of the setup that is in force.
+set_links() {
+  LA="$(gl_link "${REPO_OF[$A]}" "$A")"; LB="$(gl_link "${REPO_OF[$B]}" "$B")"; LC="$(gl_link "${REPO_OF[$C]}" "$C")"
+  ask_abc="The three requests are ready.${nl}${nl}- $LA${nl}- $LB${nl}- $LC${nl}${nl}Can I merge $LA, $LB and $LC?"
+  ask_ab="Can I merge $LA and $LB?"
+  ask_two="1. Can I merge $LA?${nl}2. Can I merge $LB?"
+}
+bound_rows
+
+# The same rows with A, B and C as three branches of one repository.
+mk_repo rm "$GL_HOST"
+for n in "$A" "$B" "$C"; do
+  REPO_OF[n]=rm NAME_OF[n]="m$n"
+  git -C "$tmp/rm" checkout -q -b "feat/m$n" main; git -C "$tmp/rm" commit -q --allow-empty -m "work of m$n"
+  jq -nc --arg u "$(gl_link rm "$n")" --arg b "feat/m$n" --arg h "$(git -C "$tmp/rm" rev-parse HEAD)" \
+    '{web_url: $u, state: "opened", title: ("Change of " + $b), target_branch: "main", source_branch: $b, sha: $h,
+      detailed_merge_status: "mergeable", created_at: "2019-01-01T00:00:00Z"}' >"$FAKE_HOST/rm-$n.json"
+done
+set_links; bound_rows
+REPO_OF=(- ra rb rc rd) NAME_OF=(- ra rb rc rd)
+set_links
+
+# --- A landing whose line moves to another branch or folder is refused. -------------------------------------------------
+git -C "$tmp/rb" branch -q feat/other
+setup "$ask_ab"; add "$(owner merge)"
+decide 'kit-bin/landing/catch-up main' "$tmp/rb"; [ -z "$DECISION" ] || { echo "  landing the approved branch: $REASON"; fails=$((fails + 1)); }
+decide 'git checkout -q feat/other && kit-bin/landing/catch-up main' "$tmp/rb"
+[ "$DECISION" = deny ] || { echo '  a branch change in the landing line got through'; fails=$((fails + 1)); }
+git -C "$tmp/rb" branch -q -D feat/other
+
+# --- More stop forms. ----------------------------------------------------------------------------------------------------
+for w in 'roll it back' 'roll that back' 'take them back' 'call them off' 'scratch it' 'forget that' 'changed our minds' withhold \
+  suspend freeze withdrawal retraction cancelation 'not just yet' 'not right now' 'not today' 'hang tight' 'let us not' \
+  'skip the merge' 'But no' 'thanks, no'; do
+  cancels 'split stop forms' "$w"
+done
+
+# --- A number counts in the repository it was asked in. ------------------------------------------------------------------
+SESSION="$tmp/ra"
+setup "Can I merge !$A?"; add "$(owner yes)"; now_and_later 'asked in its repository' pass "$A"
+setup "Can I merge !$B?"; add "$(owner yes)"; now_and_later 'the number of another repository' held "$B"
+SESSION="$tmp/session"
+for w in yes merge; do
+  setup "Can I merge !$A?"; add "$(owner "$w")"; now_and_later "asked outside a repository ($w)" held "$A"; reason_has 'outside a repository' 'with the request'
+done
+
+# --- A report of a finished step may stand before an approval. -----------------------------------------------------------
+for w in "merged !$D, go ahead, merge" 'merged, merge' 'done, merge' "I merged !$D. merge" 'I merged it, yes' \
+  "merged #$D and #$OTHER_REQUEST. go ahead" $'I\x27ve already deployed them and merge'; do
+  setup; add "$(owner "$w")"; now_and_later "a report first ($w)" pass "$A" "$B" "$C"
+done
+# A request in the report is finished: this message does not approve it.
+for w in "merged !$B, merge" "merged !$B, yes" "I merged !$B. merge"; do
+  setup; add "$(owner "$w")"; now_and_later "the reported one ($w)" held "$B"; pass "the others ($w)" "$A" "$C"
+done
+for w in "merged !$D" 'done' 'will merge' $'I\x27ll merge it, go ahead' 'merged?' 'not merged, merge' "merged !$D but it broke, merge" \
+  'almost done, merge' 'merged the login fix, merge' 'done, done, merge'; do
+  setup; add "$(owner "$w")"; now_and_later "no approval ($w)" held "$A" "$B" "$C"
+done
+setup; add "$(owner yes)" "$(says ok)" "$(owner "merged !$B")" "$(says ok)" "$(owner thanks)"; held 'a report alone takes its own' "$B"; pass 'a report alone, the others' "$A" "$C"
+
+# --- A release still takes the latest "merge" after a stop. --------------------------------------------------------------
+forget_records; git -C "$tmp/ra" branch -f production HEAD; (cd "$tmp/ra" && "$REVIEWED" set --branch production --cr "$LA" >/dev/null)
+new_session; add "$(says "Can I merge $LA?")" "$(owner merge)"; pass 'a release, the latest merge' "$A"
+new_session; add "$(says "Can I merge $LA?")" "$(owner stop)" "$(says ok)" "$(owner merge)"; pass 'a release, merge after a stop' "$A"
+add "$(says ok)" "$(owner thanks)"; held 'a release, a later message' "$A"
+git -C "$tmp/ra" branch -D -q production
 
 # --- `code-host ask`: records, checks and prints the question; the hook reads its own output. ----------------------------
 ask_all() { (cd "$SESSION" && "$CODE_HOST" ask --dir "$tmp/ra" "$A" --dir "$tmp/rb" "$B" --dir "$tmp/rc" "$C" 2>&1); }

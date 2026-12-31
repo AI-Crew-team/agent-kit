@@ -5,16 +5,15 @@
 # Standard input: one line per event of the transcript, oldest first, fields split by \x1f, newlines inside a field as \x1e:
 #   kind  at  cwd  ask_at  ask_cwd  text  ask
 # kind "m" is an owner message (text empty: its author cannot be told), "a" an answer the owner picked in AskUserQuestion,
-# "i" an interrupt. ask is the agent's message directly before an owner message, empty when there is none.
+# "i" an interrupt, "t" a text of the agent. ask is the agent's message directly before an owner message, or empty.
 #
 # Standard output, first Q, then newest first down to the latest message that takes approvals back:
-#   Q  ask_cwd  asked  names  refused  text  for a bare "merge": asked or stopped when a question named a request, its names
-#                                  less the refused, the numbers refused since, and what was typed since, as for T
+#   Q  cwd  asked  names  refused  text  for a bare "merge": asked when an agent message named a request, the latest such
+#                                  one's names less the refused, the numbers refused since, and the text since, as for T
 #   G  ask_at  ask_cwd  name       the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
 #   C  at  ask_at  cwd  ask_cwd  names  text     a message that may itself be the word; names are what the question named
 #   D  name|*                      the owner held name back (* : said no to a question, so no approval by item id holds either)
 #   T  text                        a later message, to match against the branch or item recorded for an approved request
-#   B  names                       the latest message followed one that links requests without a question that was read
 #   N  unclear|unnamed             the latest message answers yes, and no approval can be read from it
 # A name is REQUESTNO-<number> or link:<host/owner/repo>#<number>, the forms named_requests prints.
 #
@@ -22,8 +21,9 @@
 #   - A clear stop in a later message ends every approval (takes_back). One that names a request and is neither a plain
 #     status question nor an order to merge it ends that request's (holds_back). Every other message keeps them. One in
 #     another script ends all, since a stop cannot be read there.
-#   - A bare "merge" covers the requests of the last question that asked for a merge, less every one refused since. A
-#     refused one comes back only when a question asks for it again or the owner names it in an order.
+#   - A bare "merge" covers the requests named in the latest agent message that names any (a question's own, when it is
+#     one), less every one refused since, at the commits of its time. A refused one comes back only when a question asks
+#     for it again or the owner names it in an order.
 #   - The message that approves is read strictly: what stands beside the approving words has to be read (rest.pl).
 #   - HTML, link titles, reference definitions and a link whose text names another request make the whole message count
 #     for nothing: the owner would read something else than the hook.
@@ -193,7 +193,7 @@ sub forms {
 
 # A word that stops or cancels, in all its forms. It ends every approval wherever it stands: no object, position or
 # question makes an exception.
-my $STOP = qr/\b(?:stop(?:s|ped|ping)?|wait(?:s|ed|ing)?|hold(?:s|ing)?|held|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|(?:hang(?:s|ing)?|hung) on|cancel(?:s|l?ed|l?ing|lation)?|abort(?:s|ed|ing)?|revert(?:s|ed|ing)?|und(?:o|oes|one|oing|id)|roll(?:s|ed|ing)? ?back|withdr(?:aw|aws|awn|awing|ew)|revok(?:e|es|ed|ing)|retract(?:s|ed|ing)?|rescind(?:s|ed|ing)?|never ?mind|nvm|not yet|not now|not so fast|scratch(?:es|ed|ing)? that|(?:forget|forgets|forgot|forgetting) it|call(?:s|ed|ing)? it off|(?:take|takes|took|taken|taking) (?:it|that) back|second thoughts?|chang(?:e|es|ed|ing) (?:my|our) mind|let\x27?s not)\b/;
+my $STOP = qr/\b(?:stop(?:s|ped|ping)?|wait(?:s|ed|ing)?|hold(?:s|ing)?|held|paus(?:e|es|ed|ing)|withh(?:olds?|olding|eld)|suspend(?:s|ed|ing)?|freez(?:es?|ing)|froze|frozen|withdrawals?|retractions?|halt(?:s|ed|ing)?|(?:hang(?:s|ing)?|hung) on|cancel(?:s|l?ed|l?ing|l?ation)?|abort(?:s|ed|ing)?|revert(?:s|ed|ing)?|und(?:o|oes|one|oing|id)|roll(?:s|ed|ing)?(?: (?:it|that|this|them))? ?back|withdr(?:aw|aws|awn|awing|ew)|revok(?:e|es|ed|ing)|retract(?:s|ed|ing)?|rescind(?:s|ed|ing)?|never ?mind|nvm|not yet|not now|not so fast|scratch(?:es|ed|ing)? (?:it|that|this|them)|(?:forget|forgets|forgot|forgetting) (?:it|that|this|them)|call(?:s|ed|ing)? (?:it|that|this|them) off|(?:take|takes|took|taken|taking) (?:it|that|this|them) back|second thoughts?|chang(?:e|es|ed|ing) (?:my|our) minds?|let\x27?s not|not just yet|not right now|not today|hang tight|let us not|skip the merge)\b/;
 # Other ways to say "not now". $WHEN, a condition or a time, puts the merge off in a sentence that speaks of it.
 my $PUT_OFF = qr/\b(?:(?:leave|keep) (?:it|them|these) open|do nothing|do (?:it|them) (?:later|tomorrow|tonight))\b/;
 my $WHEN = qr/\b(?:if|unless|when|once|after|before|until|till|a while|whether|as soon as|as long as|provided|providing|assuming|given|pending|subject to|depending|on condition|in case|first|later|maybe|perhaps|but|except|only|waiting for|tomorrow|tonight)\b/;
@@ -210,7 +210,7 @@ sub takes_back {
     my $question = $end =~ /\?/;
     # "Why haven't you merged?" asks for the merge.
     next if $question && $s =~ /^\W*(?:why|how come)\s+(?:(?:have|has|did|is|was|are|were|ca|wo)n\x27t\b|(?:is|was|are|were)\s+(?:it|this|that|they|you)\s+(?:still\s+)?not\b)/;
-    return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please|ok|okay|sorry)\W+)*(?:no|nope|nah)\b/;
+    return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please|ok|okay|sorry|but|thanks)\W+)*(?:no|nope|nah)\b/;
     return 1 if $s =~ /^\W*(?:(?:actually|oh|well|hmm|um|please|ok|okay)\W+)*(?:don\x27?t|do not)\W*$/;
     return 1 if $s =~ /\b(?:don\x27?t|do not)\s+(?:do\s+(?:it|that|this|them)|go\s+ahead|continue|proceed)\b/;
     return 1 if $s =~ /\bare\s+you\s+sure\b/;
@@ -228,7 +228,7 @@ my $REFUSAL = qr/(?:no|nope|nah|no\s+thanks)/;
 my $NO = qr/(?:no|nope|nah|not\s+now|no\s+thanks|later|wait|hold|don\x27?t)/;
 
 # What the owner's message answers: (['yes'], ['all'], ['both'] or ['numbers', {N => 1|0}, {N => 1}], what rest.pl read,
-# its links by their number there) or ().
+# its links by their number there, whether the whole message was read).
 sub answer {
   my ($t) = @_;
   (my $whole = $t) =~ s/^\s+|\s+$//g;
@@ -241,13 +241,13 @@ sub answer {
       $got{$n} = $word =~ /^$NO$/ ? 0 : 1;
       $waits{$n} = 1 if !$got{$n} && $word !~ /^$REFUSAL$/;
     }
-    return $twice ? () : (['numbers', \%got, \%waits]);
+    return $twice ? () : (['numbers', \%got, \%waits], undef, undef, 1);
   }
   my @links;
   $whole =~ s{$REQUEST_URL}{push @links, $LINKED . lc("$1/$2") . "#$3"; " #LINK$#links-$3 "}ge;
   my $m = read_message($whole) or return ();
-  return () unless $m->{yes} || $m->{merge} || $m->{all} || $m->{both};
-  return ([ $m->{both} ? 'both' : $m->{all} ? 'all' : 'yes' ], $m, \@links);
+  return (undef, undef, undef, 1) unless $m->{yes} || $m->{merge} || $m->{all} || $m->{both};
+  return ([ $m->{both} ? 'both' : $m->{all} ? 'all' : 'yes' ], $m, \@links, 1);
 }
 
 # Returns (\@approved, \@refused, $note, $ends) for an answer to QUESTIONS. $ends: a "no" or a "wait" to a question that
@@ -332,39 +332,69 @@ sub same_request {
   return $name =~ /(?<!\d)\Q$id\E$/;
 }
 
+# A word that turns something down, for an answer that is not fully read.
+my $TURNS_DOWN = qr/\b(?:no|nope|nah|not|nor|never|dont|close|reject|skip|drop|hold|wait|later)\b|n\x27t\b/;
+
+# The requests an agent's message names, as [at, cwd, names], or nothing when it names none. A recognised question names
+# its own. A link says its request; a bare number of a message the owner may read another way than the hook covers none.
+sub naming {
+  my ($raw, $at, $cwd, $branches) = @_;
+  my $q = questions($raw, $branches);
+  return [ $at, $cwd, @{ $q->{all} } ] if $q && @{ $q->{all} };
+  my $whole = unfenced($raw);
+  my $t = $whole // $raw;
+  my (@names, %linked);
+  while ($t =~ s/$REQUEST_URL/ /) { $linked{$3} = 1; push @names, $LINKED . lc("$1/$2") . "#$3" }
+  push @names, map { "$REQUEST$_" } grep { !$linked{$_} }
+    $t =~ /(?<![\w\/&.-])(?<!issue )(?<!item )(?<!task )(?<!card )(?<!ticket )(?:[#!]|\b(?:pr|mr|pull request|merge request|request)\s*[#!]?)(\d+)(?![\w%]|\.\d)/giaa;
+  return () unless @names;
+  # With a code block left open nobody can tell what the owner sees as text: it covers nothing.
+  return [ $at, $cwd ] unless defined $whole;
+  return [ $at, $cwd, readable($raw) ? @names : grep { /^$LINKED/ } @names ];
+}
+
 # --- the replay ------------------------------------------------------------------------------------------------------
 
 # The messages are read oldest first. @blocks holds the lines of each one that still counts, and is printed newest first.
 my $branches = join '|', map { quotemeta } qw(main master dev develop production prod), split(' ', $ENV{ASKS_BRANCHES} // '');
 my @events = <STDIN>;
-# $question: the last one, [ask_at, ask_cwd, names]; since it, %gone holds the refused numbers and $since the text that may
-# name a branch. %ordered: the numbers an order to merge has named, which a refusal holds back without a question too.
-my (@blocks, $question, %gone, %ordered, $stopped);
+# $scope: what the latest naming message named (naming); %gone the refused numbers, and $since the text since the last
+# question that may name a branch. %ordered: the numbers an order to merge has named, refused without a scope too.
+my (@blocks, $scope, %gone, %ordered);
 my $since = '';
+# What the agent said after the owner's last message changes nothing of it.
+pop @events while @events && $events[-1] =~ /^t$FIELD/;
 for my $index (0 .. $#events) {
   chomp(my $line = $events[$index]);
   my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask) = split /$FIELD/, $line, -1;
   next unless defined $text;
   s/$LINE/\n/g for $text, $ask //= '';
+  if ($kind eq 't') {
+    my $named_now = naming($text, $at, $cwd, $branches) or next;
+    # What the owner typed before any request was named takes nothing back.
+    $since = '' unless $scope;
+    $scope = $named_now;
+    next;
+  }
   my $latest = $index == $#events;
   my ($typed, $said, $said_links) = forms($text);
   # An author that cannot be told: nothing before it counts, and it refuses what was asked.
   if ($kind eq 'm' && $text !~ /\S/) {
     @blocks = ();
-    $gone{$_} = 1 for $question ? map { number($_) } @{$question}[ 2 .. $#$question ] : ();
+    $gone{$_} = 1 for $scope ? map { number($_) } @{$scope}[ 2 .. $#$scope ] : ();
     next;
   }
-  my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own);
+  my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own, $whole);
   if ($kind eq 'm') {
     $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
     # The owner typed after the question was there; a time that is missing proves nothing.
     $after = $ask_at ne '' && $at ne '' && $ask_at le $at;
     if ($q && $after && @{ $q->{all} }) {
-      $question = [ $ask_at, $ask_cwd, @{ $q->{all} } ];
+      $scope = [ $ask_at, $ask_cwd, @{ $q->{all} } ];
       delete $gone{$_} for map { number($_) } @{ $q->{all} };
-      ($since, $stopped) = ('');
+      $since = '';
     }
-    ($answer, $read, $links) = answer($typed);
+    ($answer, $read, $links, $whole) = answer($typed);
     ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
     # A numbered answer says which question its "no" is for, when it was read against one.
     $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
@@ -376,7 +406,7 @@ for my $index (0 .. $#events) {
         $yes = [ grep { my $name = $_; grep { same_request($_, $links, $name) } @named } @$yes ];
       }
       $own = 1 if @{ $read->{no} } && !@named;
-      $yes = [ grep { my $name = $_; !grep { same_request($_, $links, $name) } @{ $read->{no} } } @$yes ];
+      $yes = [ grep { my $name = $_; !grep { same_request($_, $links, $name) } @{ $read->{no} }, @{ $read->{done} } } @$yes ];
     }
     # A yes to a question that was not read as an approval.
     $own = 1 if !$answer && $q && $after && $said =~ /^\W*$AGREE\b/;
@@ -384,24 +414,25 @@ for my $index (0 .. $#events) {
   my ($all, $named, $refused, @held) = holds_back($said, $said_links, $typed);
   # A message that was read names requests to approve them; only a word that picks still counts.
   ($all, $named, $refused, @held) = ($all eq 'pick' ? 'pick' : 0, '', []) if $read;
+  # An answer to a merge question that turns something down and is not fully read works like a pick.
+  my $half = $q && $after && @{ $q->{all} } && ($answer ? $note : !$whole);
   if ($kind eq 'm' && $answer && $answer->[0] eq 'numbers' && !$counted) {
     # "1) yes 2) no" that answers no question the hook can read: a list with a refusal holds everything back.
     my @n = sort { $a <=> $b } keys %{ $answer->[1] };
-    $all = 1 if @n > 1 && !(grep { $n[$_] != $_ + 1 } 0 .. $#n) && grep { !$answer->[1]{$_} } @n;
+    $half ||= @n > 1 && !(grep { $n[$_] != $_ + 1 } 0 .. $#n) && grep { !$answer->[1]{$_} } @n;
   }
+  $all = 'pick' if $half && grep { $_ =~ $TURNS_DOWN && !/\?\s*$/ } split /(?<=[.!?;])|\n+/, $said;
   @held = @$refused = () if $counted;
-  my $stops = $all || $ends || (!$counted && takes_back($said));
-  @blocks = () if $stops;
-  # After a general stop a later bare "merge" counts only at the commits recorded when the question was asked.
-  $stopped = 1 if $stops && $all ne 'pick' && !($read && $read->{merge});
+  @blocks = () if $all || $ends || (!$counted && takes_back($said));
   # The one record of what is refused; an order that names a request takes it out again.
   my @ordered = $read && $read->{merge} ? map { number($_) } @{ $read->{ids} }, @{ $read->{loose} } : ();
   delete $gone{$_} for @ordered;
-  push @$refused, $question && $all eq 'pick' ? @{$question}[ 2 .. $#$question ] : ();
-  $gone{$_} = 1 for grep { $question || $ordered{$_} } map { number($_) } @$refused;
-  $gone{$_} = 1 for map { number($_) } @{ $no // [] }, $read ? @{ $read->{no} } : ();
+  my @asked = $scope ? @{$scope}[ 2 .. $#$scope ] : ();
+  push @$refused, $all eq 'pick' ? @asked : ();
+  $gone{$_} = 1 for grep { $scope || $ordered{$_} } map { number($_) } @$refused;
+  $gone{$_} = 1 for map { number($_) } @{ $no // [] }, $read ? (@{ $read->{no} }, @{ $read->{done} }) : ();
   $ordered{$_} = 1 for @ordered, $said =~ /\bmerge\b/ ? $said =~ /[#!](\d+)/g : ();
-  my @cover = $question ? grep { !grep { $gone{$_} } number($_) } @{$question}[ 2 .. $#$question ] : ();
+  my @cover = grep { !grep { $gone{$_} } number($_) } @asked;
   my @block;
   # What this message holds back is printed before what it approves, so that it wins.
   push @held, @$no if $no;
@@ -414,24 +445,17 @@ for my $index (0 .. $#events) {
     } elsif ($answer && $latest && $said !~ /\bmerge\b/) {
       push @block, join($FIELD, 'N', 'unnamed');
     }
-    # A message that links requests without a question the hook reads still says which ones a bare word speaks of.
-    if ($latest && !($q && @{ $q->{all} })) {
-      my @linked;
-      push @linked, $LINKED . lc("$1/$2") . "#$3" while $ask =~ /$REQUEST_URL/g;
-      push @block, join($FIELD, 'B', "@linked") if @linked;
-    }
     (my $flat = $text) =~ s/\n/$LINE/g;
     # The owner's latest words about a merge, or a yes that was not read, for a refusal to quote.
     push @block, join($FIELD, 'S', join(' ', split /\s+/, $text)) if $latest && ($own || $said =~ /\bmerg/);
     if ($said =~ /\b(?:merge|ship|land)/) {
-      my @names = $q && $after && @{ $q->{all} } ? @cover : ();
+      # What the latest naming message asked about counts at its time: a commit made after it needs a new word. An order
+      # that names another request counts at its own.
+      my $old = $scope && !grep { my $n = $_; !grep { number($_) eq $n } @asked } @ordered;
+      my @names = @cover;
       # A name no request has keeps every merge beyond the question.
-      @names = ("${REQUEST}0") if @names && $own;
-      push @block, join($FIELD, 'C', $at, $ask_at, $cwd, $ask_cwd, "@names", $flat);
-    }
-    # A bare "merge" that does not answer the question covers it at the commits recorded when it was asked.
-    if ($read && $read->{merge} && !@ordered && $question && !($q && @{ $q->{all} })) {
-      push @block, map { join($FIELD, 'G', @{$question}[ 0, 1 ], $_) } @cover;
+      @names = ("${REQUEST}0") if $q && $after && @{ $q->{all} } && $own;
+      push @block, join($FIELD, 'C', $old ? $scope->[0] : $at, $old ? $scope->[0] : $ask_at, $cwd, $scope ? $scope->[1] : $ask_cwd, "@names", $flat);
     }
   }
   if ($named =~ /\S/) {
@@ -440,6 +464,6 @@ for my $index (0 .. $#events) {
   }
   push @blocks, \@block;
 }
-my @cover = $question ? grep { !grep { $gone{$_} } number($_) } @{$question}[ 2 .. $#$question ] : ();
-print join($FIELD, 'Q', $question ? $question->[1] : '', $question ? ($stopped ? 'stopped' : 'asked') : '', "@cover", join(' ', sort keys %gone), $question ? $since : ''), "\n";
+my @cover = $scope ? grep { !grep { $gone{$_} } number($_) } @{$scope}[ 2 .. $#$scope ] : ();
+print join($FIELD, 'Q', $scope ? $scope->[1] : '', $scope ? 1 : '', "@cover", join(' ', sort keys %gone), $scope ? $since : ''), "\n";
 print "$_\n" for map { @$_ } reverse @blocks;
