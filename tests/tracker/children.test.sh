@@ -148,7 +148,7 @@ printf '%s %s %s\n' "$url" "$q" "$data" >>"$d/calls"
 status=200
 if [ -n "${FAKE_CURL_STATUS:-}" ]; then status="$FAKE_CURL_STATUS"; body='{"errors":[{"message":"made-up"}],"errorMessages":["made-up"]}'
 elif [ -f "$d/linear.json" ]; then
-  k=1; case "$(jq -c '.variables // {}' <<<"$data")" in *cursor-1*) k=2 ;; esac
+  k=1; case "$(jq -c '.variables // {}' <<<"$data")" in *cursor-2*) k=3 ;; *cursor-1*) k=2 ;; esac
   one="$(jq -r '[.variables[]? | strings] | .[0] // ""' <<<"$data")"
   body="$(jq -c --argjson k "$k" --arg one "$one" '
     . as $all | ($all | map(select(.identifier == $one or .id == $one)) | .[0]) as $child
@@ -160,7 +160,7 @@ else
   path="${url#*/rest/api/3/}"
   case "$path" in
     search*)
-      k=1; case "$q $data" in *tok-2*) k=2 ;; esac
+      k=1; case "$q $data" in *tok-3*) k=3 ;; *tok-2*) k=2 ;; esac
       case "$q $data" in
         *PROJ-404*) status=400; body='{"errorMessages":["no such issue"]}' ;;
         *) body="$(jq -c --argjson k "$k" '{issues: .[(($k - 1) * 2):($k * 2)], isLast: ($k * 2 >= length)} + (if $k * 2 < length then {nextPageToken: ("tok-" + ($k + 1 | tostring))} else {} end)' "$d/jira.json")" ;;

@@ -67,6 +67,7 @@ if [ -z "$missing" ]; then
   source "$src/tests/lib/slice-run-lib.sh"
   doc_fails="$fails"
   sr_setup
+  cd "$tmp" || exit 1   # scene runs git init from here, and the library refuses git outside the temp folder
   readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3
   export TD="$tmp/tracker-data" TMPDIR="$tmp/tmpdir"; mkdir -p "$TD" "$TMPDIR"
   reader_start; reader_reset
@@ -96,13 +97,11 @@ TRK
   done
 
   if [ -x "$SR" ]; then
-    i=0
-    while :; do
+    run_ship() {
       sr "$ITEM" --mode ship --parent "$PARENT" --worktree "$pwt" --runner claude --model "$SHIP_MODEL" --snapshot "$H/subtasks.tsv" --timeout "$CALL_WAIT"
       printf '%s\n%s\n' "$out" "$err" >>"$S/all-output"
-      i=$((i + 1))
-      [ "$rc" = "$EXIT_AGAIN" ] && [ "$i" -lt "$MAX_CALLS" ] || break
-    done
+    }
+    finish ship
     want_rc "$EXIT_OK"; want_last 'all done'
     merged_really ${SUB_2}; merged_really ${SUB_3}; parent_kept
     [ "$(launches ${SUB_1})" = 0 ] || say "the closed subtask was started"

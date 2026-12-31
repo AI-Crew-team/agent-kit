@@ -8,7 +8,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/reader-stub.sh"
 readonly EXIT_OK=0 EXIT_FAILED=1 EXIT_USAGE=2 EXIT_NONE=3 EXIT_AGENT=4 EXIT_CLOSED=5 EXIT_UNCLEAR=6
 readonly ITEM=12 TAB=$'\t' RUN_SECONDS=30
-readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3 ABSENT=99
+readonly SUB_1=$ITEM.1 SUB_2=$ITEM.2 SUB_3=$ITEM.3 SUB_4=$ITEM.4 ABSENT=99
 readonly SUMMARY='A made-up summary' OWN_TITLE='Owner three' OWN_BODY='The owner asks for the page.'
 readonly DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
 tool="$src/kit/bin/stages/children-snapshot"
@@ -53,6 +53,8 @@ run() {
   err="$(cat "$tmp/err")"
 }
 tsv() { cat "$H/subtasks.tsv" 2>/dev/null; }
+order_lines() { grep '^Order:' "$H/item.md" 2>/dev/null | sed -E "s/$DATE_RE/<date>/"; }
+order_line() { printf 'Order: confirmed (owner, <date>): %s' "$1"; }
 # nowhere LABEL: the planted text is in no output, no file of the project and no temporary file
 nowhere() {
   lacks "$1: stdout" "$PLANTED_TOKEN" "$out"; lacks "$1: stderr" "$PLANTED_TOKEN" "$err"
@@ -99,10 +101,25 @@ run "$ITEM"; check "two open and no link: unclear" "$EXIT_UNCLEAR" "$rc"
 is "unclear: the snapshot is written" "${SUB_1}${TAB}open${TAB}-${TAB}One"$'\n'"${SUB_2}${TAB}open${TAB}-${TAB}Two" "$(tsv)"
 ! grep -q '^Order:' "$H/item.md" || { echo "  unclear: an Order line was recorded without the flag"; fails=$((fails+1)); }
 run "$ITEM" --order-confirmed; check "--order-confirmed" "$EXIT_OK" "$rc"
-grep -Eq "^Order: confirmed \(owner, $DATE_RE\)\$" "$H/item.md" || { echo "  no 'Order: confirmed (owner, <date>)' in item.md: $(cat "$H/item.md" | tr '\n' ';')"; fails=$((fails+1)); }
+is "the Order line names the open subtasks" "$(order_line "${SUB_1}, ${SUB_2}")" "$(order_lines)"
 contains "--order-confirmed keeps item.md" 'Size: L (owner, 2026-01-02)' "$(cat "$H/item.md")"
 run "$ITEM" --order-confirmed; check "--order-confirmed again" "$EXIT_OK" "$rc"
-is "one Order line, however often" 1 "$(grep -c '^Order:' "$H/item.md")"
+is "one Order line, however often" "$(order_line "${SUB_1}, ${SUB_2}")" "$(order_lines)"
+
+# the confirmation holds while no new subtask opens; three, so that two stay open after one closes and the question could come back
+fresh confirmed
+child ${SUB_1} open - 'one'; child ${SUB_2} open - 'two'; child ${SUB_3} open - 'three'
+shows ${SUB_1} owner One b; shows ${SUB_2} owner Two b; shows ${SUB_3} owner Three b; shows ${SUB_4} owner Four b
+run "$ITEM" --order-confirmed; check "confirmed: three subtasks" "$EXIT_OK" "$rc"
+is "the Order line names all three" "$(order_line "${SUB_1}, ${SUB_2}, ${SUB_3}")" "$(order_lines)"
+run "$ITEM"; check "a later run without the flag does not ask" "$EXIT_OK" "$rc"
+: >"$TD/children.$ITEM"; child ${SUB_1} closed - 'one'; child ${SUB_2} open - 'two'; child ${SUB_3} open - 'three'
+run "$ITEM"; check "a subtask closed since does not ask again" "$EXIT_OK" "$rc"
+child ${SUB_4} open - 'four'
+run "$ITEM"; check "a new open subtask with no link asks again" "$EXIT_UNCLEAR" "$rc"
+is "asking again leaves the recorded line" "$(order_line "${SUB_1}, ${SUB_2}, ${SUB_3}")" "$(order_lines)"
+run "$ITEM" --order-confirmed; check "confirmed again" "$EXIT_OK" "$rc"
+is "the one line now names the new set" "$(order_line "${SUB_2}, ${SUB_3}, ${SUB_4}")" "$(order_lines)"
 
 fresh single
 child ${SUB_1} closed - 'x'; child ${SUB_2} open - 'two'; shows ${SUB_2} owner 'Two' b

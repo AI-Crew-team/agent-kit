@@ -4,7 +4,10 @@
 # stub (tests/lib/slice-run-lib.sh). Scenes run side by side.
 source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/slice-run-lib.sh"
-readonly LONG_QUESTION_CHARS=600 QUESTION_MAX=400 QUEUE_HOLD=8 HOLDER_LEAD=1 SETTLE_NAPS=100 NAP=0.2
+readonly LONG_QUESTION_CHARS=600 QUESTION_MAX=400 NAP=0.2
+# The limits a scene runs into: long enough for a stub to start on a loaded machine, shorter than the `slow` worker writes.
+# The check lock is held past the stall, from the moment the worker queues.
+readonly STALL_LOADED=12 TIMEOUT_LOADED=12 QUEUE_HOLD=20
 readonly SECOND_CALL=2 ONE_MORE_STARTED=4 PROMPT_LINES=10 SL_ABSENT=99
 readonly QUEUE_LINE_RE='^[0-9]+( [0-9]+)+'
 sr_missing
@@ -16,9 +19,12 @@ launched_before() {   # launched_before FIRST LATER: and FIRST was merged when L
   git -C "$repo" merge-base --is-ancestor "$(rec "$1" merge)" "$(rec "$2" head)" 2>/dev/null || say "slice $2 does not hold the merge of $1: it started too early"
 }
 settle() {   # settle COMMAND...: wait a bounded time until COMMAND succeeds
-  local i=0
-  while ! "$@" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt "$SETTLE_NAPS" ] || return 1; sleep "$NAP"; done
+  local end=$((SECONDS + WAIT_LIMIT))
+  while ! "$@" >/dev/null 2>&1; do [ "$SECONDS" -lt "$end" ] || return 1; sleep "$NAP"; done
 }
+started() { [ "$(starts)" = "$1" ]; }
+listed() { grep -q '^t3 list' "$S/calls.log"; }
+said() { case "$out" in *"$1"*) return 0 ;; esac; return 1; }
 states() { local f n=0; for f in "$H"/slice-run/[0-9]*.json; do [ "$(jq -r .state "$f" 2>/dev/null)" != "$1" ] || n=$((n + 1)); done; echo "$n"; }
 no_control() { [ "$(printf '%s' "$1" | LC_ALL=C tr -d '[:cntrl:]')" = "$1" ] || say "$2 holds control characters"; }
 
@@ -51,10 +57,11 @@ scene_chain() {
   grep -qxF -- "$title" <<<"$argv" || say "no thread titled '$title'"
 }
 
+both_up() { [ -s "$S/cwd.${SL_A}" ] && [ -s "$S/cwd.${SL_B}" ]; }
 scene_independent() {
   scene independent ${SL_A}:- ${SL_B}:-
   act ${SL_A} hold; act ${SL_B} hold
-  run_claude --timeout "$SHORT_WAIT"
+  call_until claude both_up
   want_rc "$EXIT_AGAIN"; want_last 'run again'
   want_launches ${SL_A} 1; want_launches ${SL_B} 1; want_state ${SL_A} running; want_state ${SL_B} running
   [[ "$(rec ${SL_A} pid)" =~ ^[0-9]+$ ]] || say "no PID in the record"
@@ -78,17 +85,18 @@ scene_diamond() {
   launched_before ${SL_A} ${SL_B}; launched_before ${SL_A} ${SL_C}; launched_before ${SL_B} ${SL_D}; launched_before ${SL_C} ${SL_D}
 }
 
+one_moved_on() { [ "$(rec ${SL_A} state)" = merged ] && started ${ONE_MORE_STARTED}; }
 scene_five() {
   scene five ${SL_A}:- ${SL_B}:- ${SL_C}:- ${SL_D}:- ${SL_E}:-
   local s; for s in ${SL_A} ${SL_B} ${SL_C} ${SL_D} ${SL_E}; do act "$s" hold; done
-  run_claude --timeout "$SHORT_WAIT"
+  call_until claude started "$MAX_RUNNING"
   want_rc "$EXIT_AGAIN"
   [ "$(starts)" = "$MAX_RUNNING" ] || say "$(starts) launches, want $MAX_RUNNING"
   [ "$(states running)" = "$MAX_RUNNING" ] || say "$(states running) records running"
   run_claude --timeout "$QUICK_WAIT"
   [ "$(starts)" = "$MAX_RUNNING" ] || say "a second call started more: $(starts)"
   release ${SL_A}
-  finish claude --timeout "$SHORT_WAIT"   # the others hold: the calls end with "run again"
+  call_until claude one_moved_on   # the others hold, so no call can end the run
   want_state ${SL_A} merged
   [ "$(starts)" = ${ONE_MORE_STARTED} ] || say "one slice ended, $(starts) launches, want ${ONE_MORE_STARTED}"
   release
@@ -118,7 +126,7 @@ scene_kill_after_worktree() {
 }
 kill_at_start() {   # kill_at_start RUNNER
   act ${SL_A} hold
-  KILL_AT_START=1 "run_$1"
+  KILL_AT_START=1 "run_$1" --timeout "$WAIT_LIMIT"   # the call has to last until the stub is there to kill it
   killed_then_done
   "run_$1" --timeout "$SHORT_WAIT"
   want_rc "$EXIT_AGAIN"; want_launches ${SL_A} 1; want_state ${SL_A} running
@@ -171,43 +179,46 @@ scene_bad_result() {
 }
 scene_hung_claude() {
   scene hung
-  export AGENT_KIT_LOOP_STALL="$STALL_SHORT"
+  export AGENT_KIT_LOOP_STALL="$STALL_LOADED"
   act ${SL_A}.1 hang
   finish claude
   want_rc "$EXIT_OK"; want_launches ${SL_A} ${MAX_ATTEMPTS}; merged_really ${SL_A}
 }
 scene_over_time() {
   scene overtime
-  export AGENT_KIT_LOOP_STAGE_TIMEOUT="$TIMEOUT_SHORT"
+  export AGENT_KIT_LOOP_STAGE_TIMEOUT="$TIMEOUT_LOADED"
   act ${SL_A} slow
   finish claude
   want_rc "$EXIT_STOPPED"; want_state ${SL_A} stopped; want_launches ${SL_A} "$MAX_ATTEMPTS"; never_merged ${SL_A}
 }
 scene_active() {
   scene active
-  export AGENT_KIT_LOOP_STALL="$STALL_SHORT"
+  export AGENT_KIT_LOOP_STALL="$STALL_LOADED"
   act ${SL_A} slow
   finish claude
   want_rc "$EXIT_OK"; want_launches ${SL_A} 1; merged_really ${SL_A}
 }
+worker_queued() { cat "$repo"/.git/worktrees/*/agent-kit-check-queue | grep -q .; }
 scene_queued() {   # waiting for the machine's check lock is activity
   scene queued
-  export AGENT_KIT_LOOP_STALL="$STALL_SHORT"
+  export AGENT_KIT_LOOP_STALL="$STALL_LOADED"
   act ${SL_A} queued
-  (source "$src/kit/bin/lib.sh"; AGENT_KIT_CHECK_LOCK='' AGENT_KIT_CHECK_LOCK_POLL=1 check_lock_run "sleep $QUEUE_HOLD") >/dev/null 2>&1 &
+  (source "$src/kit/bin/lib.sh"; AGENT_KIT_CHECK_LOCK='' AGENT_KIT_CHECK_LOCK_POLL=1 check_lock_run ": >'$S/held'; while [ ! -e '$S/unlock' ] && [ -d '$S' ]; do sleep $NAP; done") >/dev/null 2>&1 &
   local holder=$!
-  sleep "$HOLDER_LEAD"
+  settle test -e "$S/held" || say "the holder never got the check lock"
+  (settle worker_queued && sleep "$QUEUE_HOLD"; : >"$S/unlock") &
+  local releaser=$!
   finish claude
-  wait "$holder"
+  : >"$S/unlock"
+  wait "$releaser" "$holder"
   want_rc "$EXIT_OK"; want_launches ${SL_A} 1; merged_really ${SL_A}
   [[ "$(head -n 1 "$S/queue" 2>/dev/null)" =~ $QUEUE_LINE_RE ]] || say "check_lock_run wrote no '<start> <end>' line: '$(cat "$S/queue" 2>/dev/null)'"
 }
 scene_hung_t3() {
   scene hungt3
-  export AGENT_KIT_LOOP_STALL="$STALL_SHORT"
+  export AGENT_KIT_LOOP_STALL="$STALL_LOADED"
   act ${SL_A}.1 hang
-  run_t3 --timeout "$CALL_WAIT"
-  [ "$rc" != "$EXIT_AGAIN" ] || run_t3
+  finish t3
   want_rc "$EXIT_INTERRUPT"; want_last "interrupt ${SL_A} thr-*"; want_state ${SL_A} running; want_launches ${SL_A} 1
   run_t3 --timeout "$QUICK_WAIT"
   want_rc "$EXIT_INTERRUPT"; want_launches ${SL_A} 1
@@ -219,7 +230,7 @@ scene_hung_t3() {
 }
 scene_hung_t3_loop() {
   scene hungloop
-  export AGENT_KIT_LOOP_STALL="$STALL_SHORT"
+  export AGENT_KIT_LOOP_STALL="$STALL_LOADED"
   act ${SL_A} hang
   finish t3 --loop
   want_rc "$EXIT_STOPPED"; want_state ${SL_A} stopped; want_launches ${SL_A} 1; want_last "stopped ${SL_A} *"
@@ -237,9 +248,9 @@ scene_loop_claude() {
 scene_restart() {
   scene restart
   act ${SL_A} hold; t3act ${SL_A} restart
-  run_t3 --timeout "$SHORT_WAIT"
+  call_until t3 listed
   want_rc "$EXIT_AGAIN"; want_state ${SL_A} running; want_launches ${SL_A} 1
-  grep -q '^t3 list' "$S/calls.log" || say "exit 1 of t3 and no look at the thread list"
+  listed || say "exit 1 of t3 and no look at the thread list"
   release
   finish t3
   want_rc "$EXIT_OK"; want_launches ${SL_A} 1; merged_really ${SL_A}
@@ -247,7 +258,7 @@ scene_restart() {
 scene_server_down() {
   scene down
   act ${SL_A} hold; t3act ${SL_A} lost
-  run_t3 --timeout "$SHORT_WAIT"
+  call_until t3 said "T3 does not answer"
   want_rc "$EXIT_AGAIN"; want_state ${SL_A} running; want_in "output" "T3 does not answer" "$out"
   release
   settle grep -q '"completed"' "$S"/threads/*.json
@@ -260,7 +271,7 @@ scene_server_down() {
 scene_no_thread() {
   scene nothread
   t3act ${SL_A}.1 down
-  run_t3 --timeout "$SHORT_WAIT"
+  call_until t3 test -e "$S/down"
   want_state ${SL_A} running; want_launches ${SL_A} 1
   rm -f "$S/down"
   finish t3
@@ -362,7 +373,7 @@ scene_branch_taken() {
 scene_flags_and_status() {
   scene flags
   act ${SL_A} hold
-  run_claude --timeout "$QUICK_WAIT"
+  call_until claude started 1
   want_rc "$EXIT_AGAIN"
   sr "$ITEM" --status
   want_in "--status" "13 running" "$out"
@@ -371,7 +382,7 @@ scene_flags_and_status() {
   [ "$rc" = "$EXIT_USAGE" ] || say "flags that contradict run.json: exit $rc, want $EXIT_USAGE"
   [ "$(starts)" = 1 ] || say "a contradicting call started something"
   # a second call while one runs
-  (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --snapshot "$S/snapshot" --timeout "$CALL_WAIT" >"$S/first.out" 2>&1) &
+  (cd "$repo" && exec perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --snapshot "$S/snapshot" --timeout "$WAIT_LIMIT" >"$S/first.out" 2>&1) &
   local first=$!
   settle test -e "$H/slice-run/lock"
   (cd "$repo" && perl -e 'alarm shift; exec @ARGV' "$CALL_ALARM" "$SR" "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --snapshot "$S/snapshot" --timeout "$QUICK_WAIT" >"$S/second.out" 2>&1); rc=$?
@@ -381,15 +392,12 @@ scene_flags_and_status() {
   finish claude
   want_rc "$EXIT_OK"; want_launches ${SL_A} 1
 }
+run_planned() { sr "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --timeout "$CALL_WAIT" "$@"; }
 scene_build_order() {
   [ -x "$BUILD_ORDER" ] || { say "kit/bin/stages/build-order is missing (part 1)"; return; }
   scene fromplan ${SL_A}:- ${SL_B}:-
   printf "## Build order\\n- ${SL_B} Second after ${SL_A} (needs it)\\n- ${SL_A} First\\n" >"$H/planning-handoff.md"
-  local i=0
-  while :; do
-    sr "$ITEM" --mode build --parent "$PARENT" --worktree "$pwt" --runner claude --timeout "$CALL_WAIT"
-    i=$((i + 1)); [ "$rc" = "$EXIT_AGAIN" ] && [ "$i" -lt "$MAX_CALLS" ] || break
-  done
+  finish planned
   want_rc "$EXIT_OK"
   [ "$(order_of)" = "${SL_A} ${SL_B} " ] || say "launch order '$(order_of)', want '${SL_A} ${SL_B}' from the build order"
   grep -q "^${SL_B} merged " <<<"$(head -n 1 <<<"$out")" || say "the lines are not in the build order: $out"
