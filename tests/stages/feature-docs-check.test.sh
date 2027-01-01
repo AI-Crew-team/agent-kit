@@ -19,7 +19,7 @@ adapter() { printf '{%s"environments":{"dev":{"branch":"develop"}}}\n' "$1" >age
 readonly SHARED='"feature_docs":"shared",' PRIVATE='"feature_docs":"private",'
 # publish MEMBERS: commits the adapter on the remote's dev branch and fetches it.
 publish() {
-  git switch -q develop; adapter "$1"; git add agent-kit.json; git commit -qm "chore: setting"; git push -q origin develop
+  git switch -q develop; adapter "$1"; git add agent-kit.json; git commit -qm "chore: setting" -- agent-kit.json; git push -q origin develop
 }
 # spec ITEM FILE...: writes those files into the item's local folder.
 spec() {
@@ -81,8 +81,8 @@ is "a slice with a folder in the parent's" "$EXIT_BLOCKED" "$(verdict "feat/$KEY
 git reset -q; mkdir -p docs; echo n >docs/notes.md; echo r >README.md; git add docs/notes.md README.md
 is "a docs commit passes" 0 "$(verdict "feat/$ITEM-thing")"
 is "unstaged code counts once it will be added" "$EXIT_BLOCKED" "$(verdict "feat/$ITEM-thing" all)"
-is "a named code file that will be added" "$EXIT_BLOCKED" "$(verdict "feat/$ITEM-thing" index app.js)"
-is "a named docs file that will be added" 0 "$(verdict "feat/$ITEM-thing" index docs/notes.md)"
+is "a named code file that will be added" "$EXIT_BLOCKED" "$(verdict "feat/$ITEM-thing" index +app.js)"
+is "a named docs file that will be added" 0 "$(verdict "feat/$ITEM-thing" index +docs/notes.md)"
 git commit -qm "docs: notes"
 is "a request of docs only passes" 0 "$(verdict "feat/$ITEM-thing" request)"
 git add app.js; git commit -qm "feat: code"
@@ -161,7 +161,7 @@ git switch -qc "feat/$ITEM-thing"; echo code >app.js; git add app.js; spec "$ITE
 is "a private layout that shares is blocked" "$EXIT_BLOCKED" "$(verdict "")"
 
 # open-request refuses before it pushes anything.
-cd "$tmp/work" || exit 1; git reset -q --hard; git remote add origin "$tmp/remote"; git fetch -q origin
+cd "$tmp/work" || exit 1; git reset -q --hard; git fetch -q origin
 publish "\"code_host\":{\"open_item\":\"touch $tmp/opened\"},$SHARED"
 git switch -qc "feat/$KEYED-request"; echo code >req.js; git add req.js; git commit -qm "feat: req"
 printf 'feat: thing\n\nWhy.\n' | "$src/kit/bin/host/open-request" --no-check >"$tmp/out" 2>&1
