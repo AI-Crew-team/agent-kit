@@ -107,7 +107,7 @@ Without `<id>` it takes the first ready slice; with `slice:<id>`, give that id. 
 - A refusal (exit 1: it waits, another session holds it, 3 slices run): show it as it is, show the ready slices from `kit-bin/slices/slice-run <N> --ready`, and stop with nothing built. When it says the claiming session is gone, repeat the claim with `--take-over` and say that you took it over. When it says another session holds the finish, stop; `--take-over` needs the owner's word.
 - Exit 2 with `already running`: another session's call is at work. Run it again shortly.
 
-**Merge.** After `Verdict: merge`, run `kit-bin/slices/slice-run <N> --merge <id>` in place of the `git merge` and `sweep` of step 3. It checks, merges and cleans up. After the owner accepted the slice without that verdict (`stages.md`, "One round for XS and S"), add `--accepted "<reason>"`.
+**Merge.** After `Verdict: merge`, run `kit-bin/slices/slice-run <N> --merge <id>` in place of the `git merge` and `sweep` of step 3. It checks, merges and cleans up. After the owner accepted the slice without that verdict (`stages.md`, "One round for XS and S"), add `--accepted "<reason>"`. A review of an earlier commit still counts when every commit since is no merge and changes only `test_paths` files, and with `--accepted` for any commits made on top of it.
 
 - Exit 0: merged. When its last line is `finish`, go to step 5 at once; else print the slice's stop block and stop.
 - Exit 1 with a conflict or a failed check: merge the integration branch into the slice branch in the slice's worktree (never rebase), have a builder repair it and a reviewer review it again, then run `--merge <id>` again. Another reason: fix what it names, then the same.

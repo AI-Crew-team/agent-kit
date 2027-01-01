@@ -11,7 +11,7 @@ In both modes:
 
 - Work on the branch the prompt names and commit there. Cut no other branch.
 - Outside the code you change, write only in the slice folder.
-- Each review round writes `review-<number>.md` in the slice folder, numbered from 1. The driver reads the file with the highest number, and its last line must be the verdict: `Verdict: merge`. In the autoloop it may be `Verdict: merge (autoloop: ...)`. It also has a line `Head: <full 40-character commit>`, the commit it reviewed: the driver merges only that commit, so a commit made after the review needs a new one.
+- Each review round writes `review-<number>.md` in the slice folder, numbered from 1. The driver reads the file with the highest number, and its last line must be the verdict: `Verdict: merge`. In the autoloop it may be `Verdict: merge (autoloop: ...)`. It also has a line `Head: <full 40-character commit>`, the commit it reviewed. The driver merges that commit, or a later head when every commit since is no merge and changes only files of the project's `test_paths`; any other commit made after the review needs a new one. When the round limit refuses the next review, write `result.md` with `Result: needs-input` and ask for that one round. After the owner's yes in the answer, start it as `stages.md` says ("One round for XS and S").
 - When the parent branch has to come into yours, for a fix, merge it. Never rebase.
 - Never push, merge your branch into another, open a change request, write to the tracker or open a thread.
 

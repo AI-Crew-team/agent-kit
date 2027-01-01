@@ -10,6 +10,7 @@ readonly REVIEW_VERDICT='Verdict: merge' LOOP_VERDICT_PREFIX='Verdict: merge (au
 readonly CHECK_HEAD=head CHECK_PASSED=passed CHECK_MERGE=merge CHECK_REPAIR=repair CHECK_REFUSED=refused
 readonly CHECK_RC_FAILED=1
 readonly CHECK_TOOL=check-commit
+readonly REVERTS_PREFIX='This reverts commit ' KEY_TEST_PATHS='.test_paths[]?'
 NO_FIX=0 DEFER=0 ROUNDS=0 REFUSAL="" CHECK_SAID=""
 
 # slice_trailer COMMIT: the Slice: trailer of a merge.
@@ -48,6 +49,18 @@ held_merge() {
 }
 # forget_merge ID: the merge of the record is no longer on the parent.
 forget_merge() { rec_set "$1" head "" before "" merge "" check "" check_of "" check_run ""; }
+
+# reverter_of SHA: the commit of the parent that reverts SHA and is not itself reverted; exit 1 without one. Git counts a
+# reverted merge as merged for good, so merging again brings none of its code back.
+reverter_of() {
+  local commit
+  for commit in $(git log --format=%H --fixed-strings --grep="$REVERTS_PREFIX$1" "$1..$LIB_HEADS_PREFIX$PARENT" 2>/dev/null); do
+    ! reverter_of "$commit" >/dev/null || continue
+    printf '%s' "$commit"
+    return 0
+  done
+  return 1
+}
 
 # reconcile ID: the record says no more than git shows. A crash after a merge is picked up as a check still to run.
 reconcile() {
@@ -96,14 +109,35 @@ last_review() {
   done
   [ -n "$found" ] && printf '%s' "$found"
 }
+# only_tests_since SHA: every commit after SHA up to the head to merge is no merge and changes test files only. test_paths is
+# read on the parent's side, so that a slice cannot call its own code a test; no renames, so that moved code counts.
+only_tests_since() {
+  local glob globs regex="" files file
+  globs="$(cd "$PWT" && project_key "$KEY_TEST_PATHS")"
+  while IFS= read -r glob; do
+    [ -z "$glob" ] || regex="${regex:+$regex|}$(glob_to_regex "$glob")"
+  done <<<"$globs"
+  [ -n "$regex" ] && [ -z "$(git rev-list --merges "$1..$R_head")" ] || return 1
+  files="$(git -c core.quotePath=false log --format= --name-only --no-renames --ignore-submodules=none "$1..$R_head")" || return 1
+  while IFS= read -r file; do
+    [ -z "$file" ] || [[ "$file" =~ $regex ]] || return 1
+  done <<<"$files"
+}
 # reviewed_head_fault ID: why the last review does not cover the head to merge, or nothing. A review of an earlier commit
-# says nothing about what was committed after it.
+# covers what came after it only when that is tests, or when the owner accepted it for a session's slice.
 reviewed_head_fault() {
   local file reviewed
   file="$(last_review "$1")" || { printf 'the slice folder has no review-N.md'; return 0; }
   reviewed="$(result_line Head "$file" | sed 's/[[:space:]]*$//')"
   if [ -z "$reviewed" ]; then printf 'the last review-N.md has no Head: line; the head to merge is %s' "$R_head"
-  elif [ "$reviewed" != "$R_head" ]; then printf 'the last review-N.md is of the head %s, the head to merge is %s' "$reviewed" "$R_head"; fi
+  elif [ "$reviewed" != "$R_head" ]; then
+    # a full hash only: a name or a short one would resolve to whatever it means now
+    if [[ "$reviewed" =~ $HEAD_RE ]] && git merge-base --is-ancestor "$reviewed" "$R_head" 2>/dev/null; then
+      [ -z "$R_accepted" ] || [ "$R_runner" != "$RUNNER_SESSION" ] || return 0
+      ! { review_passed "$1" && only_tests_since "$reviewed"; } || return 0
+    fi
+    printf 'the last review-N.md is of the head %s, the head to merge is %s' "$reviewed" "$R_head"
+  fi
 }
 # review_passed ID: that review ends with the verdict to merge.
 review_passed() {
@@ -148,7 +182,12 @@ require_parent_worktree() {
   (cd "$PWT" && tree_clean) || die "the parent worktree $PWT is not clean: commit or remove the changes there first"
 }
 
-merged() {   # merged ID: the merge passed its check
+merged() {   # merged ID: the merge passed its check. A reverted one stays stopped: the slice's code is not on the parent.
+  if reverter_of "$R_merge" >/dev/null; then
+    rec_set "$1" check_of "" check_run ""
+    stop_slice "$1" "$(stuck_question)"
+    return 0
+  fi
   rec_set "$1" state "$ST_MERGED" check "$(date -u "+$LIB_LOOP_STAMP")" check_of "" check_run ""
   CHANGED=1
   "$here/../landing/sweep" --merged-into "$PARENT" --just-landed "$R_branch" "$R_head" >/dev/null 2>&1 </dev/null || true
@@ -177,8 +216,14 @@ do_merge() {
 
 # stuck_question: of the loaded record, whose failed merge cannot be taken out. The same words every time it fails.
 stuck_question() {
-  printf 'the check failed on the merge with %s, and %s has moved since: repair %s (or take the merge %s out by hand), then --answer goes on' \
-    "$PARENT" "$PARENT" "$PARENT" "$R_merge"
+  local reverter
+  if reverter="$(reverter_of "$R_merge")"; then   # short enough that clean_text keeps all of it
+    printf 'the commit %s reverts the merge %s, so the slice is not merged: revert that commit and repair %s, or reset it to before the merge, then --answer goes on' \
+      "$reverter" "$R_merge" "$PARENT"
+    return 0
+  fi
+  printf 'the check failed on the merge with %s, which has moved since: repair it with commits on top, or reset it to before the merge %s (a revert of the merge is no repair), then --answer goes on' \
+    "$PARENT" "$R_merge"
 }
 # undo_merge ID: a merge whose check failed leaves the parent branch, only while it is still its tip.
 undo_merge() {
@@ -330,7 +375,7 @@ merge_one() {
   if [ "$R_state" = "$ST_STOPPED" ] && [ -n "$R_merge" ]; then
     if ! on_parent "$R_merge"; then forget_merge "$id"
     elif [ "$R_runner" = "$RUNNER_SESSION" ]; then rec_set "$id" state "$ST_CHECKING" check_of "$CHECK_REPAIR" check_run "" question ""
-    else die "slice $id is not merged: $R_question"; fi
+    else stop_slice "$id" "$(stuck_question)"; die "slice $id is not merged: $R_question"; fi
   fi
   if [ "$R_state" = "$ST_MERGED" ]; then merged_now=0
   elif [ "$R_state" != "$ST_CHECKING" ]; then
