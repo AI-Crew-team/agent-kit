@@ -157,9 +157,9 @@ hasf "README: the off switch is still named" 'AGENT_KIT_CLEANUP_HANDBACK=off' "$
 PD="$(jq -r '.. | objects | select(has("off")) | select(.off == "AGENT_KIT_CLEANUP_HANDBACK") | .summary' bin/public-docs.json 2>/dev/null)"
 has "public docs: the hook's sentence also says a server or container left running" '(server|container|process)[^.]{0,'"$GAP_SENTENCE"'}(running|left)|(running|left)[^.]{0,'"$GAP_SENTENCE"'}(server|container|process)' "$PD"
 has "public docs: ...and a request for a yes" '(yes|approv|permission|ask)' "$PD"
-UNRELEASED="$(awk '/^## /{ if (seen) exit; seen=1; next } seen' CHANGELOG.md)"
-LINE="$(grep -F -- '--session' <<<"$UNRELEASED" | head -n 1)"
-[ -n "$LINE" ] || { echo "  CHANGELOG.md: no line in the first section names --session"; fails=$((fails+1)); }
+# In any section: a later change opens a new one above it.
+LINE="$(grep -F -- '--session' CHANGELOG.md | head -n 1)"
+[ -n "$LINE" ] || { echo "  CHANGELOG.md: no line names --session"; fails=$((fails+1)); }
 has "changelog: the line names started" 'started' "$LINE"
 has "changelog: ...and Docker" 'docker|container' "$LINE"
 has "changelog: ...and the owner no longer being asked" 'ask|yes|approv' "$LINE"
