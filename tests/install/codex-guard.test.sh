@@ -47,7 +47,9 @@ jq -e --arg c "$want_command" --argjson t "$HOOK_LIMIT_S" \
   '.hooks.PreToolUse[$at] == {hooks: [{type: "command", command: $c, timeout: $t, onFailure: "block"}]} and (.hooks.PreToolUse | length) == $n' "$hooks" >/dev/null ||
   { echo "  hooks.json is wrong:"; sed 's/^/    /' "$hooks"; fails=$((fails+1)); }
 same "the person's group moved" "$(group_at <(printf '%s' "$original") 0)" "$(group_at "$hooks" 0)"
-same "the connector's hook changed" "$(jq -S .hooks.Stop <<<"$original")" "$(jq -S .hooks.Stop "$hooks")"
+# Codex ties trust to the position: the connector's groups come first and as they were, the kit's leftovers check after them.
+same "the connector's hook changed or moved" "$(jq -S .hooks.Stop <<<"$original")" \
+  "$(jq -S --argjson n "$(jq '.hooks.Stop | length' <<<"$original")" '.hooks.Stop[:$n]' "$hooks")"
 same "config.toml changed" "$original_config" "$(cat "$config")"
 payload="$(jq -nc --arg d "$tmp" '{session_id: "s", cwd: $d, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: "rm -rf build"}}')"
 contains "the installed guard denies" '"permissionDecision":"deny"' "$(CODEX_HOME="$home" sh -c "$want_command" <<<"$payload")"
