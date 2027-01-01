@@ -30,7 +30,7 @@ commands() {
 registered() {   # registered LABEL FILE TOOL
   [ "$(commands "$2" "$3" | grep -c "$HOOK_REL")" = 1 ] || bad "$1: not registered exactly once at the end of a turn"
   [ "$3" != antigravity ] || jq -e --arg m "$MEMBER" '.[$m].Stop | length == 1' "$2" >/dev/null || bad "$1: not in its own member"
-  commands "$2" "$3" | grep -qxF "$MINE" || bad "$1: the person's own hook is gone or changed"
+  grep -qxF "$MINE" < <(commands "$2" "$3") || bad "$1: the person's own hook is gone or changed"
 }
 # names_file LABEL FILE TOOL: the installed command reads the record the command guard keeps, and names what is left
 names_file() {
