@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# tests/run.sh --record: after the run, one check-ledger record call for every suite that passed, at the HEAD the run
-# started on. Only a worktree that was clean at the start and is clean at the end, at the same HEAD, is recorded; else
-# run.sh says why and records nothing. The exit code is the test result either way. Fixture repo and suites are made up.
+# tests/run.sh --record: each suite's result goes to the check ledger soon after the suite ends, while others run, at the
+# HEAD the run started on. Only a worktree that is clean, at that HEAD, is recorded; from the first refused call on the run
+# records nothing and says why. The exit code is the test result either way. Fixture repo and suites are made up.
 source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
@@ -69,7 +69,7 @@ g checkout -q -- tests/c.test.sh tests/a.test.sh
 printf '#!/usr/bin/env bash\ngit -C "$(dirname "$0")/.." commit -q --allow-empty -m moved\n' >"$repo/tests/d.test.sh"
 g add -A; g commit -qm "d moves HEAD"
 before="$(rows)"
-out="$(run --record)"; rc=$?; check "moved HEAD: the exit code is the result" 0 "$rc"
+out="$(run --record tests/d.test.sh)"; rc=$?; check "moved HEAD: the exit code is the result" 0 "$rc"
 contains "moved HEAD: says nothing was recorded" "run.sh: nothing recorded" "$out"
 same "moved HEAD: no row written" "$before" "$(rows)"
 
@@ -145,5 +145,73 @@ same "Mac: a Linux suite writes no row" "$before" "$(rows)"
 out="$(run_on Darwin tests/linux-red.test.sh)"; rc=$?; check "Mac: a red Linux suite is red" 1 "$rc"
 out="$(run_on Linux tests/linux-part.test.sh)"; rc=$?; check "on Linux an incomplete Linux suite is not green" 1 "$rc"
 contains "on Linux it is SKIP" "SKIP tests/linux-part.test.sh " "$out"
+
+# --- a result is recorded while other suites still run, and a refused call ends the recording for the run -------------------
+readonly TICK=0.1
+readonly STATE_TIMEOUT=60
+readonly GATE_TICKS=1200
+readonly ALL_AT_ONCE=3
+readonly calls="$tmp/calls"   # the exit code of every record call, one per line
+rm -rf "$repo/tests/good.test.sh" "$repo"/tests/*.test.sh
+mv "$repo/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/check-ledger.real"
+printf '#!/usr/bin/env bash\n"$(dirname "$0")/check-ledger.real" "$@"; rc=$?\n[ "$1" != record ] || echo "$rc" >>%s\nexit "$rc"\n' "$calls" \
+  >"$repo/kit/bin/checks/check-ledger"
+chmod +x "$repo/kit/bin/checks/check-ledger"
+# gated NAME GATE RC: a suite that ends with RC once the file $tmp/GATE exists
+gated() { suite "tests/$1.test.sh" "n=0; while [ ! -e $tmp/$2 ] && [ \$n -lt $GATE_TICKS ]; do sleep $TICK; n=\$((n+1)); done; exit $3"; }
+# rows_of SUITE: the results of the suite's ledger rows, on one line
+rows_of() { ( cd "$repo" && kit/bin/checks/check-ledger list ) | awk -F'\t' -v s="$1" '$1 == s { print $3 }' | tr '\n' ' ' | sed 's/ $//'; }
+# wait_until LABEL COMMAND...: poll until the command succeeds
+wait_until() {
+  local label="$1" began=$SECONDS; shift
+  until "$@"; do
+    [ $((SECONDS - began)) -lt "$STATE_TIMEOUT" ] || { echo "  timed out: $label"; fails=$((fails+1)); return 1; }
+    sleep "$TICK"
+  done
+}
+has_rows() { [ -n "$(rows_of "$1")" ]; }
+was_refused() { /usr/bin/grep -qv '^0$' "$calls" 2>/dev/null; }
+# start_run SUITE...: `run.sh --record` in the background; its output lands in $tmp/run.out
+start_run() { ( cd "$repo" && AGENT_KIT_SUITE_JOBS="$ALL_AT_ONCE" tests/run.sh --record "$@" >"$tmp/run.out" 2>&1 ) & run_pid=$!; }
+
+gated red-now open 1; gated later later 0
+g add -A; g commit -qm "a fail while others run"
+touch "$tmp/open"
+start_run tests/red-now.test.sh tests/later.test.sh
+wait_until "a fail is recorded while another suite runs" has_rows tests/red-now.test.sh
+same "the red suite is recorded as fail" "fail" "$(rows_of tests/red-now.test.sh)"
+same "the running suite has no row" "" "$(rows_of tests/later.test.sh)"
+touch "$tmp/later"; wait "$run_pid"; check "the run is red" 1 "$?"
+same "the later suite is recorded at the end" "pass" "$(rows_of tests/later.test.sh)"
+
+# midway LABEL WHY CHANGE UNDO: one passes and is recorded, then CHANGE is made while two runs; UNDO follows the refusal,
+# before three ends. Nothing after the first pass is recorded.
+midway() {
+  local label="$1" why="$2" change="$3" undo="$4" out
+  rm -f "$calls" "$tmp/$label-two" "$tmp/$label-three"
+  gated "$label-one" open 0; gated "$label-two" "$label-two" 0; gated "$label-three" "$label-three" 0
+  g add -A; g commit -qm "$label"
+  start_run "tests/$label-one.test.sh" "tests/$label-two.test.sh" "tests/$label-three.test.sh"
+  wait_until "$label: the first pass is recorded" has_rows "tests/$label-one.test.sh"
+  eval "$change"
+  touch "$tmp/$label-two"
+  wait_until "$label: the next call is refused" was_refused
+  eval "$undo"
+  touch "$tmp/$label-three"
+  wait "$run_pid"; check "$label: the exit code is the result" 0 "$?"
+  out="$(cat "$tmp/run.out")"
+  same "$label: the pass before it stays" "pass" "$(rows_of "tests/$label-one.test.sh")"
+  same "$label: nothing after it" "" "$(rows_of "tests/$label-two.test.sh")$(rows_of "tests/$label-three.test.sh")"
+  contains "$label: counts what was recorded" "recorded 1 passed suite" "$out"
+  contains "$label: says that it stopped" "recording stopped early" "$out"
+  contains "$label: says why" "$why" "$out"
+}
+midway dirty "not clean" 'echo note >"$repo/dirt.txt"' 'rm "$repo/dirt.txt"'
+midway moved "not this worktree's HEAD" 'g commit -q --allow-empty -m moved' 'g reset -q --soft HEAD~1'
+
+# a named suite that is not there fails the run and does not end the recording for the others
+out="$(run --record tests/nowhere.test.sh tests/later.test.sh)"; rc=$?; check "a suite that is not there" 1 "$rc"
+contains "a suite that is not there: the other is recorded" "recorded 1 passed suite" "$out"
+lacks "a suite that is not there: recording goes on" "nothing recorded" "$out"
 
 exit "$fails"
