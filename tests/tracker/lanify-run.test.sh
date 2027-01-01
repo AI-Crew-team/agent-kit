@@ -173,6 +173,7 @@ r "$runner" -- show DEM-1; check "one read: the adapter" 0 "$rc"; is "one read: 
 sc="$tmp/sc"; mkdir -p "$sc"; cp -R "$src/kit" "$sc/kit"; adapter_runs="$tmp/adapter-runs"; : >"$adapter_runs"
 cat >"$sc/kit/templates/project/trackers/lanify.sh" <<ADAPTER_EOF
 #!/usr/bin/env bash
+[ "\${1:-}" != check-server ] || exit 0   # the check of tracker.server, which has no token and is not a run
 if [ "\${LANIFY_TOKEN:-}" = "$token" ]; then echo token >>"$adapter_runs"; else echo none >>"$adapter_runs"; fi
 exit $EXIT_USAGE
 ADAPTER_EOF
