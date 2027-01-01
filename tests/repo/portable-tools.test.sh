@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Three things in the kit's shell code that work on one system and fail on another:
+# Four things in the kit's shell code that work on one system and fail on another:
 #  - a basic tool called by its path in /usr/bin. Alpine has grep, sed, stat and others in /bin only. `command -p grep` finds
 #    the system's own one everywhere.
 #  - `... | grep -q` under pipefail. grep ends at its hit; a command that then still writes runs into the closed pipe, and
@@ -9,7 +9,9 @@
 #  - a quoted replacement inside outer quotes: "${x//a/"$b"}". bash 3.2 writes the inner quotes into the text. In an
 #    assignment without outer quotes, x=${x//a/"$b"}, both versions agree, and a command argument goes through a variable.
 #    The quotes are counted from the start of each line, line by line: a string that runs over lines is not followed.
-# Comments and the texts of messages do not count, nor do the tests of the hooks. The third rule reads tests/ too.
+#  - a repetition count over 255, such as `.{0,300}`. The grep of a Mac refuses it, Linux accepts it. A count held in a
+#    variable counts when the same file gives that variable a number. Perl patterns (`qr/`) may go higher.
+# Comments and the texts of messages do not count, nor do the tests of the hooks. The last two rules read tests/ too.
 # reads: kit agent-kit install.sh packaging bin tests
 source "$(dirname "$0")/../lib/lib.sh"
 readonly TOOLS='grep|sed|stat|mktemp|date|ps|cut|sort|cat|ln|cp|mv|rm|mkdir|chmod|sleep|uname|ls|tar|true|false'
@@ -17,6 +19,7 @@ readonly TOOLS='grep|sed|stat|mktemp|date|ps|cut|sort|cat|ln|cp|mv|rm|mkdir|chmo
 readonly BY_PATH="(^[[:space:]]*|[|;&(!][[:space:]]*|(if|then|do|else|while|until|exec)[[:space:]]+)/usr/bin/($TOOLS)([[:space:]]|\$)"
 readonly PIPE_RACE='[^|]\|[[:space:]]*(command -p )?grep -[[:alnum:]]*q'
 readonly BAD_PATH_LINES=$'1\n2\n3' BAD_PIPE_LINES=$'4\n5' BAD_QUOTE_LINES=$'6\n7\n8\n9\n10\n11\n12\n13\n14'
+readonly BAD_REPEAT_LINES=$'1\n3\n4\n5' MAX_REPEAT=255
 # this file holds the bad samples
 readonly THIS_SUITE=tests/repo/portable-tools.test.sh
 # the length of "${" and "$(", and the fields of a hit that name its place
@@ -72,6 +75,49 @@ quoted_replacements() {
     }' "$@"
 }
 
+# long_repeats FILE...: file:line of each {n,m} with a count over what every grep takes, outside comments
+long_repeats() {
+  perl -e '
+    my $max = shift;
+    my $count = qr/\d+|\$\{?[A-Za-z_]\w*\}?/;
+    for my $f (@ARGV) {
+      open my $h, "<", $f or next; my @lines = <$h>; close $h;
+      my %value;
+      for (@lines) { while (/\b([A-Za-z_]\w*)=(\d+)\b/g) { $value{$1} = $2 if $2 > ($value{$1} // 0) } }
+      for my $i (0 .. $#lines) {
+        next if $lines[$i] =~ /^\s*#|qr\//;
+        (my $s = $lines[$i]) =~ tr/"\x27//d;
+        my $hit = 0;
+        while ($s =~ /\{($count)?(,?)($count)?\}/g) {
+          my ($low, $comma, $high) = ($1, $2, $3);
+          next unless $comma || ($low // "") =~ /^\$/;
+          for my $c (grep { defined } $low, $high) {
+            my $n = $c =~ /^\d+$/ ? $c : $c =~ /([A-Za-z_]\w*)/ ? $value{$1} // 0 : 0;
+            $hit = 1 if $n > $max;
+          }
+        }
+        print "$f:", $i + 1, "\n" if $hit;
+      }
+    }' "$MAX_REPEAT" "$@"
+}
+
+cat >"$tmp/bad-repeat.sh" <<'BAD'
+grep -E 'a.{0,300}b' f
+readonly WIDE=400
+has "x" "a[^.]{0,${WIDE}}b" "$t"
+has "x" 'a.{0,'"$WIDE"'}b' "$t"
+grep -E "x{$WIDE}" f
+BAD
+cat >"$tmp/good-repeat.sh" <<'GOOD'
+# a.{0,300}b
+readonly NEAR=255 BIG=1000
+grep -E "a.{0,$NEAR}.{0,$NEAR}b" f
+echo "${BIG}" "{$BIG_UNSET}" '{2019}'
+[ qr/a{0,256}/ ]
+GOOD
+check "the long counts in the bad sample are found" "$BAD_REPEAT_LINES" "$(long_repeats "$tmp/bad-repeat.sh" | cut -d: -f2)"
+check "the good sample of counts is clean" "" "$(long_repeats "$tmp/good-repeat.sh")"
+
 cat >"$tmp/bad.sh" <<'BAD'
 if entries | /usr/bin/grep -q x; then :; fi
 /usr/bin/stat -c %a f
@@ -123,6 +169,7 @@ while IFS= read -r f; do
   if [ "$f" != "$THIS_SUITE" ] && shell_file "$f"; then quoting+=("$src/$f"); fi
 done < <(cd "$src" && find tests -type f)
 check "no quoted replacement stands inside outer quotes" "" "$(quoted_replacements "${quoting[@]}" | sed "s|^$src/||" | cut -d: -f"$FILE_AND_LINE")"
+check "no repetition count is over $MAX_REPEAT" "" "$(long_repeats "${quoting[@]}" | sed "s|^$src/||")"
 check "no basic tool is called by its path in /usr/bin" "" "$(offenders "$BY_PATH" "${files[@]}")"
 check "nothing is piped into grep -q where pipefail is on" "" "$(offenders "$PIPE_RACE" "${racing[@]}")"
 echo "$fails failed"; exit "$fails"

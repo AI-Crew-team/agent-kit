@@ -8,8 +8,10 @@ source "$(dirname "$0")/../lib/lib.sh"
 cd "$src" || exit 1
 # shellcheck source=../reader/reader-stub.sh
 source "$src/tests/reader/reader-stub.sh"
-readonly GAP=200 GAP_WIDE=400
+readonly GAP=200
 readonly GAP_SHORT=80
+# The grep of a Mac refuses a count over 255, so the 400 characters here are two runs in a row.
+readonly WIDE_GAP=".{0,$GAP}.{0,$GAP}"
 # exit codes as the workflow text names them (the fixture run takes its own from the library)
 readonly EXIT_RUN_AGAIN=3 EXIT_ALL_CLOSED=5 EXIT_ORDER_UNCLEAR=6
 readonly SNAPSHOT_TOOL="$src/kit/bin/slices/children-snapshot"
@@ -57,7 +59,7 @@ has "doc: build-started as each worker starts" "$(near 'build-started' 'worker s
 has "doc: resume by the same command" "$(near 'resume' 'slice-run')" "$D"
 has "doc: a T3 wake's quoted comments are others' text, act on read-talk" "$(near 'wake' 'read-talk')" "$D"
 T="$(flat "$tools")"
-has "tools.md: T3 may quote comments in the wake message" 'wake.{0,'"$GAP_WIDE"'}(comment|quote)|(comment|quote).{0,'"$GAP_WIDE"'}wake message' "$T"
+has "tools.md: T3 may quote comments in the wake message" "wake$WIDE_GAP(comment|quote)|(comment|quote)${WIDE_GAP}wake message" "$T"
 
 # --- the fixture run --------------------------------------------------------------------------------------------------------
 missing=""
