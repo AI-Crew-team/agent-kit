@@ -2,6 +2,7 @@
 
 ## v0.0.8
 
+- **Agents can edit a Lanify card's description.** `scripts/tracker.sh description N` prints the revision and the text, and `set-description N REVISION` replaces the text with stdin, only at that revision, so an edit somebody made in between is not overwritten. It needs `AGENT_KIT_LANIFY_WRITE=1` and is scanned like every write. A project with its own copy of the adapter copies the newer `trackers/lanify.sh` over it.
 - Fix: the Lanify tracker could not put a spec link on a card: `set-spec-link` named a type that Lanify does not have and got "HTTP 422 (INVALID)", with nothing written. A project whose `scripts/tracker.sh` is the kit's `lanify-tracker.sh` gets the fix with the update; one that holds its own copy of the adapter copies the newer `trackers/lanify.sh` over it.
 - Fix: with jq 1.6, which Debian 12 ships, no item with a `tracker.show` command could be read, so `/approve-ship`, `/auto-ship` and the list of an item's subtasks failed there.
 - Fix: two checks could now and then miss a line that is there: whether a commit is a revert, and whether a child is in its parent's build order.

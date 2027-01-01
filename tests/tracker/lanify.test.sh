@@ -547,6 +547,81 @@ write_env http502; mkdir -p "${FAILED%/*}"; : >"$FAILED"; IN="$text"; m new; che
 contains "the folder cannot be made: says the write is not saved" "could not be saved" "$err"
 rm -rf "${FAILED:?}"; setmode ok; IN=""
 
+# --- description N and set-description N REVISION ------------------------------------------------------------------------------------------
+readonly TEXT_FROM_LINE=2   # description prints the revision on line 1
+readonly BAD_REVISIONS=("" abc -1 1.5 '1;id')
+desc_file="$tmp/description.txt"
+read_desc() {   # read_desc N: stdout byte for byte into $desc_file, which $( ) would trim; sets rc, err, bmut
+  bmut="$(nmut)"
+  (cd "$RUN_IN" && env -i "${ENVV[@]}" bash "$adapter" description "$1" >"$desc_file" 2>"$tmp/err" </dev/null); rc=$?
+  err="$(cat "$tmp/err")"; cat "$desc_file" "$tmp/err" >>"$all"
+}
+revision() { read_desc DEM-1; head -n 1 "$desc_file"; }
+same_bytes() { printf '%s' "$2" | cmp -s - "$3" || { echo "  $1: expected $(printf %q "$2"), got $(printf %q "$(cat "$3"; printf x)")"; fails=$((fails+1)); }; }
+card_is() {   # card_is LABEL TEXT: DEM-1's description as the server holds it, trailing newlines and all
+  read_desc DEM-1; tail -n "+$TEXT_FROM_LINE" "$desc_file" >"$tmp/card.txt"; same_bytes "$1" "$2" "$tmp/card.txt"
+}
+card=$'A "quoted" and \'single\' line, $(touch '"$tmp"$'/pwned5) `id` \\n %s\r\nnext\n\n\n'
+base_env; setmode ok; RUN_IN="$plain"; IN=""
+printf '%s' "$card" >"$state/seed"
+read_desc DEM-1; check "description, writes off" 0 "$rc"; is "description: no mutation" "$bmut" "$(nmut)"
+rev="$(head -n 1 "$desc_file")"
+[[ "$rev" =~ ^[0-9]+$ ]] || { echo "  description: the first line is not a revision: '$rev'"; fails=$((fails+1)); }
+same_bytes "description: the revision line, then the text exactly" "$rev"$'\n'"$card" "$desc_file"
+read_desc DEM-99; check "description, an unknown task" "$EXIT_FAILED" "$rc"
+m description '../x'; check "description, a bad id" "$EXIT_USAGE" "$rc"; no_request "description, a bad id"
+m description; check "description without an id" "$EXIT_USAGE" "$rc"; no_request "description without an id"
+m description DEM-1 extra; check "description with a word too many" "$EXIT_USAGE" "$rc"; no_request "description with a word too many"
+
+IN=$'New text\n'; m set-description DEM-1 "$rev"; check "set-description, writes off" "$EXIT_USAGE" "$rc"
+contains "set-description, writes off: names the variable" "AGENT_KIT_LANIFY_WRITE" "$err"; no_request "set-description, writes off"
+
+# the normal edit
+write_env ok; new=$'Rewritten "spec" with \'quotes\', $(touch '"$tmp"$'/pwned6) `id` \\ %s\r\n\n- [ ] one\n\n\n'
+rev="$(revision)"; IN="$new"; m set-description DEM-1 "$rev"; check "set-description" 0 "$rc"; one_mutation "set-description"
+is "set-description: only the description is sent" '["description"]' "$(vars_of | jq -c '.input | keys')"
+is "set-description: with the revision that was read" "$rev" "$(vars_of | jq -r '.revision')"
+is "set-description prints nothing" "" "$out"
+card_is "set-description: the card holds the text exactly" "$new"
+is "set-description saves nothing" 0 "$(nsaved)"
+
+# what description printed, fed back, changes nothing; the same text is no write, also with an old revision
+read_desc DEM-1; now="$(head -n 1 "$desc_file")"
+bmut="$(nmut)"; tail -n "+$TEXT_FROM_LINE" "$desc_file" | (cd "$RUN_IN" && env -i "${ENVV[@]}" bash "$adapter" set-description DEM-1 "$now"); check "round trip" 0 $?
+is "round trip: no mutation" "$bmut" "$(nmut)"
+IN="$new"; m set-description DEM-1 "$rev"; check "the same text, an old revision" 0 "$rc"; no_mutation "the same text"
+
+# the card changed since it was read: nothing is written, and no fresh revision is taken
+rev="$(revision)"; printf 'edited by someone else\n' >"$state/seed"
+IN=$'Mine\n'; m set-description DEM-1 "$rev"; check "a changed revision" "$EXIT_FAILED" "$rc"; no_mutation "a changed revision"
+contains "a changed revision: says to read again" "description DEM-1" "$err"
+saved_is "a changed revision" "set-description DEM-1 $rev"; contains "a changed revision: the text is kept" "Mine" "$(cat "$(savedfile)")"
+card_is "a changed revision: the other edit stays" $'edited by someone else\n'
+rev="$(revision)"; IN=$'Mine\n'; m set-description DEM-1 "$((rev + 1))"; check "a revision the card never had" "$EXIT_FAILED" "$rc"; no_mutation "a revision the card never had"
+
+# an edit between the adapter's read and its write: the server refuses the revision
+write_env ok; rev="$(revision)"; setmode race; IN=$'Mine\n'; m set-description DEM-1 "$rev"; check "an edit during the write" "$EXIT_FAILED" "$rc"; one_mutation "an edit during the write: one try"
+contains "an edit during the write: the code" "STALE_REVISION" "$err"; contains "an edit during the write: says to read again" "description DEM-1" "$err"
+setmode ok; card_is "an edit during the write: the person's edit stays" "$STUB_HUMAN_EDIT"
+
+write_env ok; rev="$(revision)"; setmode mangle; IN=$'Mine\n'; m set-description DEM-1 "$rev"; check "the text read back differs" "$EXIT_FAILED" "$rc"
+contains "the text read back differs: says so" "read back" "$err"; saved_is "the text read back differs" "set-description DEM-1 $rev"
+
+write_env ok; rev="$(revision)"
+for empty in "" $'\n' $'  \n\t\n'; do
+  IN="$empty"; m set-description DEM-1 "$rev"; check "empty stdin $(printf %q "$empty")" "$EXIT_USAGE" "$rc"; no_request "empty stdin"
+done
+IN="text"
+for bad in "${BAD_REVISIONS[@]}"; do
+  m set-description DEM-1 "$bad"; check "a bad revision '$bad'" "$EXIT_USAGE" "$rc"; no_request "a bad revision '$bad'"
+done
+m set-description DEM-1; check "no revision" "$EXIT_USAGE" "$rc"; no_request "no revision"
+m set-description DEM-1 "$rev" extra; check "a word too many" "$EXIT_USAGE" "$rc"; no_request "a word too many"
+m set-description '../x' "$rev"; check "set-description, a bad id" "$EXIT_USAGE" "$rc"; no_request "set-description, a bad id"
+m set-description DEM-99 0; check "set-description, an unknown task" "$EXIT_FAILED" "$rc"; no_mutation "set-description, an unknown task"
+[ ! -e "$tmp/pwned5" ] && [ ! -e "$tmp/pwned6" ] || { echo "  a description was run by a shell"; fails=$((fails+1)); }
+base_env; setmode ok; RUN_IN="$plain"; IN=""
+
 # --- the token never shows ---------------------------------------------------------------------------------------------------------------
 lacks "no token in any output" "$token" "$(cat "$all")"
 lacks "no wrong token in any output" "$wrongtoken" "$(cat "$all")"
