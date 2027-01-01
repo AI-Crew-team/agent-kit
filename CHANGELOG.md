@@ -50,6 +50,7 @@
 - The tests of the `command-guard` and `temp-rm` hooks fail when a part of them is stopped or never starts. Before, that counted as a pass. The hooks work as before.
 - Fix: the merge check works with jq 1.7, which Ubuntu 24.04 and macOS bring. It broke off there and refused every merge.
 - `doctor --staged`, the check at a commit in the kit's own repository, runs no hook tests any more. They took minutes on a commit to a guard. They run on the pull request and at the release, and `doctor` without `--staged` still runs them all.
+- The test of the Linux package's `agent-kit` command now runs for every release tag, before the packages are published. Until now it ran only in a run started by hand.
 
 ## v0.0.7
 

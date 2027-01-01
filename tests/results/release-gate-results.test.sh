@@ -94,7 +94,7 @@ is "the old pass is gone" "$TOOL" "$(missing $TOOL)"
 g rm -q $TOOL $LIVE; echo '# linux' >"$repo/$LINUX"; g add -A; g commit -qm linux
 results "PENDING $LINUX 3s"; system=Darwin; push
 check "a Mac: a pending Linux suite" 0 "$rc"
-contains "a Mac: names the suite" "  $LINUX" "$out"; contains "a Mac: names the commit" "Run them there on $(g rev-parse HEAD)" "$out"
+contains "a Mac: names the suite" "  $LINUX" "$out"; contains "a Mac: names the commit" "for the tag, on $(g rev-parse HEAD)" "$out"
 is "a Mac: no pass recorded" "$LINUX" "$(missing $LINUX)"
 system=Linux; push; check "Linux: a pending Linux suite" 1 "$rc"
 
