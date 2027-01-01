@@ -611,6 +611,11 @@ write_env ok; rev="$(revision)"
 for empty in "" $'\n' $'  \n\t\n'; do
   IN="$empty"; m set-description DEM-1 "$rev"; check "empty stdin $(printf %q "$empty")" "$EXIT_USAGE" "$rc"; no_request "empty stdin"
 done
+for bytes in 'caf\351 end' 'a\000b'; do   # not UTF-8, and a NUL byte
+  bmut="$(nmut)"; before="$(nreq)"
+  printf '%b' "$bytes" | (cd "$RUN_IN" && env -i "${ENVV[@]}" bash "$adapter" set-description DEM-1 "$rev" 2>"$tmp/err")
+  check "stdin that is not text ($bytes)" "$EXIT_USAGE" $?; no_request "stdin that is not text"
+done
 IN="text"
 for bad in "${BAD_REVISIONS[@]}"; do
   m set-description DEM-1 "$bad"; check "a bad revision '$bad'" "$EXIT_USAGE" "$rc"; no_request "a bad revision '$bad'"

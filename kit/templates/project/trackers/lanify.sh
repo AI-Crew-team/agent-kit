@@ -58,7 +58,7 @@
 #                     replace the description with stdin, byte for byte; only the description is sent. REVISION is the one
 #                     `description N` printed: when the task has another by now, nothing is written (exit 1), and the caller reads
 #                     again and redoes the edit. The adapter never takes a newer revision itself. No write when the text is
-#                     already the same. A blank stdin is refused. Sent, then read back. The `Spec: ` line is part of the
+#                     already the same. A blank stdin, or one that is not UTF-8 text, is refused (exit 2). Sent, then read back. The `Spec: ` line is part of the
 #                     description: keep it in the new text.
 #                       scripts/tracker.sh description DEM-7 >card.md    # line 1: the revision, say 4
 #                       tail -n +2 card.md >new.md                       # edit new.md
@@ -115,6 +115,7 @@ readonly SIZES="XS S M L XL"
 readonly METHOD_POST="POST"
 readonly BODY_FILE="body.json"
 readonly RESP_FILE="resp.json"
+readonly INPUT_FILE="description.md"
 readonly WORK_TEMPLATE="tracker-lanify.XXXXXX"
 readonly DEFAULT_TMPDIR="/tmp"
 readonly DEFAULT_CONFIG_REL=".config/agent-kit/lanify"
@@ -600,7 +601,13 @@ esac
 case "$cmd" in
   "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG") read_item ;;
   "$CMD_SET_DESCRIPTION")
-    RAW_INPUT="$(cat; printf x)"; RAW_INPUT="${RAW_INPUT%x}"   # the x keeps trailing newlines
+    ensure_work
+    cat >"$WORK/$INPUT_FILE"
+    RAW_INPUT="$(cat "$WORK/$INPUT_FILE"; printf x)"; RAW_INPUT="${RAW_INPUT%x}"   # the x keeps trailing newlines
+    # bash drops a NUL byte and jq replaces a byte that is not UTF-8, both without failing: either would change the text
+    if ! printf '%s' "$RAW_INPUT" | cmp -s - "$WORK/$INPUT_FILE" || ! jq -Rsj . "$WORK/$INPUT_FILE" | cmp -s - "$WORK/$INPUT_FILE"; then
+      die "stdin is not UTF-8 text, so it would not arrive as it is: nothing is sent"
+    fi
     [ -n "${RAW_INPUT//[[:space:]]/}" ] || die "stdin is empty: the new description replaces the old one, so it is not sent"
     ;;
 esac
