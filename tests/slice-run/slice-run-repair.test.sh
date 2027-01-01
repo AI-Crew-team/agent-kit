@@ -10,7 +10,7 @@ sr_setup
 cd "$tmp" || exit 1   # a git call with an empty folder name must not reach a real repository
 unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID AGENT_KIT_SESSION_ID AGENT_KIT_LOOP
 
-readonly BOUND=30 MERGE_WAIT=8 HELD_WAIT=1 SECOND_WAIT=2
+readonly BOUND=60 MERGE_WAIT=30 HELD_WAIT=1 SECOND_WAIT=2
 readonly CHECK_NAPS=600 CHECK_NAP=0.1 SHORT_SHA=10
 readonly WORD_REVERT=revert WORD_RESET=reset CHECK_FAILED='the check failed'
 readonly TEST_GLOB='tests/**' LATE_TEST=tests/late.sh SECOND_TEST=tests/more.sh

@@ -406,9 +406,14 @@ parent_kept() {   # the parent branch is never rebased
   ! git -C "$pwt" reflog show "$PARENT" 2>/dev/null | grep -q rebase || say "the parent branch was rebased"
 }
 # scenes NAME...: each function scene_NAME in its own subshell, side by side. Sets fails.
+readonly SCENES_AT_ONCE=10   # more of them at once starve each other, and a call then runs out of its time
 scenes() {
-  local n
-  for n in "$@"; do ( exec 9>&1; "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 & done
+  local n started=0
+  for n in "$@"; do
+    ( exec 9>&1; "scene_$n"; no_violations ) >"$tmp/$n.log" 2>&1 &
+    started=$((started + 1))
+    [ $((started % SCENES_AT_ONCE)) -ne 0 ] || wait
+  done
   wait
   for n in "$@"; do cat "$tmp/$n.log"; done
   fails=0; [ ! -f "$tmp/failed" ] || fails="$(grep -c . "$tmp/failed")"
