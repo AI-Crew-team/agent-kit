@@ -126,6 +126,32 @@ slow_case() {
   contains "$label: says what was recorded" "recorded 1 passed suite" "$(cat "$tmp/$label.out")"
 }
 
+# refused_case: a call was refused while the tree was dirty, the tree is clean again and TERM ends the run: a suite that had
+# ended red is still recorded, over its older pass
+refused_case() {
+  local label=refused repo pg began
+  new_repo "$label"; repo="$tmp/repo-$label"
+  printf '#!/usr/bin/env bash\necho $PPID >%s/%s-pid-r\nn=0; while [ ! -e %s/red-end ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\nexit 1\n' \
+    "$tmp" "$label" "$tmp" "$GATE_TICKS" "$TICK" >"$repo/tests/r.test.sh"
+  waiting_suite "$repo" s "$label"
+  mv "$repo/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/check-ledger.real"
+  printf '#!/usr/bin/env bash\n"$(dirname "$0")/check-ledger.real" "$@"; rc=$?\n[ "$1" != record ] || echo "$rc" >>%s/refused-calls\nexit "$rc"\n' \
+    "$tmp" >"$repo/kit/bin/checks/check-ledger"
+  chmod +x "$repo/kit/bin/checks/check-ledger"
+  git -C "$repo" add -A; git -C "$repo" commit -qm c
+  ( cd "$repo" && kit/bin/checks/check-ledger record tests/r.test.sh ) >/dev/null 2>&1; rm -f "$tmp/refused-calls"
+  start_record "$label"
+  wait_file "$tmp/$label-pid-r"; wait_file "$tmp/$label-pid-s"
+  started_pids="$started_pids $(cat "$tmp/$label-pid-r") $(cat "$tmp/$label-pid-s")"
+  echo note >"$repo/dirt.txt"; : >"$tmp/red-end"
+  wait_file "$tmp/refused-calls"
+  rm "$repo/dirt.txt"
+  kill -TERM "$pg"
+  wait "$pg"; same "$label: exit code" "$EXIT_TERM" "$?"
+  same "$label: the ledger" "tests/r.test.sh fail tests/r.test.sh pass" "$(rows_of "$repo")"
+  contains "$label: says that the fail was recorded" "recorded 1 failed suite" "$(cat "$tmp/$label.out")"
+}
+
 # one_case LABEL SIGNAL WANT_RC: start a run in a process group of its own, interrupt it once both suites are running
 one_case() {
   local label="$1" sig="$2" want_rc="$3" repo pg n pids="" began free_alive=unset
@@ -209,4 +235,5 @@ one_case term TERM "$EXIT_TERM"
 finished_case
 recorded_case
 slow_case
+refused_case
 exit "$fails"

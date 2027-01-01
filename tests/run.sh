@@ -6,9 +6,12 @@
 # after the suite ends, while others run: a pass as pass, FAIL and SKIP as fail, PENDING not at all. One ledger call runs at a
 # time, in the background, for the suites of one result that ended since the previous call (fails first), so a run that is cut
 # off keeps what ended before. Rows are written at the HEAD the run started on, and only from a worktree that is clean, at that
-# HEAD, when the call is made: once a call is refused (a dirty tree, a moved HEAD, any other failure) the run records nothing
-# more, since suites that ran meanwhile may have read other files. The closing message says how many passes were recorded and
-# why recording stopped. The exit code is the test result either way.
+# HEAD, when the call is made: once a call is refused (a dirty tree, a moved HEAD, any other failure) the run records no more
+# passes, since suites that ran meanwhile may have read other files. Fails still count, or an older pass would stay valid: when
+# the suites are over, one last call records the FAIL and SKIP suites that have no row yet. A suite that left no exit code by
+# then (its wrapper died) is a fail too; in an interrupted run it gets no row. The closing message says how many passes were
+# recorded, why recording stopped, and which fails were recorded after that or not at all. The exit code is the test result
+# either way.
 # One run at a time on the machine: run.sh takes the check lock of kit/bin/lib.sh (check_lock_run, check-lock.pl: the same
 # lock file and AGENT_KIT_CHECK_LOCK, _DIR, _TIMEOUT, _POLL, _PERL as a project's check, so a kit run and a check never
 # overlap) and runs itself again under it, after the arguments are checked. A run that waited prints the runner's
@@ -34,7 +37,7 @@
 # setpgrp, no job control), so a suite's child processes are reached with it. On INT, HUP or TERM the run that holds the lock
 # starts no more suites, sends TERM to every suite group it started that has not finished (no .rc file yet), waits up to STOP_WAIT_SECONDS for them to end, then
 # sends KILL and says so on stderr. With --record it then records the suites that had finished before the signal (never one
-# that the stop ended), waiting at most RECORD_STOP_WAIT_SECONDS. It removes its temp folder and exits 130 (INT), 129 (HUP) or
+# that the stop ended), the last call for fails included, waiting at most RECORD_STOP_WAIT_SECONDS in all. It removes its temp folder and exits 130 (INT), 129 (HUP) or
 # 143 (TERM). A ledger call ignores INT, HUP and TERM: check-ledger rewrites its file in place when it drops old rows, and a
 # call that a signal cut off there would lose other rows. The
 # first run.sh forwards INT, HUP and TERM to the group that holds the lock job and exits with the same code once that group is
@@ -205,10 +208,35 @@ words=()      # its result word, once read
 recorded=()   # RESULT_PASS or RESULT_FAIL, set only when the call that wrote it exited 0
 finished_at_stop=()   # 1 for a suite that had finished when the run was stopped
 stopping=0
+suites_over=0   # 1 once the run has waited for every suite: one without an exit code has ended too
 call_busy=0; call_pid=""; call_result=""; call_indexes=(); lost_calls=0
+record_wanted="$record_on"   # 0 when the run may record nothing at all
+call_refused=0   # 1 from a refused call until the last call for fails is started
+last_call=0      # 1 once that call has its turn
+why_last=""      # why it wrote nothing
+late_fails=0     # the fails it recorded
 # suite_ended INDEX: the suite's result may be recorded (-s: the .rc file exists a moment before its number is in it)
+# No bare `return` here: called from a trap, bash gives it the status from before the trap, not that of the test before it.
 suite_ended() {
-  if [ "$stopping" -eq 1 ]; then [ -n "${finished_at_stop[$1]:-}" ]; else [ -s "$out/${pid_names[$1]}.rc" ]; fi
+  if [ "$stopping" -eq 1 ]; then [ -n "${finished_at_stop[$1]:-}" ]
+  else [ "$suites_over" -eq 1 ] || [ -s "$out/${pid_names[$1]}.rc" ]
+  fi
+}
+# due_result INDEX: sets due to the result the suite still needs a row for, or to nothing
+due_result() {
+  due=""
+  # a named suite that is not there has no inputs to record, and check-ledger would refuse the whole call
+  [ -z "${recorded[$1]:-}" ] && [ -f "${list[$1]}" ] && suite_ended "$1" || return 0
+  [ -n "${words[$1]:-}" ] || words[$1]="$(result_word "${list[$1]}" "${pid_names[$1]}")"
+  case "${words[$1]}" in
+    "$WORD_PASS") due="$RESULT_PASS" ;;
+    "$WORD_FAIL" | "$WORD_SKIP") due="$RESULT_FAIL" ;;
+  esac
+}
+# recording_failed WHY: no more calls, but for the one last call for fails after a call that was refused or lost
+recording_failed() {
+  record_on=0
+  if [ "$last_call" -eq 1 ]; then why_last="$1"; else why_not="$1"; fi
 }
 # record_reap: take the outcome of the ledger call, if it has ended
 record_reap() {
@@ -218,35 +246,29 @@ record_reap() {
     kill -0 "${call_pid:-$!}" 2>/dev/null && return 0
     if [ ! -s "$out/$CALL_RC" ]; then
       lost_calls=$((lost_calls+1))
-      [ "$lost_calls" -lt "$MAX_LOST_CALLS" ] || { record_on=0; why_not="the ledger call ended without a result"; }
+      [ "$lost_calls" -lt "$MAX_LOST_CALLS" ] || { call_refused=1; recording_failed "the ledger call ended without a result"; }
       call_busy=0; return 0
     fi
   fi
   if [ "$(cat "$out/$CALL_RC")" = 0 ]; then
     for i in "${call_indexes[@]}"; do recorded[i]="$call_result"; done
+    [ "$last_call" -eq 0 ] || late_fails=${#call_indexes[@]}
   else
-    record_on=0; why_not="$(cat "$out/$CALL_LOG")"
+    call_refused=1; recording_failed "$(cat "$out/$CALL_LOG")"
   fi
   call_busy=0
 }
 # record_next: when no call runs, start one for the suites of one result that ended and are not recorded yet. Fails come
 # first: an older pass of the same files must not outlive them.
 record_next() {
-  local want i result paths
+  local want i paths wanted=("$RESULT_FAIL" "$RESULT_PASS")
   [ "$record_on" -eq 1 ] && [ "$call_busy" -eq 0 ] || return 0
-  for want in "$RESULT_FAIL" "$RESULT_PASS"; do
+  [ "$last_call" -eq 0 ] || wanted=("$RESULT_FAIL")
+  for want in "${wanted[@]}"; do
     call_indexes=(); paths=(); i=0
     while [ "$i" -lt "${#pids[@]}" ]; do
-      # a named suite that is not there has no inputs to record, and check-ledger would refuse the whole call
-      if [ -z "${recorded[i]:-}" ] && [ -f "${list[i]}" ] && suite_ended "$i"; then
-        [ -n "${words[i]:-}" ] || words[i]="$(result_word "${list[i]}" "${pid_names[i]}")"
-        case "${words[i]}" in
-          "$WORD_PASS") result="$RESULT_PASS" ;;
-          "$WORD_FAIL" | "$WORD_SKIP") result="$RESULT_FAIL" ;;
-          *) result="" ;;
-        esac
-        [ "$result" != "$want" ] || { call_indexes+=("$i"); paths+=("${list[i]}"); }
-      fi
+      due_result "$i"
+      [ "$due" != "$want" ] || { call_indexes+=("$i"); paths+=("${list[i]}"); }
       i=$((i+1))
     done
     [ "${#call_indexes[@]}" -gt 0 ] || continue
@@ -260,22 +282,34 @@ record_next() {
   done
 }
 record_tick() { record_reap; record_next; }
-# record_drain [SECONDS]: wait until every suite that ended is recorded or recording has stopped, at most SECONDS if given
+# record_drain [DEADLINE]: wait until no call runs and none is due, at most until $SECONDS reaches DEADLINE if given
 record_drain() {
-  local began=$SECONDS
   while :; do
     record_tick
     [ "$call_busy" -eq 1 ] || return 0
-    if [ -n "${1:-}" ] && [ $((SECONDS - began)) -ge "$1" ]; then
-      record_on=0; why_not="the ledger call did not end within ${1}s; it is left running"
+    if [ -n "${1:-}" ] && [ "$SECONDS" -ge "$1" ]; then
+      recording_failed "the ledger call did not end in time; it is left running"
       return 0
     fi
     sleep "$POOL_POLL_SECONDS"
   done
 }
+# record_finish [DEADLINE]: record what is still due; after a refused call, one more call for the fails
+record_finish() {
+  record_drain "${1:-}"
+  [ "$call_refused" -eq 1 ] && [ "$call_busy" -eq 0 ] || return 0
+  if [ -n "${1:-}" ] && [ "$SECONDS" -ge "$1" ]; then return 0; fi
+  last_call=1; record_on=1; call_refused=0
+  record_drain "${1:-}"
+}
 # record_report: what is true about this run's rows; says nothing when there was no pass to record and nothing went wrong
 record_report() {
-  local r passes=0 rows=0
+  local r i=0 passes=0 rows=0 left=0
+  while [ "$record_wanted" -eq 1 ] && [ "$i" -lt "${#pids[@]}" ]; do
+    due_result "$i"
+    [ "$due" != "$RESULT_FAIL" ] || left=$((left+1))
+    i=$((i+1))
+  done
   for r in ${recorded[@]+"${recorded[@]}"}; do
     rows=$((rows+1)); [ "$r" != "$RESULT_PASS" ] || passes=$((passes+1))
   done
@@ -286,6 +320,9 @@ record_report() {
   else
     echo "run.sh: nothing recorded: $why_not"
   fi
+  [ "$late_fails" -eq 0 ] || echo "run.sh: recorded $late_fails failed suite(s) after that"
+  [ "$left" -eq 0 ] ||
+    echo "run.sh: $left failed suite(s) not recorded, so an older pass of theirs may still count: ${why_last:-$why_not}"
 }
 # interrupted_exit CODE: suites are stopped first, then what had finished before is recorded; the exit frees the lock
 interrupted_exit() {
@@ -297,7 +334,7 @@ interrupted_exit() {
   done
   stopping=1
   stop_suites
-  if [ "$record" -eq 1 ]; then record_drain "$RECORD_STOP_WAIT_SECONDS"; record_report; fi
+  if [ "$record" -eq 1 ]; then record_finish $((SECONDS + RECORD_STOP_WAIT_SECONDS)); record_report; fi
   exit "$1"
 }
 # suites_running: a suite that was started has no result yet and still has its process
@@ -333,6 +370,7 @@ for t in "${list[@]}"; do
 done
 while [ "$record_on" -eq 1 ] && suites_running; do record_tick; sleep "$POOL_POLL_SECONDS"; done
 wait "${pids[@]}"
+suites_over=1
 status=0
 for t in "${list[@]}"; do
   n="${t//\//__}"
@@ -345,5 +383,5 @@ for t in "${list[@]}"; do
     "$WORD_PENDING") grep "$INCOMPLETE_LINE" "$out/$n.log" | sed 's/^/  /' ;;
   esac
 done
-if [ "$record" -eq 1 ]; then record_drain; record_report; fi
+if [ "$record" -eq 1 ]; then record_finish; record_report; fi
 exit "$status"

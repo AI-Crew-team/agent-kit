@@ -214,4 +214,46 @@ out="$(run --record tests/nowhere.test.sh tests/later.test.sh)"; rc=$?; check "a
 contains "a suite that is not there: the other is recorded" "recorded 1 passed suite" "$out"
 lacks "a suite that is not there: recording goes on" "nothing recorded" "$out"
 
+# --- a refused call ends the recording of passes, never that of fails -------------------------------------------------------
+# a suite dirties the tree for a while; a pass ends meanwhile (its call is refused), then a suite with an older pass ends red
+g reset -q --hard; rm -f "$calls" "$tmp/clean" "$tmp/red-end"
+suite tests/dirtier.test.sh "echo note >$repo/dirt.txt; n=0; while [ ! -e $tmp/clean ] && [ \$n -lt $GATE_TICKS ]; do sleep $TICK; n=\$((n+1)); done; rm $repo/dirt.txt"
+suite tests/meanwhile.test.sh "n=0; while [ ! -e $repo/dirt.txt ] && [ \$n -lt $GATE_TICKS ]; do sleep $TICK; n=\$((n+1)); done"
+gated goes-red red-end 1
+g add -A; g commit -qm "a fail after a refused call"
+( cd "$repo" && kit/bin/checks/check-ledger record tests/goes-red.test.sh ) >/dev/null 2>&1; : >"$calls"
+same "the red suite has an older pass" "pass" "$(rows_of tests/goes-red.test.sh)"
+start_run tests/dirtier.test.sh tests/meanwhile.test.sh tests/goes-red.test.sh
+wait_until "the call for the pass is refused" was_refused
+touch "$tmp/red-end"; touch "$tmp/clean"; wait "$run_pid"; check "dirty for a while: the run is red" 1 "$?"
+out="$(cat "$tmp/run.out")"
+same "dirty for a while: the older pass is cancelled" "pass fail" "$(rows_of tests/goes-red.test.sh)"
+same "dirty for a while: no pass is recorded" "" "$(rows_of tests/meanwhile.test.sh)$(rows_of tests/dirtier.test.sh)"
+contains "dirty for a while: says that it stopped" "not clean" "$out"
+contains "dirty for a while: says that the fail was recorded" "recorded 1 failed suite" "$out"
+lacks "dirty for a while: no fail is left over" "not recorded" "$out"
+
+# the last call for the fails is refused too: the run says so
+suite tests/mover.test.sh "git -C $repo commit -q --allow-empty -m moved; exit 1"
+g add -A; g commit -qm "a red suite that moves HEAD"
+out="$(run --record tests/mover.test.sh)"; rc=$?; check "refused twice: the run is red" 1 "$rc"
+contains "refused twice: nothing recorded" "run.sh: nothing recorded" "$out"
+contains "refused twice: says that the fail is not recorded" "1 failed suite(s) not recorded" "$out"
+
+# --- a suite whose wrapper dies writes no .rc file: it is a FAIL and is recorded as one ------------------------------------
+suite tests/dies.test.sh "[ ! -e $tmp/die ] || kill -KILL \$PPID"
+g add -A; g commit -qm "a suite that can kill its wrapper"
+run --record tests/dies.test.sh >/dev/null
+same "the wrapper lives: a pass" "pass" "$(rows_of tests/dies.test.sh)"
+touch "$tmp/die"
+out="$(run --record tests/dies.test.sh)"; rc=$?; check "the wrapper dies: the run is red" 1 "$rc"
+contains "the wrapper dies: FAIL" "FAIL tests/dies.test.sh " "$out"
+same "the wrapper dies: the older pass is cancelled" "pass fail" "$(rows_of tests/dies.test.sh)"
+
+# --- the folder scratch-clean.test.sh makes in the real checkout is no dirt ------------------------------------------------
+ignoring="$tmp/ignoring"; git init -q -b main "$ignoring"; cp "$src/.gitignore" "$ignoring/"
+git -C "$ignoring" add -A; git -C "$ignoring" -c user.email=t@example.com -c user.name=t commit -qm c
+mkdir -p "$ignoring/tests/.scratch-outside.Ab12cd"; touch "$ignoring/tests/.scratch-outside.Ab12cd/keep"
+same "the scratch folder leaves the tree clean" "" "$(git -C "$ignoring" status --porcelain)"
+
 exit "$fails"
