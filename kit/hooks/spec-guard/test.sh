@@ -29,8 +29,10 @@ git init -q -b feat/ABC-17-thing "$other"
 
 # run COMMAND [CWD]: prints the deny reason, nothing for none.
 run() {
-  local out rc
-  out="$(jq -nc --arg c "${2:-$repo}" --arg cmd "$1" '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $c, tool_input: {command: $cmd}}' | bash "$hook")"; rc=$?
+  local in out rc
+  # No pipe into the hook: switched off, it exits without reading, and the writer's broken pipe would fail the call.
+  in="$(jq -nc --arg c "${2:-$repo}" --arg cmd "$1" '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $c, tool_input: {command: $cmd}}')"
+  out="$(bash "$hook" <<<"$in")"; rc=$?
   [ "$rc" = 0 ] || { echo "  exit $rc for: $1"; fails=$((fails + 1)); }
   [ -z "$out" ] || jq -r '.hookSpecificOutput | select(.permissionDecision == "deny") | .permissionDecisionReason' <<<"$out"
 }
