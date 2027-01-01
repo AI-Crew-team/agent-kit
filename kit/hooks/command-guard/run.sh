@@ -28,6 +28,8 @@
 #     session's folder: cwd is the call's own folder when it names one.
 #     A folder that does not exist runs them from / (a push of a named long-lived branch still shows), and a command that
 #     names a land is refused there, because the project's own land command cannot be read.
+# A command of the session itself that passes all of this goes to ../leftovers/record.sh, which notes the folders and temp
+# paths it names and whether it lands or releases work, never its text.
 # PowerShell: on Windows (AGENT_KIT_OS=windows, as kit/bin/windows/run sets it) a shell command of Codex or Grok is
 # PowerShell text, and so is every call of TOOL claude. powershell.pl turns it into the Bash form the checks above read; a
 # command it cannot read for certain, or a failure of the reader, is refused. The paths it writes are held against the Edit
@@ -79,6 +81,7 @@ readonly OWNER_GUARDS=" merge-word push-guard "   # the guards the owner's word 
 readonly LIB_REL=../../bin/lib.sh
 readonly OWNER_READER_REL=../../bin/landing/owner-record.sh
 readonly NO_LOG=/dev/null
+readonly RECORDER_REL=../leftovers/record.sh
 readonly SHOWN_CHARS=300
 readonly MAX_COMMAND_BYTES=32768
 readonly UNIT_SEP=$'\x1f'
@@ -329,6 +332,8 @@ check() {
   if [ -n "$unreadable" ] && [[ "$cmd" =~ $LAND_WORD ]]; then
     deny "$shape" "command-guard: this command names a land, and its folder (${cwd:-none given}) cannot be read, so the kit cannot tell which project it lands. $ASK_OWNER: ${sent:0:SHOWN_CHARS}"
   fi
+  # Last, and its outcome changes nothing: a note that failed is no reason to refuse.
+  [ "$subagent" = true ] || bash "$HERE/$RECORDER_REL" "$TOOL" "$session" "$cwd" <<<"$cmd" >/dev/null 2>&1 || true
 }
 
 main() {

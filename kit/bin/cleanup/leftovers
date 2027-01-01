@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # What finished work left behind: the check that says whether a cleanup is complete. Changes nothing.
-# Usage: kit/bin/cleanup/leftovers [--scratch DIR] [REPO...]
+# Usage: kit/bin/cleanup/leftovers [--scratch DIR | --temp PATH]... [REPO...]
 #   REPO is a folder in a git repository (default: the current one); a folder that is no project with an agent-kit.json is
 #   skipped. Prints one line for each thing left, with the command that cleans it:
 #   - a folder <private_dir>/features/<n>-* in the main worktree whose item production has. An item that was reverted or
 #     opened again after its landing is open work, and an XL parent waits for its children: neither is listed.
-#   - with --scratch, DIR when it holds anything.
+#   - with --scratch, DIR when it holds anything; the empty folder may stay.
+#   - with --temp, PATH when it exists.
 #   A landing is read as task-files reads it (task-files-lib.sh). `"clean_task_files": "none"` in the machine settings
 #   leaves the task folders out, as task-files does.
 #   Exit 0, nothing printed, when nothing is left; 1 when something is; 2 on a usage error or a missing jq.
@@ -17,21 +18,23 @@ source "$(dirname "$0")/../landing/removal-setting.sh"
 source "$(dirname "$0")/../landing/task-files-lib.sh"
 readonly EXIT_LEFT=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,13p'
+readonly HELP_LINES='2,14p'
 readonly TOOL=leftovers
 readonly OPT_SCRATCH=--scratch
-readonly ARGS_FOR_SCRATCH=2
+readonly OPT_TEMP=--temp
+readonly ARGS_FOR_OPTION=2
 readonly IGNORED_NAME=.DS_Store
 readonly ARCHIVE_COMMAND="kit-bin/landing/handoff-archive --apply"
 readonly SCRATCH_COMMAND=kit-bin/stages/scratch-clean
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-usage() { echo "usage: leftovers [--scratch DIR] [REPO...]" >&2; exit "$EXIT_USAGE"; }
+usage() { echo "usage: leftovers [--scratch DIR | --temp PATH]... [REPO...]" >&2; exit "$EXIT_USAGE"; }
 
-scratch=""
-if [ "${1:-}" = "$OPT_SCRATCH" ]; then
-  [ $# -ge "$ARGS_FOR_SCRATCH" ] && [ -n "$2" ] || usage
-  scratch="$2"; shift "$ARGS_FOR_SCRATCH"
-fi
+scratches=() temps=()
+while [ "${1:-}" = "$OPT_SCRATCH" ] || [ "${1:-}" = "$OPT_TEMP" ]; do
+  [ $# -ge "$ARGS_FOR_OPTION" ] && [ -n "$2" ] || usage
+  if [ "$1" = "$OPT_SCRATCH" ]; then scratches+=("$2"); else temps+=("$2"); fi
+  shift "$ARGS_FOR_OPTION"
+done
 for arg in "$@"; do case "$arg" in -*) usage ;; esac; done
 command -v jq >/dev/null 2>&1 || { echo "$TOOL: jq is required (the adapter is JSON)" >&2; exit "$EXIT_USAGE"; }
 [ $# -gt 0 ] || set -- .
@@ -63,9 +66,14 @@ left=""
 if machine_setting_allows "$TASK_SETTING_KEY" "$TOOL" "task files stay"; then
   for repo in "$@"; do left="$left$(in_repo "$repo")"$'\n'; done
 fi
-if [ -n "$scratch" ] && [ -d "$scratch" ] && [ -n "$(find "$scratch" -mindepth 1 ! -name "$IGNORED_NAME" -print 2>/dev/null | head -n 1)" ]; then
-  left="${left}temp folder of this session: $scratch ($SCRATCH_COMMAND $scratch)"
-fi
+for path in ${scratches[@]+"${scratches[@]}"}; do
+  [ -d "$path" ] && [ -n "$(find "$path" -mindepth 1 ! -name "$IGNORED_NAME" -print 2>/dev/null | head -n 1)" ] || continue
+  left="${left}temp folder of this session: $path ($SCRATCH_COMMAND $path)"$'\n'
+done
+for path in ${temps[@]+"${temps[@]}"}; do
+  [ -e "$path" ] || [ -L "$path" ] || continue
+  left="${left}temp path of this session: $path ($SCRATCH_COMMAND $path)"$'\n'
+done
 left="$(awk 'NF && !seen[$0]++' <<<"$left")"
 [ -n "$left" ] || exit 0
 printf '%s\n' "$left"

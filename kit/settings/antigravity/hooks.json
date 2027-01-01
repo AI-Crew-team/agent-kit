@@ -3,4 +3,7 @@
 },
 "agent-kit-lanify": {
   "SessionStart": [{"type": "command", "command": "bash '@KIT@/hooks/lanify-reminder/run.sh' antigravity", "timeout": 5}]
+},
+"agent-kit-leftovers": {
+  "Stop": [{"type": "command", "command": "bash '@KIT@/hooks/leftovers/run.sh' antigravity", "timeout": 15}]
 }}
