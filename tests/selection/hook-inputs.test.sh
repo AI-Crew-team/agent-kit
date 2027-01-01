@@ -38,6 +38,7 @@ kit/hooks/push-guard/tags.sh|$GUARDS
 kit/hooks/reviewed-fixture.sh|command-guard merge-word push-guard
 kit/hooks/temp-rm/run.sh|command-guard leftovers temp-rm
 kit/hooks/temp-rm/targets.pl|command-guard leftovers temp-rm
+kit/hooks/thread-leave/run.sh|thread-leave
 kit/hooks/watch/run.sh|watch
 kit/settings/claude/deny.json|command-guard leftovers
 kit/bin/cleanup/leftovers|leftovers
@@ -60,7 +61,7 @@ kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step 
 kit/bin/landing/sweep|session-sweep
 kit/bin/landing/task-files-lib.sh|leftovers next-step
 kit/bin/landing/worktree-guard.sh|command-guard leftovers temp-rm
-kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep update-check
+kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep thread-leave update-check
 kit/bin/machine-settings.sh|update-check
 kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check
@@ -74,7 +75,7 @@ kit/bin/slices/parent-command|next-step
 kit/bin/slices/session-ids.sh|next-step
 kit/bin/stages/autoloop-on|next-step
 kit/bin/stages/held|session-sweep
-kit/bin/stages/live-note|next-step
+kit/bin/stages/live-note|next-step thread-leave
 kit/bin/stages/scratch-clean|command-guard leftovers temp-rm
 kit/bin/stages/thread-handoff|next-step
 kit/bin/stages/tracker-lib.sh|leftovers next-step update-check

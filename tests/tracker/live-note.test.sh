@@ -174,6 +174,43 @@ nt end SUCCEEDED --task "$ITEM" --role Playtest,Build; is "both filters match" S
 fresh; nt role Build "$NUMBER"; nt end SUCCEEDED --task "$NUMBER"; is "a number in the task filter" SUCCEEDED "$(field "$JSON_END")"
 fresh; nt end SUCCEEDED --role Build; none "a role filter with no note"
 
+# --- leave: the session takes itself off a task --------------------------------------------------------------------------------------
+note_is() { is "$1" "$(jq -cS . <<<"$2")" "$(jq -cS . "$(file "${3:-}")" 2>/dev/null || echo none)"; }   # note_is LABEL JSON [SESSION]
+fresh; nt leave "$ITEM"; quiet "leave"
+note_is "leave with no note before it" '{"leave": "LAN-5"}'
+is "leave: the file is 0600" "$MODE_FILE" "$(stat -c %a "$(file)" 2>/dev/null || stat -f %Lp "$(file)" 2>/dev/null)"
+fresh; nt role Build "$ITEM"; nt leave "$ITEM"; note_is "leave drops the role and the task" '{"leave": "LAN-5"}'
+fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"
+note_is "leave keeps the end the note has" '{"leave": "LAN-6", "end": "FAILED"}'
+fresh; nt leave "$ITEM"; nt leave "$OTHER_ITEM"; note_is "a later leave replaces it" '{"leave": "LAN-6"}'
+fresh; nt leave lan-5; note_is "leave: a lower-case id" '{"leave": "LAN-5"}'
+fresh; nt leave "#$NUMBER"; note_is "leave: a number takes the project key" '{"leave": "DEM-107"}'
+fresh; nt leave "$LOCAL_SLICE"; quiet "leave of a local slice"; none "a local slice has no card to leave"
+nt role Build "$ITEM"; before="$(cat "$(file)")"; nt leave "$LOCAL_SLICE"; is "a local slice changes no note" "$before" "$(cat "$(file)")"
+fresh; nt leave "$ITEM" --session "$OTHER_SESSION"; note_is "leave --session" '{"leave": "LAN-5"}' "$OTHER_SESSION"; none "only that session"
+# an end written after a leave keeps both
+fresh; nt leave "$ITEM"; nt end SUCCEEDED; note_is "end after a leave" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+nt end FAILED; note_is "a later end after a leave" '{"leave": "LAN-5", "end": "FAILED"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$ITEM"; note_is "end --task of the task left" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+fresh; nt leave "$NUMBER_ITEM"; nt end SUCCEEDED --task "$NUMBER"; note_is "end --task with a number" '{"leave": "DEM-107", "end": "SUCCEEDED"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of another task" '{"leave": "LAN-5"}'
+nt end SUCCEEDED --role Build; note_is "a role filter does not match a leave" '{"leave": "LAN-5"}'
+# a task chosen after the launch wins
+fresh; nt leave "$ITEM"; nt role Build "$ITEM"; note_is "a later role replaces the leave" '{"role": "Build", "task": "LAN-5"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED; nt role Planning "$OTHER_ITEM"
+note_is "a later role replaces the leave and its end" '{"role": "Planning", "task": "LAN-6"}'
+nt leave; check "leave with no task" "$EXIT_USAGE" "$RC"; contains "the usage line names leave" "leave" "$ERR"
+nt leave "$ITEM" extra; check "leave with an extra argument" "$EXIT_USAGE" "$RC"
+nt leave "$ITEM" --role Build; check "leave takes no --role" "$EXIT_USAGE" "$RC"
+nt leave "$ITEM" --task "$ITEM"; check "leave takes no --task" "$EXIT_USAGE" "$RC"
+set_adapter '{"tracker": {"name": "the file tracker", "project": "DEM"}}'
+fresh; nt leave "$ITEM"; quiet "leave in a project with another tracker"; none "leave: another tracker"
+set_adapter '{"tracker": {"name": "Lanify", "project": "DEM", "writes": "auto"}}'
+fresh; AGENT_KIT_LIVE_NOTE=off nt leave "$ITEM"; quiet "leave with the switch off"; none "leave: switch off"
+mv "$connector/setup.json" "$connector/setup.off"
+fresh; nt leave "$ITEM"; quiet "leave with no setup.json"; none "leave: no setup.json"
+mv "$connector/setup.off" "$connector/setup.json"
+
 # --- stopped -------------------------------------------------------------------------------------------------------------------------
 fresh; mkdir -p "$notes"
 nt stopped "$SESSION"; check "no .stopped file" "$EXIT_NO" "$RC"; quiet_out="$OUT$ERR"; is "stopped prints nothing" "" "$quiet_out"

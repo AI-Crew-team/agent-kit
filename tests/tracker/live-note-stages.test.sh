@@ -71,6 +71,10 @@ tm_run landed "$ITEM"; is "landed: end SUCCEEDED" "Build LAN-5 SUCCEEDED" "$(sta
 fresh; tm_run planning-started "$ITEM"; tm_run spec-approved "$ITEM"; tm_run release-checked "$ITEM"; tm_run released "$ITEM"; tm_run sent-back "$ITEM"
 tm_run autoloop-stopped "$ITEM"; tm_run autoloop-resumed "$ITEM"
 is "the other moments change nothing" "Planning LAN-5 -" "$(state)"
+# a stage's end after a leave keeps the leave: the session still takes itself off the task
+fresh; (cd "$proj" && CLAUDE_CODE_SESSION_ID="$SESSION" "$src/kit/bin/stages/live-note" leave "$ITEM")
+tm_run build-finished "$ITEM"; check "build-finished after a leave" 0 "$RC"
+is "build-finished after a leave keeps it" "$ITEM" "$(field '.leave // "-"')"
 fresh; tm_run build-started "$NUMBER"; is "a number alone takes the project key" "Build $NUMBER_ITEM -" "$(state)"
 tm_run build-finished "$NUMBER"; is "a moment with the number alone" "Build $NUMBER_ITEM SUCCEEDED" "$(state)"
 fresh; tm_run build-started "$LOCAL_SLICE"; check "a local slice" 0 "$RC"; [ ! -e "$(file)" ] || { echo "  a local slice got a note"; fails=$((fails+1)); }
