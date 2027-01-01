@@ -45,13 +45,12 @@
 #              PreToolUse hook refused a command ending in `&`. It costs about a cent and runs the project's own
 #              hooks and MCP servers, so use it only in projects you trust.
 # --staged:    the commit mode; the pre-commit hook passes the staged files, and --staged takes every
-#              argument after it as a file (repo-relative, or absolute). It runs the same checks, but a hook's
-#              test.sh runs only when a staged file is in that hook's folder or is named in the text of a file
-#              there (its path, or the path without kit/), and the skill and agent checks (metadata, skill lint)
+#              argument after it as a file (repo-relative, or absolute). It runs the same checks, but no hook's
+#              test.sh (each hook must still have one), and the skill and agent checks (metadata, skill lint)
 #              run only for a skill or agent with a staged file. The output says how many hook tests, skills
 #              and agents it left out. Inside a git worktree it also adds the paths the index deletes or renames
-#              away (lefthook leaves them out of its file list), so removing a script a hook calls still runs
-#              that hook's test; outside one, only the given files count. The tag push runs the plain, full check.
+#              away (lefthook leaves them out of its file list), so removing a file of a skill still checks
+#              that skill; outside one, only the given files count. The tag push runs the plain, full check.
 # --brain:     brain index.md bytes; every bullet in rules.local.md has a row in rules.why.local.md.
 #
 # Limits come from kit/budgets.json (or --budgets). Exit 1 if anything fails.
@@ -115,12 +114,9 @@ kit="$(cd "$(dirname "$0")/.." && pwd)"
 budgets="$kit/$BUDGETS_FILE"
 profiles=() projects=() brain="" live=0 staged=0
 staged_paths=()   # kit-relative paths of the staged files (--staged)
-staged_args=()    # grep -e PATTERN pairs: each staged path, with and without kit/
-add_staged() {   # add_staged FILE: remember the path without the kit folder, and a pattern for the text search
+add_staged() {   # add_staged FILE: remember the path without the kit folder
   local f="${1#"$kit"/}"
   staged_paths+=("${f#"$KIT_PREFIX"}")
-  staged_args+=(-e "$f")
-  [ "${f#"$KIT_PREFIX"}" = "$f" ] || staged_args+=(-e "${f#"$KIT_PREFIX"}")
 }
 staged_has() {   # staged_has PREFIX: a staged path starts with PREFIX
   local f
@@ -288,11 +284,7 @@ done
 ok "agents checked: $n"
 [ "$staged" -eq 0 ] || ok "agents left out: $left of $((n + left)) (no staged file)"
 
-hook_reached() {   # hook_reached NAME DIR: a staged file is in the hook's folder, or a file there names it
-  staged_has "$HOOKS_FOLDER/$1/" && return 0
-  [ "${#staged_args[@]}" -gt 0 ] && grep -rlqF "${staged_args[@]}" "$2" 2>/dev/null
-}
-n=0 left=0 hook_tests_skipped=0
+n=0 hook_tests_skipped=0
 for d in "$kit/$HOOKS_FOLDER"/*/; do
   [ -d "$d" ] || continue
   name="$(basename "$d")"; n=$((n + 1))
@@ -303,8 +295,7 @@ for d in "$kit/$HOOKS_FOLDER"/*/; do
   fi
   if [ ! -f "$d$HOOK_TEST" ]; then
     bad "hook $name: no test.sh"
-  elif [ "$staged" -eq 1 ] && ! hook_reached "$name" "$d"; then
-    left=$((left + 1))
+  elif [ "$staged" -eq 1 ]; then continue
   elif is_windows; then hook_tests_skipped=1
   elif out="$(cd "$d" && for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done; bash "$HOOK_TEST" 2>&1)"; then   # a git hook (linked worktree) sets GIT_DIR, which would point a hook's fixture repo at this one
     ok "hook $name: tests pass"
@@ -314,7 +305,7 @@ for d in "$kit/$HOOKS_FOLDER"/*/; do
 done
 [ "$n" -gt 0 ] || ok "hooks: none yet"
 [ "$hook_tests_skipped" -eq 0 ] || warn "hook tests: not run on Windows"
-[ "$staged" -eq 0 ] || ok "hook tests left out: $left of $n (no staged file in the hook or named by it)"
+[ "$staged" -eq 0 ] || ok "hook tests left out: $n of $n (a commit runs none)"
 
 evidence() {   # evidence LABEL RULES WHY: one table row in WHY per bullet in RULES
   local n nwhy=0

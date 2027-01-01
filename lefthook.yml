@@ -10,10 +10,10 @@ pre-commit:
     literals:
       run: bin/lint-literals
     shellcheck:
-      glob: "{bin/*,kit/bin/**/*,kit/hooks/**/*,tests/**/*,.lefthook/**/*}"
+      glob: "{bin,kit/bin,kit/hooks,kit/templates,kit/skills/scaffold,tests,.lefthook}/**"
       run: bin/lint-shell {staged_files}
     doctor:
-      glob: "kit/**/*"
+      glob: "kit/**"
       run: kit/bin/doctor --staged {staged_files}
 
 pre-push:
