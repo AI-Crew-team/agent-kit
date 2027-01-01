@@ -703,6 +703,7 @@ readonly LIB_T3_DB_REL=userdata/statev2.sqlite
 readonly LIB_T3_HOME_REL=.t3
 readonly LIB_T3_BUSY_MS=2000
 readonly LIB_T3_SESSION_ID='^[0-9A-Za-z-]+$'
+readonly LIB_NONE=-
 readonly LIB_T3_EARLY_S=600   # how long before a transcript's first record its first message may have been written
 # t3_authors FILE: one JSON object, {ok, sessions}. `sessions` maps each T3 session of transcript FILE that T3's database
 # knows to its user messages ({by, text, at}). ok is false when FILE has T3 records and the database cannot be read.
@@ -810,13 +811,17 @@ owner_last_time() {   # owner_last_time FILE
     [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0]) | last | .at // empty' -r "$1" 2>/dev/null
 }
 
-# agent_word_time: exit 1 in the owner's own terminal, where no agent's session is around this process. In a Claude Code, Codex,
-# Grok or Antigravity session exit 0 and print the time of the owner's latest message there, or nothing when no record gives it.
-agent_word_time() (
+# agent_tool_session: names the agent tool this process runs in and its session. Prints `NAME PID SURE ID`: NAME is claude, codex,
+# grok or antigravity; PID is that tool's process, or - when none was seen; SURE is 1 when a process of that tool is above this
+# one (the tool's variables, which a tool started from another inherits, cannot fake that) and 0 when only the variables say so;
+# ID is that tool's own session id, or -. Exit 1 in the owner's own terminal, where no agent's session is around this process.
+# Exit 0 and no output when an agent is around but cannot be named.
+agent_tool_session() (
   here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # the caller may have read it already (agent_word_time), and it holds readonly names
   # shellcheck source=landing/owner-record.sh
-  source "$here/landing/owner-record.sh"
-  unreadable=0
+  declare -F or_processes >/dev/null || source "$here/landing/owner-record.sh"
+  unreadable=0; sure=1
   above="$(or_processes above "" "" "$OR_NEVER")" || unreadable=1
   read -r name pid _ <<<"${above:-}"
   [ "${name:-}" != agy ] || name="$OR_ANTIGRAVITY"
@@ -826,6 +831,7 @@ agent_word_time() (
     "$OR_ANTIGRAVITY") id="${ANTIGRAVITY_CONVERSATION_ID:-}" ;;
     "$LIB_TOOL_CLAUDE") id="${CLAUDE_CODE_SESSION_ID:-}" ;;
     *)
+      sure=0
       if [ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]; then name="$OR_CODEX" id="${CODEX_THREAD_ID:-}"
       elif [ -n "${GROK_SESSION_ID:-}" ] || [ "${GROK_AGENT:-}" = "$LIB_GROK_MARKER_ON" ]; then name="$OR_GROK" id="${GROK_SESSION_ID:-}"
       elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then name="$OR_ANTIGRAVITY" id="$ANTIGRAVITY_CONVERSATION_ID"
@@ -833,6 +839,20 @@ agent_word_time() (
       elif [ -n "${name:-}" ] || [ "$unreadable" = 1 ]; then return 0
       else return 1; fi ;;
   esac
+  printf '%s %s %s %s\n' "$name" "${pid:-$LIB_NONE}" "$sure" "${id:-$LIB_NONE}"
+)
+
+# agent_word_time: exit 1 in the owner's own terminal, where no agent's session is around this process. In a Claude Code, Codex,
+# Grok or Antigravity session exit 0 and print the time of the owner's latest message there, or nothing when no record gives it.
+agent_word_time() (
+  here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=landing/owner-record.sh
+  source "$here/landing/owner-record.sh"
+  tool="$(agent_tool_session)" || return 1
+  [ -n "$tool" ] || return 0
+  read -r name pid _ id <<<"$tool"
+  [ "$pid" != "$LIB_NONE" ] || pid=""
+  [ "$id" != "$LIB_NONE" ] || id=""
   [[ "$id" =~ $LIB_T3_SESSION_ID ]] || return 0
   if [ "$name" = "$LIB_TOOL_CLAUDE" ]; then
     for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$id.jsonl"; do

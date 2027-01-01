@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# A stand-in for docker, for suites that test tools that call docker. It never reaches a real daemon: objects are files under
+# $DOCKER_STAND_DIR (containers/ID, networks/ID, volumes/NAME; lines `name=`, `created=`, `label=K=V`), made by
+# tests/started/docker-stand.sh. Every call is one line in $DOCKER_STAND_DIR/calls.log; a call it does not know is a line in
+# unsupported.log and exit 1. DOCKER_STAND_MODE: ok (default); down (every call fails as with no daemon); hang (every call
+# sleeps DOCKER_STAND_HANG_SECONDS, default 30, then fails); busy (answers, but every removal is refused as in use);
+# stubborn (hangs like a Go program that ignores SIGALRM and SIGTERM: only SIGKILL ends it; its PID is a line of
+# $DOCKER_STAND_DIR/stubborn.pids, and the sleep runs DOCKER_STAND_STUBBORN_SECONDS, default 4244, so a suite can tell it).
+# DOCKER_STAND_VERSION is the server version `version --format '{{.Server.Version}}'` prints (default 29.10.1); `unreadable`
+# makes that call fail, `garbage` makes it print text that is no version.
+# Known calls: version|info; [container] inspect, network inspect, volume inspect, inspect (with --format/-f and --type);
+# ps|container ls, network ls, volume ls (with -a, -q, --no-trunc, --format and --filter label=K or label=K=V);
+# [container] rm [-f] [-v] ID..., network rm ID..., volume rm NAME.... Prune, compose and a name filter are not known.
+set -u
+readonly HANG_DEFAULT=30 MIN_PREFIX=4 OPTION_WORDS=2 STUBBORN_DEFAULT=4244 VERSION_DEFAULT=29.10.1
+dir="${DOCKER_STAND_DIR:?DOCKER_STAND_DIR is not set}"
+echo "$*" >>"$dir/calls.log"
+unsupported() { echo "$*" >>"$dir/unsupported.log"; echo "docker stand-in: unsupported call: $*" >&2; exit 1; }
+case "${DOCKER_STAND_MODE:-ok}" in
+  down) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;
+  hang) exec sleep "${DOCKER_STAND_HANG_SECONDS:-$HANG_DEFAULT}" ;;
+  stubborn) echo "$$" >>"$dir/stubborn.pids"; trap '' ALRM TERM; exec sleep "${DOCKER_STAND_STUBBORN_SECONDS:-$STUBBORN_DEFAULT}" ;;
+esac
+busy=0; [ "${DOCKER_STAND_MODE:-ok}" = busy ] && busy=1
+kind_dir() { case "$1" in container) echo "$dir/containers" ;; network) echo "$dir/networks" ;; volume) echo "$dir/volumes" ;; esac; }
+field() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+# find KIND KEY: the object's file; by id, by id prefix (4 or more) or by name (a volume only by name).
+find_obj() {
+  local d f key="$2"; d="$(kind_dir "$1")"
+  [ -n "$key" ] || return 1
+  if [ "$1" = volume ]; then [ -f "$d/$key" ] && { echo "$d/$key"; return 0; }; return 1; fi
+  [ -f "$d/$key" ] && { echo "$d/$key"; return 0; }
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    [ "$(field "$f" name)" = "${key#/}" ] && { echo "$f"; return 0; }
+  done
+  if [ "${#key}" -ge "$MIN_PREFIX" ]; then
+    for f in "$d"/*; do [ -f "$f" ] || continue; case "$(basename "$f")" in "$key"*) echo "$f"; return 0 ;; esac; done
+  fi
+  return 1
+}
+labels_json() { local first=1 l; printf '{'; while IFS= read -r l; do [ -n "$l" ] || continue; [ "$first" = 1 ] || printf ','; first=0; printf '"%s":"%s"' "${l%%=*}" "${l#*=}"; done < <(sed -n 's/^label=//p' "$1"); printf '}'; }
+render() {   # render KIND FILE FORMAT
+  local id name created out
+  id="$(basename "$2")"; name="$(field "$2" name)"; created="$(field "$2" created)"
+  [ "$1" = volume ] && id="$name"
+  [ "$1" = container ] && name="/$name"
+  if [ -z "$3" ] || [ "$3" = '{{json .}}' ]; then
+    out="{\"Id\":\"$id\",\"Name\":\"$name\",\"Created\":\"$created\",\"CreatedAt\":\"$created\",\"Labels\":$(labels_json "$2")}"
+    if [ -z "$3" ]; then echo "[$out]"; else echo "$out"; fi
+    return
+  fi
+  printf '%s\n' "$3" | sed "s|{{\.Id}}|$id|g; s|{{\.ID}}|$id|g; s|{{\.Name}}|$name|g; s|{{\.Created}}|$created|g; s|{{\.CreatedAt}}|$created|g"
+}
+parse_flags() {   # sets format, filters (newline list), keys (newline list), notrunc, objtype
+  format=""; filters=""; keys=""; notrunc=0; objtype=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --format|-f) format="${2:-}"; shift "$OPTION_WORDS" ;;
+      --format=*) format="${1#--format=}"; shift ;;
+      --filter) filters="$filters${2:-}"$'\n'; shift "$OPTION_WORDS" ;;
+      --filter=*) filters="$filters${1#--filter=}"$'\n'; shift ;;
+      --type) objtype="${2:-}"; shift "$OPTION_WORDS" ;;
+      --no-trunc) notrunc=1; shift ;;
+      -a|--all|-q|--quiet|-aq|-qa) shift ;;
+      -*) unsupported "$orig" ;;
+      *) keys="$keys$1"$'\n'; shift ;;
+    esac
+  done
+}
+orig="$*"
+[ $# -ge 1 ] || unsupported "$orig"
+kind=container; generic=0
+case "$1" in
+  version)
+    case "$*" in
+      *Server.Version*)
+        case "${DOCKER_STAND_VERSION:-$VERSION_DEFAULT}" in
+          unreadable) echo "Error response from daemon: version is not readable" >&2; exit 1 ;;
+          garbage) echo "not-a-version"; exit 0 ;;
+          *) echo "${DOCKER_STAND_VERSION:-$VERSION_DEFAULT}"; exit 0 ;;
+        esac ;;
+      *) echo "stand-in"; exit 0 ;;
+    esac ;;
+  info) echo "stand-in"; exit 0 ;;
+  network|volume|container) kind="$1"; shift; [ $# -ge 1 ] || unsupported "$orig" ;;
+  ps) set -- ls "${@:2}" ;;
+  inspect) generic=1 ;;
+  rm) ;;
+  *) unsupported "$orig" ;;
+esac
+sub="$1"; shift
+case "$sub" in
+  inspect)
+    parse_flags "$@"
+    [ -n "$keys" ] || unsupported "$orig"
+    status=0
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      file=""; k="${objtype:-$kind}"
+      if [ "$generic" = 1 ] && [ -z "$objtype" ]; then
+        for k in container network volume; do file="$(find_obj "$k" "$key")" && break; file=""; done
+      else file="$(find_obj "$k" "$key")" || file=""; fi
+      if [ -z "$file" ]; then echo "Error: No such object: $key" >&2; status=1; continue; fi
+      render "$k" "$file" "$format"
+    done <<<"$keys"
+    exit "$status" ;;
+  ls)
+    parse_flags "$@"
+    d="$(kind_dir "$kind")"
+    for f in "$d"/*; do
+      [ -f "$f" ] || continue
+      ok=1
+      while IFS= read -r flt; do
+        [ -n "$flt" ] || continue
+        case "$flt" in
+          label=*) want="${flt#label=}"
+                   if [[ "$want" == *=* ]]; then grep -qxF "label=$want" "$f" || ok=0
+                   else grep -q "^label=$want\(=\|\$\)" "$f" || ok=0; fi ;;
+          *) unsupported "$orig" ;;
+        esac
+      done <<<"$filters"
+      [ "$ok" = 1 ] || continue
+      if [ "$kind" = volume ] || [ "$notrunc" = 1 ]; then basename "$f"; else basename "$f" | cut -c1-12; fi
+    done
+    exit 0 ;;
+  rm)
+    status=0
+    for key in "$@"; do
+      case "$key" in -f|-v|--force|--volumes) continue ;; -*) unsupported "$orig" ;; esac
+      if [ "$busy" = 1 ]; then echo "Error response from daemon: $kind $key is in use" >&2; status=1; continue; fi
+      file="$(find_obj "$kind" "$key")" || { echo "Error response from daemon: No such $kind: $key" >&2; status=1; continue; }
+      rm -f "$file"; echo "$key"
+    done
+    exit "$status" ;;
+  *) unsupported "$orig" ;;
+esac

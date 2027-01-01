@@ -11,6 +11,7 @@ readonly GAP_CLOSE=40
 readonly MIN_DIGITS=2
 readonly RULE_BYTES_CAP=4193   # the rules file as it stood before A9: the cleanup rule gets no longer than it is now
 readonly RULE_LINES_CAP=36
+readonly FRESH_MINUTES=15 KEEP_HOURS=4
 cd "$src" || exit 1
 k=kit
 rules="$k/rules/AGENTS.global.md"; why="$k/rules/AGENTS.global.why.md"; st="$k/docs/stages.md"
@@ -115,6 +116,55 @@ has "new-machine.md: \"none\" turns it off and lists them" '"none"[^|]{0,'"$GAP_
 has "new-machine.md: only the folders sessions make worktrees in" 'claude/worktrees' "$N"
 has "stages.md: a user with the setting at none gets the finished worktree lines" '"none"' "$S"
 has "stages.md: only the folders where sessions make worktrees" '(\.worktrees|claude/worktrees|session folder)' "$S"
+
+# --- agents stop the servers and Docker objects they started, and never ask for a yes to it ---------------------------------------------
+# The rule line, the evidence, the header of `started`, the adapter doc, the README paragraph of the hook, the changelog.
+RULE_LINE="$(grep -F 'When a piece of work ends' "$rules")"
+hasf "rule: servers and Docker go through started add --session" 'kit-bin/stages/started add --session' "$RULE_LINE"
+has "rule: Docker containers, networks and volumes are named" 'docker|container' "$RULE_LINE"
+has "rule: containers, networks and volumes" 'container[^.]{0,'"$GAP_CLOSE"'}network[^.]{0,'"$GAP_CLOSE"'}volume' "$RULE_LINE"
+hasntf "rule: the old 'Record server PIDs' wording is gone" 'Record server PIDs and stop them' "$RULE_LINE"
+# N3: the worktree part keeps its old meaning (merged, no uncommitted files, nothing uses it) and "settings may say none"; the Docker
+# words were shortened to make room.
+hasf "rule: the worktree part says the settings may say none" 'settings may say none' "$RULE_LINE"
+has "rule: a worktree goes once its branch is merged, it has no uncommitted files and nothing uses it" 'worktree[^.]{0,'"$GAP_SENTENCE"'}merged[^.]{0,'"$GAP_SENTENCE"'}no uncommitted files[^.]{0,'"$GAP_CLOSE"'}nothing uses it' "$RULE_LINE"
+W="$(flat "$why")"
+has "why file: an agent asked twice for a yes to stop two test servers it had started" 'two (local )?(test )?servers[^.]{0,'"$GAP_SENTENCE"'}(yes|approval|permission)|(yes|approval|permission)[^.]{0,'"$GAP_SENTENCE"'}two (local )?(test )?servers' "$W"
+has "why file: a refused rm -rf in the same command looked like a no" 'refused[^.]{0,'"$GAP_SENTENCE"'}rm[^.]{0,'"$GAP_SENTENCE"'}(no|refus)' "$W"
+STARTED_HEAD="$(sed -n '1,/^set -uo/p' "$k/bin/stages/started")"
+for w in '--session' 'keep' 'container:' 'network:' 'volume:' 'compose:' 'started.tsv' 'AGENT_KIT_STARTED_FILE'; do
+  hasf "started header: names $w" "$w" "$STARTED_HEAD"
+done
+has "started header: the fresh window" "$FRESH_MINUTES minutes" "$STARTED_HEAD"
+has "started header: how long a keep lasts" "$KEEP_HOURS hours" "$STARTED_HEAD"
+has "started header: never prune" 'never[^.]{0,'"$GAP_SENTENCE"'}prune|prune[^.]{0,'"$GAP_SENTENCE"'}never' "$STARTED_HEAD"
+# N2: a row belongs to the Docker context it was recorded in; stop before the context is switched.
+has "started header: rows belong to the Docker context they were recorded in" 'docker context|context[^.]{0,'"$GAP_SENTENCE"'}recorded' "$STARTED_HEAD"
+has "started header: stop before you switch it" 'stop[^.]{0,'"$GAP_SENTENCE"'}(before|first)[^.]{0,'"$GAP_SENTENCE"'}switch|(before|first)[^.]{0,'"$GAP_CLOSE"'}switch[^.]{0,'"$GAP_SENTENCE"'}stop|switch[^.]{0,'"$GAP_SENTENCE"'}after[^.]{0,'"$GAP_CLOSE"'}stop' "$STARTED_HEAD"
+ADAPTER_LINE="$(grep -F '`started add' "$k/docs/project-adapter.md")"
+has "adapter doc: rows belong to the Docker context they were recorded in" 'docker context|context[^.]{0,'"$GAP_SENTENCE"'}recorded' "$ADAPTER_LINE"
+has "adapter doc: stop before you switch it" 'stop[^.]{0,'"$GAP_SENTENCE"'}(before|first)[^.]{0,'"$GAP_SENTENCE"'}switch|(before|first)[^.]{0,'"$GAP_CLOSE"'}switch[^.]{0,'"$GAP_SENTENCE"'}stop|switch[^.]{0,'"$GAP_SENTENCE"'}after[^.]{0,'"$GAP_CLOSE"'}stop' "$ADAPTER_LINE"
+hasf "adapter doc: the started line names --session" '--session' "$ADAPTER_LINE"
+hasf "adapter doc: ...keep" 'keep' "$ADAPTER_LINE"
+hasf "adapter doc: ...container:" 'container:' "$ADAPTER_LINE"
+hasf "adapter doc: ...compose:" 'compose:' "$ADAPTER_LINE"
+HOOK_PARA="$(grep -F 'The `cleanup-handback` hook' "$k/README.md")"
+has "README: the hook sends a reply back for a server still running" 'still running|still run' "$HOOK_PARA"
+has "README: ...and for an ask for a yes" '(yes|approv)' "$HOOK_PARA"
+hasf "README: ...names started stop --session" 'started stop --session' "$HOOK_PARA"
+hasf "README: ...names started keep" 'started keep' "$HOOK_PARA"
+hasf "README: the off switch is still named" 'AGENT_KIT_CLEANUP_HANDBACK=off' "$HOOK_PARA"
+PD="$(jq -r '.. | objects | select(has("off")) | select(.off == "AGENT_KIT_CLEANUP_HANDBACK") | .summary' bin/public-docs.json 2>/dev/null)"
+has "public docs: the hook's sentence also says a server or container left running" '(server|container|process)[^.]{0,'"$GAP_SENTENCE"'}(running|left)|(running|left)[^.]{0,'"$GAP_SENTENCE"'}(server|container|process)' "$PD"
+has "public docs: ...and a request for a yes" '(yes|approv|permission|ask)' "$PD"
+UNRELEASED="$(awk '/^## /{ if (seen) exit; seen=1; next } seen' CHANGELOG.md)"
+LINE="$(grep -F -- '--session' <<<"$UNRELEASED" | head -n 1)"
+[ -n "$LINE" ] || { echo "  CHANGELOG.md: no line in the first section names --session"; fails=$((fails+1)); }
+has "changelog: the line names started" 'started' "$LINE"
+has "changelog: ...and Docker" 'docker|container' "$LINE"
+has "changelog: ...and the owner no longer being asked" 'ask|yes|approv' "$LINE"
+hasnt "changelog: no em dash" '—' "$LINE"
+hasnt "started header: no em dash" '—' "$STARTED_HEAD"
 
 [ "$fails" = 0 ] && echo "quiet-cleanup-docs: all tests pass"
 exit "$fails"
