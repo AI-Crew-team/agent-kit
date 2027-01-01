@@ -7,6 +7,8 @@
 # The file $state/access holds what the token may do (READ; READ_WRITE when it is missing).
 # For mutations only: ok, http502, http400, gqlerror, forbidden, stale, tokencode, oddcode, drop (applied, then no answer),
 # race (a person edits the task just before the update lands), mangle (the update is stored with other text).
+# A request whose types, fields, arguments or input keys do not fit lanify/schema.py is answered with HTTP 422 (INVALID), as Lanify does, and nothing
+# is read or written. A request with no `{`, which only a suite's own peek sends, is not checked.
 # The file $state/seed, when there, becomes the description of DEM-1 before the next request, and is removed.
 readonly STUB_HUMAN_EDIT="edited by a person"
 readonly STUB_WAIT_TRIES=100
@@ -17,10 +19,13 @@ lanify_stub_start() {
   local i
   state="$tmp/state"; reqfile="$state/requests.jsonl"; mkdir -p "$state"
   cat >"$tmp/stub.py" <<'STUB_EOF'
-import json, os, re, sys
+import importlib.util, json, os, re, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 state_dir, expected_token, human_edit = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("lanify_schema", sys.argv[4])
+schema = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(schema)
 OP_RE = re.compile(r"^\s*(query|mutation)\s+(\w+)", re.MULTILINE)
 LANES = [("Backlog", "BACKLOG"), ("Todo", "TODO"), ("Doing", "DOING"), ("Review", "REVIEW"), ("Done", "DONE")]
 LABELS = ["Bug", "Critical"]
@@ -179,6 +184,9 @@ class H(BaseHTTPRequestHandler):
         if m == "oddshape":
             return self.send(200, {"data": {"agentViewer": {"workspace": {"id": "ws-1", "slug": "demo", "projects": [
                 {"id": "project-1", "key": "DEM", "lanes": "none", "labels": []}]}}}})
+        wrong = schema.problem(q, v) if "{" in q else None
+        if wrong:
+            return self.send(422, err(wrong, "INVALID"))
         if f.group(1) == "query":
             return self.send(200, read(f.group(2), v, q))
         if m == "http502":
@@ -206,7 +214,7 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 open(os.path.join(state_dir, "port"), "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 STUB_EOF
-  python3 -I "$tmp/stub.py" "$state" "$token" "$STUB_HUMAN_EDIT" >"$tmp/stub.out" 2>&1 &
+  python3 -I "$tmp/stub.py" "$state" "$token" "$STUB_HUMAN_EDIT" "$src/tests/lib/lanify/schema.py" >"$tmp/stub.out" 2>&1 &
   stubpid=$!
   for ((i = 0; i < STUB_WAIT_TRIES; i++)); do [ -s "$state/port" ] && break; sleep "$STUB_WAIT_SLEEP"; done
   [ -s "$state/port" ] || { echo "  the stub server did not start: $(cat "$tmp/stub.out")"; exit 1; }
