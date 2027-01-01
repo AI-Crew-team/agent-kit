@@ -462,6 +462,26 @@ two_thirteens="$(gh_pin "$api" "$API_FIRST") && cd $web && $(gh_pin "$web" "$WEB
 denies "B's 13 and then web's 13" "$api" "$to_thirteen" "$two_thirteens"
 allows "B's 13 twice" "$api" "$to_thirteen" "$(gh_pin "$api" "$API_FIRST") && $(gh_pin "$api" "$API_FIRST")"
 
+# Two bare numbers close the run, and the message that closed it is still held to the pairs.
+for words in "merge #$FEATURE and #$FIRST" "merge #$FEATURE, #$FIRST"; do
+  t="$(said "$app" "$words")"
+  denies "'$words': B's unlisted 12" "$api" "$t" "$(gh_pin "$api" "$API_FEATURE")"
+  allows "'$words': home's 12" "$app" "$t" "$(gh_pin "$app" "$APP_FEATURE")"
+  allows "'$words': B's listed 13" "$api" "$t" "$(gh_pin "$api" "$API_FIRST")"
+done
+# This form is no approval today, so it has no allowed twin.
+denies "'merge' twice: B's unlisted 12" "$api" "$(said "$app" "merge #$FEATURE and merge #$FIRST")" "$(gh_pin "$api" "$API_FEATURE")"
+both_numbers="merge #$FEATURE and #$FIRST"
+denies "two numbers, front door: B's unlisted 12" "$api" "$(said "$app" "$both_numbers")" "$(front_pin "$api" "$API_FEATURE")"
+denies "two numbers, then a question: B's unlisted 12" "$api" "$(said "$api" "$both_numbers" "$QUESTION")" "$(gh_pin "$api" "$API_FEATURE")"
+allows "two numbers after a stop: nothing is filtered" "$api" "$(said "$app" "stop" "$both_numbers")" "$(gh_pin "$api" "$API_FEATURE")"
+ended="$(transcript "$(typed "$app" auto-ship "$FEATURE")" "$(typed "$app" build "$FOREIGN")" "$(rec "$app" "$both_numbers")")"
+allows "two numbers after another command: nothing is filtered" "$api" "$ended" "$(gh_pin "$api" "$API_FEATURE")"
+
+# The refusal says how to name the request.
+hook "$api" "$(said "$app" "merge #$FEATURE")" "$(gh_pin "$api" "$API_FEATURE")"
+grep -qw link <<<"$reason" || fail "the refusal does not say to name the request by its link: $reason"
+
 # The approval kept past a harmless question (grants.sh), also when the message was recorded in B's folder.
 for at in "$app" "$api"; do
   kept="$(said "$at" "merge #$FEATURE" "$QUESTION")"
