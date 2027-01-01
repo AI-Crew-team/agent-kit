@@ -47,6 +47,15 @@ readonly LINK_NUMBER_GROUP=3
 readonly LINK_NAMED_RE='^LINK([0-9]+)-([0-9]+)$'
 readonly LINK_PREFIX=link:
 readonly SHIP_ID_RE='^#?(([A-Za-z][A-Za-z0-9]*-)?[0-9]+(\.[0-9]+)*)$'
+# jq: a request record names the change request $cr, by its id or by the end of its link.
+# shellcheck disable=SC2016  # jq variables
+readonly RECORD_CR_JQ='(.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr))'
+# The prefix of the jq variable that holds the text of record file number N.
+readonly RECORD_VAR=record
+# The numbers of the record files that name $cr. Each file is parsed on its own (fromjson takes exactly one document), so a
+# broken file, or one with no final newline, changes nothing about its neighbours.
+# shellcheck disable=SC2016  # jq variables
+readonly RECORDS_JQ='range(0; $n) as $i | select(try ($ARGS.named["\($var)\($i)"] | fromjson | '"$RECORD_CR_JQ"') catch false) | $i'
 # jq: a typed slash command, recorded as tags, as the text "/name args" the owner's-message reader counts. Outside T3 Code a
 # message that merely starts with a slash is no command (Claude Code records a typed one as tags), so it is marked.
 # shellcheck disable=SC2016  # jq variables
@@ -218,12 +227,24 @@ plan_unchanged() {   # plan_unchanged FILE AT
 
 # The request record files of DIR's repository whose change request is CR (its id or the end of its link).
 request_records() {   # request_records DIR CR
-  local common cr="${2#[#!]}" record
+  local common cr="${2#[#!]}" record hits i
+  local files=() texts=()
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
   [ -d "$common/$LIB_REQUESTS_SUBDIR" ] || return 0
   while IFS= read -r record; do
-    ! jq -e -s --arg cr "$cr" 'length == 1 and (.[0] | (.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr)))' "$record" >/dev/null || printf '%s\n' "$record"
+    texts+=(--rawfile "$RECORD_VAR${#files[@]}" "$record")
+    files+=("$record")
   done < <(find "$common/$LIB_REQUESTS_SUBDIR" -type f -name '*.json')
+  [ "${#files[@]}" -gt 0 ] || return 0
+  # One jq for all files: a start costs tens of milliseconds with jq 1.6.
+  if hits="$(jq -rn --arg cr "$cr" --arg var "$RECORD_VAR" --argjson n "${#files[@]}" "${texts[@]}" "$RECORDS_JQ")"; then
+    while IFS= read -r i; do [ -z "$i" ] || printf '%s\n' "${files[i]}"; done <<<"$hits"
+    return 0
+  fi
+  # That run failed (a file it cannot read, say): each file by itself, so that one does not hide the others.
+  for record in "${files[@]}"; do
+    ! jq -e -s --arg cr "$cr" "length == 1 and (.[0] | $RECORD_CR_JQ)" "$record" >/dev/null || printf '%s\n' "$record"
+  done
 }
 
 # A repository as host/owner/repo (or owner/repo as written), lower case, from a URL or `-R` value; nothing for a local path.
