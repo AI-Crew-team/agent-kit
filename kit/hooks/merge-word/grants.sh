@@ -35,7 +35,7 @@ readonly GRANT_EVENTS_JQ='
   def queued: .type == "attachment" and .attachment.type == "queued_command" and .isSidechain != true;
   # The text blocks of the agent turn that ends right before record $i: nothing when anything else is between.
   def asked($all; $i):
-    {j: $i - 1, texts: [], done: false}
+    {j: ($i - 1), texts: [], done: false}
     | until(.done or .j < 0;
         $all[.j] as $r
         | if ($r | queued) then .done = true

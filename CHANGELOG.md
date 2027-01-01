@@ -31,6 +31,7 @@
 - The record of check runs notices more. A script that lost its executable bit counts as changed, and a suite that failed after it passed on the same files counts as failed until it passes again. Each suite runs once more after the update.
 - The `session-sweep` hook's own test now checks that nothing starts on Windows. The hook works as before.
 - The tests of the `command-guard` and `temp-rm` hooks fail when a part of them is stopped or never starts. Before, that counted as a pass. The hooks work as before.
+- Fix: the merge check works with jq 1.7, which Ubuntu 24.04 and macOS bring. It broke off there and refused every merge.
 
 ## v0.0.7
 
