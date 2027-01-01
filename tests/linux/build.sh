@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The `build` job: two test packages (OLD and NEW, from this commit), a throwaway signing key, the sites the install jobs
-# serve, and the package, repository and publish suites with the real tools. It runs on the Ubuntu runner and installs
-# createrepo-c there. The publish job needs this job, so nothing is published unless these suites ran and passed.
-# Usage: tests/linux/build.sh OUT_DIR     OUT_DIR gets site-old, site-new, site-tampered and site-badmeta.
+# serve, and the Linux package suites with the real tools. It runs on the Ubuntu runner and installs createrepo-c there. The
+# publish job needs this job, so nothing is published unless these suites ran and passed.
+# Usage: tests/linux/build.sh OUT_DIR           OUT_DIR gets site-old, site-new, site-tampered and site-badmeta.
+#        tests/linux/build.sh --affected BASE   the check `linux package tests` of a pull request: only those of the suites that
+#                                               the commit here affects compared with BASE. No sites, and no tools when it is none.
 # The secret keys stay in a temp folder that is removed; only the public keys are in OUT_DIR (site/agent-kit.asc and
 # site/apk/agent-kit.rsa.pub).
 set -euo pipefail
@@ -12,18 +14,57 @@ readonly KEY_TYPE=rsa4096 KEY_NAME="agent-kit CI <ci@example.invalid>" NEW_SITE_
 readonly BYTE_AS_OCTAL='%03o'
 # The last line of a suite that ran every part. One that lacks a tool exits EXIT_INCOMPLETE without it, which stops the job too.
 readonly SUITE_DONE_LINE=ok
+# Every tests/linux-*.test.sh: this script is the one place that runs them all with the tools they need.
+readonly PACKAGE_SUITES=(tests/linux-package.test.sh tests/linux-repo.test.sh tests/linux-publish.test.sh tests/linux-wrapper.test.sh)
+readonly AFFECTED_FLAG=--affected SELECTOR=bin/tests-affected AFFECTED_ARGS=2
 
 stop() { echo "build: $*" >&2; exit 1; }
+# run_suites SUITE...: each has to end well, with SUITE_DONE_LINE as its very last line
+run_suites() {
+  local suite failed="" skipped=""
+  for suite in "$@"; do
+    echo "== $suite"
+    if ! bash "$suite" 2>&1 | tee "$work/suite.log"; then
+      failed="$failed $suite"
+    elif [ "$(tail -n 1 "$work/suite.log")" != "$SUITE_DONE_LINE" ]; then
+      skipped="$skipped $suite"
+    fi
+  done
+  [ -z "$failed$skipped" ] || stop "failed:${failed:- none}; skipped:${skipped:- none}"
+}
+install_tools() {
+  sudo apt-get update
+  sudo apt-get install -y createrepo-c rpm
+  packaging/fetch-linux-tools
+}
+# affected_suites BASE: runs the ones a change since BASE affects
+affected_suites() {
+  local base selected suite list=()
+  base="$(git rev-parse --verify --quiet "$1^{commit}")" || stop "the base '$1' is not in this checkout"
+  echo "build: commit $(git rev-parse HEAD)"
+  echo "build: compared with $base"
+  selected="$("$SELECTOR" --list-paths --linux-only "$base")" || stop "the suites could not be selected"
+  [ -n "$selected" ] || { echo "build: passed: the change affects no Linux package suite"; return 0; }
+  while IFS= read -r suite; do
+    case " ${PACKAGE_SUITES[*]} " in *" $suite "*) list+=("$suite") ;; *) stop "$suite is not in PACKAGE_SUITES" ;; esac
+  done <<<"$selected"
+  install_tools
+  run_suites "${list[@]}"
+  echo "build: passed: ${list[*]}"
+}
+
 out="$1"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+if [ "$1" = "$AFFECTED_FLAG" ]; then
+  [ $# -eq "$AFFECTED_ARGS" ] || stop "usage: build.sh $AFFECTED_FLAG BASE"
+  affected_suites "$2"
+  exit 0
+fi
 mkdir -p "$out"
-
-sudo apt-get update
-sudo apt-get install -y createrepo-c rpm
-packaging/fetch-linux-tools
+install_tools
 
 echo "== throwaway signing key: an RSA-4096 primary and an RSA-4096 signing subkey"
 mkdir -m u=rwx,go= "$work/make" "$work/sign"
@@ -91,14 +132,5 @@ for arch in $ARCHES; do
   flip "$index" "$(($(stat -c %s "$index") / MIDDLE))"
 done
 
-echo "== package, repository and publish suites with the real tools"
-failed="" skipped=""
-for suite in tests/linux-package.test.sh tests/linux-repo.test.sh tests/linux-publish.test.sh; do
-  echo "== $suite"
-  if ! bash "$suite" 2>&1 | tee "$work/suite.log"; then
-    failed="$failed $suite"
-  elif ! grep -qxF -- "$SUITE_DONE_LINE" "$work/suite.log"; then
-    skipped="$skipped $suite"
-  fi
-done
-[ -z "$failed$skipped" ] || stop "failed:${failed:- none}; skipped:${skipped:- none}"
+echo "== the package suites with the real tools"
+run_suites "${PACKAGE_SUITES[@]}"

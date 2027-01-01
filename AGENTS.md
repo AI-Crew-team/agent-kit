@@ -13,13 +13,13 @@ The kit is developed, tested and released in this repository. It is written for 
 ## Tests
 
 - While working, run only the affected suites: `bin/tests-affected` (`--list` shows them). A commit runs no suite and no hook test.
-- A pull request into `main` runs the affected hook suites (`kit/hooks/*/test.sh`) on GitHub, on the commit the merge would make: the check `hook tests` (`bin/hook-check`). So for a pull request, run the others here with `bin/tests-affected --non-hooks`, once, on the final commit. Without a pull request, run them all.
+- A pull request into `main` runs the affected hook suites (`kit/hooks/*/test.sh`) on GitHub, on the commit the merge would make: the check `hook tests` (`bin/hook-check`). So for a pull request, run the others here with `bin/tests-affected --non-hooks`, once, on the final commit. Without a pull request, run them all: `bin/tests-affected`, and `bin/tests-affected --linux-only` on Linux.
 - `bin/hook-inputs.tsv` says which kit files each hook reads, so a change to a shared file runs the right hook suites. A new hook gets a row, or `bin/tests-affected` stops. A new file that a hook or its tool loads gets one too, and nothing tells you when that row is missing: a change to the file then runs no hook suite.
 - The full run happens at a release: pushing a tag runs every suite without a valid pass on that commit (`bin/release-gate`) and refuses the push when one fails.
 - Suites live one folder deep by area (`tests/<area>/*.test.sh`). `tests/live/` calls real services and runs only at a tag. `tests/launcher.test.sh` and `tests/package.test.sh` test the installer and the Windows package.
 - A suite that lacks a tool ends as `SKIP`, with the reason under it. That is no pass: the run exits 1, and a tag push is refused. In a suite, say it with `incomplete` and end with `end_suite` (`tests/results/incomplete.sh`).
 - The suites of the code checks need oxlint and Vue: set `AGENT_KIT_TEST_NODE_MODULES` to a `node_modules` folder that holds `oxlint` and `vue`; it is only read. Set it for a release run too (the tag push); nothing sets it for you.
-- `tests/linux-*.test.sh` count on Linux only. On a Mac they end as `PENDING`, and the tag push names them. Run them on Linux at that commit, with the tools of `packaging/fetch-linux-tools`, before the Linux packages are published.
+- `tests/linux-*.test.sh` count on Linux only. `tests/linux/build.sh` runs them on GitHub with the tools they need: the affected ones for a pull request (the check `linux package tests`), all of them for a tag, before anything is published (the `build` job of `linux.yml`). `bin/tests-affected` names the affected ones and leaves them to the check. A tag push from a Mac lists them as `PENDING`: the release is good only when the `build` job has passed on that commit. To run one here on Linux, get the tools with `packaging/fetch-linux-tools` and name it: `tests/run.sh tests/linux-repo.test.sh`. A new one goes into `PACKAGE_SUITES` in `build.sh` too.
 - `.github/workflows/windows.yml` runs the kit on a real Windows computer, for branches with `windows` in their name.
 
 ## Release

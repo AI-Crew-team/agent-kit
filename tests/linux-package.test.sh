@@ -4,7 +4,7 @@
 # for the pinned archives. The packages themselves are built only when the real archives are at hand.
 # Usage: bash tests/linux-package.test.sh
 #   AGENT_KIT_TEST_LINUX_TOOLS: the folder packaging/fetch-linux-tools filled. Default: its default folder.
-# reads: packaging
+# reads: packaging tests/linux/build.sh tests/linux/common.sh .github/workflows/linux-package-tests.yml
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 
