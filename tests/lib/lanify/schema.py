@@ -1,7 +1,7 @@
 """The part of Lanify's GraphQL schema that the tracker adapter uses, and a check of one operation against it.
 
 The stub server refuses what this refuses, as the real server does. A query or mutation that asks for something new
-needs it here, copied from Lanify's contracts/api/*.graphqls.
+needs it here, copied from Lanify's schema. Values of scalars and enums are not checked.
 Run alone: the operation on stdin; prints the first problem and exits 1, else exits 0.
 """
 import re
@@ -13,38 +13,33 @@ ENUMS = {"TaskSize", "LaneStatus", "RelationKind", "AgentAccess"}
 ROOTS = {
     "query": {
         "agentViewer": ({}, "AgentViewer!"),
-        "tasks": ({"projectId": "ID!", "archived": "Boolean!"}, "[Task!]!"),
+        "tasks": ({"projectId": "ID!"}, "[Task!]!"),
         "taskByIdentifier": ({"projectId": "ID!", "identifier": "String!"}, "TaskDetail"),
     },
     "mutation": {
         "createTask": ({"input": "NewTaskInput!"}, "Task!"),
         "updateTask": ({"id": "ID!", "revision": "Int!", "input": "TaskPatchInput!"}, "Task!"),
-        "moveTasks": ({"ids": "[ID!]!", "laneId": "ID!", "beforeTaskId": "ID", "expected": "[ExpectedRevision!]"}, "[Task!]!"),
+        "moveTasks": ({"ids": "[ID!]!", "laneId": "ID!"}, "[Task!]!"),
     },
 }
-# arguments with a default: they may be left out although their type is non-null
-DEFAULTED = {"archived"}
 
 TYPES = {
     "AgentViewer": {"connection": "AgentConnection!", "workspace": "Workspace!"},
     "AgentConnection": {"access": "AgentAccess!"},
     "Workspace": {"id": "ID!", "slug": "String!", "name": "String!", "projects": "[Project!]!"},
-    "Project": {"id": "ID!", "key": "String!", "name": "String!", "lanes": "[Lane!]!", "labels": "[Label!]!"},
+    "Project": {"id": "ID!", "key": "String!", "lanes": "[Lane!]!", "labels": "[Label!]!"},
     "Lane": {"id": "ID!", "name": "String!", "status": "LaneStatus!", "position": "Int!"},
     "Label": {"id": "ID!", "name": "String!"},
     "Task": {"id": "ID!", "identifier": "String!", "title": "String!", "description": "String!", "revision": "Int!",
-             "size": "TaskSize", "lane": "Lane!", "done": "Boolean!", "archivedAt": "DateTime", "parentId": "ID"},
+             "size": "TaskSize", "lane": "Lane!", "done": "Boolean!", "archivedAt": "DateTime"},
     "TaskDetail": {"task": "Task!", "subtasks": "[Task!]!", "relations": "[Relation!]!"},
     "Relation": {"kind": "RelationKind!", "outgoing": "Boolean!", "other": "Task!"},
 }
 
 INPUTS = {
-    "NewTaskInput": {"projectId": "ID!", "title": "String!", "description": "String", "laneId": "ID", "assigneeId": "ID",
-                     "size": "TaskSize", "labelIds": "[ID!]", "parentId": "ID", "acceptance": "[AcceptanceInput!]"},
-    "TaskPatchInput": {"title": "String", "description": "String", "laneId": "ID", "assigneeId": "ID", "size": "TaskSize",
-                       "labelIds": "[ID!]", "autoClose": "Boolean", "acceptance": "[AcceptanceInput!]"},
-    "ExpectedRevision": {"taskId": "ID!", "revision": "Int!"},
-    "AcceptanceInput": {"id": "ID", "text": "String!", "done": "Boolean!"},
+    "NewTaskInput": {"projectId": "ID!", "title": "String!", "description": "String", "laneId": "ID", "size": "TaskSize",
+                     "labelIds": "[ID!]", "parentId": "ID"},
+    "TaskPatchInput": {"description": "String"},
 }
 
 TOKEN_RE = re.compile(r"[A-Za-z_]\w*|[$(){}\[\]:!]|[^\s,]")
@@ -174,7 +169,7 @@ class Check:
                 self.used.add(var)
             self.take(ARGS_CLOSE)
         for arg, type_ref in args.items():
-            if required(type_ref) and arg not in given and arg not in DEFAULTED:
+            if required(type_ref) and arg not in given:
                 raise Invalid(SAY_MISSING_ARGUMENT % (field, arg))
 
 

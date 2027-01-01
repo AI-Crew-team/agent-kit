@@ -7,7 +7,7 @@
 # The file $state/access holds what the token may do (READ; READ_WRITE when it is missing).
 # For mutations only: ok, http502, http400, gqlerror, forbidden, stale, tokencode, oddcode, drop (applied, then no answer),
 # race (a person edits the task just before the update lands), mangle (the update is stored with other text).
-# A request that does not fit the schema in lanify/schema.py is answered with HTTP 422 (INVALID), as Lanify does, and nothing
+# A request whose types, fields, arguments or input keys do not fit lanify/schema.py is answered with HTTP 422 (INVALID), as Lanify does, and nothing
 # is read or written. A request with no `{`, which only a suite's own peek sends, is not checked.
 # The file $state/seed, when there, becomes the description of DEM-1 before the next request, and is removed.
 readonly STUB_HUMAN_EDIT="edited by a person"
