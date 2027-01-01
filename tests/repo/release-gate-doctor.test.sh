@@ -37,6 +37,7 @@ cat >"$repo/kit/bin/doctor" <<'STUB'
 echo "doctor $* in $(basename "$(pwd)")" >>"$FAKE_DOCTOR_LOG"
 [ -z "${FAKE_DOCTOR_PWD:-}" ] || pwd >"$FAKE_DOCTOR_PWD"
 echo "  FAIL fake doctor finding"
+for h in ${FAKE_DOCTOR_HOOKS:-}; do echo "  ok   hook $h: tests pass"; done
 exit "${FAKE_DOCTOR_RC:-0}"
 STUB
 chmod +x "$repo/kit/bin/doctor"
@@ -148,6 +149,26 @@ out="$(tagpush v4s)"; rc=$?; check "a suite with no result" 1 "$rc"
 contains "no result: named" "no result for tests/a.test.sh" "$out"
 is "no result: doctor still ran once" 1 "$(doctor_runs)"
 printf '# a\n' >"$repo/tests/a.test.sh"; g commit -qam "a result again"
+
+# commits run no hook test, so each hook in the tag's table needs a line of passed tests from doctor
+printf '# hook, kind, path\nguard\truntime\tkit/bin/lib.sh\nguard\ttest\tkit/x\nwatch\tnone\t-\n' >"$repo/bin/hook-inputs.tsv"
+change hooks
+out="$(FAKE_DOCTOR_HOOKS="guard" tagpush hooks)"; rc=$?; check "a hook without passed tests" 1 "$rc"
+contains "a hook without passed tests: named" "no passed tests of the hook watch" "$out"; lacks "a hook with passed tests is not named" "the hook guard" "$out"
+contains "a hook without passed tests: refused" "doctor fails on hooks; push refused" "$out"; doctor_runs >/dev/null
+out="$(FAKE_DOCTOR_HOOKS="guard watch-more" tagpush hooks)"; check "another hook's line does not count" 1 $?
+is "the refused doctor was not recorded, so it ran again" 1 "$(doctor_runs)"
+out="$(FAKE_DOCTOR_HOOKS="guard watch" tagpush hooks)"; check "every hook passed" 0 $?; doctor_runs >/dev/null
+out="$(tagpush hooks)"; check "the recorded pass is used" 0 $?; is "the recorded pass is used: no second run" 0 "$(doctor_runs)"
+printf '# no hook\n' >"$repo/bin/hook-inputs.tsv"; change empty-table
+out="$(tagpush empty-table)"; check "a table that names no hook" 1 $?; contains "a table that names no hook" "names no hook" "$out"; doctor_runs >/dev/null
+# with the table, a doctor that cannot run or is gone is no pass
+chmod -x "$repo/kit/bin/doctor"; change no-run
+out="$(tagpush no-run)"; check "a doctor that cannot run" 1 $?; contains "a doctor that cannot run" "no kit/bin/doctor that runs" "$out"
+mv "$repo/kit/bin/doctor" "$tmp/doctor"; change gone
+out="$(tagpush gone)"; check "a doctor that is gone" 1 $?; contains "a doctor that is gone" "no kit/bin/doctor that runs" "$out"
+mv "$tmp/doctor" "$repo/kit/bin/doctor"; chmod +x "$repo/kit/bin/doctor"
+rm "$repo/bin/hook-inputs.tsv"; change no-table
 
 # a tag commit without kit/bin/doctor is not refused for it
 g rm -q kit/bin/doctor; g commit -qm c5; g tag v5

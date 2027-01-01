@@ -5,7 +5,8 @@
 # the main tree (other sessions' work) neither help nor break the run. Each suite that passes is recorded. A tag commit
 # without kit/bin/checks/check-ledger, or a ledger that cannot answer, runs every suite.
 # It then runs the full kit/bin/doctor (no options) in that worktree, once, after the suites, and refuses the push when it fails;
-# a tag commit without kit/bin/doctor skips it. A doctor that passed is recorded in the ledger for the tree (identity
+# a tag commit without kit/bin/doctor and without bin/hook-inputs.tsv skips it. Commits run no hook test, so each hook that bin/hook-inputs.tsv names there must have
+# its own line of passed tests in doctor's output, or the push is refused. A doctor that passed is recorded in the ledger for the tree (identity
 # release-doctor) and not run again on the same tree; a failing one is never recorded, and without a ledger, or one that
 # cannot answer, doctor runs. A suite is read from the second field of its result line.
 # Every suite asked for needs one result line (tests/run.sh says what the words mean): a missing, doubled, unknown or malformed
@@ -30,6 +31,8 @@ readonly FAIL_LINE='^FAIL '
 readonly LINT_PATH=bin/lint-shell
 readonly DOCTOR_PATH=kit/bin/doctor
 readonly DOCTOR_IDENTITY=release-doctor
+readonly DOCTOR_OUT=doctor.out
+readonly HOOK_TABLE=bin/hook-inputs.tsv   # one from before the table has no list of hooks to compare with
 readonly PROTOCOL_LINE='^readonly RESULT_PROTOCOL=2$'   # in the tag's tests/run.sh: it prints pass, FAIL, SKIP or PENDING per suite
 readonly LIVE_PATTERN='^tests/live/'
 readonly INCOMPLETE_CALL='(^|[^A-Za-z0-9_-])incomplete "'
@@ -127,6 +130,19 @@ run_suites() {
   [ -z "$skipped" ] || echo "release-gate: a suite lacks a tool here (see its SKIP line)" >&2
   [ "$rc" -eq 0 ] && [ -z "$skipped" ] && ! command -p grep -q "$FAIL_LINE" "$out"
 }
+# run_doctor: the full doctor in $wt. Exit 1 when it fails, or when a hook of the table has no passed tests in its output.
+run_doctor() {
+  local out="$hold/$DOCTOR_OUT" hooks hook missing=0
+  local -a codes
+  (cd "$wt" && "$DOCTOR_PATH") 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}")
+  [ "${codes[0]}" -eq 0 ] && [ "${codes[1]}" -eq 0 ] || return 1
+  [ -f "$wt/$HOOK_TABLE" ] || return 0
+  hooks="$(awk '!/^#/ && !seen[$1]++ { print $1 }' "$wt/$HOOK_TABLE")" && [ -n "$hooks" ] || { echo "release-gate: $HOOK_TABLE names no hook" >&2; return 1; }
+  while IFS= read -r hook; do
+    command -p grep -qxF "  ok   hook $hook: tests pass" "$out" || { echo "release-gate: doctor shows no passed tests of the hook $hook" >&2; missing=1; }
+  done <<<"$hooks"
+  return "$missing"
+}
 top="$(git rev-parse --show-toplevel)" || exit 1
 # a push from a linked worktree sets GIT_DIR: left in place, the ledger is read for that worktree's commit, not the tag's
 # shellcheck disable=SC2046  # one word per variable
@@ -155,15 +171,18 @@ while read -r lref lsha _rref _rsha; do
   if [ -x "$wt/$DOCTOR_PATH" ]; then
     if [ -x "$ledger" ] && (cd "$wt" && "$ledger" has --tree --identity "$DOCTOR_IDENTITY") >/dev/null 2>&1; then
       echo "release-gate: doctor passed on these files already; not run again for $tag"
-    elif (cd "$wt" && "$DOCTOR_PATH"); then
+    elif run_doctor; then
       [ ! -x "$ledger" ] || (cd "$wt" && "$ledger" "$LEDGER_RECORD" --tree --identity "$DOCTOR_IDENTITY") >/dev/null 2>&1 ||
         echo "release-gate: the pass of doctor was not recorded, so the next push runs it again" >&2
     else
       echo "release-gate: doctor fails on $tag; push refused" >&2
       status=1
     fi
+  elif [ -f "$wt/$HOOK_TABLE" ]; then
+    echo "release-gate: $tag has hooks but no $DOCTOR_PATH that runs, so their tests have no result; push refused" >&2
+    status=1
   fi
-  rm -f "$wt/../$RUN_OUT"
+  rm -f "$hold/$RUN_OUT" "$hold/$DOCTOR_OUT"
   git -C "$top" worktree remove --force "$wt"; rmdir "$(dirname "$wt")" 2>/dev/null
 done
 exit "$status"

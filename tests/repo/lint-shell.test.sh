@@ -37,5 +37,7 @@ out="$(lint tests/bad.sh tests/good.sh)"; rc=$?; check "a deleted file is skippe
 # and the pre-commit glob in lefthook.yml passes them when staged
 mkdir -p "$repo/.lefthook/pre-push"; printf '#!/bin/sh\ncd /nowhere\n' >"$repo/.lefthook/pre-push/hook.sh"; g add -A; g commit -qm hook
 out="$(lint .lefthook/pre-push/hook.sh)"; rc=$?; check "a lefthook script is linted" 1 "$rc"; contains "a lefthook script: names the finding" "SC2164" "$out"
-contains "the pre-commit glob takes .lefthook/" ".lefthook/**/*" "$(cat "$src/lefthook.yml")"
+# every folder the script reads is in the glob, or a commit in it is not linted
+folders="$(sed -n 's/^readonly FOLDERS=(\(.*\))$/\1/p' "$src/bin/lint-shell")"
+contains "the pre-commit glob takes every folder" "glob: \"{${folders// /,}}/**\"" "$(cat "$src/lefthook.yml")"
 exit "$fails"
