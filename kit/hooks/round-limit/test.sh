@@ -7,6 +7,8 @@ tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export AGENT_KIT_ROUND_LIMIT_LOG="$tmp/state/round-limit.jsonl"
 unset AGENT_KIT_ROUND_LIMIT
+# Run by a git hook or a debugging agent, GIT_DIR and friends are set; the fixture's `git init` would then rewrite that repo's config.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export AGENT_KIT_MODELS_OFF="$tmp/no-models-off"
 readonly LOG_MODE=600
 readonly ISSUE_MAIN=338 ISSUE_SMALL=5 ROUND_GATED=3 ROUND_MARKED=7

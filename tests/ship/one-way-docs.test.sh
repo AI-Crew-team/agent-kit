@@ -40,7 +40,7 @@ has "section 9: the strictest line counts" 'strictest' "$s9"
 # --- the four texts point there ------------------------------------------------------------------------------------------------------
 # One paragraph (one line, or one step) both speaks of the new rule and names its home.
 for f in "$auto" "$release" "$ship" "$stages"; do
-  grep -Ei -- "$NEW_RULE" "$f" | grep -Eiq -- "$POINTS_HOME" ||
+  grep -Eiq -- "$POINTS_HOME" < <(grep -Ei -- "$NEW_RULE" "$f") ||
     { echo "  $f: no paragraph on the new rule points at $home_doc section 9"; fails=$((fails+1)); }
 done
 

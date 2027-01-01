@@ -174,7 +174,7 @@ hook_suites() {
   if [ -n "$problem" ]; then sed "s|^|tests-affected: $HOOK_TABLE: |" <<<"$problem" >&2; return 1; fi
   [ -n "$changed" ] || return 0
   # a base from before the table, or with one that cannot be read, gives no former consumers: every hook runs
-  if before="$(git show "$from:$HOOK_TABLE" 2>/dev/null)" && [ -n "$before" ] && ! table_problem "" "$before" | grep -qv "$NOT_THERE"; then
+  if before="$(git show "$from:$HOOK_TABLE" 2>/dev/null)" && [ -n "$before" ] && ! grep -qv "$NOT_THERE" < <(table_problem "" "$before"); then
     picked="$(hooks_affected "$hooks" "$table" "$before")" || { echo "tests-affected: cannot read the hook inputs" >&2; return 1; }
   else picked="$hooks"; fi
   [ -z "$picked" ] || sed "s|.*|$HOOKS_DIR&/$HOOK_TEST|" <<<"$picked"

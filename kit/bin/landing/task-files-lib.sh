@@ -363,7 +363,7 @@ tf_reverted() {
 # tf_is_revert SHA: the commit is itself a revert: a `Reverts:` trailer, a `This reverts commit` line or a `revert:` subject.
 tf_is_revert() {
   local text
-  ! git show -s --format=%s "$1" | grep -qE "$TF_REVERT_SUBJECT" || return 0
+  ! grep -qE "$TF_REVERT_SUBJECT" < <(git show -s --format=%s "$1") || return 0
   # The first line is the trailer's values, empty without one; the message follows.
   text="$(git show -s --format='%(trailers:key=Reverts,valueonly,separator=%x2C)%n%B' "$1")"
   case "$text" in $'\n'*) ;; *) return 0 ;; esac

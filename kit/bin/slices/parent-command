@@ -170,7 +170,7 @@ is_xl=0
 [ -z "$ORDER" ] || [ "$(size_of "$n")" != "$SIZE_XL" ] || is_xl=1
 if [ -n "$ready" ]; then
   [ "$is_xl" -eq 1 ] || die "$OPT_AFTER is for a child of an XL, and #$n is no XL with a build order"
-  printf '%s\n' "$ORDER" | cut -f1 | grep -qxF -- "$ready" || die "#$ready is not in the build order of #$n"
+  grep -qxF -- "$ready" < <(cut -f1 <<<"$ORDER") || die "#$ready is not in the build order of #$n"
 fi
 # Only a plan that has the section is asked: the gate also needs a handoff folder and an approved spec.
 dir="$(handoff_dir "$TOOL" "$n" 2>/dev/null)" || dir=""

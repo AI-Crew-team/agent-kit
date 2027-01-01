@@ -13,7 +13,8 @@ readonly ROOT_CHILD_PREFIX=/tmp/scratch-clean-test-child-
 readonly IN_TEMP_LABEL_ARGS=2
 readonly NO_COMMAND=127
 sc="$src/kit/bin/stages/scratch-clean"
-base="$(mktemp -d)"; base="$(cd "$base" && pwd -P)"
+# In the system's temp folder whatever TMPDIR the run has: the cases below need a fixture root inside a system root.
+base="$(env -u TMPDIR mktemp -d)"; base="$(cd "$base" && pwd -P)"
 hroot="$(mktemp -d)"; hroot="$(cd "$hroot" && pwd -P)"
 export AGENT_KIT_HELD="$hroot/held" HOME="$hroot/home"; mkdir -p "$HOME"
 outside="$(mktemp -d "$src/tests/.scratch-outside.XXXXXX")"; outside="$(cd "$outside" && pwd -P)"
