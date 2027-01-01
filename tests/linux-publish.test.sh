@@ -6,7 +6,7 @@
 # createrepo_c are always stand-ins.
 # The stand-in aws checks after every write that no list in the store names a file that is not there.
 # Usage: bash tests/linux-publish.test.sh
-# reads: packaging .github/workflows/linux.yml
+# reads: packaging .github/workflows/linux.yml tests/linux/build.sh tests/linux/common.sh .github/workflows/linux-package-tests.yml
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 

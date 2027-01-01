@@ -4,7 +4,7 @@
 # The rpm and apk halves need the pinned nFPM archive for their packages: AGENT_KIT_TEST_LINUX_TOOLS, else the cache.
 # createrepo_c is a stand-in that records its calls.
 # Usage: bash tests/linux-repo.test.sh
-# reads: packaging/build-linux-repo
+# reads: packaging/build-linux-repo packaging/apk.py packaging/lib.sh packaging/fetch-linux-tools tests/linux/build.sh tests/linux/common.sh .github/workflows/linux-package-tests.yml
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 

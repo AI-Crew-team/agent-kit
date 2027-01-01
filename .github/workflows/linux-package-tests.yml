@@ -1,0 +1,34 @@
+# Runs the Linux package suites (tests/linux-*.test.sh) a pull request affects, on the commit that the merge would make, with the tools
+# that build the packages. The job's name is the name of the check that the rules of main ask for, so it runs on every request, also when
+# none of them is affected: a check that never reports blocks the merge. The work is in tests/linux/build.sh. It builds no sites, installs
+# nothing in other distributions and publishes nothing: that is linux.yml. The runner has no secrets, and the token can only read.
+name: linux-package-tests
+on:
+  pull_request:
+    branches: [main]
+    # edited: a request that is moved to main from another branch has no other event
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+permissions:
+  contents: read
+concurrency:
+  group: linux-package-tests-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  packages:
+    name: linux package tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The affected Linux package suites
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: tests/linux/build.sh --affected "$BASE"

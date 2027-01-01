@@ -29,7 +29,8 @@ readonly NEEDS_JQ_BINARY='^tests/windows/shims\.test\.sh$'
 # They end as SKIP without a node_modules folder that holds oxlint and Vue (AGENT_KIT_TEST_NODE_MODULES) or the pinned ESLint.
 # The computer of the change and of the release has them.
 readonly NEEDS_OXLINT='^tests/(code-checks/code-checks-(oxlint|templates|vue)|lint-rules/(literal-rule-oxlint|vue-template-check)|checks/comment-limit-template|scaffold-checks/review-tools|project-checks/follow-steps)\.test\.sh$'
-# These three need the tools that build packages: the build job (build.sh) runs them. linux-wrapper needs none and runs here.
+# These three need the tools that build packages: the build job (build.sh) runs them. It runs linux-wrapper too, which
+# needs none of them and so runs here as well, in each distribution.
 readonly NEEDS_PACKAGE_TOOLS='^tests/linux-(package|repo|publish)\.test\.sh$'
 
 case "$1" in

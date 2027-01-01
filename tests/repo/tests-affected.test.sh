@@ -55,6 +55,53 @@ printf 'cd "$src" || exit 1\ncat README.md\n' >"$repo/tests/area/cds.test.sh"
 git -C "$repo" add tests; git -C "$repo" commit -qm roots; echo r >"$repo/README.md"
 check "a root file: the readers of the repo copy" "$(printf 'tests/area/cds.test.sh\ntests/area/reads.test.sh')" "$(affected --list)"
 
+# the Linux package suites belong to the check of the pull request: only --linux-only gives them, and the others say so
+printf '# reads: packaging/one README.md\n' >"$repo/tests/linux-a.test.sh"; printf 'cat "$src/packaging/two"\n' >"$repo/tests/linux-b.test.sh"
+mkdir "$repo/packaging"; touch "$repo/packaging/one" "$repo/packaging/two"
+git -C "$repo" add -A; git -C "$repo" commit -qm linux
+check "no change: no Linux suite" "" "$(affected --list-paths --linux-only HEAD)"
+echo x >"$repo/packaging/one"; echo x >"$repo/kit/bin/tool"
+check "--linux-only: the affected Linux suite alone" tests/linux-a.test.sh "$(affected --list-paths --linux-only HEAD)"
+for kind in "" --non-hooks; do
+  # shellcheck disable=SC2086  # no kind is no argument
+  check "${kind:-no kind}: without the Linux suites" tests/area/tool.test.sh "$(cd "$repo" && bin/tests-affected --list-paths $kind HEAD 2>/dev/null)"
+  # shellcheck disable=SC2086
+  contains "${kind:-no kind}: says which are left out" "left to the pull request's check 'linux package tests': tests/linux-a.test.sh" "$(affected --list-paths $kind HEAD)"
+done
+check "--hooks-only says nothing of them" "" "$(affected --list-paths --hooks-only HEAD)"
+git -C "$repo" checkout -q -- kit
+out="$(affected)"; check "only a Linux suite is affected: a good end" 0 $?; contains "only a Linux suite is affected: nothing runs here" "nothing to run" "$out"; lacks "and no runner" "suites ran" "$out"
+reset; echo x >"$repo/README.md"
+check "a root file on a reads line" tests/linux-a.test.sh "$(affected --list-paths --linux-only HEAD)"
+reset
+
+# which real Linux suites a real file picks: the repository as it is, with one line more in that file
+clone="$tmp/clone"; git clone -q --no-hardlinks "$src" "$clone"
+(cd "$src" && git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | tar --null -T - -cf -) | tar -C "$clone" -xf -
+git -C "$clone" add -A; git -C "$clone" -c user.name=t -c user.email=t@example.com commit -qm now --allow-empty --no-gpg-sign
+# picks FILE NAME...: a change to FILE selects tests/linux-NAME.test.sh, each of them and no other
+picks() {
+  local file="$1" name want=""; shift
+  for name in "$@"; do want="$want${want:+$'\n'}tests/linux-$name.test.sh"; done
+  [ -f "$clone/$file" ] || { echo "  no $file"; fails=$((fails + 1)); return; }
+  echo >>"$clone/$file"
+  check "$file picks its Linux suites" "$want" "$(cd "$clone" && bin/tests-affected --list-paths --linux-only HEAD 2>&1)"
+  git -C "$clone" checkout -q -- .
+}
+for file in packaging/lib.sh tests/linux/build.sh tests/linux/common.sh tests/lib/dist.sh tests/results/incomplete.sh .github/workflows/linux-package-tests.yml; do
+  picks "$file" package publish repo wrapper
+done
+picks packaging/linux/agent-kit.sh package publish wrapper
+picks agent-kit wrapper
+picks install.sh wrapper
+picks LICENSE package
+picks packaging/apk.py package publish repo
+picks packaging/build-linux-repo package publish repo
+picks packaging/build-linux-packages package publish
+picks packaging/publish-linux package publish
+picks .github/workflows/linux.yml publish
+picks docs/guide.md
+
 # a hook test runs when its hook changes; on main the change is everything since the last release tag
 reset; mkdir -p "$repo/kit/hooks/guard"; echo true >"$repo/kit/hooks/guard/test.sh"; echo r >"$repo/kit/hooks/guard/run.sh"
 row guard none - >>"$table"
@@ -134,6 +181,7 @@ refuses "both filters" usage --list-paths --hooks-only --non-hooks HEAD
 refuses "two bases" usage --list-paths HEAD main
 refuses "a BASE that is not there" "no merge base of nowhere" --list-paths nowhere
 refuses "an unknown option" usage --list-paths --hooks HEAD
+refuses "two kinds" usage --list-paths --linux-only --hooks-only HEAD
 reset
 
 # the hook table must fit the hooks, or there is no answer

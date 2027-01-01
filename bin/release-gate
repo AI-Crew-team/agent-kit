@@ -124,7 +124,7 @@ run_suites() {
     if [ "$(uname -s)" = "$LINUX_SYSTEM" ] || [ -n "$(command -p grep -v "$LINUX_PATTERN" <<<"$pending")" ]; then
       echo "release-gate: a suite is pending that belongs here: $(tr '\n' ' ' <<<"$pending")" >&2; return 1
     fi
-    echo "release-gate: these suites count on Linux only and have no result yet. Run them there on $commit before the Linux packages are published:"
+    echo "release-gate: these suites count on Linux only and have no result yet. The \`build\` job of the workflow \`linux\` runs them for the tag, on $commit, and the release is not good before that job has passed:"
     sed 's/^/  /' <<<"$pending"
   fi
   [ -z "$skipped" ] || echo "release-gate: a suite lacks a tool here (see its SKIP line)" >&2

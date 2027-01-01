@@ -2,7 +2,7 @@
 # The Linux package's command, packaging/linux/agent-kit.sh, and the package mode of agent-kit. Bundles are made here the
 # way the packages carry them: main and version tags. Nothing may reach the network.
 # Usage: bash tests/linux-wrapper.test.sh
-# reads: packaging/linux/agent-kit.sh
+# reads: packaging/linux/agent-kit.sh packaging/lib.sh agent-kit install.sh tests/linux/build.sh tests/linux/common.sh .github/workflows/linux-package-tests.yml
 # shellcheck source=lib/dist.sh
 source "$(dirname "$0")/lib/dist.sh"
 

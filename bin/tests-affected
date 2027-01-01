@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Run the suites the current change affects, and no others. The one way to test while working: a commit runs no suite, and
 # the full suite runs when a version is released (bin/release-gate, at a tag push).
-# Usage: bin/tests-affected [--list] [--hooks-only|--non-hooks] [BASE]
-#        bin/tests-affected --list-paths [--hooks-only|--non-hooks] BASE
+# Usage: bin/tests-affected [--list] [--hooks-only|--non-hooks|--linux-only] [BASE]
+#        bin/tests-affected --list-paths [--hooks-only|--non-hooks|--linux-only] BASE
 #   The change is every file that differs from the merge base of BASE and HEAD, committed or not, plus untracked files.
 #   BASE defaults to origin/main, or to main in a clone without it (a local main is often far behind, and then every file merged
 #   since would count); on main itself, to the last release tag. --list prints the suites and runs none. --list-paths is for a
 #   program: it prints the paths alone, and nothing when there is none. --hooks-only and --non-hooks keep one of the two kinds.
+#   The Linux package suites (tests/linux-*.test.sh) take minutes and need the tools that build packages, so the check `linux package tests`
+#   of a pull request owns them (tests/linux/build.sh). Only --linux-only gives them; else a line on stderr names the ones left out.
+#   To run one by hand, name it: tests/run.sh tests/linux-repo.test.sh.
 #   Exit 2: a bad call, a BASE that is not there, or a hook table that does not fit the hooks.
 # Hook tests (kit/hooks/*/test.sh) count as suites. Their text does not count: a hook's suite is affected when a file of its own
 # folder changed, or one that bin/hook-inputs.tsv gives it, now or at the merge base, or when its rows changed. Every hook has a row.
 # A suite of tests/ is affected when it changed, when it sources a changed helper (`source "$(dirname "$0")/X"`, `source "$src/tests/X"`,
 # also through another helper), or when its text names a changed file: the path, the path without kit/ or tests/ (for a file
 # right in kit/, kit/NAME or $k/NAME, never the bare name), or the skill or hook folder it is in, as skills/<name>. For a file at
-# the repo root the suite must also read the repo's own copy ($src/NAME, or cd "$src"): many suites only make a fixture of the same name. A change no suite names runs nothing.
+# the repo root the suite must also read the repo's own copy ($src/NAME, cd "$src", or a `# reads: NAME` line): many suites only make a fixture of the same name. A change no suite names runs nothing.
 # A suite is affected too when it reads the file's own folder, or one above it of three or more parts: "$src/kit/docs",
 # "$src/kit/docs/$name" or the bare path, outside a comment, or in the suite's `# reads: DIR` line. A suite that reads all of kit/,
 # bin/ or tests/, or a large part such as kit/bin, is not affected by a file deep inside: nearly every change would pick it. The
@@ -25,6 +28,9 @@ readonly LIST_FLAG=--list
 readonly PATHS_FLAG=--list-paths
 readonly HOOKS_FLAG=--hooks-only
 readonly NON_HOOKS_FLAG=--non-hooks
+readonly LINUX_FLAG=--linux-only
+readonly LINUX_GLOB='tests/linux-*.test.sh'
+readonly LINUX_CHECK='linux package tests'   # its name in .github/workflows/linux-package-tests.yml
 readonly DEFAULT_BASE=main
 readonly REMOTE_BASE=origin/main
 readonly SUITES_GLOB='tests/*.test.sh'
@@ -45,22 +51,21 @@ readonly NOT_THERE='^a row for a hook that is not there: '   # no fault in the b
 readonly ITEM_FIELDS=1,2   # skills/<name> or hooks/<name>
 readonly EXIT_USAGE=2
 usage() {
-  echo "usage: tests-affected [$LIST_FLAG] [$HOOKS_FLAG|$NON_HOOKS_FLAG] [BASE], or tests-affected $PATHS_FLAG [$HOOKS_FLAG|$NON_HOOKS_FLAG] BASE" >&2
+  local kinds="$HOOKS_FLAG|$NON_HOOKS_FLAG|$LINUX_FLAG"
+  echo "usage: tests-affected [$LIST_FLAG] [$kinds] [BASE], or tests-affected $PATHS_FLAG [$kinds] BASE" >&2
   exit "$EXIT_USAGE"
 }
 fail() { echo "tests-affected: $*" >&2; exit "$EXIT_USAGE"; }
-list_only=0; paths_only=0; want_hooks=1; want_others=1; base=""
+list_only=0; paths_only=0; kind=""; base=""
 for a in "$@"; do
   case "$a" in
     "$LIST_FLAG") list_only=1 ;;
     "$PATHS_FLAG") paths_only=1 ;;
-    "$HOOKS_FLAG") want_others=0 ;;
-    "$NON_HOOKS_FLAG") want_hooks=0 ;;
+    "$HOOKS_FLAG" | "$NON_HOOKS_FLAG" | "$LINUX_FLAG") [ -z "$kind" ] || [ "$kind" = "$a" ] || usage; kind="$a" ;;
     -*) usage ;;
     *) [ -n "$a" ] && [ -z "$base" ] || usage; base="$a" ;;
   esac
 done
-[ $((want_hooks + want_others)) -gt 0 ] || usage
 [ "$paths_only" -eq 0 ] || [ -n "$base" ] || usage
 cd "$(git rev-parse --show-toplevel)" || exit 1
 if [ -z "$base" ]; then
@@ -234,6 +239,7 @@ reads_root() {
   while IFS= read -r k; do
     [ -n "$k" ] && grep -qF -- "$k" "$1" || continue
     grep -qE -- "\\\$\{?src\}?\"?/$(ere <<<"$k")|cd \"?\\\$src\"?([ ;|)]|\$)" "$1" && return 0
+    grep -qE -- "^# reads: (.* )?$(ere <<<"$k")( |\$)" "$1" && return 0
   done <<<"$root_keys"
   return 1
 }
@@ -252,21 +258,26 @@ reads_folder() {
   [ -n "$folder_keys" ] || return 1
   grep -vE '^[[:space:]]*#' "$1" | grep -E -- "(^|[[:space:]\"'=(]|\\\$\{?src\}?\"?/)($folder_keys)$NAME_END" >/dev/null
 }
-list=()
-if [ "$want_hooks" -eq 1 ]; then
+list=(); left=()
+if [ -z "$kind" ] || [ "$kind" = "$HOOKS_FLAG" ]; then
   picked="$(hook_suites)" || exit "$EXIT_USAGE"
   while IFS= read -r t; do [ -z "$t" ] || list+=("$t"); done <<<"$picked"
 fi
-if [ "$want_others" -eq 1 ] && [ -n "$changed" ]; then
-  suites="$(files "$SUITES_GLOB")"
+if [ "$kind" != "$HOOKS_FLAG" ] && [ -n "$changed" ]; then
+  glob="$SUITES_GLOB"; [ "$kind" != "$LINUX_FLAG" ] || glob="$LINUX_GLOB"
+  suites="$(files "$glob")"
   sourcing="$(suites_sourcing)" || fail "cannot read what the suites source"
   while IFS= read -r t; do
     case "$t" in "$LIVE_DIR"* | "") continue ;; esac
-    if grep -qxF -- "$t" <<<"$changed"$'\n'"$sourcing" || { [ -n "$keys" ] && grep -qF -f <(printf '%s\n' "$keys") -- "$t"; } || reads_root "$t" || reads_folder "$t"; then list+=("$t"); fi
+    if grep -qxF -- "$t" <<<"$changed"$'\n'"$sourcing" || { [ -n "$keys" ] && grep -qF -f <(printf '%s\n' "$keys") -- "$t"; } || reads_root "$t" || reads_folder "$t"; then
+      # shellcheck disable=SC2254  # the glob is meant
+      case "$kind$t" in $LINUX_GLOB | "$NON_HOOKS_FLAG"$LINUX_GLOB) left+=("$t") ;; *) list+=("$t") ;; esac
+    fi
   done <<<"$suites"
 fi
+[ "${#left[@]}" -eq 0 ] || echo "tests-affected: left to the pull request's check '$LINUX_CHECK': ${left[*]}" >&2
 if [ "${#list[@]}" -eq 0 ]; then
-  [ "$paths_only" -eq 1 ] || echo "tests-affected: the change affects no suite; nothing to run"
+  [ "$paths_only" -eq 1 ] || echo "tests-affected: the change affects no suite$([ "${#left[@]}" -eq 0 ] || echo " of this kind"); nothing to run"
   exit 0
 fi
 if [ "$list_only" -eq 1 ] || [ "$paths_only" -eq 1 ]; then printf '%s\n' "${list[@]}"; exit 0; fi
