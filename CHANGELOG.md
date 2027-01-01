@@ -46,6 +46,8 @@
 - **The folder structure check no longer counts gqlgen's resolver files for the size of their package.** With `layout: follow-schema` gqlgen puts one `*.resolvers.go` for each schema file into one package, so a server with many schema files went over the limit of 12 with no way to split it. Under a Go profile, a file with that name and gqlgen's own comment in its first 10 lines is left out of the count, and a note says how many were. All other rules still judge it. By hand, in a Go project with gqlgen: copy `kit/templates/project/structure/` over its copy again. If the run then reports `stale-exception` or `stale-baseline` for that package, run `bash scripts/structure/check-structure.sh --update-baseline` once and commit the baseline. Remove `layout.exclude` entries that name resolver files.
 - The record of check runs notices more. A script that lost its executable bit counts as changed, and a suite that failed after it passed on the same files counts as failed until it passes again. Each suite runs once more after the update.
 - The `session-sweep` hook's own test now checks that nothing starts on Windows. The hook works as before.
+- The tests of the `command-guard` and `temp-rm` hooks fail when a part of them is stopped or never starts. Before, that counted as a pass. The hooks work as before.
+- Fix: the merge check works with jq 1.7, which Ubuntu 24.04 and macOS bring. It broke off there and refused every merge.
 
 ## v0.0.7
 

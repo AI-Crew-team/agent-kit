@@ -156,7 +156,7 @@ silent() {   # silent LABEL TOOL PAYLOAD
   [ "$rc" = 0 ] && [ -z "$out" ] || fail "$2: $1: wanted no decision, got rc=$rc $out"
 }
 
-per_tool() {
+per_tool_cases() {
   local tool="$1"
   sc() { shell_payload "$tool" "$@"; }
   label="$(jq -r --arg t "$tool" '.[$t].label' "$here/tools.json" 2>/dev/null)"
@@ -447,7 +447,7 @@ S
     typed "$tool" "/auto-ship $SHIP_ITEM" "merge"
     silent "/auto-ship 12, then a bare merge" "$tool" "$(call "$(front "$UNNAMED_REQ")" "$ship_repo")"
   done
-  review_cases
+  reviewed_part
 }
 
 # every landing needs the commit the owner was shown, and a tag push the owner's word. Run by ship_cases, whose made-up
@@ -456,7 +456,7 @@ readonly SHOWN_ITEM=7 SHOWN_REQ=31 SHOWN_SHORT=7 OLD_TS=1769904000 LATE_DATE=202
 readonly AFTER_LATE=2026-03-02T00:00:00.000Z
 dated() { local d="$1"; shift; GIT_AUTHOR_DATE="$d" GIT_COMMITTER_DATE="$d" git "$@"; }
 add_file() { echo "$3" >"$1/$3" && git -C "$1" add "$3" && dated "$2" -C "$1" commit -qm "$3"; }   # add_file DIR DATE NAME
-review_cases() {
+reviewed_part() {
   local shown rel pinned h1 h2 dev tip w merge tool
   for tool in $TOOLS; do
     name="$tool"; [ "$tool" != antigravity ] || name=agy; export AGENT_NAME="$name"
@@ -995,10 +995,6 @@ windows_cases() {
   silent "windows: claude's Bash tool has its own hooks" claude "$(jq -c '.tool_name = "Bash"' <<<"$ps")"
 }
 
-fix_cases_parallel() {
-  agy_cases & text_cases & spelling_cases & truncated_cases & monitor_cases & settings_cases & folder_cases & array_cases & size_cases & reason_cases &
-}
-
 # A recursive rm of temp files: temp-rm's answer names the command to run instead; for any other recursive rm it says to ask the owner.
 temp_rm_cases() {
   local tool sc real="$OUTSIDE_DIR" why command label broken="$tmp/broken-temp-rm"
@@ -1024,27 +1020,30 @@ temp_rm_cases() {
   done
 }
 
-if [ -n "${ONLY:-}" ]; then
-  "$ONLY"
-else
-  for t in $TOOLS; do per_tool "$t" & done
-  shapes_cases &
-  windows_cases &
-  misc_cases &
-  entries_cases &
-  word_cases &
-  ship_cases &
-  no_program_cases &
-  opened_cases &
-  session_cases &
-  contract_fixtures
-  for t in $TOOLS; do contract_cases "$t" & done
-  fix_cases_parallel
-  temp_rm_cases &
-  for t in $TOOLS; do deadline_cases "$t" & done
-  unknown_tool_cases &
-fi
-wait
-fails="$(wc -l <"$tmp/fails" 2>/dev/null | tr -d ' ')"
+# group FUNCTION [TOOL]: the cases of FUNCTION beside the others. Its mark says that it came to its end: a group that was killed or
+# left early has none, and then its missing failures are no pass.
+groups=()   # PID:NAME
+group() {
+  local group_mark="$tmp/group-$1${2:+-$2}"
+  ( "$@"; : >"$group_mark" ) &
+  groups+=("$!:${group_mark##*/}")
+}
+for t in $TOOLS; do group per_tool_cases "$t"; done
+for g in shapes windows misc entries word ship no_program opened session; do group "${g}_cases"; done
+contract_fixtures
+for t in $TOOLS; do group contract_cases "$t"; done
+for g in agy text spelling truncated monitor settings folder array size reason temp_rm; do group "${g}_cases"; done
+for t in $TOOLS; do group deadline_cases "$t"; done
+group unknown_tool_cases
 
-exit "$((${fails:-0} > 0))"
+for g in "${groups[@]}"; do
+  wait "${g%%:*}"
+  [ -e "$tmp/${g#*:}" ] || fail "the cases of ${g#*:} stopped before their end"
+done
+# a group that nobody starts
+for g in $(compgen -A function | grep '_cases$'); do
+  case " ${groups[*]} " in *":group-$g "* | *":group-$g-"*) ;; *) fail "the cases of $g never ran" ;; esac
+done
+fails="$(wc -l <"$tmp/fails")" || exit 1
+
+exit "$((fails > 0))"

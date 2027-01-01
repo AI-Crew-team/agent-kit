@@ -5,6 +5,7 @@
 # environment and its folder and writes the files a stage would write; no model is reached. The project, the item, the tracker
 # commands and the notification command are made up. Scenes run side by side (each in its own folder) to keep the suite short.
 source "$(dirname "$0")/../lib/lib.sh"
+source "$(dirname "$0")/../lib/cases.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_OWNER_STOP=5
 readonly ITEM=7
@@ -32,7 +33,6 @@ readonly LOOP_TICKS_PER_SECOND=5
 readonly SNIPPET_SHORT=200
 readonly SNIPPET_MEDIUM=300
 readonly SNIPPET_LONG=400
-readonly TAIL_LINES=5
 readonly OLD_TIMESTAMP=202001010000
 readonly SLEEP_STAGE=90
 readonly SLEEP_RECORDED=4343
@@ -57,7 +57,7 @@ readonly LOCK_ATTEMPTS=2
 # on a machine running all suites at once. With 2 s, a scene there once ended in an owner stop instead of exit 0.
 readonly SHORT_STAGE_TIMEOUT=10
 readonly SHORT_STALL=10
-readonly MAX_RUNNING_PROCESSES=6
+readonly CASES_LIMIT=6   # scenes at a time, whatever AGENT_KIT_SUITE_JOBS says
 readonly PLAYTEST_STAGE_NUMBER=2
 readonly CAP_HIGH=2
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
@@ -1445,26 +1445,11 @@ critic_prompt_case() {   # critic_prompt_case NAME STAGE ACTION STAGE-K [empty]
 s_critic_err_timeout() { critic_prompt_case critic-err-timeout build sleep 1 empty; }
 s_critic_err_crash() { critic_prompt_case critic-err-crash build fail 1; }
 
-# --- run the scenes side by side, at most 6 at a time (bash 3.2: no `wait -n`, so poll the PIDs); a failure line starts with two
-# spaces. More at once starve each other when the machine runs other suites too, and a scene then misses its time limits.
-pids=""; names=""; running=""
-for f in $(compgen -A function | grep '^s_'); do
-  while :; do
-    alive=""
-    for p in $running; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
-    running="$alive"
-    [ "$(echo $running | wc -w)" -lt "$MAX_RUNNING_PROCESSES" ] && break
-    sleep "$SHORT_WAIT_SECONDS"
-  done
-  ( "$f"; : >"$tmp/res/$f.done" ) >"$tmp/res/$f" 2>&1 &
-  pids="$pids $!"; names="$names $f"; running="$running $!"
-done
-for p in $pids; do wait "$p"; done
-for f in $names; do
-  n="$(grep -c '^  ' "$tmp/res/$f" || true)"
-  if [ "$n" -gt 0 ]; then echo "  -- ${f#s_}:"; grep '^  ' "$tmp/res/$f"; fails=$((fails + n)); fi
-  [ -f "$tmp/res/$f.done" ] || { echo "  -- ${f#s_}: the scene stopped before its end:"; tail -n "$TAIL_LINES" "$tmp/res/$f"; fails=$((fails + 1)); }
-done
+# --- run the scenes side by side (lib/cases.sh), always at most CASES_LIMIT at a time; a failure line starts with two spaces.
+# More at once starve each other when the machine runs other suites too, and a scene then misses its time limits.
+scenes="$(case_names s_)" || exit 1
+for f in $scenes; do case_start "$tmp/res" "$f" "$f"; done
+cases_finish "$tmp/res"
 
 [ "$fails" = 0 ] && echo "loop: all tests pass"
 [ "$fails" -eq 0 ] || exit 1

@@ -47,7 +47,6 @@ readonly WANT_INSTALLS=2
 readonly HEAD_LINES_SHORT=3
 readonly HEAD_LINES_DIFF=8
 readonly HEAD_LINES_LONG=12
-readonly TAIL_LINES=5
 readonly COMM_ONLY_SECOND="-13"
 readonly PREVIEW_PORT=4173
 readonly SIZES_JSON='{"XS":1,"S":2,"M":3,"L":5,"XL":8}'
@@ -1204,18 +1203,9 @@ doctor_agrees "9, moments gone" "$P"
 }
 
 # --- run the cases side by side, a few at a time (lib/cases.sh): each has its own folders and logs; a failure line starts with two spaces
-names=""; pids=""
-for f in $(compgen -A function | grep '^t_'); do
-  case_slot
-  ( t_fn="$f"; "$t_fn"; : >"$tmp/res/$t_fn.done" ) >"$tmp/res/$f" 2>&1 &
-  pids="$pids $!"; names="$names $f"; case_pids="$case_pids $!"
-done
-for p in $pids; do wait "$p"; done
-for f in $names; do
-  n="$(grep -c '^  ' "$tmp/res/$f" || true)"
-  if [ "$n" -gt 0 ]; then echo "  -- ${f#t_}:"; cat "$tmp/res/$f"; fails=$((fails + n)); fi
-  [ -f "$tmp/res/$f.done" ] || { echo "  -- ${f#t_}: the case stopped before its end:"; tail -n "$TAIL_LINES" "$tmp/res/$f"; fails=$((fails + 1)); }
-done
+cases="$(case_names t_)" || exit 1
+for f in $cases; do case_start "$tmp/res" "$f" "$f"; done
+cases_finish "$tmp/res"
 
 [ "$fails" -eq 0 ] || exit 1
 exit 0
