@@ -22,7 +22,8 @@ readonly EXIT_OK=0 EXIT_FAIL=1 EXIT_USAGE=2 EXIT_AGAIN=3 EXIT_INTERRUPT=4 EXIT_S
 readonly MAX_RUNNING=3 MAX_FIXES=2 MAX_ATTEMPTS=2
 readonly CALL_WAIT=8 SHORT_WAIT=3 QUICK_WAIT=1 MAX_CALLS=8 POLL=0.2
 # upper limits only, never waited out by a passing scene: a loaded machine must not turn a slow stub into a failure
-readonly WAIT_LIMIT=120 CALL_ALARM=180
+# Far above any real run, also on a loaded Mac (two suites took five times as long at load 175): reached only by a hang.
+readonly WAIT_LIMIT=600 CALL_ALARM=180
 readonly LONG_LIMIT=300 STALL_SHORT=3 TIMEOUT_SHORT=4
 readonly ATTEMPT_RE='^12-[0-9]+-a[12]-[0-9a-f]{8}$' SHA_RE='^[0-9a-f]{40}$'
 readonly ANSWER_SENTENCE='This answers the question only. It approves no merge, push or release.'
