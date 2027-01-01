@@ -164,6 +164,45 @@ readonly LINKS_TSV=links.tsv MAKE_TSV=make.tsv DROP_TSV=drop.tsv OWNED_TSV=owned
 readonly WRITE_TSV=write.tsv UNWRITE_TSV=unwrite.tsv RENDERED_TSV=rendered.tsv WANT_TSV=want_r.tsv PLANS_TSV=plans.tsv
 readonly TMP_SUFFIX=.tmp WRITE_TMP_SUFFIX=.agent-kit.tmp
 readonly REV_UNKNOWN=unknown
+# One process hashes every folder the manifest records: a find, sort and shasum per folder took a third of an install.
+# It gives the hash only where it can repeat tree_hash's text exactly, and this mark everywhere else.
+readonly NO_FAST_HASH=-
+# shellcheck disable=SC2016  # perl variables
+readonly TREE_HASHES_PL='
+use strict;
+use warnings;
+use Digest::SHA;
+my ($bits, $skip, $mark, $unknown) = splice(@ARGV, 0, 4);
+my @paths = map { my $line = $_; chomp $line; $line } <STDIN>;
+my (%files, @folders);
+for my $path (@paths) {
+  push @folders, $path if -d $path && !$files{$path};
+  $files{$path} = {} if -d $path;
+}
+if (@folders) {
+  open(my $find, "-|", "find", "-L", @folders, "-type", "f", "!", "-name", $skip, "-print0") or exit 1;
+  local $/ = "\0";
+  while (defined(my $file = <$find>)) {
+    chomp $file;
+    my $folder = $file;
+    while ($folder =~ s{/[^/]*\z}{}) { $files{$folder}{substr($file, length($folder) + 1)} = $file if $files{$folder}; }
+  }
+}
+for my $path (@paths) {
+  my $hash = $unknown;
+  my @names = $files{$path} ? sort keys %{ $files{$path} } : ();
+  if (@names && !grep { /[\\\n]/ } @names) {
+    my $listing = "";
+    for my $name (@names) {
+      my $handle;
+      if (!open($handle, "<:raw", $files{$path}{$name})) { $listing = ""; last }
+      $listing .= Digest::SHA->new($bits)->addfile($handle)->hexdigest . $mark . "./$name\n";
+    }
+    $hash = Digest::SHA->new($bits)->add($listing)->hexdigest if $listing ne "";
+  }
+  print "$hash\n";
+}
+'
 
 usage() { sed -n "$USAGE_LINES" "$0" | sed 's/^# \{0,1\}//'; exit "$EXIT_USAGE"; }
 profile="" target="$TARGET_CLAUDE" dry=0 uninstall=0 brain="" brain_flag="" projects="" projects_flag="" keep_own=0
@@ -343,18 +382,33 @@ for_target() {   # for_target SKILL-DIR
     return 1
   fi
 }
+# Each PATH's tree_hash, one a line, in the order given. shasum says itself what it puts between a hash and a name.
+tree_hashes() {   # tree_hashes PATH...
+  local mark hashes="" hash path n=0
+  [ $# -gt 0 ] || return 0
+  mark="$(shasum -a "$LIB_SHA_BITS" </dev/null)"; mark="${mark%-}"; mark="${mark#"${mark%??}"}"
+  hashes="$(printf '%s\n' "$@" | perl -e "$TREE_HASHES_PL" "$LIB_SHA_BITS" "$LIB_DS_STORE" "$mark" "$NO_FAST_HASH")" || hashes=""
+  for path in "$@"; do
+    n=$((n + 1))
+    hash=""; [ -z "$hashes" ] || { hash="${hashes%%$'\n'*}"; hashes="${hashes#"$hash"}"; hashes="${hashes#$'\n'}"; }
+    [ -n "$hash" ] && [ "$hash" != "$NO_FAST_HASH" ] || hash="$(tree_hash "$path")"
+    printf '%s\n' "$hash"
+  done
+}
 desired="$work/$LINKS_TSV"; : >"$desired"
 if [ "$uninstall" -eq 0 ]; then
   for d in "$kit/$SKILLS_FOLDER"/*/; do
-    if [ -d "$d" ] && for_target "$d"; then printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/$(basename "$d")" >>"$desired"; fi
+    b="${d%/}"
+    if [ -d "$d" ] && for_target "$d"; then printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/${b##*/}" >>"$desired"; fi
   done
   # The owner's skills: linked like the kit's, never exported. A kit name wins nothing; it is a conflict.
   if [ -n "$brain" ]; then
     for d in "$brain/$SKILLS_FOLDER"/*/; do
       [ -d "$d" ] || continue
       for_target "$d" || continue
-      if [ -e "$kit/$SKILLS_FOLDER/$(basename "$d")" ]; then conflict "brain skills/$(basename "$d") has a kit skill's name; rename it"; continue; fi
-      printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/$(basename "$d")" >>"$desired"
+      b="${d%/}"; b="${b##*/}"
+      if [ -e "$kit/$SKILLS_FOLDER/$b" ]; then conflict "brain skills/$b has a kit skill's name; rename it"; continue; fi
+      printf '%s\t%s\n' "${d%/}" "$agent_dir/$SKILLS_FOLDER/$b" >>"$desired"
     done
   fi
   if [ -d "$kit/bin" ]; then printf '%s\t%s\n' "$kit/bin" "$agent_dir/$KIT_BIN" >>"$desired"; fi
@@ -535,19 +589,20 @@ if [ "$uninstall" -eq 0 ] && [ "$target" = "$TARGET_CLAUDE" ]; then
   # shellcheck disable=SC2086  # the brain glob must expand here
   for f in "$kit/$AGENTS_FOLDER"/*.md $brain_agents; do
     [ -f "$f" ] || continue
+    b="${f##*/}"
     case "$f" in "$kit"/*) ;;
     *)
-      if [ -e "$kit/$AGENTS_FOLDER/$(basename "$f")" ]; then conflict "brain agents/$(basename "$f") has a kit agent's name; rename it"; continue; fi ;;
+      if [ -e "$kit/$AGENTS_FOLDER/$b" ]; then conflict "brain agents/$b has a kit agent's name; rename it"; continue; fi ;;
     esac
     tier="$(fm_value "$f" tier)"
     if [ -z "$(tier_model "$tiers" "$target" "$tier")" ]; then
-      conflict "agents/$(basename "$f"): tier '${tier:-none}' has no model for $target in tiers.json"; continue
+      conflict "agents/$b: tier '${tier:-none}' has no model for $target in tiers.json"; continue
     fi
     resolved="$(resolve_model_in "$tiers" "$kit/$MODELS_FILE" "$target" "$(fm_value "$f" model)" "$tier")"
     model="$(sed -n 1p <<<"$resolved")"; effort="$(sed -n 2p <<<"$resolved")"
-    out="$render/$(basename "$f")"
+    out="$render/$b"
     render_agent "$f" "$model" "$effort" >"$out"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$f" "$profile/$AGENTS_FOLDER/$(basename "$f")" "$out" "$tier" "$model" "$KIND_AGENT" >>"$want_r"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$f" "$profile/$AGENTS_FOLDER/$b" "$out" "$tier" "$model" "$KIND_AGENT" >>"$want_r"
   done
   # The owner's own names for skills: BRAIN/skill-names.tsv, `kit-name<TAB>own-name` per line, `#` for comments.
   # Each line renders DIR/skills/<own-name>/SKILL.md, a typed-only skill that reads the original SKILL.md when it
@@ -929,8 +984,8 @@ fi
 {
   if [ -e "$state/$BACKUPS_FOLDER" ]; then echo "$state/$BACKUPS_FOLDER"; fi
   if [ -e "$state" ]; then echo "$state"; else echo "$profile"; fi
-  while IFS="$(printf '\t')" read -r _ dest; do dirname "$dest"; done < <(cat "$to_make" "$to_relink" "$to_drop" "$to_write")
-  while IFS= read -r dest; do dirname "$dest"; done <"$to_unwrite"
+  while IFS="$(printf '\t')" read -r _ dest; do echo "${dest%/*}"; done < <(cat "$to_make" "$to_relink" "$to_drop" "$to_write")
+  while IFS= read -r dest; do echo "${dest%/*}"; done <"$to_unwrite"
   while IFS="$(printf '\t')" read -r name _ plan; do
     [ "$(jq -r '.changed' "$plan")" = true ] || continue
     file="$(settings_path "$profile" "$name")"; dirname "$(link_target "$file" || echo "$file")"
@@ -1003,27 +1058,40 @@ while IFS="$(printf '\t')" read -r name _ plan; do jq '.s' "$plan" >"$plan.out";
 if [ "$uninstall" -eq 1 ]; then
   new='{"links":[],"rendered":[],"settings":[],"env":[],"toml":[]}'
 else
-  rendered_json="$(while IFS="$(printf '\t')" read -r src dest tier model hash kind; do
+  # split, then drop the empty fields: what `read` with a tab in IFS would have taken.
+  rendered_json="$(jq -Rn '[inputs | split("\t") | map(select(. != "")) | select(length > 0)
+    | . as [$src, $dest, $tier, $model, $hash, $kind]
+    | {src: $src, dest: $dest, kind: $kind, hash: $hash} + (if $tier == "-" then {} else {tier: $tier, model: $model} end)]' <"$owned_rendered")"
+  link_srcs=() link_lines=()
+  while IFS="$(printf '\t')" read -r src dest; do
     [ -n "$src" ] || continue
-    jq -n --arg s "$src" --arg d "$dest" --arg t "$tier" --arg m "$model" --arg h "$hash" --arg k "$kind" \
-      '{src: $s, dest: $d, kind: $k, hash: $h} + (if $t == "-" then {} else {tier: $t, model: $m} end)'
-  done <"$owned_rendered" | jq -s .)"
-  links_json="$(while IFS="$(printf '\t')" read -r src dest; do
-    [ -n "$src" ] || continue
-    jq -n --arg s "$src" --arg d "$dest" --arg h "$(tree_hash "$src")" '{src: $s, dest: $d, hash: $h}'
-  done <"$owned_links" | jq -s .)"
+    link_srcs+=("$src"); link_lines+=("$src"$'\t'"$dest")
+  done <"$owned_links"
   project_hooks=""; [ "$target" != "$TARGET_CLAUDE" ] || for pr in $projects; do project_hooks="$project_hooks $(project_dir "$pr")/$HOOKS_FOLDER/*/"; done
+  hook_dirs=()
   # shellcheck disable=SC2086  # the project globs must expand here
-  hooks_json="$(for d in "$kit/$HOOKS_FOLDER"/*/ $project_hooks; do
+  for d in "$kit/$HOOKS_FOLDER"/*/ $project_hooks; do
     [ -d "$d" ] || continue   # no hooks: the glob stays literal
     # A Claude profile runs every hook, the other targets the ones behind their guard, the session reminder and the cleanup check.
     case "$target" in
       ("$TARGET_CLAUDE") ;;
-      (*) case " $LIB_GUARD_HOOKS $LIB_REMINDER_HOOKS $LIB_STOP_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
+      (*) b="${d%/}"; case " $LIB_GUARD_HOOKS $LIB_REMINDER_HOOKS $LIB_STOP_HOOKS " in (*" ${b##*/} "*) ;; (*) continue ;; esac
           [ -d "$kit/settings/$target" ] || continue ;;
     esac
-    jq -n --arg p "${d%/}" --arg h "$(tree_hash "${d%/}")" '{path: $p, hash: $h}'
-  done | jq -s .)"
+    hook_dirs+=("${d%/}")
+  done
+  # The hashes come back in the order asked: every link source first, then every hook folder.
+  hashes="$(tree_hashes ${link_srcs[@]+"${link_srcs[@]}"} ${hook_dirs[@]+"${hook_dirs[@]}"})"
+  link_count=${#link_srcs[@]}
+  i=0 link_rows="" hook_rows=""
+  while IFS= read -r hash; do
+    [ -n "$hash" ] || continue
+    if [ "$i" -lt "$link_count" ]; then link_rows+="${link_lines[$i]}"$'\t'"$hash"$'\n'
+    else hook_rows+="${hook_dirs[$((i - link_count))]}"$'\t'"$hash"$'\n'; fi
+    i=$((i + 1))
+  done <<<"$hashes"
+  links_json="$(printf '%s' "$link_rows" | jq -Rn '[inputs | split("\t") as [$src, $dest, $hash] | {src: $src, dest: $dest, hash: $hash}]')"
+  hooks_json="$(printf '%s' "$hook_rows" | jq -Rn '[inputs | split("\t") as [$path, $hash] | {path: $path, hash: $hash}]')"
   owned_json="$(while IFS="$(printf '\t')" read -r name _ plan; do
     jq --arg f "$name" '.owned | map(. + {file: $f})' "$plan"
   done <"$plans" | jq -s 'add // []')"
@@ -1136,11 +1204,11 @@ while IFS= read -r dest; do
   [ -n "$dest" ] || continue
   rm "$dest"
   # An alias skill's folder goes with its SKILL.md once it is empty.
-  case "$dest" in "$profile/$SKILLS_FOLDER"/*/"$SKILL_FILE") rmdir "$(dirname "$dest")" 2>/dev/null || true ;; esac
+  case "$dest" in "$profile/$SKILLS_FOLDER"/*/"$SKILL_FILE") rmdir "${dest%/*}" 2>/dev/null || true ;; esac
 done <"$to_unwrite"
 while IFS="$(printf '\t')" read -r out dest; do
   [ -n "$out" ] || continue
-  mkdir -p "$(dirname "$dest")"
+  [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}"
   if [ "$dest" = "$agent_dir/$PROFILE_AGENTS_MD" ]; then put_file "$out" "$dest" "$own_file"; else put_file "$out" "$dest"; fi
 done <"$to_write"
 while IFS="$(printf '\t')" read -r src dest; do
@@ -1150,7 +1218,7 @@ while IFS="$(printf '\t')" read -r src dest; do
 done <"$to_relink"
 while IFS="$(printf '\t')" read -r src dest; do
   [ -n "$src" ] || continue
-  mkdir -p "$(dirname "$dest")"
+  [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}"
   make_link "$src" "$dest"
 done <"$to_make"
 
