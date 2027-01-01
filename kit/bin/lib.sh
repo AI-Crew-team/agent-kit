@@ -709,13 +709,47 @@ readonly LIB_T3_BUSY_MS=2000
 readonly LIB_T3_SESSION_ID='^[0-9A-Za-z-]+$'
 readonly LIB_NONE=-
 readonly LIB_T3_EARLY_S=600   # how long before a transcript's first record its first message may have been written
+readonly LIB_T3_MARK='"t3-code"'   # what every T3 record of a transcript holds
+readonly LIB_T3_NO_SESSIONS='{"ok":true,"sessions":{}}'
+# What owner_remember keeps of one transcript, for a caller that asks about it many times within seconds (merge-word's
+# check). Nothing is kept without that call, so a long-running tool reads a growing transcript anew each time. Assigned
+# here, whatever the environment holds.
+LIB_SEEN_FILE="" LIB_SEEN_T3="" LIB_SEEN_STATE="" LIB_SEEN_AT="" LIB_SEEN_TEXT=""
+readonly LIB_SEEN_NONE=none   # the transcript holds no message of the owner's
+readonly LIB_SEEN_ONE=one
+readonly LIB_SEEN_END=x   # behind the message, so that a command substitution keeps its trailing newlines
+owner_seen() { [ -n "$LIB_SEEN_FILE" ] && [ "${1:-}" = "$LIB_SEEN_FILE" ]; }   # owner_seen FILE
+# owner_remember FILE: from now on t3_authors, owner_last_message and owner_last_time answer for FILE, an absolute path, from
+# memory. Call it in the shell whose subshells will ask, not in a substitution. It keeps nothing, and they read as before,
+# when FILE cannot be read or the message holds what a shell variable cannot.
+owner_remember() {   # owner_remember FILE
+  local t3 row state="" at="" text=""
+  LIB_SEEN_FILE=""
+  case "$1" in /*) ;; *) return 0 ;; esac
+  [ -f "$1" ] && [ -r "$1" ] || return 0
+  t3="$(t3_authors "$1")" && [ -n "$t3" ] || return 0
+  row="$(jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(printf '%s\n' "$t3") \
+    --arg none "$LIB_SEEN_NONE" --arg one "$LIB_SEEN_ONE" --arg end "$LIB_SEEN_END" "$LIB_OWNER_JQ"'
+    def held: type == "string" and (explode | any(. == 0) | not);
+    [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0])
+    | if length == 0 then $none
+      else last | (.at // "") as $at | .text as $text
+        | if ($text | held) and ($at | held and (contains("\n") | not)) then "\($one)\n\($at)\n\($text)\($end)" else empty end
+      end' -r "$1" 2>/dev/null)" || return 0
+  { IFS= read -r state; IFS= read -r at; IFS= read -r -d '' text; } <<<"$row"
+  case "$state" in "$LIB_SEEN_NONE"|"$LIB_SEEN_ONE") ;; *) return 0 ;; esac
+  LIB_SEEN_STATE="$state" LIB_SEEN_AT="$at" LIB_SEEN_TEXT="${text%"$LIB_SEEN_END"$'\n'}" LIB_SEEN_T3="$t3" LIB_SEEN_FILE="$1"
+}
 # t3_authors FILE: one JSON object, {ok, sessions}. `sessions` maps each T3 session of transcript FILE that T3's database
 # knows to its user messages ({by, text, at}). ok is false when FILE has T3 records and the database cannot be read.
 t3_authors() {   # t3_authors FILE
   local db="${T3CODE_HOME:-$HOME/$LIB_T3_HOME_REL}/$LIB_T3_DB_REL" ids rows
-  ids="$(grep -F '"t3-code"' "$1" 2>/dev/null | jq -rR 'fromjson? | select(.entrypoint == "t3-code") | .sessionId // empty' 2>/dev/null \
+  ! owner_seen "$1" || { printf '%s\n' "$LIB_SEEN_T3"; return 0; }
+  # Without a T3 record there is nothing to look up, and one program says so instead of five.
+  grep -qF "$LIB_T3_MARK" "$1" 2>/dev/null || { printf '%s\n' "$LIB_T3_NO_SESSIONS"; return 0; }
+  ids="$(grep -F "$LIB_T3_MARK" "$1" 2>/dev/null | jq -rR 'fromjson? | select(.entrypoint == "t3-code") | .sessionId // empty' 2>/dev/null \
     | sort -u | grep -E "$LIB_T3_SESSION_ID" | sed "s/.*/'&'/" | paste -sd, -)"
-  [ -n "$ids" ] || { printf '{"ok":true,"sessions":{}}\n'; return 0; }
+  [ -n "$ids" ] || { printf '%s\n' "$LIB_T3_NO_SESSIONS"; return 0; }
   if [ -f "$db" ] && command -v sqlite3 >/dev/null 2>&1 && rows="$(sqlite3 -readonly -cmd ".timeout $LIB_T3_BUSY_MS" "$db" "
       SELECT json_object('session', s.native, 'by', json_extract(m.payload_json, '\$.createdBy'),
           'text', json_extract(m.payload_json, '\$.text'), 'at', m.created_at)
@@ -804,12 +838,14 @@ owner_messages() {   # owner_messages FILE
 
 # The text of the owner's latest message in transcript FILE, newlines kept; nothing when there is none.
 owner_last_message() {   # owner_last_message FILE
+  if owner_seen "$1"; then [ "$LIB_SEEN_STATE" = "$LIB_SEEN_NONE" ] || printf '%s\n' "$LIB_SEEN_TEXT"; return 0; fi
   owner_texts "$1" | tail -n 1 | jq -r . 2>/dev/null
 }
 
 # The time the owner typed their latest message in transcript FILE, as the record has it (T3 Code: the database row's); nothing
 # when there is no message or no time. kit-bin/gates/reviewed decides with it which reviewed commit their word was about.
 owner_last_time() {   # owner_last_time FILE
+  if owner_seen "${1:-}"; then [ -z "$LIB_SEEN_AT" ] || printf '%s\n' "$LIB_SEEN_AT"; return 0; fi
   [ -n "${1:-}" ] && [ -r "$1" ] || return 0
   jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ"'
     [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0]) | last | .at // empty' -r "$1" 2>/dev/null
