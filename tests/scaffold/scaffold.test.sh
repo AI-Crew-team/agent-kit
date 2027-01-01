@@ -625,6 +625,8 @@ done
 for key in show size create_slice; do
   contains "D11: tracker.$key keeps its <N>" '<N>' "$(jq -r --arg k "$key" '.tracker[$k]' "$k" 2>&1)"
 done
+v="$(jq -r '.tracker.children // ""' "$k" 2>&1)"
+case "$v" in 'agent: '*Linear*'<N>'* | 'agent: '*'<N>'*Linear*) ;; *) echo "  D11: tracker.children is not an agent: line that names the tracker and keeps <N>: $v"; fails=$((fails+1)) ;; esac
 is "D11: five distinct instructions" "$WANT_DISTINCT_INSTRUCTIONS" "$(jq '[.tracker.show, .tracker.size, .tracker.create_slice, .tracker.new, .tracker.file_bug] | unique | length' "$k" 2>&1)"
 is "D11: tracker.mcp_server is the answer's" linear "$(jq -r .tracker.mcp_server "$k" 2>&1)"
 contains "D11: a slice is made as a child of its item" "child item of item <N>" "$(jq -r .tracker.create_slice "$k" 2>&1)"

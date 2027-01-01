@@ -58,7 +58,7 @@ Started without a brief file or handoff folder, or in a project with no `agent-k
    - A comment the diff adds that turns off mutation for a line or file (Stryker's `Stryker disable`, mutmut's `pragma: no mutate`, or the tool's equivalent) is a blocker: only the owner excludes a mutant, through `mutation-exclusions.md`.
    Never approve an equivalence claim and never write or overwrite `mutation-claims.md`; only the owner approves a claim, through `mutation-exclusions.md`.
 6. **Prove what you can.** Run a command, a test or a small script to show a finding; mark each finding PROVED or REASONED.
-7. **Write the review file** the orchestrator named (`review-<round>.md` in the slice folder). Aim for under 500 words and point to `mutation.md` for the survivors instead of listing them. Never drop a finding to fit: shorten each finding first; when they still do not fit, the file runs over and its first line says `Over the word cap: <words> words, no finding dropped`.
+7. **Write the review file** the orchestrator named (`review-<round>.md` in the slice folder). Give it a line `Head: <full 40-character commit>`, the commit you reviewed, from `git rev-parse HEAD`: `kit-bin/slices/slice-run` takes the review as one of that commit (and of later test-only commits). Aim for under 500 words and point to `mutation.md` for the survivors instead of listing them. Never drop a finding to fit: shorten each finding first; when they still do not fit, the file runs over and its first line says `Over the word cap: <words> words, no finding dropped`.
 8. When done, remove the temp folders you made with `kit-bin/stages/scratch-clean PATH...` (`kit-bin` is in the agent config folder), without asking and without mentioning it; `rm -r` is refused.
 
 ## Scope

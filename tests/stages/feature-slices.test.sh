@@ -87,4 +87,16 @@ gone="${first_head//[0-9]/e}"; first ".head = \"$gone\" | .body |= sub(\"Reviewe
 run "a reviewed head the host lost needs a check of the merge" "$REFUSED" "${both[@]}"
 contains "it names the check" "check-commit $first_merge" "$out"; first
 git switch -q main; run "another branch" "$REFUSED" "${both[@]}"
+# Slices that slices/slice-run built and merged: no request; the slice folder holds its brief, numbered reviews and result.
+git switch -q "$BRANCH"
+mkdir -p "$LOCAL/slice-run"
+for one in "$FIRST:$first_head:$first_merge" "$SECOND:$second_head:$second_merge"; do
+  IFS=: read -r id head merge <<<"$one"
+  rm -rf "${LOCAL:?}/$id"; mkdir -p "$LOCAL/$id"
+  echo brief >"$LOCAL/$id/brief.md"
+  printf 'Verdict: fix first\n' >"$LOCAL/$id/review-1.md"; printf 'Verdict: merge\n' >"$LOCAL/$id/review-2.md"
+  printf 'Result: done\nAttempt: %s-%s-a1-0123abcd\nHead: %s\nQuestion: \n' "$ITEM" "$id" "$head" >"$LOCAL/$id/result.md"
+  jq -n --arg s "$id" --arg h "$head" --arg m "$merge" '{slice: $s, state: "merged", runner: "claude", head: $h, merge: $m, check: "2026-12-31T00:00:00Z"}' >"$LOCAL/slice-run/$id.json"
+done
+run "slices that slice-run built" "$OK" "$ITEM" "$corrected"
 [ "$fails" -eq 0 ] || exit 1

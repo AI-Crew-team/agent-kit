@@ -34,6 +34,7 @@
 #   when it did something: `Cleaned: N worktree(s), M process(es)`, plus `, K branch(es)` when local branches went.
 #   Nothing else is printed when there is nothing to do.
 #   On Windows no mode removes a worktree (whether a process uses one cannot be established); one line says so.
+#   Every run that is no --dry-run also drops the loop markers (slices/loop-branch) of branches that are gone.
 #   Exit 0. Exit 2 on a usage error, a --prod that is not a commit, a missing jq when an adapter exists, or outside a
 #   git worktree.
 #   --merged-into BRANCH is the other scan, for /build: only worktrees whose HEAD is in the second-parent side of a merge
@@ -98,7 +99,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,98p'
+readonly HELP_LINES='2,99p'
 readonly OPTION_WORDS=2
 readonly CLAIM_WORDS=3
 readonly STATE_DIR=agent-kit
@@ -226,6 +227,7 @@ tmp=""; scan=0
 on_exit() {
   local code=$?
   [ -z "$tmp" ] || rm -rf "$tmp"
+  [ "$dry" -eq 1 ] || loop_branch_prune
   [ "$scan" -eq 0 ] || "$(kit_tool "$TOOL_TASK_FILES")" sweep >/dev/null 2>&1 </dev/null || true
   exit "$code"
 }

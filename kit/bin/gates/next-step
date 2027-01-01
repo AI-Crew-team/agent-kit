@@ -18,15 +18,12 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
+source "$here/../stages/tracker-lib.sh"
 source "$here/../landing/task-files-lib.sh"
 readonly EXIT_USAGE=2
 readonly HELP_LINES='2,17p'
 readonly ARG_COUNT=2
 readonly TRACKER_TIMEOUT_S=10
-readonly EXIT_FORK_FAILED=125
-readonly EXIT_EXEC_FAILED=127
-readonly EXIT_TIMED_OUT=124
-readonly WAIT_STATUS_SHIFT=8
 readonly FOLDER_FOUND=0
 readonly FOLDER_NONE=1
 readonly TOOL=next-step
@@ -73,14 +70,6 @@ folder() {
   esac
   case "$err" in *"more than one folder"*) fail "$(short "${err#"$TOOL": }"). Keep one folder per item." ;; esac
   echo "$err" >&2; exit "$EXIT_USAGE"
-}
-# with_timeout SECONDS CMD...: run CMD in its own process group; kill the whole group after SECONDS (exit 124).
-with_timeout() {
-  perl -e 'my ($fork_failed, $exec_failed, $timed_out, $status_shift) = (shift, shift, shift, shift);
-    my $t = shift; my $p = fork // exit $fork_failed;
-    if (!$p) { setpgrp(0, 0); exec @ARGV or exit $exec_failed }
-    local $SIG{ALRM} = sub { kill "KILL", -$p; waitpid $p, 0; exit $timed_out };
-    alarm $t; waitpid $p, 0; exit($? >> $status_shift)' "$EXIT_FORK_FAILED" "$EXIT_EXEC_FAILED" "$EXIT_TIMED_OUT" "$WAIT_STATUS_SHIFT" "$@"
 }
 # note_pass: a pass ends the planning stage of the session, for the Lanify connector; it prints nothing and never fails.
 note_pass() { "$(kit_tool "$TOOL_LIVE_NOTE")" end "$NOTE_END" --role "$NOTE_ROLE" >/dev/null 2>&1 </dev/null || true; }

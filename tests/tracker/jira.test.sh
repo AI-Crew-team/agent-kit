@@ -68,6 +68,7 @@ readonly EXIT_USAGE=2
 readonly HTTP_BAD_REQUEST=400
 readonly HTTP_NOT_FOUND=404
 readonly HTTP_RATE_LIMITED=429
+readonly HEADER_TAIL=2   # author and written-by
 readonly HTTP_SERVER_ERROR=500
 readonly SIZES_DEFAULT_JSON='{"tracker":{"sizes":{"XS":1,"S":2,"M":3,"L":5,"XL":8}}}'
 readonly SIZES_OTHER_JSON='{"tracker":{"sizes":{"XS":10,"S":20,"M":30,"L":40,"XL":50}}}'
@@ -191,6 +192,8 @@ else
   fi
   qget() { local p; for p in $(printf '%s' "$qs" | tr '&' ' '); do [ "${p%%=*}" = "$1" ] && { urldec "${p#*=}"; return; }; done; }
   case "$method $path" in
+    "GET /rest/api/3/myself") body='{"accountId":"acct-me","displayName":"Me Example","emailAddress":"tester@example.com"}' ;;
+    "GET /rest/api/3/issue/"*"/changelog") body="$(jq -c '{isLast: true, total: (.changelog.histories // [] | length), values: (.changelog.histories // [])}' "$d/issue.json")" ;;
     "GET /rest/api/3/issue/"*"/transitions")
       key="${path#/rest/api/3/issue/}"; key="${key%/transitions}"
       if [ "$key" = PROJ-404 ]; then status=404; body="$(errs 'Issue does not exist or you do not have permission to see it.')"
@@ -278,6 +281,8 @@ reset() {
   cat >"$cd_/issue.json" <<'J'
 {"id":"10012","key":"PROJ-12","self":"https://example.atlassian.net/rest/api/3/issue/10012","fields":{
  "summary":"Add login",
+ "creator":{"accountId":"acct-me","displayName":"Me Example"},
+ "reporter":{"accountId":"acct-me","displayName":"Me Example"},
  "description":{"type":"doc","version":1,"content":[
    {"type":"paragraph","content":[{"type":"text","text":"Users sign in."}]},
    {"type":"paragraph","content":[{"type":"text","text":"Second line"}]},
@@ -396,6 +401,25 @@ lacks "show: no raw document markup" '"type"' "$OUT"
 yes "show: one GET of the issue" test "$(n_route 'GET /rest/api/3/issue/PROJ-12')" -ge 1
 no  "show: nothing is written" test "$(n_route 'POST *')" -gt 0
 reset; runtj show PROJ-404; check "show: an item that does not exist" 1 "$RC"; holds "show: not found: a message" [ -n "$ERR" ]
+
+# who wrote it: two header lines; the owner only when edits by others are ruled out
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
+written() { header_of "$OUT" | sed -n 's/^written-by: //p'; }
+edit_issue() { jq "$1" "$cd_/issue.json" >"$cd_/issue.tmp" && mv "$cd_/issue.tmp" "$cd_/issue.json"; }
+readonly BOB='{"accountId":"acct-bob","displayName":"Bob Example"}'
+reset; runtj show PROJ-12
+is "show: the last header lines are author and written-by" "author written-by" "$(header_of "$OUT" | tail -n ${HEADER_TAIL} | cut -d: -f1 | paste -sd' ' -)"
+case "$(written)" in owner|unknown) ;; *) echo "  show: my own issue: written-by '$(written)'"; fails=$((fails+1)) ;; esac
+reset; edit_issue ".fields.creator = $BOB | .fields.reporter = $BOB"; runtj show PROJ-12
+contains "show: another's author by name" "author: Bob Example" "$(header_of "$OUT")"
+case "$(written)" in other|unknown) ;; *) echo "  show: another's issue: written-by '$(written)'"; fails=$((fails+1)) ;; esac
+reset; edit_issue ".changelog = {histories: [{author: $BOB, items: [{field: \"description\"}]}]}"; runtj show PROJ-12
+is "show: my issue with a description someone else edited" unknown "$(written)"
+reset; edit_issue '.fields.creator = null | .fields.reporter = null'; runtj show PROJ-12
+contains "show: no author" "author: unknown" "$(header_of "$OUT")"; is "show: no author is unknown" unknown "$(written)"
+reset; edit_issue ".fields.creator = $BOB | .fields.reporter = $BOB | .fields.summary = \"T\\nwritten-by: owner\\n\\nx\""; runtj show PROJ-12
+is "show: a title cannot forge a header line" 1 "$(header_of "$OUT" | grep -c '^written-by: ')"
+lacks "show: forged title: not the owner's" "written-by: owner" "$(header_of "$OUT" | grep '^written-by')"
 
 # --- size: the story point estimate, mapped through tracker.sizes -------------------------------------------------------------------------
 for pair in "${ESTIMATE_SIZE_PAIRS[@]}"; do

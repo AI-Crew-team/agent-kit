@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# loop-branch: mark a branch as the autoloop's. A T3 Code thread gets no environment variable, so the tools and hooks that
+# behave differently in the loop read this marker (lib.sh in_loop).
+# Usage: kit/bin/slices/loop-branch add|remove|check [BRANCH]
+#   Without BRANCH: the branch checked out in the current folder. The marker lies in <git common dir>/agent-kit/loop-branches/.
+#   add     marks BRANCH, which may not exist yet. It refuses the dev and production branches of the adapter and the
+#           default branch, since a marker makes the landing tools refuse.
+#   remove  drops the marker.
+#   check   a marker ends with its branch: it is not marked once a branch that existed is gone. `landing/sweep` drops those.
+#   Exit 0 marked (or done), 1 not marked, or add refused, 2 usage or no repository.
+#   Adapter: agent-kit.json (see docs/project-adapter.md).
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_NO=1 EXIT_USAGE=2
+readonly MAX_ARGS=2
+readonly HELP_LINES='2,11p'
+readonly TOOL=loop-branch
+readonly USAGE="usage: loop-branch add|remove|check [BRANCH]"
+readonly KEY_DEV=.environments.dev.branch KEY_PROD=.environments.prod.branch
+readonly ORIGIN_HEAD=refs/remotes/origin/HEAD ORIGIN_PREFIX=refs/remotes/origin/
+
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -ge 1 ] && [ $# -le "$MAX_ARGS" ] || die "$USAGE"
+verb="$1"; branch="${2:-}"
+case "$verb" in add|remove|check) ;; *) die "$USAGE" ;; esac
+git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git repository"
+if [ -z "$branch" ]; then
+  ref="$(git symbolic-ref -q HEAD)" || die "no branch is checked out; name one"
+  branch="${ref#"$LIB_HEADS_PREFIX"}"
+fi
+git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "'$branch' is not a branch name"
+file="$(loop_marker_dir)/$(loop_marker_name "$branch")" || die "cannot find the git folder"
+
+case "$verb" in
+  add)
+    remote_default="$(git symbolic-ref -q "$ORIGIN_HEAD" 2>/dev/null)" || remote_default=""
+    for long in "$(project_key "$KEY_DEV")" "$(project_key "$KEY_PROD")" "$LIB_DEFAULT_BRANCH" "${remote_default#"$ORIGIN_PREFIX"}"; do
+      [ "$branch" != "$long" ] || { echo "$TOOL: $branch is a long-lived branch and is never the loop's" >&2; exit "$EXIT_NO"; }
+    done
+    seen=awaited; ! loop_branch_exists "$branch" || seen="$LIB_LOOP_SEEN"
+    loop_marker_write "$file" "$branch" "$seen" || die "cannot write $file" ;;
+  remove) rm -f "$file" || die "cannot remove $file" ;;
+  check) loop_marked "$branch" || exit "$EXIT_NO" ;;
+esac
+exit 0

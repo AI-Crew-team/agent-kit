@@ -3,7 +3,8 @@
 # Usage: kit/bin/stages/thread-handoff                    the question above
 #        kit/bin/stages/thread-handoff --set true|false   decide it for this machine
 #   It applies when the machine settings file ($AGENT_KIT_SETTINGS, else ~/.config/agent-kit/settings.json) has
-#   "thread_handoff": true (JSON true), T3CODE_THREAD_ID is non-empty and AGENT_KIT_LOOP is not 1.
+#   "thread_handoff": true (JSON true), T3CODE_THREAD_ID is non-empty and this is not the loop
+#   (AGENT_KIT_LOOP=1, or a branch that slices/loop-branch marked is checked out here).
 #   Exit 1 is silent for false, outside a T3 Code thread and in the loop. In a thread where nobody decided (no file, no
 #   key, a file that is no JSON object, or any other value, the string "true" too) it comes with one stderr line that
 #   starts `thread-handoff:` and says how to decide. It works outside a git repo.
@@ -12,17 +13,17 @@
 #   The rule for the stages is in docs/t3-handoff.md.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../lib.sh"
 source "$here/../landing/removal-setting.sh"
 readonly EXIT_APPLIES=0
 readonly EXIT_NO=1
 readonly EXIT_USAGE=2
 readonly EXIT_NOT_WRITTEN=1
-readonly HELP_LINES='2,12p'
+readonly HELP_LINES='2,13p'
 readonly TOOL=thread-handoff
 readonly SET_FLAG=--set
 readonly SET_WORDS=2
 readonly SETTING_KEY=thread_handoff
-readonly LOOP_SET=1
 readonly VALUE_TRUE='[true]'
 readonly VALUE_FALSE='[false]'
 readonly VALUE_ABSENT='[]'
@@ -63,7 +64,7 @@ case "${1:-}" in
 esac
 if [ $# -gt 0 ]; then echo "$TOOL: takes no arguments but $SET_FLAG true|false" >&2; exit "$EXIT_USAGE"; fi
 
-[ -n "${T3CODE_THREAD_ID:-}" ] && [ "${AGENT_KIT_LOOP:-}" != "$LOOP_SET" ] || exit "$EXIT_NO"
+[ -n "${T3CODE_THREAD_ID:-}" ] && ! in_loop || exit "$EXIT_NO"
 command="$(printf '%q' "$here/$TOOL") $SET_FLAG"
 how="Decide it once for this machine: \`$command true\` (a finished stage opens the next stage's thread in T3 Code) or \`$command false\` (it prints the next command)"
 value="$VALUE_ABSENT"

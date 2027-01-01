@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# read-talk: the one way a ship run reads the talk of a change request. Every entry that is not the signed-in account's own
+# goes to a reader with no tools and comes back as fixed fields.
+# Usage: kit-bin/reader/read-talk CR [--since TIME | --thread ID] [--tool claude|codex]
+#   CR is the change request's link or number. Prints one JSON object per line: `kind`, `who`, `bot`, `at`, `url`,
+#   `thread`, `written_by`, and from the reader `finding`, `place`, `asks` (`change`, `question` or `none`) and
+#   `open_questions`. --since TIME (`YYYY-MM-DDTHH:MM:SSZ`, UTC) takes the entries after it, --thread ID those of one
+#   thread. Nothing to read prints nothing. AGENT_KIT_READER and AGENT_KIT_READER_TIMEOUT: see outside-reader.sh.
+# Exit codes
+#   0  printed.
+#   1  the host or the reader failed. Stop; never read the talk another way.
+#   2  usage.
+#   3  the host has no change requests (passed through from code-host).
+#   5  no reader without tools on this machine.
+set -euo pipefail
+
+readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
+readonly EXIT_NONE=3
+readonly EXIT_NO_READER=5
+readonly HELP_LINES='2,/^set -euo/p'
+readonly OPTION_WORDS=2
+readonly TIME_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+readonly BATCH_SIZE=20
+readonly KIND_TALK=talk
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=../lib.sh
+source "$here/../lib.sh"
+# shellcheck source=outside-reader.sh
+source "$here/outside-reader.sh"
+
+usage() { echo "usage: read-talk CR [--since TIME | --thread ID] [--tool claude|codex]" >&2; exit "$EXIT_USAGE"; }
+die() { echo "read-talk: $1" >&2; exit "${2:-$EXIT_FAILED}"; }
+
+cr="" since="" thread="" tool=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    --since) [ $# -ge "$OPTION_WORDS" ] && [[ "$2" =~ $TIME_RE ]] || usage; since="$2"; shift "$OPTION_WORDS" ;;
+    --thread) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || usage; thread="$2"; shift "$OPTION_WORDS" ;;
+    --tool) [ $# -ge "$OPTION_WORDS" ] || usage
+      case "$2" in "$READER_TOOL_CLAUDE"|"$READER_TOOL_CODEX") tool="$2" ;; *) usage ;; esac
+      shift "$OPTION_WORDS" ;;
+    -*) usage ;;
+    *) [ -z "$cr" ] || usage; cr="$1"; shift ;;
+  esac
+done
+[ -n "$cr" ] || usage
+[ -z "$since" ] || [ -z "$thread" ] || usage
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH" "$EXIT_USAGE"
+
+reader_workdir || die "cannot make a temporary folder"
+rc=0
+"$here/../host/code-host" snapshot "$cr" >"$READER_WORK/snapshot.json" 2>/dev/null </dev/null || rc=$?
+[ "$rc" -ne "$EXIT_NONE" ] || die "this repository's host has no change requests" "$EXIT_NONE"
+[ "$rc" -eq 0 ] || die "code-host snapshot failed (exit $rc)"
+# Each picked entry gets the index the reader has to give back; `meta` is what may be printed, `body` only the reader sees.
+jq -ces -L "$here" --arg since "$since" --arg thread "$thread" 'include "talk-entry";
+  select(length == 1) | .[0] | select((.talk | type) == "array") | .viewer as $me
+  | [.talk[] | select(not_own($me) and ($since == "" or .at > $since) and ($thread == "" or .thread == $thread))]
+  | to_entries | map(.key as $i | .value | {index: $i, body: (.body // ""),
+      meta: {kind: (.kind | safe_kind), who: (.who | safe_who), bot: (.bot == true), at: (.at | safe_time),
+             url: (.url | safe_url), thread: (.thread | safe_thread), written_by: (.written_by | safe_by)}})' \
+  "$READER_WORK/snapshot.json" >"$READER_WORK/picked.json" 2>/dev/null || die "the driver's snapshot is not the contract's JSON"
+
+count="$(jq length "$READER_WORK/picked.json")"
+[ "$count" -gt 0 ] || exit 0
+reader_pick "$tool" || die "no reader without tools on this machine" "$EXIT_NO_READER"
+: >"$READER_WORK/lines"
+start=0
+while [ "$start" -lt "$count" ]; do
+  jq -c --argjson a "$start" --argjson n "$BATCH_SIZE" '.[$a:$a + $n] | {entries: map({index, kind: .meta.kind, who: .meta.who, body})}' \
+    "$READER_WORK/picked.json" >"$READER_WORK/ask.json"
+  reader_answer "$KIND_TALK" "$READER_WORK/ask.json" "$READER_WORK/answer.json" || die "the reader gave no usable answer"
+  jq -c --slurpfile a "$READER_WORK/answer.json" --argjson s "$start" --argjson n "$BATCH_SIZE" '
+    ($a[0].entries | map({key: (.index | tostring), value: del(.index)}) | from_entries) as $r
+    | .[$s:$s + $n][] | .meta + $r[.index | tostring]' "$READER_WORK/picked.json" >>"$READER_WORK/lines"
+  start=$((start + BATCH_SIZE))
+done
+cat "$READER_WORK/lines"

@@ -3,7 +3,7 @@
 # folder. Covers:
 #   1. kit/skills/idea/SKILL.md: lint passes (kit/bin/checks/check-skill.mjs, 0 FAIL and 0 WARN), metadata complete (the check
 #      kit/bin/doctor makes, repeated here because doctor runs every hook test and takes a minute), the description, the
-#      eight steps of the skill's text, no tracker product name.
+#      eight steps of the skill's text and the size it files with, no tracker product name.
 #   2. tests/tracker/file.test.sh covers search and new (that file, not this one).
 # Also the docs and skills that point at /idea: stages.md "Where the owner acts", the project adapter's `search` row, the
 # /planning and /build intake lines.
@@ -27,6 +27,8 @@ skill="$skill_dir/SKILL.md"
 
 # has FILE REGEX LABEL: the file holds a line matching the extended regex, case ignored.
 has() { grep -Eiq -- "$2" "$1" 2>/dev/null || bad "$3 ($1 has no line matching: $2)"; }
+# hasnt FILE REGEX LABEL: no line of the file matches.
+hasnt() { ! grep -Eiq -- "$2" "$1" 2>/dev/null || bad "$3 ($1 still has a line matching: $2)"; }
 # hasfix FILE STRING LABEL: the exact string (case kept) is in the file.
 hasfix() { grep -qF -- "$2" "$1" 2>/dev/null || bad "$3 ($1 lacks the text: $2)"; }
 
@@ -64,6 +66,9 @@ else
   grep -Eiq "never.*(own finding|findings)|(own finding|findings).*never|not.*(own finding|findings)" <<<"$desc" ||
     bad "description does not say /idea is never used for an agent's own finding (words: never, own finding)"
   contains "description starts with 'Use when'-style trigger words" "use when" "$(tr 'A-Z' 'a-z' <<<"$desc")"
+  ! grep -Eiq 'not for[^.]*sizing' <<<"$desc" || bad "description still says 'Not for ... sizing'"
+  grep -Eiq 'not for[^.]*planning' <<<"$desc" || bad "description no longer says it is not for planning"
+  grep -Eiq 'not for[^.]*starting the work' <<<"$desc" || bad "description no longer says it is not for starting the work"
 fi
 
 # --- the skill's text: the brief's eight steps -------------------------------------------------------------------------------
@@ -91,7 +96,9 @@ if [ -f "$skill" ]; then
   has "$skill" 'key words' "step 4: searches on key words, not the whole text (file.sh search is a fixed-string match)"
   # 5. title and body
   has "$skill" 'at most six lines' "step 5: the body is at most six lines"
-  has "$skill" 'no size, no spec, no done when lines' "step 5: no size, no spec, no Done when lines"
+  has "$skill" 'no spec, no done when lines' "step 5: no spec, no Done when lines"
+  hasnt "$skill" 'no size, no spec' "step 5: 'No size, no spec' loses 'No size'"
+  has "$skill" 'size.*argument.*tracker\.new|tracker\.new.*size.*argument|argument.*tracker\.new.*size' "step 5: the size is an argument of tracker.new, not part of the body"
   has "$skill" 'secrets' "step 5: no secrets"
   has "$skill" 'money figures' "step 5: no money figures"
   has "$skill" 'real people' "step 5: no real people's names"
@@ -109,6 +116,28 @@ if [ -f "$skill" ]; then
   # 8. back to the work
   has "$skill" 'go back to what the session was doing' "step 8: goes back to what the session was doing"
   has "$skill" 'do not start on the idea' "step 8: does not start on the idea"
+  # the size: estimated after the duplicate search by the rule in stages.md
+  has "$skill" 'estimat' "step 4: estimates the size"
+  hasfix "$skill" 'Estimating a size' "points at the rule's one home in stages.md"
+  in_line() {   # in_line LABEL REGEX...: one line of the skill matches every regex, case ignored
+    local label="$1" lines re; shift
+    lines="$(cat "$skill")"
+    for re in "$@"; do lines="$(grep -Ei -- "$re" <<<"$lines")"; done
+    [ -n "$lines" ] || bad "$label (no line of $skill matches all of: $*)"
+  }
+  search_at="$(grep -n -m 1 'tracker\.search' "$skill" | cut -d: -f1)"
+  estimate_at="$(grep -n -i 'estimat' "$skill" | awk -F: -v after="${search_at:-0}" '$1 >= after { print $1; exit }')"
+  [ -n "$estimate_at" ] || bad "the estimate does not come after the duplicate search"
+  hasfix "$skill" 'tracker.new <SIZE>' "enough information: files with tracker.new <SIZE>"
+  has "$skill" 'size (M|<SIZE>|<X>): <(one )?reason>' "tells the owner 'size M: <one reason>'"
+  in_line "not enough: asks for the missing information or a size" 'missing' 'size'
+  in_line "not enough: files nothing until answered" 'size' 'file nothing until'
+  in_line "not enough: one message, at most two questions in all" 'size' 'one message|at most two'
+  in_line "mode ask shows the size and its reason" '`ask`' 'size' 'reason'
+  in_line "mode never shows the size and its reason" '`never`' 'size' 'reason'
+  in_line "an estimate field with no tracker.sizes map: filed without a size, said so" 'tracker\.sizes' 'without a size'
+  in_line "an agent: tracker.new gets the size in the text passed on" 'agent:' 'size'
+
   # the project's own filing rules
   has "$skill" 'filing rules|Task tracking.*(label|type|module)' "the project's own filing rules (a module label, a type) belong in its Task tracking section and the skill follows them"
 fi

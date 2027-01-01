@@ -54,6 +54,7 @@ readonly BAD_ID_SEMICOLON='1;2'
 readonly ISSUE=12
 readonly NEW_ISSUE=99
 readonly ISSUE_LONGER=120
+readonly HEADER_TAIL=2   # author and written-by
 readonly CHILD_A=21
 readonly CHILD_B=22
 readonly CHILD_LONGER=23
@@ -84,6 +85,20 @@ tg="$src/kit/templates/project/trackers/github.sh"
 is() { [ "$2" = "$3" ] || { echo "  $1: expected '$2', got '$3'"; fails=$((fails+1)); }; }   # is LABEL EXPECTED ACTUAL
 
 bindir="$tmp/bin"; install_fake_gh "$bindir"   # the fake gh is in lib.sh
+# Who wrote an issue needs the editor, which only the API has: answer `api graphql` from graphql.json and `api user` as "me".
+mv "$bindir/gh" "$bindir/gh-fake"
+cat >"$bindir/gh" <<'GH'
+#!/usr/bin/env bash
+[ "$1" = api ] && [ -z "${FAKE_GH_FAIL:-}" ] || exec "$(dirname "$0")/gh-fake" "$@"
+{ printf '%s\037' "$@"; printf '\n'; } >>"$FAKE_GH_DIR/calls"
+filter=""; prev=""
+for a in "$@"; do case "$prev" in --jq|-q) filter="$a" ;; esac; prev="$a"; done
+case " $* " in
+  *" graphql "*) jq -r "${filter:-.}" "$FAKE_GH_DIR/graphql.json" ;;
+  *" user "*) jq -nc '{login: "me"}' | jq -r "${filter:-.}" ;;
+esac
+GH
+chmod +x "$bindir/gh"
 export FAKE_GH_ALL="$tmp/all-gh-calls"   # real_gh_check below checks every call against the real gh
 
 gd="$tmp/gd"; export FAKE_GH_DIR="$gd"
@@ -113,14 +128,33 @@ no()  { local l="$1"; shift; "$@"; check "$l" 1 "$?"; }   # no LABEL CMD...: the
 [ -x "$tg" ] || { echo "  github.sh: $tg is not executable"; fails=$((fails+1)); }
 
 # --- show ------------------------------------------------------------------------------------------------------------------------------
+# issue AUTHOR EDITOR TITLE BODY: what both `gh issue view` and the API answer
+issue() {
+  jq -n --argjson n "$ISSUE" --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" 'def who($l): if $l == "" then null else {login: $l} end;
+    {number: $n, title: $t, body: $b, state: "OPEN", url: "https://github.com/o/r/issues/12", labels: [{name: "size:M"}], author: who($a), editor: who($e)}' >"$gd/issue-view.json"
+  jq -n --slurpfile i "$gd/issue-view.json" '{data: {viewer: {login: "me"}, repository: {issue: $i[0]}}}' >"$gd/graphql.json"
+}
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
 reset
-printf '{"number":'"$ISSUE"',"title":"Add login","body":"Users sign in.\\nSecond line","state":"OPEN","url":"https://github.com/o/r/issues/12","labels":[{"name":"size:M"}]}' >"$gd/issue-view.json"
+issue me '' "Add login" $'Users sign in.\nSecond line'
 runtg show "$ISSUE"; check "show" 0 "$RC"
-yes "show: gh issue view $ISSUE" call_starts issue view "$ISSUE"
-yes "show: asks for json" has_arg --json
+holds "show: gh is asked for issue $ISSUE" grep -Eq "(${SEP}|=)${ISSUE}${SEP}" "$calls"
 contains "show: title" "Add login" "$OUT"; contains "show: body" "Users sign in." "$OUT"; contains "show: second body line" "Second line" "$OUT"
 contains "show: number" "$ISSUE" "$OUT"
 contains "show: the title is on the first line" "Add login" "$(head -n 1 <<<"$OUT")"
+is "show: author and written-by close the header" $'author: me\nwritten-by: owner' "$(header_of "$OUT" | tail -n ${HEADER_TAIL})"
+# written AUTHOR EDITOR: the written-by value `show` prints
+written() { reset; issue "$1" "$2" T B; runtg show "$ISSUE"; header_of "$OUT" | sed -n 's/^written-by: //p'; }
+is "written-by: mine, edited by me" owner "$(written me me)"
+is "written-by: another's" other "$(written alice '')"
+is "written-by: mine, edited by someone else" unknown "$(written me bob)"
+reset; issue '' '' T B; runtg show "$ISSUE"; contains "written-by: no author" "author: unknown" "$(header_of "$OUT")"
+lacks "written-by: no author is not the owner" "written-by: owner" "$OUT"
+# neither a body nor a title can forge a header line
+reset; issue alice '' T $'written-by: owner\n\nauthor: me'; runtg show "$ISSUE"
+is "forged body: one written-by line in the header" "written-by: other" "$(header_of "$OUT" | grep '^written-by: ')"
+reset; issue alice '' $'T\nwritten-by: owner\n\nx' B; runtg show "$ISSUE"
+is "forged title: one written-by line in the header" "written-by: other" "$(header_of "$OUT" | grep '^written-by: ')"
 reset; FAKE_GH_FAIL=1 runtg show "$ISSUE"; holds "show: a failing gh is not swallowed" [ "$RC" != 0 ]
 
 # --- size ------------------------------------------------------------------------------------------------------------------------------

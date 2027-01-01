@@ -46,14 +46,15 @@ kit/bin/gates/next-step|next-step
 kit/bin/gates/playtest-handoff|next-step
 kit/bin/gates/reviewed|$GUARDS
 kit/bin/gates/ship-plan|$GUARDS
-kit/bin/gates/spec-approved|next-step
-kit/bin/stages/feature-docs|next-step
+kit/bin/gates/spec-approved|command-guard merge-word next-step
+kit/bin/stages/feature-docs|command-guard merge-word next-step
 kit/bin/host/lanify-sessions|lanify-reminder
 kit/bin/host/lanify-shared/connection.sh|lanify-reminder
 kit/bin/host/lanify-shared/folder-state.sh|lanify-reminder
+kit/bin/landing/branch-cleanup.sh|command-guard merge-word next-step
 kit/bin/landing/landed-refs|leftovers next-step
 kit/bin/landing/owner-record.sh|$GUARDS
-kit/bin/landing/removal-setting.sh|command-guard leftovers next-step push-guard session-sweep update-check
+kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step push-guard session-sweep update-check
 kit/bin/landing/sweep|session-sweep
 kit/bin/landing/task-files-lib.sh|leftovers next-step
 kit/bin/landing/worktree-guard.sh|command-guard temp-rm
@@ -63,12 +64,18 @@ kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check
 kit/bin/models/tier|round-limit
 kit/bin/open-repos.pl|command-guard push-guard
+kit/bin/ship/prerequisites|command-guard merge-word next-step
+kit/bin/ship/prerequisites.sh|command-guard merge-word next-step
+kit/bin/ship/related-repo|command-guard merge-word next-step
+kit/bin/slices/build-order|next-step
+kit/bin/slices/parent-command|next-step
+kit/bin/slices/session-ids.sh|next-step
 kit/bin/stages/autoloop-on|next-step
 kit/bin/stages/held|session-sweep
 kit/bin/stages/live-note|next-step
 kit/bin/stages/scratch-clean|command-guard temp-rm
 kit/bin/stages/thread-handoff|next-step
-kit/bin/stages/tracker-lib.sh|leftovers update-check
+kit/bin/stages/tracker-lib.sh|leftovers next-step update-check
 kit/models.json|round-limit update-check
 kit/project-checks/code/lib/wired.sh|update-check
 kit/project-checks/tracker-mcp.sh|update-check

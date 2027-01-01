@@ -52,7 +52,7 @@ readonly GRANT_EVENTS_JQ='
   | $all[$i] as $r
   | if $marks["\($i)"] then
       $marks["\($i)"] as $m | asked($all; $i) as $a
-      | ["m", ($m.at // ""), ($r.cwd // ""), ($a[0].at // ""), ($a[-1].cwd // ""), ($m.text | clean), ([$a[].text] | join("\n") | clean)]
+      | ["m", ($m.at // ""), ($r.cwd // ""), ($a[0].at // ""), ($a[-1].cwd // ""), ($m.text | clean), ([$a[].text] | join("\n") | clean), ($i | tostring)]
     elif ($r | spoke) then ($r | blocks[] | select(.type == "text") | ["t", ($r.timestamp // ""), ($r.cwd // ""), "", "", (.text | clean), ""])
     elif $r.type == "user" and $r.isSidechain != true then
       ($r | blocks[]
@@ -73,7 +73,7 @@ grant_events() {   # grant_events TRANSCRIPT
 grants_read() {
   local transcript="$1" names="$2" events rows row type a b c d e text named name one folder denied="" latest=1
   GRANTS="" GRANT_NOTE="" GRANT_ASKED="" GRANT_ASKED_AT="" GRANT_SAID="" GRANT_LATER="" GRANT_SINCE="" GRANT_SCOPED=""
-  local bare="" asked="" cover="" where="" since="" latest_at=""
+  local bare="" asked="" cover="" where="" since="" latest_at="" typed=""
   GRANT_BARE="" GRANT_GONE="" GRANT_WORD_AT="" GRANT_UNBOUND=""
   [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
   events="$(grant_events "$transcript")" || return 1
@@ -93,7 +93,9 @@ grants_read() {
       Q) where="$a" asked="$b" cover="$c" GRANT_GONE="$d" since="$e$text" ;;
       G) grant_add "$GRANT_STRICT" "$a" "$b" "$c" "$denied" ;;
       C)
-        # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named.
+        # a: time of the word, b: of the question, c: the message's folder, d: the question's, e: what the question named,
+        # then the record index of the message and its text. Names the owner typed keep that index in their kind.
+        typed="${text%%"$UNIT_SEP"*}" text="${text#*"$UNIT_SEP"}"
         if [ "$e" = "$REQUEST_NAMED$GRANT_NOTHING" ]; then
           [ -z "$latest" ] || GRANT_ASKED="$e" GRANT_ASKED_AT="$d" GRANT_SCOPED=1 latest=""
           continue
@@ -117,7 +119,7 @@ grants_read() {
             # A number that was asked about means the repository it was asked in, also once the order is an older one.
             one="$(asked_as "$name" "$e")"; folder="$c"
             case " $e " in *" $one "*) folder="$d" ;; esac
-            grant_add "$GRANT_WORD" "$a" "$folder" "$one" "$denied"
+            grant_add "$GRANT_WORD$typed" "$a" "$folder" "$one" "$denied"
           done <<<"$named"
         else
           for name in $e; do grant_add "$GRANT_WORD" "$a" "$d" "$name" "$denied"; done
@@ -207,14 +209,19 @@ grant_keys() { cut -d "$UNIT_SEP" -f1-3 <<<"$GRANTS" | grep . | sort -u; }
 
 # GRANT_SEEN: set when some grant names what this merges, whatever its commit says. GRANT_WHY: why its commit is not covered.
 merge_granted() {   # merge_granted KIND REF REPO RUNS_IN PIN
-  local dir="$4" key kind at folder named out
+  local dir="$4" key kind at folder named out said
   [ -n "$dir" ] || dir="$MW_CWD"
   [ "$2" != "$UNKNOWN" ] && ! from_long_lived "$dir" "$2" "$6" || return 1
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     IFS="$UNIT_SEP" read -r kind at folder <<<"$key"
     named="$(grant_names "$kind" "$at" "$folder" "$dir")"
-    [ -n "$named" ] && merge_named "$named" "$2" "$4" "$3" || continue
+    # A yes, and a bare word for what the question named, carry no index: they approve the agent's question, not a number.
+    said="${kind#"$GRANT_WORD"}"
+    [ "$said" != "$kind" ] || said=""
+    [ -n "$named" ] || continue
+    if [ -n "$said" ]; then typed_merge_named "$said" "$named" "$2" "$4" "$3" "$4" || continue
+    else merge_named "$named" "$2" "$4" "$3" || continue; fi
     # The project's own merge command with no request could land any recorded branch: no approval of a request covers that.
     { [ -n "$2" ] || [ "$1" != "$KIND_OWN" ]; } || continue
     ! named_since "$at" "$dir" "${2:-$(reviewed_request "$dir" "$(branch_of "$dir")")}" || continue

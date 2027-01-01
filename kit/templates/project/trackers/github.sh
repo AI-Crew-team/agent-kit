@@ -13,13 +13,20 @@
 #                     labelled `status:backlog`, and `size:SIZE` when SIZE (XS S M L XL) is given. The body is kept as
 #                     written, with no `Part of` line. Prints the new URL, then, on the last line, the new issue's number.
 #                     Needs the labels: run `setup-labels` first.
-#   show N            print the issue: its title on the first line, then its number, state and body.
+#   show N            print the issue: its title on the first line, then its number, state, `author:`, `written-by:`, a blank
+#                     line and the body. `written-by` is `owner` only when the signed-in account wrote the issue and nobody else
+#                     edited its title or body, `other` for another author, else `unknown`. It reads them over the API
+#                     (GraphQL), from the host of the issue's own link. Needs `jq`.
 #   size N            print the size (XS, S, M, L or XL) from the issue's `size:*` label.
 #   create-slice N    read a slice from stdin (first line the title, the rest the brief) and open a new issue
 #                     for it, labelled `slice`. The brief is kept as written and a last line `Part of #N` is added. With
 #                     gh 2.94 or later it also links the new issue as a sub-issue of N; a failed link only warns.
 #                     Prints the new URL, then, on the last line, the new issue's number.
 #   create-slice N item  the same for a child item of an XL, without the `slice` label: it is an item of its own.
+#   children N        one line per subtask: `<number>\t<open|closed>\t<blockers>\t<title>`. Subtasks are N's sub-issues, in
+#                     their order, then every other issue whose body's last line is `Part of #N`, by number. It reads every
+#                     page of both (the second over every issue of the repository). The blockers are the numbers of the
+#                     body's `After:` line, or `-`. A sub-issue in another repository fails the command.
 #   file-bug SEV      SEV is `Bug` or `Critical`. Read a bug from stdin (first line the title, the rest the description)
 #                     and open an issue labelled `severity:bug` or `severity:critical`. Prints the new URL, then the number.
 #   move N STATUS [--close]
@@ -91,6 +98,8 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
+readonly PAGE_SIZE=100
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_CHECK="check"
@@ -100,7 +109,7 @@ die() { echo "tracker github.sh: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 
 usage() {
   [ -z "${cmd:-}" ] || echo "tracker github.sh: unknown command" >&2
-  echo "usage: github.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | check [LAST] | setup-labels" >&2
+  echo "usage: github.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | check [LAST] | setup-labels" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -112,6 +121,64 @@ need_n() {   # need_n VALUE: digits only
   case "${1:-}" in
     '' | *[!0-9]*) die "this adapter takes the issue number (digits only), got '${1:-}'" ;;
   esac
+}
+
+# Who wrote the current text: `editor` names the last edit alone and `userContentEdits` every one; a title is renamed apart
+# from the body. History cut off counts as not shown.
+readonly SHOW_QUERY='query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    number title body state author { login } editor { login } lastEditedAt
+    userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { login } } }
+    timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT]) { pageInfo { hasNextPage } nodes { ... on RenamedTitleEvent { actor { login } } } }
+  } } }'
+# shellcheck disable=SC2016  # a jq program
+readonly SHOW_PRINT='
+  def line: gsub("[\\p{Cc}]+"; " ");
+  (if has("data") then .data.viewer.login else null end) as $me
+  | (if has("data") then .data.repository.issue else . end)
+  | (.author.login // "unknown") as $author
+  | (if .author.login == null then "unknown"
+     elif .author.login != $me then "other"
+     elif (.lastEditedAt != null and .editor.login == null) or (.editor != null and .editor.login != $me)
+       or (.userContentEdits.pageInfo.hasNextPage // false) or any(.userContentEdits.nodes[]?; .editor.login != $me)
+       or (.timelineItems.pageInfo.hasNextPage // false) or any(.timelineItems.nodes[]?; .actor.login != $me) then "unknown"
+     else "owner" end) as $by
+  | "\(.title | line)\nissue: \(.number)\nstate: \(.state)\nauthor: \($author | line)\nwritten-by: \($by)\n\n\(.body // "")"'
+readonly ISSUE_URL_RE='^https://([^/]+)/([^/]+)/([^/]+)/issues/[0-9]+'
+# the groups of ISSUE_URL_RE
+readonly URL_HOST=1
+readonly URL_OWNER=2
+readonly URL_NAME=3
+
+# One line per issue of a REST answer, as JSON: what `children` needs of it.
+readonly CHILD_PICK='.[] | select(.pull_request == null) | {number, state, title, body, repository_url} | @json'
+# Sub-issues first, then the `Part of` issues by number; each once. Reasons in brackets are not blockers.
+# shellcheck disable=SC2016  # a jq program
+readonly CHILD_PRINT='
+  def unbracket: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; ""));
+  def after: [(.body // "" | split("\n")[]) | select(startswith("After:"))][0] // ""
+    | ltrimstr("After:") | unbracket
+    | [splits(",|&|\\sand\\s") | capture("^\\s*#?(?<id>[0-9]+)") | .id];
+  def last_line: [(.body // "" | split("\n")[]) | sub("\\s+$"; "") | select(. != "")] | last;
+  ($subs + ([$all[] | select(last_line == "Part of #\($n)")] | sort_by(.number)))
+  | reduce .[] as $i ([]; if any(.[]; .number == $i.number) then . else . + [$i] end)
+  | if any(.[]; .repository_url != null and (.repository_url | endswith("/repos/\($repo)") | not))
+    then error("a sub-issue lives in another repository, which this adapter cannot name") else . end
+  | .[] | "\(.number)\t\(.state | ascii_downcase)\t\(after | if length == 0 then "-" else join(",") end)\t\(.title | gsub("[\\p{Cc}]+"; " "))"'
+
+list_children() {   # list_children N: every page of the sub-issues and of the issues of the repository
+  local n="$1" view host repo subs all
+  command -v jq >/dev/null 2>&1 || die "jq is not installed"
+  view="$(gh issue view "$n" --json url --jq .url)" || exit "$EXIT_FAILED"
+  [[ "$view" =~ $ISSUE_URL_RE ]] || die "gh gave no link for issue $n" "$EXIT_FAILED"
+  host="${BASH_REMATCH[$URL_HOST]}"; repo="${BASH_REMATCH[$URL_OWNER]}/${BASH_REMATCH[$URL_NAME]}"
+  subs="$(gh api --hostname "$host" --paginate "repos/$repo/issues/$n/sub_issues?per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
+  all="$(gh api --hostname "$host" --paginate "repos/$repo/issues?state=$STATE_ALL&per_page=$PAGE_SIZE" --jq "$CHILD_PICK")" || exit "$EXIT_FAILED"
+  # The two lists go in on stdin: a large repository would not fit on a command line.
+  view="$(printf '%s\n' "$subs" | jq -s -c . && printf '%s\n' "$all" | jq -s -c .)" || exit "$EXIT_FAILED"
+  view="$(printf '%s\n' "$view" | jq -rs --arg n "$n" --arg repo "$repo" ".[0] as \$subs | .[1] as \$all | $CHILD_PRINT")" || exit "$EXIT_FAILED"
+  [ -z "$view" ] || printf '%s\n' "$view"
 }
 
 readonly STATUSES="backlog to-do planning in-progress review dev-testing ready-for-release done"   # the defaults setup-labels creates
@@ -214,8 +281,17 @@ EOF_BODY
 
   "$CMD_SHOW")
     need_n "${1:-}"; need_gh
-    gh issue view "$1" --json number,title,body,state,url \
-      --jq '"\(.title)\nissue: \(.number)\nstate: \(.state)\n\n\(.body)"'
+    command -v jq >/dev/null 2>&1 || die "jq is not installed"
+    view="$(gh issue view "$1" --json number,title,body,state,url,author)" || exit "$EXIT_FAILED"
+    # An issue with no author shows nothing about who wrote it, so there is nothing more to ask.
+    if [ -z "$(jq -r '.author.login // empty' <<<"$view")" ]; then
+      jq -r "$SHOW_PRINT" <<<"$view"
+    else
+      [[ "$(jq -r '.url // empty' <<<"$view")" =~ $ISSUE_URL_RE ]] || die "gh gave no link for issue $1" "$EXIT_FAILED"
+      # The text printed is the one whose writer was checked: both come from this answer.
+      gh api --hostname "${BASH_REMATCH[$URL_HOST]}" graphql -f query="$SHOW_QUERY" -f owner="${BASH_REMATCH[$URL_OWNER]}" -f name="${BASH_REMATCH[$URL_NAME]}" \
+        -F number="$1" --jq "$SHOW_PRINT"
+    fi
     ;;
 
   "$CMD_SIZE")
@@ -245,6 +321,11 @@ EOF_BODY
 )" || exit "$EXIT_FAILED"
     new_id "$out"
     link_parent "$out" "$1"
+    ;;
+
+  "$CMD_CHILDREN")
+    need_n "${1:-}"; need_gh
+    list_children "$1"
     ;;
 
   "$CMD_FILE_BUG")

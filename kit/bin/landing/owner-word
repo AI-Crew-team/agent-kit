@@ -5,7 +5,7 @@
 #     merge-word), or the owner's latest
 #     message in this Codex, Grok or Antigravity session approves this landing and, where it is one merge-word knows, the commit
 #     it lands is the one they were shown (kit-bin/gates/reviewed).
-#   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1), a session nothing proves the owner typed in, no
+#   Exit 1, the reason on stderr: a headless loop (AGENT_KIT_LOOP=1, or a branch slices/loop-branch marked), a session nothing proves the owner typed in, no
 #     approval, an approval of another item, or a commit the owner was not shown.
 # The guard hook (hooks/command-guard) makes the same check before the command starts. This one holds where that hook does
 # not run. A landing tool that starts another (auto-land the merge, catch-up the project's land command) does not vouch for it:
@@ -20,7 +20,6 @@ source "$here/../lib.sh"
 # shellcheck source=owner-record.sh
 source "$here/owner-record.sh"
 readonly EXIT_REFUSED=1
-readonly LOOP_ON=1
 readonly NO_ITEM=NOITEM-0
 readonly CATCH_UP_NAME=catch-up
 readonly MERGE_WORD="$here/../../hooks/merge-word/run.sh"
@@ -28,7 +27,7 @@ readonly HOW="Ask the owner to type \"merge\" in this session, or to run it in t
 
 refuse() { printf 'the owner must land: %s. %s.\n' "$1" "$HOW" >&2; exit "$EXIT_REFUSED"; }
 
-[ "${AGENT_KIT_LOOP:-}" != "$LOOP_ON" ] || { echo "the owner must land: this is the headless loop, which never lands." >&2; exit "$EXIT_REFUSED"; }
+! in_loop || { echo "the owner must land: this is the headless loop, which never lands." >&2; exit "$EXIT_REFUSED"; }
 # The tool is found by its process too, so a command that unsets the tool's variables is still one of its session.
 above="$(or_tool_above)" || refuse "$OR_NO_PROCESSES"
 read -r above above_pid below_pid <<<"$above"

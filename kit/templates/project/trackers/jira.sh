@@ -20,7 +20,10 @@
 #   new [SIZE]        for the owner: read the item from stdin (first line the title, the rest the description) and create a Task in
 #                     project JIRA_PROJECT. With SIZE (XS S M L XL) it sets the story points to tracker.sizes[SIZE]. The status is the
 #                     workflow's first. Prints the new issue's key on the last line.
-#   show N            print the summary on the first line, then the key, the status name and the description as plain text.
+#   show N            print the summary on the first line, then the key, the status name, `author:`, `written-by:`, a blank line
+#                     and the description as plain text. `written-by` is `owner` only when the account of the token created the
+#                     issue (`fields.creator`, `/myself`) and its changelog shows no summary or description change by another
+#                     account, `other` for another creator, else `unknown`. A changelog of more than one page is `unknown`.
 #   size N            print the size (XS, S, M, L or XL) whose tracker.sizes value is nearest the issue's story points, the larger size
 #                     on a tie. Exit 1, printing nothing, when the issue has no story points. The map comes from agent-kit.json:
 #                     $AGENT_KIT_PROJECT, else <git toplevel>/agent-kit.json, else <main worktree>/private/agent-kit.json.
@@ -28,6 +31,9 @@
 #                     on the last line.
 #   create-slice N item  the same for a child item of an XL: a Task in N's project, not a Sub-task, whose description ends with the
 #                     line `Part of N`.
+#   children N        one line per issue whose parent is N, every page, by rank (by creation where the site has no rank):
+#                     `<key>\t<open|closed>\t<blockers>\t<summary>`. `closed` is the status category Done. The blockers are
+#                     the issues that block it through a `Blocks` link, or `-`.
 #   file-bug SEV      SEV is `Bug` or `Critical`. Read a bug from stdin and create an issue of type Bug in project JIRA_PROJECT;
 #                     Critical also sets the priority Highest. Prints the new key on the last line.
 #   move N STATUS [--close]
@@ -64,6 +70,10 @@ readonly MOVE_MAX_ARGS=3
 readonly CONNECT_TIMEOUT=10
 readonly REQUEST_TIMEOUT=60
 readonly SEARCH_LIMIT=100
+readonly CHILD_PAGE_SIZE=100
+readonly HTTP_BAD_REQUEST=400
+readonly CHILD_FIELDS="fields=summary,status,issuelinks"
+readonly ORDER_RANK="Rank" ORDER_CREATED="created"
 readonly NEED_CURL="curl"
 readonly NEED_JQ="jq"
 readonly REQUIRED_ENV="JIRA_API_TOKEN JIRA_EMAIL JIRA_SITE"
@@ -79,7 +89,14 @@ readonly EP_PROJECT="project"
 readonly EP_TRANSITIONS="transitions"
 readonly EP_STATUSES="statuses"
 readonly EP_SEARCH="search/jql"
-readonly SHOW_FIELDS="fields=summary,description,status"
+readonly EP_MYSELF="myself"
+readonly EP_CHANGELOG="changelog"
+readonly CHANGELOG_PAGE_SIZE=100
+readonly BY_OWNER="owner"
+readonly BY_OTHER="other"
+readonly BY_UNKNOWN="unknown"
+readonly ISSUE_FILE="issue.json"
+readonly SHOW_FIELDS="fields=summary,description,status,creator"
 readonly PROJECT_FIELDS="fields=project"
 readonly MOVE_FIELDS="fields=project,status"
 readonly SEARCH_FIELDS="fields=summary,status"
@@ -103,6 +120,7 @@ readonly CMD_SHOW="show"
 readonly CMD_SIZE="size"
 readonly CMD_CREATE_SLICE="create-slice"
 readonly CMD_FILE_BUG="file-bug"
+readonly CMD_CHILDREN="children"
 readonly CMD_MOVE="move"
 readonly CMD_STATUSES="statuses"
 readonly CMD_SEARCH="search"
@@ -110,7 +128,7 @@ readonly CMD_SEARCH="search"
 die() { echo "tracker jira.sh: $1" >&2; exit "${2:-$EXIT_USAGE}"; }
 
 usage() {
-  echo "usage: jira.sh new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT" >&2
+  echo "usage: jira.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -216,6 +234,22 @@ adf() {
       end'
 }
 
+# written_by N ISSUE-FILE: sets BY, from the creator and the changelog
+written_by() {
+  local creator me
+  BY="$BY_UNKNOWN"
+  creator="$(jq -r '.fields.creator.accountId // empty' "$2")"
+  [ -n "$creator" ] || return 0
+  api "$METHOD_GET" "$EP_MYSELF" ""
+  me="$(jq -r '.accountId // empty' "$RESP")"
+  [ -n "$me" ] || return 0
+  if [ "$creator" != "$me" ]; then BY="$BY_OTHER"; return 0; fi
+  api "$METHOD_GET" "$EP_ISSUE/$1/$EP_CHANGELOG" "" "maxResults=$CHANGELOG_PAGE_SIZE"
+  if jq -e --arg me "$me" '.isLast == true and (.values | type) == "array" and all(.values[];
+      (any(.items[]?; (.fieldId // .field) as $f | $f == "summary" or $f == "description") | not) or .author.accountId == $me)' \
+      "$RESP" >/dev/null 2>&1; then BY="$BY_OWNER"; fi
+}
+
 # create FIELDS-JSON: POST /issue, then print the new key
 create() {
   local f
@@ -242,13 +276,41 @@ story_field() {
   printf '%s\n' "$id"
 }
 
+# search_children N ORDER TOKEN SOFT: one page of the issues under N
+search_children() {
+  local params=("jql=parent = \"$1\" ORDER BY $2 ASC" "$CHILD_FIELDS" "maxResults=$CHILD_PAGE_SIZE")
+  [ -z "$3" ] || params+=("nextPageToken=$3")
+  SOFT="$4" api "$METHOD_GET" "$EP_SEARCH" "" "${params[@]}"
+}
+
+list_children() {   # list_children N: nothing is printed until every page is read
+  local order="$ORDER_RANK" token="" seen=" " all="$WORK/children.json"
+  : >"$all"
+  search_children "$1" "$order" "" 1
+  # a site without Jira Software has no Rank field: Jira answers 400
+  if [ "$CODE" = "$HTTP_BAD_REQUEST" ]; then order="$ORDER_CREATED"; fi
+  # shellcheck disable=SC2254  # HTTP_OK_PATTERN is a glob
+  case "$CODE" in $HTTP_OK_PATTERN) ;; *) search_children "$1" "$order" "" "" ;; esac
+  while :; do
+    jq -c '.issues[]' "$RESP" >>"$all" || die "Jira's answer has no issues" "$EXIT_FAILED"
+    if jq -e '.isLast == true' "$RESP" >/dev/null; then break; fi
+    token="$(jq -r '.nextPageToken // empty' "$RESP")"
+    [ -n "$token" ] || die "Jira did not say that this was the last page, and gave no token for the next" "$EXIT_FAILED"
+    case "$seen" in *" $token "*) die "Jira gave the same page token twice" "$EXIT_FAILED" ;; esac
+    seen="$seen$token "
+    search_children "$1" "$order" "$token" ""
+  done
+  jq -r '([.fields.issuelinks[]? | select(.type.name == "Blocks") | .inwardIssue.key // empty]) as $by
+    | "\(.key)\t\(if .fields.status.statusCategory.key == "done" then "closed" else "open" end)\t\($by | if length == 0 then "-" else join(",") end)\t\(.fields.summary // "" | gsub("[\\p{Cc}]+"; " "))"' "$all"
+}
+
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH") ;;
   '') usage ;;
-  *) die "unknown command (usage: jira.sh new | show | size | create-slice | file-bug | move | statuses | search)" ;;
+  *) die "unknown command (usage: jira.sh new | show | size | create-slice | children | file-bug | move | statuses | search)" ;;
 esac
 need_tools
 need_env
@@ -276,7 +338,10 @@ case "$cmd" in
   "$CMD_SHOW")
     valid_id "${1:-}"
     api "$METHOD_GET" "$EP_ISSUE/$1" "" "$SHOW_FIELDS"
-    jq -r '
+    cp "$RESP" "$WORK/$ISSUE_FILE"
+    written_by "$1" "$WORK/$ISSUE_FILE"
+    jq -r --arg by "$BY" '
+      def line: gsub("[\\p{Cc}]+"; " ");
       def isinl: .type as $t | ["text", "hardBreak", "mention", "emoji", "inlineCard", "status", "date"] | index($t) != null;
       def txt:
         if type == "string" then .
@@ -290,7 +355,7 @@ case "$cmd" in
           | (if .type == "listItem" then "- " + $s else $s end)
         else "" end;
       .fields as $f
-      | "\($f.summary // "")\nissue: \(.key)\nstatus: \($f.status.name // "")\n\n\(if $f.description == null then "" else ($f.description | txt) end)"' "$RESP"
+      | "\($f.summary // "" | line)\nissue: \(.key)\nstatus: \($f.status.name // "" | line)\nauthor: \($f.creator.displayName // "unknown" | line)\nwritten-by: \($by)\n\n\(if $f.description == null then "" else ($f.description | txt) end)"' "$WORK/$ISSUE_FILE"
     ;;
 
   "$CMD_SIZE")
@@ -325,6 +390,11 @@ case "$cmd" in
       docf="$(doc_fields "$BODY")"
     fi
     create "$(jq -n --argjson a "$fields" --argjson b "$docf" '$a + $b')"
+    ;;
+
+  "$CMD_CHILDREN")
+    valid_id "${1:-}"
+    list_children "$1"
     ;;
 
   "$CMD_FILE_BUG")

@@ -101,13 +101,54 @@ readonly SNAPSHOT_QUERY='query($owner: String!, $name: String!, $number: Int!) {
           checkSuite { workflowRun { databaseId workflow { name } } } }
         ... on StatusContext { context state targetUrl createdAt isRequired(pullRequestNumber: $number) }
       } } } } } }
-      comments(last: 100) { nodes { author { login __typename } publishedAt lastEditedAt url body } }
-      reviews(last: 100) { nodes { author { login __typename } submittedAt commit { oid } url body state } }
+      comments(last: 100) { nodes { id author { login __typename } editor { login } publishedAt lastEditedAt url body } }
+      reviews(last: 100) { nodes { id author { login __typename } editor { login } submittedAt lastEditedAt commit { oid } url body state } }
       reviewThreads(last: 100) { nodes { id isResolved path
-        comments(last: 50) { nodes { author { login __typename } publishedAt url body } } } }
+        comments(last: 50) { nodes { id author { login __typename } editor { login } publishedAt lastEditedAt url body } } } }
     }
   }
 }'
+
+# Who wrote the current text: the owner only when the signed-in account is the author and every edit of it was that
+# account's. `editor` names the last edit alone, so the edit history counts too; history cut off counts as not shown.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly WRITTEN_BY_DEF='
+def written_by($me):
+  if .author.login == null then "unknown"
+  elif .author.login != $me then "other"
+  elif (.lastEditedAt != null and .editor.login == null) or (.editor != null and .editor.login != $me)
+    or (.userContentEdits.pageInfo.hasNextPage // false) or any(.userContentEdits.nodes[]?; .editor.login != $me) then "unknown"
+  else "owner" end;'
+
+# `editor` names the last edit alone. The history is a list under each comment, too costly for every poll, so it is asked
+# only for the signed-in account's own comments that it edited last: nothing else can turn out to be someone else's.
+readonly EDITS_QUERY='query($ids: [ID!]!) { nodes(ids: $ids) { ... on Comment { id userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { login } } } } } }'
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly OWN_EDITED='.data.viewer.login as $me
+| [.data.repository.pullRequest | (.comments.nodes[]?, .reviews.nodes[]?, .reviewThreads.nodes[]?.comments.nodes[]?)
+   | select(.id != null and .author.login == $me and .editor.login == $me) | .id]'
+# A comment whose history did not come back is marked as cut off, which written_by reads as unknown.
+# shellcheck disable=SC2016
+readonly WITH_EDITS='($h | map({key: .id, value: .userContentEdits}) | from_entries) as $edits
+| walk(if type == "object" and (.id | type) == "string" and (.id | IN($asked[]))
+       then .userContentEdits = ($edits[.id] // {pageInfo: {hasNextPage: true}}) else . end)'
+
+# with_edits ANSWER: the snapshot answer with the edit history of the comments that need it.
+with_edits() {
+  local raw="$1" asked count at=0 page history="[]" id
+  local -a args=()
+  asked="$(jq -c "$OWN_EDITED" <<<"$raw")"
+  count="$(jq length <<<"$asked")"
+  [ "$count" -gt 0 ] || { printf '%s\n' "$raw"; return 0; }
+  while [ "$at" -lt "$count" ]; do
+    args=()
+    while IFS= read -r id; do args+=(-F "ids[]=$id"); done < <(jq -r --argjson a "$at" --argjson n "$PAGE_SIZE" '.[$a:$a + $n][]' <<<"$asked")
+    page="$(graphql "$EDITS_QUERY" "${args[@]}")" || exit $?
+    history="$(jq -c --argjson h "$history" '$h + [.data.nodes[] | select(. != null)]' <<<"$page")" || die "cannot read the edit history" "$EXIT_FAILED"
+    at=$((at + PAGE_SIZE))
+  done
+  jq -c --argjson h "$history" --argjson asked "$asked" "$WITH_EDITS" <<<"$raw"
+}
 
 # GitHub's answer as the contract's snapshot.
 # shellcheck disable=SC2016  # $vars below are jq's
@@ -138,14 +179,14 @@ def who: .author.login // "ghost";
       end]
     | group_by(.name) | map(max_by(.started) + {required: any(.[]; .required)})),
   talk: ([
-    ($p.comments.nodes[] | {kind: "comment", who: who, bot: bot,
+    ($p.comments.nodes[] | {kind: "comment", who: who, bot: bot, written_by: written_by($d.viewer.login),
       at: (if bot then ([.publishedAt, .lastEditedAt] | map(select(. != null)) | max) else .publishedAt end),
       url, body: (.body // ""), thread: null}),
     ($p.reviews.nodes[] | select((.body // "") != "" or (.state | IN("APPROVED", "CHANGES_REQUESTED")))
-      | {kind: ("review (" + (.state | ascii_downcase | gsub("_"; " ")) + ")"), who: who, bot: bot,
+      | {kind: ("review (" + (.state | ascii_downcase | gsub("_"; " ")) + ")"), who: who, bot: bot, written_by: written_by($d.viewer.login),
          at: .submittedAt, url, body: (.body // ""), thread: null}),
     ($p.reviewThreads.nodes[] | .path as $path | .id as $t | .comments.nodes[]
-      | {kind: ("thread comment on " + $path), who: who, bot: bot, at: .publishedAt, url, body: (.body // ""), thread: $t})
+      | {kind: ("thread comment on " + $path), who: who, bot: bot, written_by: written_by($d.viewer.login), at: .publishedAt, url, body: (.body // ""), thread: $t})
   ] | map(select(.at != null and (.who | test($ci_bots) | not)))),
   head_marks: [($p.comments.nodes[] | select(.author.login != null) | {who: .author.login, on_head: ((.body // "") | contains($sh))}),
                ($p.reviews.nodes[] | select(.author.login != null) | {who: .author.login, on_head: ((.commit.oid // "") == $head)})],
@@ -283,7 +324,8 @@ cmd_snapshot() {
     jq -e -s 'length == 1 and (.[0] | .data.repository)' >/dev/null 2>&1 <<<"$raw" && die "$R#$NUMBER: GitHub cannot find this pull request"
     die "no pull request in gh's answer: $(head -c "$ANSWER_PREVIEW_CHARS" <<<"$raw")" "$EXIT_FAILED"
   fi
-  jq -c --argjson short "$SHORT_SHA" --arg ci_bots "$STATUS_BOTS" "$SNAPSHOT" <<<"$raw"
+  raw="$(with_edits "$raw")" || exit $?
+  jq -c --argjson short "$SHORT_SHA" --arg ci_bots "$STATUS_BOTS" "$WRITTEN_BY_DEF$SNAPSHOT" <<<"$raw"
 }
 
 cmd_info() {
@@ -297,12 +339,26 @@ cmd_info() {
     closes: "Fixes #<N>"}'
 }
 
+# A title is edited apart from the body, so the renames are asked too.
+readonly ITEM_QUERY='query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    title body url state author { login } editor { login } lastEditedAt
+    userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { login } } }
+    timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT]) { pageInfo { hasNextPage } nodes { ... on RenamedTitleEvent { actor { login } } } }
+  } } }'
+
 cmd_item() {
-  local n
+  local n raw
   [[ "${1:-}" =~ $NUM_RE ]] || die "an item here is an issue number, got '${1:-}'"
   n="${BASH_REMATCH[1]}"; origin
-  gh issue view "$n" -R "$HOST/$REPO" --json title,body,url,state \
-    | jq -c '{title, body: (.body // ""), url, state: (.state | ascii_downcase)}' || die "gh issue view failed" "$EXIT_FAILED"
+  raw="$(graphql "$ITEM_QUERY" -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$n")"
+  jq -ces "$WRITTEN_BY_DEF"'
+    select(length == 1) | .[0].data as $d | $d.repository.issue | select(. != null) | $d.viewer.login as $me
+    | written_by($me) as $by
+    | {title, body: (.body // ""), url, state: (.state | ascii_downcase), author: (.author.login // ""),
+       written_by: (if $by == "owner" and ((.timelineItems.pageInfo.hasNextPage // false) or any(.timelineItems.nodes[]?; .actor.login != $me))
+                    then "unknown" else $by end)}' <<<"$raw" || die "no issue in gh's answer" "$EXIT_FAILED"
 }
 
 cmd_find() {

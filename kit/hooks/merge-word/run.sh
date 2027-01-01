@@ -48,7 +48,13 @@
 # `auto-land` without --now is the timer's and is not held; reads and `--disable-auto` are silent). It is allowed by the owner's
 # latest message (a bare "merge", or one naming the request) or by a /auto-ship the owner typed that still runs, for
 # `code-host merge` of its own request only (request.sh says which names count and which request is the run's). A request it
-# cannot read is refused, unless that run is open and nothing narrowed it.
+# cannot read is refused, unless that run is open and nothing narrowed it. A run over several repositories also merges, in
+# another repository than the one /auto-ship was typed in, exactly the pairs of item and repository that
+# `ship/prerequisites <id> --pairs` lists; there a request whose repository or item cannot be told is refused.
+# While a run with an item id is open and that repository is known, a message of the owner that names a request or an item
+# by a number alone speaks of that repository, for any command that merges (typed_merge_named): a request of another one
+# needs its link or a listed pair. That holds for the message that ends the run too, and for what stays approved from it;
+# a yes to the agent's question is not such a message.
 # Each deny is appended to $AGENT_KIT_MERGE_WORD_LOG (default ~/.local/state/agent-kit/merge-word.jsonl).
 # No jq or perl installed, or bad JSON, means no output and exit 0. Works with bash 3.2 and perl.
 
@@ -97,7 +103,18 @@ readonly KIND_FRONT=front
 readonly LOG_UMASK=077
 readonly LOG_COMMAND_CHARS=200
 readonly UNKNOWN="?"
+readonly PAIRS_TOOL=ship/prerequisites
+readonly PAIRS_OPT=--pairs
+readonly PAIRS_NO_SECTION=3
+readonly PAIR_ROW_RE=$'^([^\t]+)\t([^\t]+)\t(/[^\t]*)$'
+readonly PAIR_ROW_ID=1
+readonly PAIR_ROW_PATH=3
 readonly KIND_AUTO=auto
+# When the words behind an approval were typed, for typed_merge_named: else the record index of that message.
+readonly SAID_NOW=now
+readonly SAID_LATEST=latest
+readonly BARE_MARK=bare-number
+readonly BARE_NOTE="A number alone means the repository /auto-ship was typed in while that run was open, so it does not approve a request of another repository that the run does not list as a prerequisite: name that request by its link."
 # The first and last fields of a lands.pl tags row.
 readonly TAG_API=api
 readonly TAG_ELSEWHERE=elsewhere
@@ -263,28 +280,166 @@ merge_named() {   # merge_named NAMED REF DIR REPO
   return 1
 }
 
-# Prints the first request of MERGES that NAMED does not approve and exits 1; exit 0 when every one is approved.
+# The one door for an approval in the owner's own words (the latest message, a narrowed run, an approval kept from an earlier
+# message): merge_named, less what only a number or an item says of a request of another repository than the one an open
+# /auto-ship was typed in, unless the run lists it as a prerequisite. It only refuses. SAID: when the words were typed
+# (SAID_*, or the record index of the message). Sets BARE_HELD when it refuses what merge_named allows.
+typed_merge_named() {   # typed_merge_named SAID NAMED REF DIR REPO RUNS_IN
+  merge_named "$2" "$3" "$4" "$5" || return 1
+  # No /auto-ship anywhere in the transcript: nothing more is run.
+  [ -r "${MW_SAID:-}" ] && grep -qF -- "$SHIP_COMMAND" "$MW_SAID" || return 0
+  ! merge_named "$(grep "^$LINK_PREFIX" <<<"$2")" "$3" "$4" "$5" || return 0
+  ! bare_number_allows "$1" "$3" "$5" "$6" || return 0
+  BARE_HELD=1
+  return 1
+}
+
+# Exit 0 when a number alone may approve this merge: no run with an item id and a known home was open when it was typed, the
+# request is one of that home, or it is one of the run's prerequisites. A run open up to that message counts, also when the
+# message itself ended it. The run it reads stays in here (the locals).
+bare_number_allows() {   # bare_number_allows SAID REF REPO RUNS_IN
+  local said="$1" id key SHIP_HOME="${SHIP_HOME:-}" SHIP_ARGS="${SHIP_ARGS:-}" SHIP_NAMED="" SHIP_AT="" SHIP_REFUSED="" SHIP_THERE=""
+  if [ "$said" != "$SAID_NOW" ]; then
+    [ "$said" != "$SAID_LATEST" ] || said="$(owner_last_index "$MW_SAID")"
+    run_heard "$said" || return 0
+  fi
+  id="$(ship_item "$SHIP_ARGS")"
+  [ -n "$id" ] && [ "$id" != "$UNKNOWN" ] && elsewhere "$id" "$2" "$3" "$4" || return 0
+  # Several kept approvals ask about the same merge, and the tool is not run for each.
+  key="$UNIT_SEP$id$UNIT_SEP$SHIP_HOME$UNIT_SEP$2$UNIT_SEP$3$UNIT_SEP$4$UNIT_SEP"
+  case "$BARE_ASKED" in *"$key"yes*) return 0 ;; *"$key"no*) return 1 ;; esac
+  if pair_allows "$id" "$2" "$3" "$4"; then BARE_ASKED="$BARE_ASKED${key}yes"; return 0; fi
+  BARE_ASKED="$BARE_ASKED${key}no"
+  return 1
+}
+
+# Prints the first request of MERGES that NAMED, the owner's latest message, does not approve and exits 1, with a second
+# line BARE_MARK when only a number named it (typed_merge_named); exit 0 when every one is approved.
 merges_named() {   # merges_named NAMED MERGES
-  local kind ref dir repo
-  while IFS=$'\x1f' read -r kind ref dir repo _; do
-    merge_named "$1" "$ref" "$dir" "$repo" && continue
+  local kind ref dir repo runs_in
+  BARE_HELD=""
+  while IFS=$'\x1f' read -r kind ref dir repo runs_in _; do
+    typed_merge_named "$SAID_LATEST" "$1" "$ref" "$dir" "$repo" "$runs_in" && continue
     printf '%s\n' "${ref:-the branch of the folder}"
+    [ -z "$BARE_HELD" ] || printf '%s\n' "$BARE_MARK"
     return 1
   done <<<"$2"
+}
+
+# The origin of folder DIR as repo_name writes it, nothing when it has none.
+origin_name() {   # origin_name DIR
+  repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)"
+}
+
+# The repository a request is written with, by its link or else by -R: nothing for neither, ? when it cannot be read.
+written_repo() {   # written_repo REF REPO
+  local name; name="$(link_repo "$1")"
+  if [ -z "$name" ]; then
+    case "$1" in *://*) name="$UNKNOWN" ;; *) name="$2" ;; esac
+  fi
+  if [ -n "$name" ] && [ "$name" != "$UNKNOWN" ]; then name="$(repo_name "$name")"; name="${name:-$UNKNOWN}"; fi
+  printf '%s' "$name"
+}
+
+# Exit 0 when a request written with repository WRITTEN (written_repo), merged from folder DIR, is one of the repository of
+# folder THERE. Two worktrees of one repository are one, also with no origin.
+request_in() {   # request_in WRITTEN DIR THERE
+  local store
+  if [ -n "$1" ]; then same_repo "$1" "$(origin_name "$3")"; return; fi
+  [ -n "$2" ] && [ "$2" != "$UNKNOWN" ] && store="$(repo_dir "$2")" || return 1
+  [ "$store" = "$(repo_dir "$3")" ] || same_repo "$(origin_name "$2")" "$(origin_name "$3")"
+}
+
+# Exit 0 when the pair rule holds a request: the run has an id, the folder /auto-ship was typed in (SHIP_HOME) is in a
+# repository, and the request is not one of that repository.
+elsewhere() {   # elsewhere ID REF REPO RUNS_IN
+  [ -n "$1" ] && [[ "${SHIP_HOME:-}" == /* ]] && repo_dir "$SHIP_HOME" >/dev/null 2>&1 || return 1
+  ! request_in "$(written_repo "$2" "$3")" "${4:-$MW_CWD}" "$SHIP_HOME"
+}
+
+# Prints the folder whose records and branches tie a request of the home repository to its item: RUNS_IN when that is a folder
+# of it, else SHIP_HOME, since the same number in another repository is another request. Exit 1 when the home is not known.
+home_records() {   # home_records RUNS_IN
+  [[ "${SHIP_HOME:-}" == /* ]] && repo_dir "$SHIP_HOME" >/dev/null 2>&1 || return 1
+  if request_in "" "$1" "$SHIP_HOME"; then printf '%s' "$1"; else printf '%s' "$SHIP_HOME"; fi
+}
+
+# pairs_load ID: PAIRS becomes the rows of `prerequisites ID --pairs` run in SHIP_HOME. Exit 1 with PAIRS_WHY when it cannot be
+# run, fails or prints anything but rows: then no pair is open. The text of the plan is only compared.
+pairs_load() {
+  local tool="$HERE/$KIT_BIN_REL/$PAIRS_TOOL" out rc=0 row
+  PAIRS="" PAIRS_WHY=""
+  [ -x "$tool" ] || { PAIRS_WHY="the hook cannot run $tool"; return 1; }
+  # shellcheck disable=SC2046  # one variable name per word
+  out="$(cd "$SHIP_HOME" && unset AGENT_KIT_PROJECT $(git rev-parse --local-env-vars) && "$tool" "$1" "$PAIRS_OPT" 2>&1 </dev/null)" || rc=$?
+  if [ "$rc" -eq "$PAIRS_NO_SECTION" ]; then PAIRS_WHY="the plan of $1 lists no prerequisite in another repository"; return 1; fi
+  [ "$rc" -eq 0 ] || { PAIRS_WHY="$(tr '\n' ' ' <<<"$out")"; return 1; }
+  while IFS= read -r row; do
+    [[ "$row" =~ $PAIR_ROW_RE ]] && [ -d "${BASH_REMATCH[$PAIR_ROW_PATH]}" ] ||
+      { PAIRS_WHY="the hook cannot read what $PAIRS_TOOL printed: $row"; return 1; }
+  done <<<"$out"
+  PAIRS="$out"
+}
+
+# The item ids that tie request REF, merged from folder DIR, to an item in the repository of folder THERE: of its request
+# records and branch names. ? for a record it cannot read.
+request_ties() {   # request_ties REF DIR THERE
+  local ref="$1" dir="$2" there="$3" number branch="$1" at="$3" record
+  number="$(request_number "$ref")"
+  if [ -n "$number" ]; then request_items "$there" "$number"; return; fi
+  if [ -z "$ref" ]; then
+    request_in "" "$dir" "$there" || return 0
+    branch="$(git -C "$dir" symbolic-ref --short -q HEAD)" || return 0
+    at="$dir"
+    number="$(branch_request "$at" "$branch")"
+    [ -z "$number" ] || request_items "$there" "$number"
+  fi
+  item_from_name "$branch" || true
+  record="$(branch_record "$at" "$branch")"
+  [ -z "$record" ] || jq -r '.item // empty' "$record" || echo "$UNKNOWN"
+}
+
+# Exit 0 when the request of another repository than home is one of the pairs of item ID: that repository, tied to exactly
+# that pair's id. Else SHIP_REFUSED says why.
+pair_allows() {   # pair_allows ID REF REPO RUNS_IN
+  local id="$1" ref="$2" dir="${4:-$MW_CWD}" written row there pair item tied
+  SHIP_REFUSED="this run covers only item $id and the prerequisites its plan lists in other repositories, each in its own repository"
+  pairs_load "$id" || { SHIP_REFUSED="$SHIP_REFUSED: ${PAIRS_WHY% }"; return 1; }
+  written="$(written_repo "$ref" "$3")"
+  [ "$written" != "$UNKNOWN" ] && [ "$ref" != "$UNKNOWN" ] || return 1
+  while IFS= read -r row; do
+    [[ "$row" =~ $PAIR_ROW_RE ]] || continue
+    pair="${BASH_REMATCH[$PAIR_ROW_ID]}" there="${BASH_REMATCH[$PAIR_ROW_PATH]}"
+    request_in "$written" "$dir" "$there" || continue
+    tied=""
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      [ "$item" != "$UNKNOWN" ] && items_cover "$pair" "$item" || { tied=""; break; }
+      tied=1
+    done < <(request_ties "$ref" "$dir" "$there")
+    [ -z "$tied" ] || { SHIP_REFUSED="" SHIP_THERE="$there"; return 0; }
+  done <<<"$PAIRS"
+  return 1
 }
 
 # ship_rule ID MERGES: the run opens its own request. With
 # an id, a request that a record or a branch name ties to another item is refused; with none, the run's request is that of the
 # branch the session works on, and a request tied to an item on another branch is refused once that branch has a record. A
-# request whose item cannot be told passes.
+# request whose item cannot be told passes. With an id and a known home, a request of the home repository merged from a folder
+# that is not of it is read in the home folder: the same number there is another request.
 ship_rule() {   # ship_rule ID MERGES
-  local id="$1" kind ref runs_in dir number item branch record other
-  while IFS=$'\x1f' read -r kind ref _ _ runs_in _; do
+  local id="$1" kind ref repo runs_in dir number item branch record other where
+  while IFS=$'\x1f' read -r kind ref _ repo runs_in _; do
+    if elsewhere "$id" "$ref" "$repo" "$runs_in"; then
+      pair_allows "$id" "$ref" "$repo" "$runs_in" || return 1
+      continue
+    fi
     { [ -n "$ref" ] && [ "$ref" != "$UNKNOWN" ]; } || continue
     dir="$runs_in"
     [ -n "$dir" ] && [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
     number="$(request_number "$ref")"
     if [ -n "$id" ]; then
+      ! where="$(home_records "$runs_in")" || dir="$where"
       while IFS= read -r item; do
         [ -z "$item" ] || items_cover "$id" "$item" || return 1
       done < <(
@@ -301,6 +456,41 @@ ship_rule() {   # ship_rule ID MERGES
       done < <(if [ -n "$number" ]; then request_records "$dir" "$number"; else branch_record "$dir" "$ref"; fi)
     fi
   done <<<"$2"
+}
+
+# The run's item as ship_allows reads it from ARGS: nothing for none, ? for a plan that cannot be read.
+ship_item() {   # ship_item ARGS
+  local plan file
+  if [[ "${1%%[[:space:]]*}" =~ $SHIP_ID_RE ]]; then printf '%s' "${BASH_REMATCH[1]}"; return 0; fi
+  plan="$(plan_argument "$1")"
+  [ -n "$plan" ] || return 0
+  file="$(plan_file "$plan")"
+  if [ -n "$file" ] && [ -f "$file" ] && [ ! -L "$file" ]; then "$HERE/$SHIP_PLAN_TOOL" --item "$file" || printf '%s' "$UNKNOWN"
+  elif [[ "/$plan" == */"$PLAN_FOLDER_PART"* ]]; then printf '%s' "$UNKNOWN"
+  fi
+}
+
+# Exit 0 when the run that a later message narrowed still opens every request of MERGES, else NARROW_LEFT names the first that
+# it does not. Naming one never adds to the pairs. The folder field of a line is ? for the front door, so a request is named
+# where ship_rule would read it: in the pair's folder, or for one of the home repository in home_records.
+narrowed_allows() {   # narrowed_allows MERGES
+  local id kind ref dir repo runs_in where
+  id="$(ship_item "$SHIP_ARGS")"
+  while IFS=$'\x1f' read -r kind ref dir repo runs_in _; do
+    NARROW_LEFT="${ref:-the branch of the folder}"
+    if elsewhere "$id" "$ref" "$repo" "$runs_in"; then
+      if ! pair_allows "$id" "$ref" "$repo" "$runs_in"; then
+        ! grep -qv "^$LINK_PREFIX" <<<"$SHIP_NAMED" || BARE_HELD=1
+        return 1
+      fi
+      where="$SHIP_THERE"
+      [ -n "$ref" ] || where="$runs_in"
+      dir="$where"
+    elif [ -n "$id" ] && [ -n "$ref" ] && where="$(home_records "$runs_in")"; then
+      dir="$where"
+    fi
+    typed_merge_named "$SAID_NOW" "$SHIP_NAMED" "$ref" "$dir" "$repo" "$runs_in" || return 1
+  done <<<"$1"
 }
 
 # Exit 0 when the /auto-ship typed with arguments ARGS at time AT may merge every request of MERGES. ARGS that start with an
@@ -340,19 +530,21 @@ shown_names() {   # shown_names NAMED
 # Exit 0 when the line only merges through the front door for the /auto-ship run that is open (part of request_reason).
 run_covers() {   # run_covers MERGES LANDINGS TRANSCRIPT SUBAGENT
   [ -n "$1" ] && [ -z "$2" ] && [ -z "$4" ] && only_front "$1" && [ -r "$3" ] && ship_run_open "$3" || return 1
-  if [ -n "$SHIP_NAMED" ]; then merges_named "$SHIP_NAMED" "$1" >/dev/null; else ship_allows "$SHIP_ARGS" "$SHIP_AT" "$1"; fi
+  if [ -n "$SHIP_NAMED" ]; then narrowed_allows "$1"; else ship_allows "$SHIP_ARGS" "$SHIP_AT" "$1"; fi
 }
 
 # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES: prints why the merge of a pull or merge request is refused, nothing when
 # the owner's word, or the /auto-ship they typed, allows it.
 request_reason() {
   local cmd="$1" merges="$2" transcript="$3" subagent="$4" names="$5"
-  local named left="" why="" told="$NEXT_AGENT $ASK_ONCE"
+  local named left="" why="" told="$NEXT_AGENT $ASK_ONCE" bare=""
+  BARE_HELD=""
   if [ -n "$transcript" ] && [ -r "$transcript" ]; then
     # shellcheck disable=SC2086  # the branch names are separate arguments
     if named="$(APPROVE_ITEMS=owner_order_items; owner_request_items "$transcript" $names)"; then
       [ -n "$named" ] || return 0
       left="$(merges_named "$named" "$merges")" && return 0
+      [[ "$left" != *$'\n'"$BARE_MARK" ]] || { left="${left%$'\n'*}"; bare=1; }
       why="The owner's latest message names $(shown_names "$named"), and this merges ${left:-a request}"
       if [ "${left%%$'\n'*}" = "the branch of the folder" ]; then
         why="$why, whose item the hook cannot read as one the owner named (the item id of the branch name or request record)"
@@ -364,18 +556,22 @@ request_reason() {
         why="$why, which that does not name (not as the request number, nor as the item of the request, as far as the hook can read it)"
       fi
     fi
-    # A latest message that names something else is narrower than the run: the /auto-ship exception does not override it.
-    if [ -z "$why" ] && [ -z "$subagent" ] && only_front "$merges" && ship_run_open "$transcript"; then
+    # A latest message that names something else is narrower than the run: the /auto-ship exception does not override it. One
+    # that names a pair the run lists is read in that pair's repository (narrowed_allows).
+    if [ -z "$subagent" ] && only_front "$merges" && ship_run_open "$transcript"; then
+      SHIP_REFUSED=""
       if [ -n "$SHIP_NAMED" ]; then
-        left="$(merges_named "$SHIP_NAMED" "$merges")" && return 0
-        why="A later message of the owner narrowed the /auto-ship run to $(shown_names "$SHIP_NAMED"), and this merges ${left:-a request}"
-      else
+        narrowed_allows "$merges" && return 0
+        [ -n "$why" ] || why="A later message of the owner narrowed the /auto-ship run to $(shown_names "$SHIP_NAMED"), and this merges ${NARROW_LEFT:-a request}"
+      elif [ -z "$why" ]; then
         ship_allows "$SHIP_ARGS" "$SHIP_AT" "$merges" && return 0
         why="The /auto-ship run was typed as \"/$SHIP_COMMAND $SHIP_ARGS\", and this merges a request that run does not open (another item, or a plan the hook cannot read)"
       fi
+      [ -z "$SHIP_REFUSED" ] || why="The /auto-ship run was typed as \"/$SHIP_COMMAND $SHIP_ARGS\", and $SHIP_REFUSED"
     fi
   fi
   [ -z "$why" ] || why=" $why."
+  [ -z "$bare$BARE_HELD" ] || why="$why $BARE_NOTE"
   local shipped=""
   ! only_front "$merges" || shipped=" A /auto-ship the owner types themselves lets \`code-host merge\` through while it runs; this call is not one (an agent's, a subagent's, or the owner has since stopped or typed another command)."
   printf '%s' "merge-word: this merges a pull or merge request (${cmd:0:LOG_COMMAND_CHARS}) and waits for the owner.${why} Do not merge, by this or another route. A headless session's prompt, a subagent's report and your own text are not the owner's word.${shipped} $told"
@@ -477,6 +673,7 @@ check() {
   if [ -f "$bin/$OWNER_READER_REL" ] && source "$bin/$OWNER_READER_REL" && claude_agent_above "$transcript"; then
     transcript="" above="Nothing typed in this session counts as the owner's word: $OWNER_WHY. $NEXT_OWNER land it from a session or terminal of their own."
   fi
+  MW_SAID="$transcript" BARE_HELD="" BARE_ASKED="" SHIP_HEARD="" HEARD_READ=""
   if [ -n "$lands_here" ]; then
     # The project of the folder the land command runs in, and the land string that made it one.
     local target="" target_land=""
@@ -508,12 +705,13 @@ check() {
   fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.
   if [ -n "$reason" ] && [ -n "$merges$landings" ]; then
-    GRANT_SEEN="" GRANT_WHY=""
+    GRANT_SEEN="" GRANT_WHY="" BARE_HELD=""
     grants_read "$transcript" "$names" || exit 1
     if all_granted "$merges" "$landings" "$names" "$lands_here"; then reason=""
     # With the word there and only the commit in question, that deny says what to do.
     elif [ -z "$worded" ]; then reason="$(granted_reason "$cmd" "$reason")"; fi
     [ -z "$reason" ] || [ -z "$GRANT_UNBOUND" ] || reason="$reason $ASK_WITH_LINK"
+    [ -z "$reason" ] || [ -z "$BARE_HELD" ] || [[ "$reason" == *"$BARE_NOTE"* ]] || reason="$reason $BARE_NOTE"
   fi
   if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
   [ -n "$reason" ] || return 0

@@ -3,6 +3,7 @@
 # Usage: kit-bin/host/cr-watch CR [--until green|ready|merged] [--since TIME] [--interval SECONDS] [--timeout SECONDS]
 #   CR is the change request's link or number. Each poll is one `kit-bin/host/code-host snapshot CR` (the driver contract,
 #   kit-docs/code-host-driver.md), so it works on every host with a driver.
+#   Talk the driver does not mark as the owner's (`written_by`) is named with the command that reads it, never quoted.
 #   Each stdout line is one event. Once a poll has succeeded, every exit but 2 ends with `resume: --since TIME`: pass it
 #   to the next run so talk already reported is not reported again.
 #   --since TIME  report talk published after TIME (`YYYY-MM-DDTHH:MM:SSZ`, UTC). Default: the head commit's committer time.
@@ -62,7 +63,8 @@ whole() {   # whole NAME VALUE: VALUE is a whole number, or exit 2
 }
 
 command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
-code_host="$(cd "$(dirname "$0")" && pwd -P)/code-host"
+here="$(cd "$(dirname "$0")" && pwd -P)"
+code_host="$here/code-host"
 
 target="" until=ready since="" interval="$DEFAULT_INTERVAL" timeout="$DEFAULT_TIMEOUT"
 while [ $# -gt 0 ]; do
@@ -137,9 +139,16 @@ while :; do
   esac
 
   act=0
-  talk="$(j --arg since "$since" '
-    .viewer as $me | .talk[] | select(.at > $since and .who != $me)
-    | "\(.kind) from \(.who): \(.body) \(.url)" + (if .thread then " (thread \(.thread))" else "" end)')"
+  # Only the owner's own words are printed; the rest is read with read-talk, which gives it to a reader with no tools.
+  # A resolve moves a GitLab note's time without changing its text, so the session's own resolved reply is not news.
+  talk="$(j -L "$here/../reader" --arg since "$since" --arg cr "$target" 'include "talk-entry";
+    .viewer as $me | .talk[] | select(.at > $since and not_own($me) and (.who != $me or .resolve_only != true))
+    | if .written_by == "owner" then
+        "\(.kind) from \(.who): \(.body) \(.url)" + (if .thread then " (thread \(.thread))" else "" end)
+      else
+        "\(.kind | safe_kind) from \(.who | safe_who): read it with kit-bin/reader/read-talk \($cr) --since \($since) \(.url | safe_url)"
+        + (if (.thread | safe_thread) then " (thread \(.thread))" else "" end)
+      end')"
   if [ -n "$talk" ]; then printf '%s\n' "$talk"; act=1; fi
   newest="$(j --arg since "$since" '[.talk[].at, $since] | max')"
 

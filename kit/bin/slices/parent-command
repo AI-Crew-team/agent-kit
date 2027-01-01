@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# parent-command: the lines a closing message puts under Run next for item N, the parent of the item that was just done.
+# Usage: kit/bin/slices/parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3] [--after C]
+#   With two or more slices in N's build order (kit/bin/slices/build-order) it prints the command that builds the full
+#   scope and, where the tool has a one-slice build, the line for the first slice. --loop says the autoloop runs N.
+#   --tool defaults to claude; --in-t3 gives Codex its slice line.
+#   An XL (its size read as kit/bin/ship/item-size does, a `Size estimate:` aside) walks its build order: the
+#   first child that has not landed gets its ship or build command, or /planning when its spec is not approved. --loop
+#   changes nothing for an XL.
+#   --after C, for an XL: its child C is ready but not merged yet, so C counts as landed and the first line says so.
+#   While a prerequisite of N in another repository is open (kit/bin/ship/prerequisites), the first line is
+#   "First `<id>` in <name>, then #N: the same command does both.", also with fewer than two slices.
+#   Otherwise one slice, none, or no planning handoff prints nothing: the caller names `/build N`.
+#   Exit 0 printed or nothing to print. Exit 1, with one line, when the build order or the prerequisites are broken.
+#   Exit 2 on a usage error, an --after that names no child of an XL N, or outside a git worktree.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+source "$(dirname "$0")/../stages/tracker-lib.sh"
+source "$(dirname "$0")/../ship/prerequisites.sh"
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,15p'
+readonly TOOL=parent-command
+readonly USAGE="usage: parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3] [--after C]"
+readonly OPT_LOOP=--loop OPT_TOOL=--tool OPT_IN_T3=--in-t3 OPT_AFTER=--after
+readonly TOOL_CLAUDE=claude TOOL_CODEX=codex TOOL_GROK=grok TOOL_ANTIGRAVITY=antigravity
+readonly SIGIL_SLASH=/ SIGIL_DOLLAR='$'
+readonly BUILD_ORDER=build-order LANDED_REFS=landed-refs SPEC_APPROVED=spec-approved
+readonly ORDER_NONE=3
+readonly PREREQUISITES=prerequisites
+readonly PREREQUISITES_NONE=3
+readonly STATE_OPEN=open
+readonly FIRST_FREE=-
+readonly MIN_SLICES=2
+readonly ITEM_FILE=item.md
+readonly PLAN_FILE=planning-handoff.md
+readonly SIZE_XL=XL
+
+# The printed texts. %s is filled in the order the arguments are named in the comment above each.
+# sigil, id, id, count
+readonly TEXT_SHIP='`%sapprove-ship %s` builds the full scope of #%s: all %s slices, one change request that waits for your merge.\n'
+# sigil, id, slice, title
+readonly TEXT_SLICE='Slice by slice instead: `%sbuild %s slice:%s` builds the first slice, %s.\n'
+# sigil, id, id, count
+readonly TEXT_PLAIN='`%sbuild %s` builds the full scope of #%s: all %s slices in this order, one change request.\n'
+# id, count
+readonly TEXT_LOOP='The autoloop runs the parent #%s and builds the full scope: all %s slices, one change request. Nothing to type.\n'
+# sigil, id, slice, title
+readonly TEXT_LOOP_SLICE='Slice by slice instead: stop the loop, then `%sbuild %s slice:%s` builds the first slice, %s.\n'
+# sigil, child, child, title
+readonly TEXT_CHILD_BUILD='`%sbuild %s` builds the full scope of #%s, %s.\n'
+# sigil, child, id, title
+readonly TEXT_CHILD_PLAN='`%splanning %s` plans the next child of #%s, %s.\n'
+# prerequisite, name, id
+readonly TEXT_FIRST='First `%s` in %s, then #%s: the same command does both.\n'
+# id
+readonly TEXT_ALL_LANDED='Every child of #%s has landed.\n'
+# child
+readonly TEXT_AFTER='After #%s merges: '
+# child, id
+readonly TEXT_AFTER_ALL_LANDED='After #%s merges, every child of #%s has landed.\n'
+
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+n="" loop=0 in_t3=0 tool="$TOOL_CLAUDE" ready=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "$OPT_LOOP") loop=1 ;;
+    "$OPT_IN_T3") in_t3=1 ;;
+    "$OPT_TOOL")
+      [ $# -gt 1 ] || die "$USAGE"
+      tool="$2"; shift ;;
+    "$OPT_AFTER")
+      [ $# -gt 1 ] && [ -n "$2" ] || die "$USAGE"
+      ready="${2#\#}"; shift ;;
+    -*) die "$USAGE" ;;
+    *) [ -z "$n" ] && [ -n "$1" ] || die "$USAGE"; n="${1#\#}" ;;
+  esac
+  shift
+done
+[ -n "$n" ] || die "$USAGE"
+valid_item_id "$n" || die "'$n' is not an item id (letters, digits, '.', '_' and '-')"
+case "$tool" in
+  "$TOOL_CLAUDE" | "$TOOL_GROK" | "$TOOL_ANTIGRAVITY") sigil="$SIGIL_SLASH" ;;
+  "$TOOL_CODEX") sigil="$SIGIL_DOLLAR" ;;
+  *) die "$USAGE" ;;
+esac
+
+# order ID: sets ORDER to the build order of ID, empty when it has none. A broken order or a usage error exits here.
+order() {
+  local rc
+  ORDER="$("$(kit_tool "$BUILD_ORDER")" "$1")"; rc=$?
+  [ "$rc" -ne "$ORDER_NONE" ] || { ORDER=""; return 0; }
+  [ "$rc" -eq 0 ] || exit "$rc"
+}
+
+# size_of ID: the item's size from item.md, else the tracker, or nothing.
+size_of() {
+  local dir size="" cmd
+  dir="$(handoff_dir "$TOOL" "$1")" || dir=""
+  [ -z "$dir" ] || [ ! -f "$dir/$ITEM_FILE" ] || size="$(size_word "$dir/$ITEM_FILE" "$LIB_SIZE_LABEL")"
+  if ! is_size "$size"; then
+    cmd="$(size_command "$1")"
+    case "$cmd" in '' | "$LIB_AGENT_PREFIX"*) return 0 ;; esac
+    size="$(tracker_size "$cmd")"
+  fi
+  printf '%s' "$size"
+}
+
+# slice_count: the slices in ORDER.
+slice_count() { printf '%s\n' "$ORDER" | grep -c .; }
+
+# full_scope ID LOOP: the lines for an item whose ORDER holds two or more slices.
+full_scope() {
+  local id="$1" looped="$2" count slice="" title="" s after t slice_text="$TEXT_SLICE"
+  count="$(slice_count)"
+  while IFS=$'\t' read -r s _ after t; do
+    if [ "$after" = "$FIRST_FREE" ]; then slice="$s" title="$t"; break; fi
+  done <<<"$ORDER"
+  if [ "$looped" -eq 1 ]; then
+    printf "$TEXT_LOOP" "$id" "$count"
+    slice_text="$TEXT_LOOP_SLICE"
+  else
+    case "$tool" in
+      "$TOOL_CLAUDE" | "$TOOL_CODEX") printf "$TEXT_SHIP" "$sigil" "$id" "$id" "$count" ;;
+      *) printf "$TEXT_PLAIN" "$sigil" "$id" "$id" "$count" ;;
+    esac
+  fi
+  # Codex outside T3 builds every slice in one session, and Grok and Antigravity have no one-slice build.
+  case "$tool:$in_t3" in
+    "$TOOL_CLAUDE":* | "$TOOL_CODEX":1) printf "$slice_text" "$sigil" "$id" "$slice" "$title" ;;
+  esac
+}
+
+# next_child ID: the lines for the first child of the XL, in ORDER, that has not landed.
+next_child() {
+  local id="$1" child after title approved children="$ORDER"
+  while IFS=$'\t' read -r child _ after title; do
+    [ "$child" != "$ready" ] || continue
+    "$(kit_tool "$LANDED_REFS")" "$child" >/dev/null 2>&1 </dev/null && continue
+    approved=0
+    if "$(kit_tool "$SPEC_APPROVED")" "$child" >/dev/null 2>&1 </dev/null; then
+      approved=1
+      order "$child"
+    fi
+    # After order, so that a broken build order of the child prints nothing.
+    [ -z "$ready" ] || printf "$TEXT_AFTER" "$ready"
+    if [ "$approved" -eq 0 ]; then printf "$TEXT_CHILD_PLAN" "$sigil" "$child" "$id" "$title"
+    elif [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then full_scope "$child" 0
+    else printf "$TEXT_CHILD_BUILD" "$sigil" "$child" "$child" "$title"; fi
+    return 0
+  done <<<"$children"
+  if [ -n "$ready" ]; then printf "$TEXT_AFTER_ALL_LANDED" "$ready" "$id"
+  else printf "$TEXT_ALL_LANDED" "$id"; fi
+}
+
+# first_open ID: the line for the first open prerequisite of ID in another repository, if any.
+first_open() {
+  local rows rc id name path state
+  rows="$("$(kit_tool "$PREREQUISITES")" "$1" </dev/null)"; rc=$?
+  [ "$rc" -ne "$PREREQUISITES_NONE" ] || return 0
+  [ "$rc" -eq 0 ] || exit "$rc"
+  while IFS=$'\t' read -r id name path state; do
+    [ "$state" != "$STATE_OPEN" ] || { printf "$TEXT_FIRST" "$id" "$name" "$1"; return 0; }
+  done <<<"$rows"
+}
+
+git rev-parse --git-common-dir >/dev/null 2>&1 || die "not in a git worktree"
+order "$n"
+is_xl=0
+[ -z "$ORDER" ] || [ "$(size_of "$n")" != "$SIZE_XL" ] || is_xl=1
+if [ -n "$ready" ]; then
+  [ "$is_xl" -eq 1 ] || die "$OPT_AFTER is for a child of an XL, and #$n is no XL with a build order"
+  printf '%s\n' "$ORDER" | cut -f1 | grep -qxF -- "$ready" || die "#$ready is not in the build order of #$n"
+fi
+# Only a plan that has the section is asked: the gate also needs a handoff folder and an approved spec.
+dir="$(handoff_dir "$TOOL" "$n" 2>/dev/null)" || dir=""
+if [ -n "$dir" ] && [ -n "$(prereq_entries "$dir/$PLAN_FILE" 2>&1)" ]; then first_open "$n"; fi
+if [ "$is_xl" -eq 1 ]; then
+  next_child "$n"
+elif [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then
+  full_scope "$n" "$loop"
+fi
+exit 0

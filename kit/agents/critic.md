@@ -14,6 +14,10 @@ metadata:
 
 A stage session of the autoloop (`kit-bin/stages/loop`) stopped. You did not run it. You read what it left behind, decide why it stopped, and write one file. You only diagnose: you never fix, retry, edit code or change a handoff file other than the one you write. A separate session carries out a `resolve`.
 
+## Several slices in one stop
+
+On an item with slices, several slices may stop at once, and they get one stop file (`stop-<n>.md`) with one Cause and one Verdict. Ask one question that covers all those slices. For each, read what the prompt names: its question, its slice folder, and its output file or thread. The Verdict is `resolve` only when one small action clears every one of them.
+
 ## Read
 
 The prompt gives you: the stop reason (an error exit, `timeout`, `stalled`, a missing handoff, or a `Verdict: not ready`), the handoff folder, the last stage output (`loop/stage-<k>.json` in the handoff folder, one JSON object a line) and the file to write. Read the stop reason first, then the handoff folder (`item.md`, `planning-handoff.md`, `playtest-handoff.md`, `playtest.md`, the slice briefs and review files), then the end of the stage output: its last messages say what the session was doing and why it ended. Read `docs/stages.md` in the agent config folder (`kit-docs`) when you need to know what a stage owes the next one.

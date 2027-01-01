@@ -60,4 +60,9 @@ has "the critic reads the handoff, the stage output and the stop reason" 'stage'
 # the old names are built from pieces, so this file passes the rename guard
 old_a="/assem"; old_a="${old_a}ble"; old_b="show-me"; old_b="${old_b}-around"
 for w in "$old_a" "$old_b" '/implement' '/final-cut' '/storyboard'; do ! grep -qF -- "$w" <<<"$text" || { echo "  the text spells '$w'"; fails=$((fails+1)); }; done
+# one stop for all stopped slices of an item: one file, one question, and where each slice can be read
+[ -n "$(sent_with 'slices' 'one (stop )?file|one `?stop-<n>\.md')" ] || { echo "  no sentence says that several stopped slices get one stop file"; fails=$((fails+1)); }
+[ -n "$(sent_with 'slices' 'one question')" ] || { echo "  no sentence says that several stopped slices get one question"; fails=$((fails+1)); }
+has "a stopped slice's folder is read" 'slice folder' "$flat"
+has "a stopped slice's output file or thread is read" '(output file|thread)[^.]{0,'"$NEAR_GAP"'}(thread|output file)' "$flat"
 exit "$fails"

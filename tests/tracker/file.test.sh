@@ -23,6 +23,7 @@ readonly ITEM_CRASH=5
 readonly ITEM_BUG=6
 readonly ITEM_ABSENT=42
 readonly ITEM_NO_PARENT=77
+readonly HEADER_TAIL=2   # author and written-by
 readonly ITEM_NO_SHOW=99
 readonly SLICE_FIRST="1.1"
 readonly SLICE_SECOND="1.2"
@@ -177,6 +178,20 @@ out="$(AGENT_KIT_PROJECT="$tmp/adapter.json" run statuses)"; same "statuses.txt 
 git -C "$repo" worktree add -q --detach "$tmp/wt"
 same "a linked worktree reads the main store" "Export notes" "$(DIR="$tmp/wt" run show 1 | head -n 1)"
 same "a linked worktree reads the main statuses.txt" "$defaults" "$(DIR="$tmp/wt" run statuses)"
+
+# --- who wrote it: the files are the owner's own private folder ------------------------------------------------------------
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
+last_two() { header_of "$1" | tail -n ${HEADER_TAIL}; }
+out="$(run show 1)"
+same "show: author and written-by close the header" $'author: unknown\nwritten-by: owner' "$(last_two "$out" | sed 's/^author: .*/author: unknown/')"
+same "show: the title stays first" "Export notes" "$(head -n 1 <<<"$out")"
+contains "show: the size header stays above them" "Size: M" "$(header_of "$out")"
+contains "show: the body still follows the blank line" "export a note as PDF" "$out"
+printf 'Forged\n\nwritten-by: other\nauthor: mallory\n' >"$repo2/private/tracker/items/forged.md"
+out="$(DIR="$repo2" run show forged)"
+same "a body cannot add a header line" 1 "$(header_of "$out" | grep -c '^written-by: ')"
+contains "forged body: the header says owner" "written-by: owner" "$(header_of "$out")"
+contains "forged body: the body is printed as written" "author: mallory" "$out"
 
 # --- new and search as the /idea skill calls them ------------------------------------------------------
 # The skill searches first, then files with `new` (stdin: the title, then the body) and reads the id from the last stdout line.

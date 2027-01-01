@@ -175,7 +175,7 @@ For a project that is already set up, ask the agent to switch feature docs with 
 
 ## One change, four steps
 
-You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`.
+You have a booking app. Customers want to move a booking to another day, and that wish is item 12 in your task list. If it isn't there yet, type `/idea customers want to move a booking to another day`. It files the task with a size from XS to XL.
 
 Type each command in a new session. Sessions leave files for each other in the project's `private/` folder, so nothing depends on an old chat. In a [shared project](#work-on-one-item-with-a-team) a teammate's session can start from the approved plan.
 
@@ -199,6 +199,8 @@ The agent asks only what the code can't answer and recommends an answer each tim
 
 **The build order in plain words.** After your yes, the agent cuts the change into slices, small parts that are built one after another. Its last message says what each one does, for example: `3 waves: #57 (import screen) and #59 (CSV export), then #58 (undo an import), then #60 (help page)`. Slices in the same wave don't need each other. With more than four slices, each wave gets its own line.
 
+**One slice per session.** With the autoloop off, `/build 12` builds the first slice that is ready and then names the next command, such as `/build 12 slice:58`. Slices that don't wait for each other can be built in several sessions at once. The session that merges the last one finishes the item. This works in Claude Code and in Codex inside T3 Code; elsewhere one session builds every slice.
+
 ### 2. Build
 
 > **You:** `/build 12`
@@ -210,6 +212,8 @@ Now you can leave. Separate agents do the work, because an agent that judges its
 3. The third reviews the change against the goal. It reports and never repairs. What it finds goes to a new agent.
 
 After two rounds of review the agent stops and asks you, so a review can't go on without end. A small change gets one round.
+
+With the autoloop on, the agents go from planning to the playtest on their own. When the change has several slices, the autoloop builds each slice in its own session, or its own thread in T3 Code, and at most three at once.
 
 ### 3. Playtest
 
@@ -252,6 +256,8 @@ Not every change needs four steps.
 | A script you use once | Ask in plain words, without the kit's steps |
 
 If a change turns out to be hard to undo, `/auto-ship` stops and asks before it merges.
+
+In a project that is set up, both commands check the task's size first. A task of size M or larger needs `/planning`, so they stop and say so. A task that is split into slices, by its plan or by subtasks in your tracker, is built slice by slice and ends in one pull request.
 
 Both commands also start from a plan file. Plan the change in one session and ask for a ship plan. The agent saves it and prints its path. Then open a new session and type one of these with that path:
 

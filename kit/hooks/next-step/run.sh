@@ -14,7 +14,9 @@
 #     each call started before the start budget (4 s; AGENT_KIT_NEXT_STEP_START_BUDGET_S sets another, a positive whole number). The block asks the agent to name the right command in plain text.
 #   In prose, suppress a refusal that asks for the stage command the owner already started.
 #   A chain under another heading is read as prose, so only each item's earliest stage is checked.
-# When the last stage command typed in the transcript is `/build <N>`, kit/bin/gates/build-ended N must exit 0.
+#   A ship command (/approve-ship, /auto-ship) is no stage command, so it is never part of a chain.
+# When the last stage command typed in the transcript is `/build <N>`, kit/bin/gates/build-ended N must exit 0; it gets this
+# session's id as AGENT_KIT_SESSION_ID, so that the finish of an item built in slices is asked of its holder only.
 # A build that finished slice review still needs a handoff. A later /playtest or /release command ends the build
 # check because the item may have landed and its branch may have been deleted.
 # While background work started in this turn is still pending, the hook stays quiet. Closing prose at that point
@@ -29,7 +31,7 @@
 # A block happens once. When the session is already continuing because of a Stop hook (stop_hook_active), the turn
 # ends and the owner sees the line as a systemMessage instead, so it never loops.
 # The thread handoff (docs/t3-handoff.md), a last check that runs only when nothing above found a problem and
-# kit/bin/stages/thread-handoff exits 0 (setting "thread_handoff": true, a T3CODE_THREAD_ID, no AGENT_KIT_LOOP=1; with the
+# kit/bin/stages/thread-handoff exits 0 (setting "thread_handoff": true, a T3CODE_THREAD_ID, not the loop; with the
 # setting off that one call is its whole cost). A stage ended when the Run next section names exactly one /planning, /build or
 # /playtest with an id that next-step passes and does not say "in this session", or, with no Run next section, a heading line
 # `## planning done: #N` (also build, playtest; any heading level, `#` optional) anywhere in the message names a stage that
@@ -39,11 +41,16 @@
 # t3_thread_launch or create_threads call whose prompt names a stage command with an id, in this turn whatever its result, or
 # earlier with a result that is no error and after the last stage command the owner typed. The block starts `next-step: `
 # like the others; it counts toward the showings limit below. Without a session_id and with stop_hook_active it stays silent.
+# A `## build done: #N slice <id>` heading ends one slice of several: no thread, whatever stands under Run next.
 # For this check, text inside a ``` fence is a quotation and is ignored, and a user line with isSidechain or isCompactSummary
 # starts no turn and is no typing by the owner. A `planning done` heading whose item has the autoloop on (stages/autoloop-on)
 # ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
 # for which no loop starts). With no Run next section, `not ready` counts only on a
 # `Verdict:` line (bold or not).
+# The parent's command (kit/bin/slices/parent-command) adds two rules. Under Run next, a `/build <N> slice:X` line, and a
+# `/planning <N>` beside a ship command of the same item, ask for no thread. A planning done heading with no Run next, whose
+# parent-command lines ship that item, is sent back to print those lines instead of opening a thread; when parent-command
+# fails or prints something else (an XL, one slice), the rule above holds.
 # Misses: a command without its slash ("playtest 8"), one only further up the message, and other projects than cwd's. For the
 # handoff: prose with neither a Run next stage command nor a done heading, a heading without an id that has a digit, and a
 # transcript the hook cannot read.
@@ -78,6 +85,8 @@ readonly EXIT_REFUSED=1
 readonly THREAD_HANDOFF=stages/thread-handoff
 readonly AUTOLOOP_ON=stages/autoloop-on
 readonly HANDOFF_PHRASE="the stage ended and no thread was opened"
+readonly PARENT_PHRASE="the stage ended without the parent's command"
+readonly PARENT_COMMAND=slices/parent-command
 readonly LAUNCH_TOOLS='(t3_thread_launch|create_threads)$'
 readonly SLIM_PREFIX=next-step-slim
 readonly FENCE_LINE='^\s*```'
@@ -119,7 +128,7 @@ readonly HANDOFF_SEEN_JQ='
   | if ([$launches[] | . as $l | select($l.k >= $turn or (([$results[] | select(.id == $l.id and (.err | not))] | length > 0) and $l.k > $typed))] | length > 0)
        or ([$e[] | select(.key > $turn and .value.type == "user" and .value.isMeta == true)
             | .value.message.content | (if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end)
-            | select(contains($phrase))] | length > 0)
+            | select(contains($phrase) or contains($parent))] | length > 0)
     then "skip" else empty end'
 readonly ALIAS_LINE_TO_PAIR='s|^.*/skills/\([^/]*\)/SKILL\.md:<!-- agent-kit alias-of: \([a-z-]*\) -->$|\1=\2|p'
 
@@ -157,13 +166,15 @@ stage_commands() {
 strip_fences() {
   FENCE_RE="$FENCE_LINE" perl -ne 'BEGIN { $re = qr/$ENV{FENCE_RE}/ } if (/$re/) { $in ^= 1; next } print unless $in'
 }
-# done_heading: from the message on stdin, "STAGE ID NOT_READY" of its last done heading (NOT_READY is 1 with a not ready verdict line).
+# done_heading: from the message on stdin, "STAGE ID NOT_READY SLICE" of its last done heading (NOT_READY is 1 with a not ready
+# verdict line, SLICE is 1 for a `build done: #ID slice <id>` heading).
 done_heading() {
   NOT_READY_RE="$NOT_READY_LINE" perl -ne '
     BEGIN { $re = qr/$ENV{NOT_READY_RE}/i }
-    if (m{^\s*#+\s*(planning|build|playtest)\s+done:\s*#?('"$STAGE_ID"')}i) { ($s, $id) = (lc $1, $2); $id =~ s/[._-]+$//; }
+    if (m{^\s*#+\s*(planning|build|playtest)\s+done:\s*#?('"$STAGE_ID"')(\s+slice\s+#?'"$STAGE_ID"')?}i) {
+      ($s, $id) = (lc $1, $2); $sl = ($s eq "build" && defined $3) ? 1 : 0; $id =~ s/[._-]+$//; }
     $nr = 1 if /$re/;
-    END { print "$s $id " . ($nr ? 1 : 0) . "\n" if $s }'
+    END { print "$s $id " . ($nr ? 1 : 0) . " $sl\n" if $s }'
 }
 # handoff_target: prints "STAGE ID" for the stage a done stage hands over to, or nothing. Reads the caller's tail, runnext,
 # cmds, hstage, hid and hnr.
@@ -171,7 +182,15 @@ handoff_target() {
   if [ "$runnext" = true ]; then
     [ "$(printf '%s\n' "$cmds" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] || return 0
     printf '%s\n' "$tail" | grep -qi 'in this session' && return 0
-    printf '%s\n' "$cmds" | awk '$2 != "" && $1 != "release" { print $1, $2 }'
+    local cstage cid
+    read -r cstage cid <<<"$(printf '%s\n' "$cmds" | awk '$2 != "" && $1 != "release" { print $1, $2 }')"
+    [ -n "$cid" ] || return 0
+    # The parent's second line is no stage that ended: the owner picks between it and the ship command.
+    case "$cstage" in
+      build) ! printf '%s\n' "$tail" | grep -Eq "/build\`?[[:space:]]+#?$cid\`?[[:space:]]+slice:" || return 0 ;;
+      planning) ! printf '%s\n' "$tail" | grep -Eq "[/\$](approve|auto)-ship\`?[[:space:]]+#?$cid($|[^A-Za-z0-9_-])" || return 0 ;;
+    esac
+    echo "$cstage $cid"
     return 0
   fi
   case "$hstage" in
@@ -184,19 +203,32 @@ handoff_target() {
 # handoff_problem: the problem text (without the `next-step: ` prefix) when the thread handoff applies, a stage ended and no
 # next thread was opened or tried; nothing otherwise, also on any error.
 handoff_problem() {
-  [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && "$bin/$THREAD_HANDOFF" 2>/dev/null || return 0
-  local stage n skip text tail runnext cmds hstage hid hnr
+  [ -f "$transcript" ] && [ -x "$bin/$THREAD_HANDOFF" ] && (cd "$cwd" && "$bin/$THREAD_HANDOFF") 2>/dev/null || return 0
+  local stage n skip text tail runnext cmds hstage hid hnr hslice
   text="$(printf '%s\n' "$msg" | tr -d '\r' | strip_fences)"
   closing_split "$text"
   cmds="$(printf '%s\n' "$tail" | stage_commands)"
-  read -r hstage hid hnr <<<"$(printf '%s\n' "$text" | done_heading)"
+  read -r hstage hid hnr hslice <<<"$(printf '%s\n' "$text" | done_heading)"
+  [ "$hslice" != 1 ] || return 0
   read -r stage n <<<"$(handoff_target)"
   [ -n "$n" ] || return 0
-  skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
+  skip="$(jq -nrR --arg al "$AGENT_KIT_STAGE_ALIASES" --arg phrase "$HANDOFF_PHRASE" --arg parent "$PARENT_PHRASE" --arg named "$NAMED_STAGE_PATTERN" --arg tools "$LAUNCH_TOOLS" "$HANDOFF_SEEN_JQ" "$view" 2>/dev/null)" || return 0
   [ -z "$skip" ] || return 0
   if [ "$hstage" = planning ] && [ "$stage" != planning ]; then   # an XL names its first child's /planning and starts no loop
     [ $((SECONDS - started)) -lt "$budget" ] || return 0
     (cd "$cwd" && "$bin/$AUTOLOOP_ON" "$hid" >/dev/null 2>&1) && return 0
+  fi
+  if [ "$hstage" = planning ] && [ "$runnext" = false ] && [ -x "$bin/$PARENT_COMMAND" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || return 0
+    local lines
+    lines="$(cd "$cwd" && "$bin/$PARENT_COMMAND" "$hid" 2>/dev/null)" || lines=""
+    # Only lines that ship this item count: an XL names its children, and keeps the thread rule.
+    case "$lines" in
+      *"approve-ship $hid\`"*)
+        printf '%s. Run kit-bin/slices/parent-command %s --in-t3 and print its lines word for word under Run next, after the /clear line. Open no thread: the owner types the ship command.' \
+          "$PARENT_PHRASE" "$hid"
+        return 0 ;;
+    esac
   fi
   case "$passed" in
     *"$stage $n"$'\n'*) ;;
@@ -267,7 +299,7 @@ main() {
         | if type == "string" then . elif type == "array" then (.[0] | select(.type? == "text") | .text) else empty end' \
         "$view" 2>/dev/null | perl "$PERL_SLURP" -ne 'BEGIN { %a = map { split /=/ } split " ", $ENV{AGENT_KIT_STAGE_ALIASES} // ""; } while (m{^<command-name>/([\w-]+)</command-name>(?:\n<command-args>\s*#?([A-Za-z0-9._-]+))?}mg) { my ($c, $id) = ($a{$1} // $1, $2); next unless $c =~ /^(build|playtest|release)$/; if ($c ne "build") { $last = "" } elsif (defined $id) { $last = $id } } END { print $last // "" }' 2>/dev/null)"
     if [ -n "$item" ]; then
-      out="$(cd "$cwd" && "$bin/$BUILD_ENDED" "$item" 2>/dev/null)"; rc=$?
+      out="$(cd "$cwd" && AGENT_KIT_SESSION_ID="$session" "$bin/$BUILD_ENDED" "$item" 2>/dev/null)"; rc=$?
       [ "$rc" -eq "$EXIT_REFUSED" ] && problem="${out#build-ended: }" && ended=1
     fi
     # The stage command the owner typed last names the stage this session is running.

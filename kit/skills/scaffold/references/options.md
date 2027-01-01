@@ -165,10 +165,11 @@ The answers field `hosting` holds `own-machine` (a), `managed` (b) or `later` (c
 
 ## Agent wordings
 
-A tracker the kit has no adapter for is reached through the person's own AI tools. The answers file then says `agent:NAME`, and the script writes these five values with the tracker's name in place of `<tracker name>`. The skill never writes them and never takes wording from a lookup. The moments are not here: they come from the person's answers, as `agent:` lines when the session reaches the tracker through MCP tools and `owner:` lines otherwise ([adapt.md](adapt.md)).
+A tracker the kit has no adapter for is reached through the person's own AI tools. The answers file then says `agent:NAME`, and the script writes these six values with the tracker's name in place of `<tracker name>`. The skill never writes them and never takes wording from a lookup. The moments are not here: they come from the person's answers, as `agent:` lines when the session reaches the tracker through MCP tools and `owner:` lines otherwise ([adapt.md](adapt.md)).
 
 - show: `agent: use the <tracker name> tools to read item <N> and print its title on the first line, then its description`
 - size: `agent: use the <tracker name> tools to read the size of item <N> and print one of XS, S, M, L or XL, or nothing when it has none`
+- children: `agent: use the <tracker name> tools to list every subtask of item <N>, one tab-separated line each, in order: id, open or closed, the ids that block it or -, title; nothing when there is none`
 - create_slice: `agent: use the <tracker name> tools to create a slice as a child item of item <N> from the title and brief you were given, set as blocked by each item its After: line names when the tracker has such links, and print the new id`
 - new: `agent: use the <tracker name> tools to create a new item from the title and description you were given, and print the new id`
 - file_bug: `agent: use the <tracker name> tools to file a new item with the severity, title and description you were given, and print the new id`

@@ -364,6 +364,117 @@ refused "two arguments" "$ME" "$A"
 refused "an unknown flag" --nope
 run --help; check "--help" 0 "$rc"; contains "--help names the tool" "may-merge" "$out"
 
+# --- a prerequisite in another repository ------------------------------------------------------------------------------------
+# An id that planning-handoff.md lists under `## Prerequisites in other repositories` is looked up only there. Where the case
+# must hold, the same id has landed in this repository, so that a lookup here would let it through.
+# shellcheck source=../prerequisites/two-repos-lib.sh
+source "$src/tests/prerequisites/two-repos-lib.sh"
+readonly R_API="adds the endpoint"
+app=""; api=""; world=0
+# pair: a fresh feature repository `app` with item ME, and `api` beside it; ME waits for A, a prerequisite in api.
+pair() {
+  local root
+  world=$((world + 1)); root="$tmp/two$world"; mkdir -p "$root"
+  two_env "$root"
+  app="$root/app"; api="$root/api"
+  two_repo "$app" app "$TWO_APP_DEV" "$TWO_APP_PROD" "{\"api\": \"$(identity api)\"}"
+  two_repo "$api" api "$TWO_API_DEV" "$TWO_API_PROD" "{\"app\": \"$(identity app)\"}"
+  item_in "$app" "$ME" "After: $A ($R_API)"
+  prerequisite_plan "$app" "$ME" "- $A in api ($R_API)"
+}
+holds() {   # holds LABEL: exit 1, one line on stdout that names A
+  DIR="$app" run "$ME"; check "$1" "$EXIT_WAITS" "$rc"
+  eq "$1: one line" 1 "$(printf '%s\n' "$out" | grep -c .)"; contains "$1: names the id" "$A" "$out"
+  eq "$1: stderr" "" "$err"
+}
+passes() { DIR="$app" silent "$1" "$ME"; }
+
+pair
+land_on "$app" "$A"
+holds "the same id landed only in this repository"
+
+pair
+land_remote api "$TWO_API_DEV" "$A"
+passes "landed on the other origin, not fetched there yet"
+DIR="$app" silent "landed there, by folder" "$(handoff "$app" "$ME")"
+git -C "$app" worktree add -q -b side "${app%/*}/wt/side" "$TWO_APP_DEV"
+DIR="${app%/*}/wt/side" silent "landed there, from a linked worktree" "$ME"
+
+pair
+land_on "$api" "$A"
+land_on "$app" "$A"
+holds "landed on the other dev branch here only, never pushed"
+
+pair
+land_remote api "$TWO_APP_DEV" "$A"
+land_remote api "$TWO_APP_PROD" "$A"
+land_on "$app" "$A"
+holds "the other repository's branches come from its own agent-kit.json"
+
+pair
+release_remote api "$TWO_API_DEV" "$TWO_API_PROD" "$A"
+passes "after a release the production branch counts"
+
+pair
+release_remote api "$TWO_API_DEV" "$TWO_API_PROD" "$A"
+git -C "$(bare_of api)" symbolic-ref HEAD "refs/heads/$TWO_API_PROD"
+git -C "$(bare_of api)" branch -q -D "$TWO_API_DEV"
+git -C "$api" update-ref -d "refs/remotes/origin/$TWO_API_DEV"
+passes "the dev branch is gone after a release"
+
+pair
+land_remote api "$TWO_API_DEV" "$A"
+item_in "$app" "$ME" "After: $A ($R_API), $B ($R_PAGE)"
+item_in "$app" "$B"
+DIR="$app" waits "an id outside the section is looked up here" "after $B ($R_PAGE): not on $TWO_APP_DEV yet" "$ME"
+land_remote api "$TWO_API_DEV" "$B"
+DIR="$app" waits "an id outside the section that landed only there still waits" "after $B ($R_PAGE): not on $TWO_APP_DEV yet" "$ME"
+land_on "$app" "$B"
+passes "each id landed in its own repository"
+
+pair
+land_on "$app" "$A"
+rm -rf "$api"
+holds "the other repository is not there"
+
+pair
+land_on "$app" "$A"
+land_remote api "$TWO_API_DEV" "$A"
+git -C "$api" remote set-url origin "$(origin_url other)"
+git init -q --bare "$(bare_of other)"
+git -C "$api" push -q "$(bare_of other)" "$TWO_API_DEV"
+holds "the folder has another origin"
+
+pair
+land_on "$app" "$A"
+land_remote api "$TWO_API_DEV" "$A"
+git -C "$api" remote set-url --push origin "$(origin_url other)"
+holds "the folder pushes elsewhere"
+
+pair
+land_on "$app" "$A"
+land_remote api "$TWO_API_DEV" "$A"
+git -C "$api" fetch -q origin
+mv "$(bare_of api)" "$(bare_of api).gone"
+holds "the fetch fails, though the last fetch saw it landed"
+
+pair
+land_on "$app" "$A"
+adapter "$api" no-such-dev no-such-prod "{}"
+holds "the lookup there fails"
+
+pair
+land_on "$app" "$A"
+prerequisite_plan "$app" "$ME" "- $A in nowhere ($R_API)"
+holds "a name that agent-kit.json does not list"
+
+pair
+land_remote api "$TWO_API_DEV" "$A"
+mkdir -p "${app%/*}/far"
+mv "$api" "${app%/*}/far/checkout"
+printf '{"repository_paths": {"%s": "%s"}}\n' "$(identity api)" "${app%/*}/far/checkout" >"$AGENT_KIT_SETTINGS"
+passes "the machine settings say where the repository lies"
+
 [ "$fails" = 0 ] && echo "may-merge: all tests pass"
 [ "$fails" -eq 0 ] || exit 1
 exit 0

@@ -9,7 +9,7 @@
 #
 # An XS or S item gets one round: its round 2 needs the owner's yes too, on any model. The size is the `Size:`
 # line of the item's item.md (else its `Tracker size:` line, /build's copy of tracker.size), found from the call's cwd and the id in the description. No size found (a slice of a larger item has its
-# own id) means the limit of two, and so does the autoloop (AGENT_KIT_LOOP=1), which has nobody to ask.
+# own id) means the limit of two, and so does the autoloop (AGENT_KIT_LOOP=1 or a marked branch in that folder), which has nobody to ask.
 #
 # It reads the round from the description, as stage-log does ("#338 r3 review", "Reviewer round 3
 # for #338"). For a reviewer (subagent_type reviewer or PLUGIN:reviewer) at round 3 or more, it
@@ -26,7 +26,7 @@ readonly LOG_DEFAULT_REL=.local/state/agent-kit/round-limit.jsonl
 readonly OWNER_YES_MARKER=owner-yes
 readonly FIRST_GATED_ROUND=3
 readonly FIRST_GATED_ROUND_SMALL=2
-readonly SMALL_SIZES='^(XS|S)$' ITEM_FILE=item.md LOOP_SET=1
+readonly SMALL_SIZES='^(XS|S)$' ITEM_FILE=item.md
 readonly ID_HASH='#([A-Za-z0-9][A-Za-z0-9._-]*)' ID_KEY='([A-Z][A-Z0-9]*-[0-9]+)'
 readonly LATE_ROUND_TOOL=claude LATE_ROUND_NAME=sonnet LATE_ROUND_TIER=standard
 readonly BIN_REL=../../bin SECOND_MARKER='(^|[^A-Za-z0-9])second([^A-Za-z0-9]|$)'
@@ -35,7 +35,6 @@ readonly LOG_DESCRIPTION_CHARS=200
 
 # small_item DESC CWD: true when the item the description names is XS or S and this is not the loop.
 small_item() {
-  [ "${AGENT_KIT_LOOP:-}" != "$LOOP_SET" ] || return 1
   local id
   if [[ "$1" =~ $ID_HASH ]]; then id="${BASH_REMATCH[1]}"
   elif [[ "$1" =~ $ID_KEY ]]; then id="${BASH_REMATCH[1]}"
@@ -43,7 +42,7 @@ small_item() {
   id="${id%"${id##*[A-Za-z0-9]}"}"   # "#6." names item 6
   local size
   size="$(
-    cd "$2" && source "$bin/lib.sh" && dir="$(handoff_dir round-limit "$id")" || exit 1
+    cd "$2" && source "$bin/lib.sh" && ! in_loop && dir="$(handoff_dir round-limit "$id")" || exit 1
     owner="$(sed -n 's/^Size:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$dir/$ITEM_FILE" | tail -n 1)"
     if [ -n "$owner" ]; then echo "$owner"; else sed -n 's/^Tracker size:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$dir/$ITEM_FILE" | tail -n 1; fi
   )" || return 1

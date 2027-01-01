@@ -5,21 +5,21 @@
 #   or `Autoloop: off (...)`; the word after the colon, any case). Without one (no item.md, no handoff folder) the
 #   project's `autoloop` key in agent-kit.json decides: `true` or "on" is on; false, "off", any other value, a missing
 #   key and no adapter are off. The tracker-mcp project check reads the key too. Exit 0 and prints `on`; exit 1 and prints `off`.
-#   --in-loop: on only when AGENT_KIT_LOOP=1 is set too, which `kit-bin/stages/loop` sets for the stage sessions it starts.
+#   --in-loop: on only in the loop too: AGENT_KIT_LOOP=1, which `kit-bin/stages/loop` sets for the stage sessions it starts,
+#   or a branch that `kit-bin/slices/loop-branch` marked is checked out here.
 #   The skills use it to skip questions in the loop. Exit 2 on a usage error or an id with other characters than
 #   letters, digits, `.`, `_` and `-`.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,10p'
+readonly HELP_LINES='2,11p'
 readonly TOOL=autoloop-on
 readonly OPT_IN_LOOP=--in-loop
 readonly ITEM_FILE=item.md
 readonly ADAPTER_KEY=.autoloop
 readonly STATE_ON=on
 readonly STATE_OFF=off
-readonly LOOP_SET=1
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "autoloop-on: $*" >&2; exit "$EXIT_USAGE"; }
 inloop=0
@@ -42,6 +42,6 @@ if command -v jq >/dev/null 2>&1; then
 else
   state="$STATE_OFF"
 fi
-if [ "$state" = "$STATE_ON" ] && [ "$inloop" -eq 1 ] && [ "${AGENT_KIT_LOOP:-}" != "$LOOP_SET" ]; then state="$STATE_OFF"; fi
+if [ "$state" = "$STATE_ON" ] && [ "$inloop" -eq 1 ] && ! in_loop; then state="$STATE_OFF"; fi
 echo "$state"
 [ "$state" = "$STATE_ON" ]

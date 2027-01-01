@@ -2,8 +2,8 @@
 # merge-word's grammar for what stays approved: the agent's question, the owner's answer and what takes an approval back.
 # grants.sh runs it. It only reads text.
 #
-# Standard input: one line per event of the transcript, oldest first, fields split by \x1f, newlines inside a field as \x1e:
-#   kind  at  cwd  ask_at  ask_cwd  text  ask
+# Standard input: one line per event of the transcript, oldest first, fields split by \x1f, newlines inside a field as \x1e (index: the record of an owner message):
+#   kind  at  cwd  ask_at  ask_cwd  text  ask  index
 # kind "m" is an owner message (text empty: its author cannot be told), "a" an answer the owner picked in AskUserQuestion,
 # "i" an interrupt, "t" a text of the agent. ask is the agent's message directly before an owner message, or empty.
 #
@@ -11,7 +11,7 @@
 #   Q  cwd  asked  names  refused  text  for a bare "merge": asked when an agent message named a request, the latest such
 #                                  one's names less the refused, the numbers refused since, and the text since, as for T
 #   G  ask_at  ask_cwd  name       the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
-#   C  at  ask_at  cwd  ask_cwd  names  text     a message that may itself be the word; names are what the question named
+#   C  at  ask_at  cwd  ask_cwd  names  index  text     a message that may itself be the word; names are what the question named
 #   D  name|*                      the owner held name back (* : said no to a question, so no approval by item id holds either)
 #   T  text                        a later message, to match against the branch or item recorded for an approved request
 #   N  unclear|unnamed             the latest message answers yes, and no approval can be read from it
@@ -366,7 +366,7 @@ my $since = '';
 pop @events while @events && $events[-1] =~ /^t$FIELD/;
 for my $index (0 .. $#events) {
   chomp(my $line = $events[$index]);
-  my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask) = split /$FIELD/, $line, -1;
+  my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask, $record) = split /$FIELD/, $line, -1;
   next unless defined $text;
   s/$LINE/\n/g for $text, $ask //= '';
   if ($kind eq 't') {
@@ -455,7 +455,7 @@ for my $index (0 .. $#events) {
       my @names = @cover;
       # A name no request has keeps every merge beyond the question.
       @names = ("${REQUEST}0") if $q && $after && @{ $q->{all} } && $own;
-      push @block, join($FIELD, 'C', $old ? $scope->[0] : $at, $old ? $scope->[0] : $ask_at, $cwd, $scope ? $scope->[1] : $ask_cwd, "@names", $flat);
+      push @block, join($FIELD, 'C', $old ? $scope->[0] : $at, $old ? $scope->[0] : $ask_at, $cwd, $scope ? $scope->[1] : $ask_cwd, "@names", $record, $flat);
     }
   }
   if ($named =~ /\S/) {

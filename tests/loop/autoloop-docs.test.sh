@@ -161,4 +161,27 @@ for m in autoloop-stopped autoloop-resumed; do
 done
 [ "$(jq 'has("autoloop")' "$tpl")" = false ] || { echo "  template: the template has an autoloop key (off when missing, no key needed)"; fails=$((fails+1)); }
 
+# --- the autoloop on an item with slices ------------------------------------------------------------------------------------------
+needs_line "build: the word slices:briefs, sent only by the loop" "$build" 'slices:briefs' 'loop'
+needs_line "build: the word slices:finish, sent only by the loop" "$build" 'slices:finish' 'loop'
+hasf "build: the briefs session writes slice-briefs.md" 'slice-briefs.md' "$b"
+hasf "build: slice-briefs.md names the worktree" 'Worktree:' "$b"
+for f in "$plan" "$build"; do
+  needs_line "$f: in T3 Code the loop gets --t3-provider and --t3-model" "$f" '--t3-provider' '--t3-model'
+  needs_line "$f: the T3 flags depend on T3CODE_THREAD_ID" "$f" 'T3CODE_THREAD_ID' '--t3-provider|loop'
+  needs_line "$f: with no matching model the slices run headless, and the session says so" "$f" 'slices' 'headless' 'model|match'
+done
+needs_line "planning: a slice's question is answered with slice-run --answer" "$plan" 'slice-run' '--answer'
+auto="$(section "$st" '^## The autoloop' '^## ')"
+for w in slice-run 'slices:briefs' 'slices:finish' slice-briefs.md '--t3-provider' '--t3-model' 'Stopped slice:' '--halt'; do
+  hasf "stages.md autoloop section: $w" "$w" "$auto"
+done
+needs_line "critic.md: one stop may name several slices" "$k/agents/critic.md" 'slices'
+needs_line "project-adapter.md: the slice phase counts toward no stage limit, each worker has its own" "$adapter" 'slice' 'limit|timeout|stall' 'worker|loop'
+needs_line "t3-handoff.md: the end of a slice opens no thread" "$k/docs/t3-handoff.md" 'slice' 'opens no thread' 'slice end|end of (a|one) slice|slice <id>|after a slice'
+needs_line "guide.md: the autoloop builds each slice on its own" docs/guide.md 'slice' 'autoloop|loop'
+needs_line "tools.md: the tools that build every slice in one session refuse slice:<id>" docs/reference/tools.md 'slice:' 'Grok' 'Antigravity' 'refus'
+needs_line "kit/README.md: the loop builds each slice on its own" "$k/README.md" 'autoloop' 'slice'
+needs_line "CHANGELOG.md: the autoloop builds each slice on its own" "$cl" 'autoloop|loop' 'slice' 'thread|own session|own headless'
+
 exit "$fails"

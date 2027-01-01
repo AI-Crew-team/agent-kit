@@ -179,7 +179,7 @@ my $LAND_NAME = qr/(?:^|[-_.:])land(?:[-_.:]|$)/;
 # A program file given only this prints its help and does nothing.
 my $HELP_FLAG = qr/^(?:--help|-h)$/;
 # code-host merge's options that take a value.
-my %FRONT_VALUES = map { $_ => 1 } qw(--method --message --record --expected-head --subject --body --project);
+my %FRONT_VALUES = map { $_ => 1 } qw(--method --message --record --expected-head --subject --body --project -R --repo);
 my $FRONT_TAKES_VALUE = do { my $any = join '|', map { quotemeta } keys %FRONT_VALUES; qr/^(?:$any)$/ };
 my $CODE_HOST = qr/^code-host(?:-[A-Za-z0-9_-]+)?(?:\.sh)?$/;
 my $MERGE_VERB = 'merge';
@@ -890,7 +890,7 @@ sub merge_info {
 sub named_repo {
   my ($script, @args) = @_;
   return $UNKNOWN if ($ENV{MW_CMD} // '') =~ $REPO_VARIABLE;
-  if ($REQUEST_MERGE{base_name($script)}) {
+  if ($REQUEST_MERGE{base_name($script)} || base_name($script) eq $FRONT_DOOR) {
     for my $i (0 .. $#args) {
       return $1 if $args[$i] =~ $REPO_ATTACHED;
       return $args[$i + 1] // $UNKNOWN if $args[$i] =~ $REPO_FLAG;

@@ -108,6 +108,7 @@ These parts work in some tools only:
 | Part | Works in | In the others |
 |---|---|---|
 | Merging and releasing after your "merge" | Claude Code, Codex and Grok | Antigravity: ready, not yet tested by us in a real Antigravity session. [What counts as your word](refusals.md#merging) |
+| The reader with no tools that `/approve-ship` and `/auto-ship` give other people's cards and comments to (`read-item`, `read-talk`) | Claude Code and Codex, each through its own command | Grok and Antigravity need the `claude` command, else the run stops. Codex needs a version that can turn its shell off. With `tracker.show` as an `agent:` line the reader is an agent with one tool, the tracker's read tool |
 | Approving once: "yes" to the agent's question, and an approval that stays after a later message | Claude Code, also inside T3 Code | Codex, Grok and Antigravity: only your latest message counts. Their records hold your messages, not the question before them |
 | `round-limit`, `next-step`, `cleanup-handback`, `leftovers`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
@@ -117,7 +118,13 @@ These parts work in some tools only:
 | Your own names for skills | Claude Code | Type the kit's name |
 | Private project files | Claude Code is sure to read them | The kit writes its section to `CLAUDE.local.md` in every tool. Choose committed files in `/scaffold` instead, so the section is in `AGENTS.md` |
 | Limited helpers | Claude Code | Some helpers, such as the one that looks things up, can only read in Claude Code. Elsewhere a helper gets the same instructions but not the limit |
+| A parent's slices built by their own workers in `/approve-ship` and `/auto-ship` (`slice-run`) | Claude Code, and T3 Code | Codex outside T3 Code, Grok and Antigravity build the slices one after the other in one session |
+| Text written by others stays out of a ship run after the change request is watched | Claude Code, Codex, Grok and Antigravity outside T3 Code | In T3 Code the wake message may quote comments of the change request. The session acts only on `read-talk`'s fields, but the quoted text still reaches it |
 | `autoloop` | Claude Code and Codex | Type `/build` and `/playtest` yourself |
+| The autoloop building each slice on its own | Claude Code sessions, and Codex when the loop is started inside T3 Code | Codex outside T3 Code builds all slices in one session. Codex elsewhere, Grok and Antigravity refuse `/build <N> slice:<id>` with one line. The T3 Code workers are not yet tested by us in real T3 Code |
+| Slices of an item that run by themselves (`kit-bin/slices/slice-run`) | Claude Code sessions, and T3 Code threads with the provider you name. The T3 runner and workers on other providers are not yet tested by us in real T3 Code | Grok, Antigravity and Codex outside T3 Code have no runner of their own. Build the slices with `/build` |
+| One slice per `/build` session with the autoloop off (`/build <N> slice:<id>`) | Claude Code (terminal and T3 Code), and Codex inside T3 Code | Codex outside T3 Code, Grok and Antigravity build every slice in one session and refuse `slice:<id>` |
+| The closing lines for an item with two or more slices (`kit-bin/slices/parent-command`): the ship command, and `/build <N> slice:<id>` for the first slice | Claude Code, and Codex inside T3 Code | Codex outside T3 Code gets the ship command alone. Grok and Antigravity get `/build <N>` for the full scope: they have no ship lead and no one-slice build |
 | `/build` stopping to ask when its session runs on a model above the middle tier | Claude Code. In Codex only for a higher model, not for a higher effort | Grok has one model for both tiers. In Antigravity this is untested |
 
 `autoloop` in Codex can't use a task tracker that your agent reaches through an MCP server. Run `$build` and `$playtest` yourself for such a project.

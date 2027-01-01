@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# May /auto-ship merge this change into the dev branch without a question? The rule is docs/blast-radius.md, section 9.
+# Usage: kit/bin/ship/one-way-ask N --base REF --head SHA
+#   N is the item whose <private_dir>/features/N-*/item.md holds the door; the change is what --head changed since it left
+#   --base.
+#   Exit 0 with one line: `two-way`, or `one-way, effect in production: <what a revert does not restore>`.
+#   Exit 1 with one line `ask: <why>`: no final `Door:` line (a guess is none); a one-way door whose line names no
+#   reason, because the release could not show what a revert does not restore; a one-way door with no
+#   `One-way effect: production (<why>)` line under it, or with one that says merge or unclear; a one-way door in a project
+#   with no dev branch separate from production; or, whatever item.md says, a migration that removes or rewrites stored
+#   data. A migration is a changed file under a folder named migrations, migration or migrate, or a .sql file that matches
+#   the adapter's `one_way_paths`. Its down section and down files do not count.
+#   Exit 2: a usage error, no handoff folder or several, an unreadable item.md or adapter, a ref that is not a commit, a
+#   missing jq or perl, outside a git worktree.
+set -uo pipefail
+source "$(dirname "$0")/../lib.sh"
+readonly EXIT_ASK=1
+readonly EXIT_USAGE=2
+readonly HELP_LINES='2,/^set /{/^#/p;}'
+readonly FLAG_AND_VALUE=2
+# the field of a diff's hunk header that names the added lines, as +start,count
+readonly HUNK_START=1
+readonly HUNK_COUNT=2
+readonly OPT_BASE=--base
+readonly OPT_HEAD=--head
+readonly TOOL=one-way-ask
+readonly ITEM_FILE=item.md
+readonly KEY_PROD_BRANCH=.environments.prod.branch
+readonly KEY_ONE_WAY_PATHS='.one_way_paths // [] | if type == "array" and all(.[]; type == "string") then .[] else error("shape") end'
+readonly EFFECT_KEY='One-way effect:'
+readonly EFFECT_PRODUCTION_RE='^One-way effect: production \(.+\)$'
+readonly EFFECT_MERGE_RE='^One-way effect: merge( |$)'
+readonly EFFECT_UNCLEAR_RE='^One-way effect: unclear( |$)'
+readonly OUT_TWO_WAY=two-way
+readonly OUT_PRODUCTION='one-way, effect in production: '
+readonly NO_REASON='its door line names no reason'
+readonly USAGE="usage: one-way-ask N --base REF --head SHA"
+
+case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+ask() { echo "ask: $*"; exit "$EXIT_ASK"; }
+n="" base="" head=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    "$OPT_BASE") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "$OPT_BASE needs a ref"; base="$2"; shift "$FLAG_AND_VALUE" ;;
+    "$OPT_HEAD") [ $# -ge "$FLAG_AND_VALUE" ] && [ -n "$2" ] || die "$OPT_HEAD needs a commit"; head="$2"; shift "$FLAG_AND_VALUE" ;;
+    -*) die "unknown argument: $1 ($USAGE)" ;;
+    *) [ -z "$n" ] || die "one item id only ($USAGE)"; n="$1"; shift ;;
+  esac
+done
+[ -n "$n" ] && [ -n "$base" ] && [ -n "$head" ] || die "$USAGE"
+valid_item_id "$n" || die "'$n' is not an item id"
+command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
+command -v perl >/dev/null 2>&1 || die "perl is required"
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree"
+for ref in "$base" "$head"; do
+  git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || die "'$ref' is not a commit here"
+done
+dir="$(handoff_dir "$TOOL" "$n")"; rc=$?
+[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+[ "$rc" -eq 0 ] || die "no handoff folder for item $n"
+item="$dir/$ITEM_FILE"
+[ -f "$item" ] && [ -r "$item" ] || die "cannot read $item"
+cfg="$(project_config)"
+globs=""
+if [ -n "$cfg" ]; then
+  globs="$(jq -r "$KEY_ONE_WAY_PATHS" "$cfg" 2>/dev/null)" || die "cannot read $cfg (one_way_paths is an array of strings)"
+fi
+
+# is_migration PATH
+is_migration() {
+  local lower glob
+  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "/$lower" in */migrations/* | */migration/* | */migrate/*) return 0 ;; esac
+  case "$lower" in *.sql) ;; *) return 1 ;; esac
+  while IFS= read -r glob; do
+    # shellcheck disable=SC2053  # the glob is meant to match as a pattern
+    [ -n "$glob" ] && [[ $1 == $glob ]] && return 0
+  done <<<"$globs"
+  return 1
+}
+is_down_file() { [[ /$1 =~ [/.]down\.[^/.]+$ ]]; }
+
+# destroys PATH: 0 when an added line of the migration, outside its down section, removes or rewrites stored data.
+destroys() {
+  local added
+  added="$(git -C "$top" diff -U0 --text --no-renames --no-color --no-ext-diff --no-textconv "$base...$head" -- ":(literal)$1" |
+    awk -v s="$HUNK_START" -v c="$HUNK_COUNT" '/^@@ / { split($3, at, ","); start = substr(at[s], length("+") + 1); count = (at[c] == "") ? 1 : at[c]; for (i = 0; i < count; i++) print start + i }')" ||
+    die "cannot read the diff of $1"
+  [ -n "$added" ] || return 1
+  git -C "$top" show "$head:$1" | ADDED="$added" FILE="$1" perl -e '
+    my %added = map { $_ => 1 } split /\s+/, $ENV{ADDED};
+    my $sql = $ENV{FILE} =~ /\.sql$/i;
+    my ($text, @starts, $down, $indent) = ("");
+    my $number = 0;
+    while (my $line = <STDIN>) {
+      $number++;
+      $line =~ tr/\0\r//d;
+      if ($sql) {
+        if ($line =~ /^\s*--\s*(?:\+goose\s+|\+migrate\s+|migrate:)(up|down)\b/i) { $down = lc($1) eq "down"; }
+      } else {
+        my ($lead) = $line =~ /^([ \t]*)/;
+        # a down block ends at the next line that is not indented further and does not open or close it
+        if ($down && $line =~ /\S/ && length($lead) <= $indent) {
+          next if $line =~ /^\s*(?:[\})\]]+[;,]?|end)\s*$/;
+          $down = 0 unless $line =~ /^\s*\{/;
+        }
+        if (!$down && $line =~ /\bexports\.down\b|\bfunction\s+down\b|^\s*def\s+(?:self\.)?down\b/
+            && $line !~ /\bexports\.up\b|\bfunction\s+up\b|\bdef\s+(?:self\.)?up\b/) {
+          ($down, $indent) = (1, length($lead));
+          # a whole method on one line opens no block
+          $down = 0, next if $line =~ /^\s*def\b.*\bend\s*$/;
+        }
+      }
+      next if $down;
+      push @starts, [length($text), $number];
+      $text .= $line;
+    }
+    my @patterns = (
+      qr/\bdrop\s+(?:table|column|schema|database)\b/i,
+      qr/\btruncate\b/i,
+      qr/\bdelete\s+from\b/i,
+      qr/\bupdate\b(?!\s+(?:set\s+(?:null|default)|cascade|restrict|no\s+action)\b)[^;]*?\bset\b/i,
+      qr/\balter\s+column\b[^;,]*?\b(?:type|set\s+data\s+type)\b/i,
+      qr/\brename\s+(?:column|table)\b/i,
+      qr/\balter\s+table\b[^;]*?\brename\b(?!\s+(?:constraint|index)\b)/i,
+      qr/\balter\s+table\b[^;]*?\bdrop\b(?!\s+(?:constraint|default|not|index|key|primary|foreign|check|identity|expression|trigger)\b)/i,
+      qr/\b(?:drop_?column|drop_?table|rename_?column|remove_?column|change_?column|alter_?column|rename_?table)(?:s|_?if_?exists)?\b/i,
+    );
+    sub line_at { my $at = shift; my $n = 0; for (@starts) { last if $_->[0] > $at; $n = $_->[1] } return $n }
+    for my $re (@patterns) {
+      while ($text =~ /$re/g) {
+        my ($from, $to) = (line_at($-[0]), line_at($+[0] - 1));
+        for (@starts) { exit 0 if $_->[1] >= $from && $_->[1] <= $to && $added{$_->[1]} }
+      }
+    }
+    exit 1'
+}
+
+git -C "$top" merge-base "$base" "$head" >/dev/null 2>&1 || die "no merge base of $base and $head"
+# the list goes through a file: a variable cannot hold the NUL bytes that keep any file name whole
+list="$(mktemp)" || die "no temp file"
+trap 'rm -f "$list"' EXIT
+git -C "$top" diff --name-only -z --no-renames --diff-filter=d "$base...$head" >"$list" || die "cannot read the diff"
+
+door_line="$(final_door "$item")" || ask "item.md has no final Door line (a guess is none)"
+door="${door_line#*:}"
+
+while IFS= read -r -d '' path; do
+  is_migration "$path" && ! is_down_file "$path" || continue
+  destroys "$path"; rc=$?
+  [ "$rc" -ne 0 ] || ask "the migration $path removes or rewrites stored data"
+  [ "$rc" -eq 1 ] || die "cannot check the migration $path"
+done <"$list"
+
+case "$door" in "$LIB_DOOR_ONE_WAY"*) ;; *) echo "$OUT_TWO_WAY"; exit 0 ;; esac
+effects="$(tail -n +$((${door_line%%:*} + 1)) "$item" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep "^$EFFECT_KEY")"
+[ -n "$effects" ] || ask "one-way, and item.md has no '$EFFECT_KEY' line under its final Door line"
+! grep -qE "$EFFECT_MERGE_RE" <<<"$effects" || ask "one-way, and the effect starts at the merge: $(head -n 1 <<<"$effects")"
+! grep -qE "$EFFECT_UNCLEAR_RE" <<<"$effects" || ask "one-way, and when the effect starts is unclear: $(head -n 1 <<<"$effects")"
+! grep -qvE "$EFFECT_PRODUCTION_RE" <<<"$effects" || ask "one-way, and the '$EFFECT_KEY' line says none of production (<why>), merge or unclear"
+dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+prod="$(project_key "$KEY_PROD_BRANCH")"
+[ -n "$dev" ] && [ "$dev" != "${prod:-$LIB_DEFAULT_BRANCH}" ] || ask "one-way, and the project has no dev branch separate from production"
+what="$(door_reason "$door")"
+[ -n "$what" ] || ask "one-way, and $NO_REASON"
+echo "$OUT_PRODUCTION$what"

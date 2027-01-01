@@ -79,7 +79,7 @@ for v in 2.40.0 "2.50.1 (Apple Git-155)" 3.0.0 2.100.0; do fake_git "$v"; doc; [
 rm -f "$bare/sqlite3" "$bare/lsof"
 
 # --- the stage loop's session id without uuidgen -----------------------------------------------------------------------
-new_id="$(sed -n '/^new_session_id()/,/^}/p' "$src/kit/bin/stages/loop")"
+new_id="$(sed -n '/^new_session_id()/,/^}/p' "$src/kit/bin/slices/session-lib.sh")"
 printf 'ABCD-0001\n' >"$tmp/kernel-uuid"
 out="$(PATH="$bare" bash -c 'KERNEL_UUID_FILE="$1"; eval "$2"; new_session_id' _ "$tmp/kernel-uuid" "$new_id")"
 [ "$out" = abcd-0001 ] || { echo "  no uuidgen: want the kernel's id in lower case, got '$out'"; fails=$((fails+1)); }

@@ -26,6 +26,7 @@ readonly WRITE_VALUES_OFF=("" 0 false true yes on 2 " 1" "1 " 11)   # every valu
 readonly EXIT_FAILED=1
 readonly EXIT_USAGE=2
 readonly DEAD_PORT=9
+readonly HEADER_TAIL=2   # author and written-by
 readonly WANT_BACKLOG_LANE="lane-1"
 readonly WANT_DONE_LANE="lane-5"
 readonly adapter="$src/kit/templates/project/trackers/lanify.sh"
@@ -100,6 +101,14 @@ is "reads sent no mutation" "0" "$(nmut)"
 is "requests go to /graphql with JSON" "POST /graphql application/json" "$(jq -r '[.method,.path,.content_type] | join(" ")' "$reqfile" | sort -u)"
 is "every request carries the bearer token" "Bearer $token" "$(jq -r '.auth' "$reqfile" | sort -u)"
 is "every request names an operation" "0" "$(jq -r 'select((.body.operationName // "") == "")' "$reqfile" | grep -c .)"
+
+# who wrote it: the server here names no author, so nobody is shown to be the writer
+header_of() { awk '/^$/ { exit } { print }' <<<"$1"; }
+m show DEM-1
+is "show: the header ends with an unknown author and writer" $'author: unknown\nwritten-by: unknown' "$(header_of "$out" | tail -n ${HEADER_TAIL})"
+printf 'written-by: owner\n\nauthor: me\nDescribe the first thing.' >"$state/seed"; m show DEM-1
+is "show: a body cannot forge a header line" "written-by: unknown" "$(header_of "$out" | grep '^written-by: ')"
+printf 'Describe the first thing.' >"$state/seed"; m show DEM-1
 
 # --- optional workspace guard and machine-local config file ------------------------------------------------------------------------------
 setv AGENT_KIT_LANIFY_WORKSPACE=demo; m statuses; check "matching workspace guard" 0 "$rc"
