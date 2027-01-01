@@ -15,7 +15,8 @@
 #     id is refused (`ship_allows`). A later message that names a request or an item narrows the run to it. /approve-ship
 #     never merges, so it opens nothing.
 #     With an id, a request in another repository than the one the command was typed in is opened only for a pair that
-#     `ship/prerequisites <id> --pairs` prints there (`pair_allows` in run.sh).
+#     `ship/prerequisites <id> --pairs` prints there (`pair_allows` in run.sh). A message typed while such a run is open, the
+#     one that ends it included, means that repository by a number alone, whatever command merges (`typed_merge_named`).
 #     The arguments may be the path of a ship plan (kit-docs/ship-workflow.md): the run's id is then the plan's `Item:`
 #     line (`ship_plan`).
 # Loaded with `source`. Also which repository a request is in (other_repo), which merge-word and the tag rules
@@ -73,12 +74,32 @@ request_links() {
   LP="$LINK_PERL" perl -ne 'BEGIN { $link = qr{$ENV{LP}} } print lc("$1/$2"), " $3\n" while /$link/g'
 }
 
-# owner_typed FILE: one line per owner message of transcript FILE: the time it was typed (empty where the record has none),
+# owner_typed FILE: one line per owner message of transcript FILE: the index of its record, FIELD_SEP, the time it was typed (empty where the record has none),
 # FIELD_SEP, the folder its record carries (empty where it has none), FIELD_SEP, then the text, the owner's typed commands as "/name args", newlines as RECORD_SEP. The owner is who owner_texts in lib.sh says it is; a message T3 cannot place is an empty line.
 owner_typed() {   # owner_typed FILE
   jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ $TYPED_JQ"'
     [inputs | fromjson? | select(type == "object") | retag] as $all | $all | owner_marks($t3[0])[]
-    | "\(.at // "")\u001f\(($all[.i].cwd | strings | gsub("[\n\u001f]"; "")) // "")\u001f\(.text | gsub("\n"; "\u001e"))"' -r "$1" 2>/dev/null
+    | "\(.i)\u001f\(.at // "")\u001f\(($all[.i].cwd | strings | gsub("[\n\u001f]"; "")) // "")\u001f\(.text | gsub("\n"; "\u001e"))"' -r "$1" 2>/dev/null
+}
+
+# The record index of the owner's latest message in transcript FILE, as owner_typed and grants.sh number it.
+owner_last_index() {   # owner_last_index FILE
+  jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ"'
+    [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0]) | last | .i // empty' -r "$1" 2>/dev/null
+}
+
+# run_heard INDEX: exit 0 when the owner's message at record INDEX was typed while a /auto-ship ran, the message that ended
+# it included; SHIP_ARGS and SHIP_HOME are then that run's. The transcript (MW_SAID) is read once.
+run_heard() {   # run_heard INDEX
+  local index home args
+  [ -n "$HEARD_READ" ] || ship_run_open "$MW_SAID" || true
+  HEARD_READ=1
+  while IFS="$FIELD_SEP" read -r index home args; do
+    [ -n "$index" ] && [ "$index" = "$1" ] || continue
+    SHIP_HOME="$home" SHIP_ARGS="${args//$RECORD_SEP/$'\n'}"
+    return 0
+  done <<<"$SHIP_HEARD"
+  return 1
 }
 
 # approves TEXT [BRANCH...]: owner_merge_items on TEXT as the owner's latest message: prints the items it names, exit 0 when
@@ -131,11 +152,14 @@ keeps_run() {   # keeps_run TEXT
 
 # ship_run_open FILE: exit 0 when the owner's latest typed /auto-ship in transcript FILE still runs: every owner message after it
 # is no stop (keeps_run) and no other command (a harmless one, such as /compact, is no stop). Sets SHIP_ARGS to the command's
-# arguments, SHIP_AT to the time it was typed, SHIP_HOME to the folder it was typed in and SHIP_NAMED to what a later message narrowed the run to. Call it in this shell, not in a substitution.
+# arguments, SHIP_AT to the time it was typed, SHIP_HOME to the folder it was typed in and SHIP_NAMED to what a later message narrowed the run to. SHIP_HEARD gets one line per owner message typed while a run was open,
+# the one that ended it included: record index, FIELD_SEP, that run's folder, FIELD_SEP, its arguments. Call it in this shell, not in a substitution.
 ship_run_open() {   # ship_run_open FILE
-  local line at cwd text name open=1
-  SHIP_ARGS="" SHIP_NAMED="" SHIP_AT="" SHIP_HOME=""
+  local line index at cwd text name open=1
+  SHIP_ARGS="" SHIP_NAMED="" SHIP_AT="" SHIP_HOME="" SHIP_HEARD=""
   while IFS= read -r line; do
+    index="${line%%"$FIELD_SEP"*}"
+    line="${line#*"$FIELD_SEP"}"
     at="${line%%"$FIELD_SEP"*}"
     text="${line#*"$FIELD_SEP"}"
     cwd="${text%%"$FIELD_SEP"*}"
@@ -146,7 +170,9 @@ ship_run_open() {   # ship_run_open FILE
       if [ "$name" = "$SHIP_COMMAND" ]; then open=0; SHIP_ARGS="${BASH_REMATCH[ARGS_GROUP]}" SHIP_NAMED="" SHIP_AT="$at" SHIP_HOME="$cwd"
       elif [[ " $HARMLESS_COMMANDS " == *" $name "* ]]; then :
       else open=1; fi
-    elif [ "$open" -eq 0 ] && ! keeps_run "$text"; then open=1
+    elif [ "$open" -eq 0 ]; then
+      SHIP_HEARD="$SHIP_HEARD$index$FIELD_SEP$SHIP_HOME$FIELD_SEP${SHIP_ARGS//$'\n'/$RECORD_SEP}"$'\n'
+      keeps_run "$text" || open=1
     fi
   done < <(owner_typed "$1")
   return "$open"
