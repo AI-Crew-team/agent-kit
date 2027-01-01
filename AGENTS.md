@@ -13,6 +13,7 @@ The kit is developed, tested and released in this repository. It is written for 
 ## Tests
 
 - While working, run only the affected suites: `bin/tests-affected` (`--list` shows them). A commit runs no suite.
+- A pull request into `main` runs the affected hook suites (`kit/hooks/*/test.sh`) on GitHub, on the commit the merge would make: the check `hook tests` (`bin/hook-check`). So for a pull request, run the others here with `bin/tests-affected --non-hooks`, once, on the final commit. Without a pull request, run them all.
 - `bin/hook-inputs.tsv` says which kit files each hook reads, so a change to a shared file runs the right hook suites. A new hook gets a row, or `bin/tests-affected` stops. A new file that a hook or its tool loads gets one too, and nothing tells you when that row is missing: a change to the file then runs no hook suite.
 - The full run happens at a release: pushing a tag runs every suite without a valid pass on that commit (`bin/release-gate`) and refuses the push when one fails.
 - Suites live one folder deep by area (`tests/<area>/*.test.sh`). `tests/live/` calls real services and runs only at a tag. `tests/launcher.test.sh` and `tests/package.test.sh` test the installer and the Windows package.

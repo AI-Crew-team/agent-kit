@@ -80,5 +80,41 @@ done
 most="$(most_seen 'side-*')"
 [ "$most" -le $((SUITES_SIDE_BY_SIDE * SIDE_BY_SIDE_JOBS)) ] || { echo "  side by side: $most cases at once"; fails=$((fails+1)); }
 
+# case_names, case_start and cases_finish, in a suite of their own whose cases are the functions given on stdin.
+# Arguments: library, result folder, prefix of the cases.
+cat >"$tmp/dispatch.sh" <<'SUITE'
+set -uo pipefail
+source "$1"
+fails=0
+eval "$(cat)"
+cases="$(case_names "$3")" || exit 1
+for f in $cases; do case_start "$2" "$f" "$f"; done
+cases_finish "$2"
+echo "failures: $fails"
+[ "$fails" -eq 0 ]
+SUITE
+# dispatch LABEL EXIT TEXT CODE [VAR=value]
+dispatch() {
+  local label="$1" want="$2" text="$3" code="$4" out; shift; shift; shift; shift
+  rm -rf "$tmp/res"; mkdir "$tmp/res"
+  out="$(env "$@" bash "$tmp/dispatch.sh" "$CASES_LIB" "$tmp/res" c_ 2>&1 <<<"$code")"; check "$label" "$want" $?
+  contains "$label" "$text" "$out"
+}
+readonly GOOD='c_one() { echo fine; }; '
+dispatch "cases that pass" 0 "failures: 0" "$GOOD c_two() { false; }"
+dispatch "no case is found" 1 "no function starts with c_" 'other() { :; }'
+dispatch "a failure line" 1 "failures: 2" "$GOOD c_bad() { echo '  one'; echo '  two'; }"
+dispatch "a case that is killed" 1 "c_dead: stopped before its end" "$GOOD c_dead() { echo begun; sh -c 'kill -KILL \$PPID'; }"
+dispatch "a case that leaves early with exit 0" 1 "c_gone: stopped before its end" "$GOOD c_gone() { exit 0; }"
+out="$(bash -c 'set -u; fails=0; source "$1"; cases_finish "$2"; echo "failures: $fails"' _ "$CASES_LIB" "$tmp" 2>&1)"
+contains "nothing was started" "no case was started" "$out"; contains "nothing was started" "failures: 1" "$out"
+readonly OWN_LIMIT=3
+one="c_@() { : >\"$tmp/own/@\"; ls \"$tmp/own\" | wc -l >\"$tmp/own-seen/@\"; sleep $CASE_SECONDS; rm \"$tmp/own/@\"; }"
+code=""; for n in $(seq "$CASES"); do code="$code${one//@/$n}"$'\n'; done
+mkdir -p "$tmp/own" "$tmp/own-seen"
+dispatch "a limit of the suite's own" 0 "failures: 0" "CASES_LIMIT=$OWN_LIMIT; $code" AGENT_KIT_SUITE_JOBS=1
+is "a limit of the suite's own: the most at once" "$OWN_LIMIT" "$(cat "$tmp"/own-seen/* | sort -n | tail -1 | tr -d ' ')"
+dispatch "a limit from the environment does not count" 0 "failures: 0" "$GOOD" CASES_LIMIT=0
+
 [ "$fails" -eq 0 ] || exit 1
 exit 0

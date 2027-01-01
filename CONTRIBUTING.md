@@ -10,7 +10,7 @@ A pull request needs one approval before it can be merged into `main`. Only an o
 
 1. [Set up a clone](AGENTS.md#set-up-a-clone) and make a branch from `main`, named like `fix/keep-existing-brain`.
 2. Keep the change to one thing, and add a test that fails without it.
-3. Run the tests your change affects: `bin/tests-affected`.
+3. Run the tests your change affects: `bin/tests-affected --non-hooks`. The tests of the hooks run on GitHub, as the check `hook tests` of your pull request. `bin/tests-affected` runs both here.
 4. Add a line to `CHANGELOG.md` when users will notice the change.
 5. Open a [pull request](https://github.com/AI-Crew-team/agent-kit/pulls) into `main` that says what changed and how you tested it.
 

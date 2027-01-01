@@ -1,0 +1,34 @@
+# Runs the hook suites a pull request affects, on the commit that the merge would make. The job's name is the name of the check
+# that the rules of main ask for, so it runs on every request, also when no hook is affected: a check that never reports blocks the
+# merge. The work is in bin/hook-check. The runner has no secrets, and the token can only read.
+name: hook-tests
+on:
+  pull_request:
+    branches: [main]
+    # edited: a request that is moved to main from another branch has no other event
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+permissions:
+  contents: read
+concurrency:
+  group: hook-tests-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  hooks:
+    name: hook tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The affected hook suites
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          AGENT_KIT_SUITE_JOBS: 2
+        run: bin/hook-check "$BASE"

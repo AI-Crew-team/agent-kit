@@ -60,7 +60,6 @@ readonly WANT_MOMENT_KEYS=10
 readonly NOTE_TOUCH_STAMP=202001010000
 readonly SIBLING_TOUCH_STAMP=202001020000
 readonly OPEN_DIR_MODE=755
-readonly FAILED_CASE_TAIL_LINES=5
 readonly COPY_NOTE_LINE=5
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
@@ -1213,23 +1212,10 @@ is "plan order: the plan lists the steps in the order they ran" "$run_order" "$p
 
 # --- run the cases side by side, a few at a time (lib/cases.sh): each has its own folders and logs; a failure line starts with two spaces
 steps_list="target generator answers kit-files install stack-check commit dev-branch check-commit remote-created pushed tracker-setup"
-names=""; pids=""
-for f in $(compgen -A function | grep '^t_'); do
-  case_slot
-  ( "$f"; : >"$tmp/res/$f.done" ) >"$tmp/res/$f" 2>&1 &
-  pids="$pids $!"; names="$names $f"; case_pids="$case_pids $!"
-done
-for s in $steps_list; do
-  case_slot
-  ( matrix_case "$s"; : >"$tmp/res/m-$s.done" ) >"$tmp/res/m-$s" 2>&1 &
-  pids="$pids $!"; names="$names m-$s"; case_pids="$case_pids $!"
-done
-for p in $pids; do wait "$p"; done
-for f in $names; do
-  n="$(grep -c '^  ' "$tmp/res/$f" || true)"
-  if [ "$n" -gt 0 ]; then echo "  -- ${f#t_}:"; cat "$tmp/res/$f"; fails=$((fails + n)); fi
-  [ -f "$tmp/res/$f.done" ] || { echo "  -- ${f#t_}: the case stopped before its end:"; tail -n "$FAILED_CASE_TAIL_LINES" "$tmp/res/$f"; fails=$((fails + 1)); }
-done
+cases="$(case_names t_)" || exit 1
+for f in $cases; do case_start "$tmp/res" "$f" "$f"; done
+for s in $steps_list; do case_start "$tmp/res" "m-$s" matrix_case "$s"; done
+cases_finish "$tmp/res"
 
 # --- the template ------------------------------------------------------------------------------------------------------------
 is "the template's agent-kit.json says mutation: false" false "$(jq -c .mutation "$tpl/agent-kit.json")"
