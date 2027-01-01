@@ -204,7 +204,7 @@ readonly CHILD_JQ='
 readonly Q_SEARCH='query ProjectTasks($projectId: ID!) { tasks(projectId: $projectId) { identifier title description done } }'
 readonly M_CREATE='mutation CreateTask($input: NewTaskInput!) { createTask(input: $input) { id identifier } }'
 readonly M_MOVE='mutation MoveTasks($ids: [ID!]!, $laneId: ID!) { moveTasks(ids: $ids, laneId: $laneId) { id identifier } }'
-readonly M_UPDATE='mutation UpdateTask($id: ID!, $revision: Int!, $input: UpdateTaskInput!) { updateTask(id: $id, revision: $revision, input: $input) { id identifier revision description } }'
+readonly M_UPDATE='mutation UpdateTask($id: ID!, $revision: Int!, $input: TaskPatchInput!) { updateTask(id: $id, revision: $revision, input: $input) { id identifier revision description } }'
 
 WORK=""        # the temporary folder
 here="$(cd "$(dirname "$0")" && pwd -P)"

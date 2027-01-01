@@ -82,6 +82,17 @@ base_env; setmode ok
 
 if [ ! -f "$adapter" ]; then echo "  lanify.sh: $adapter does not exist"; fails=$((fails+1)); fi
 
+# --- every query and mutation of the adapter fits Lanify's schema: variable types, arguments and fields (tests/lib/lanify/schema.py) -----
+readonly schema="$src/tests/lib/lanify/schema.py"
+operations=0
+while IFS= read -r line; do
+  operations=$((operations + 1))
+  name="${line%%=*}"; name="${name#readonly }"; text="${line#*=\'}"; text="${text%\'}"
+  wrong="$(python3 -I "$schema" <<<"$text" 2>&1)" || { echo "  $name does not fit Lanify's schema: $wrong"; fails=$((fails+1)); }
+done < <(grep -E "^readonly [QM]_[A-Z_]+=" "$adapter")
+[ "$operations" -gt 0 ] || { echo "  no query or mutation was found in the adapter"; fails=$((fails+1)); }
+is "every request of the adapter sends one of the checked constants" "0" "$(grep -E '^ *gql [A-Z]' "$adapter" | grep -cvE '"\$[QM]_[A-Z_]+"')"
+
 # --- reads work with writes off, and send no mutation ------------------------------------------------------------------------------------
 m show DEM-1
 check "show DEM-1 with no write variable" 0 "$rc"
