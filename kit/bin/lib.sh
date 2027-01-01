@@ -217,9 +217,11 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
-  # The kit hooks of those three tools that are no guard: their scripts, and the session reminder's member in Antigravity.
+  # The kit hooks of those three tools that are no guard: their scripts, and their members in Antigravity.
   # shellcheck disable=SC2034  # read by install
   readonly LIB_REMINDER_HOOKS=lanify-reminder LIB_REMINDER_RUN=hooks/lanify-reminder/run.sh LIB_ANTIGRAVITY_REMINDER=agent-kit-lanify
+  # shellcheck disable=SC2034  # read by install
+  readonly LIB_STOP_HOOKS=leftovers LIB_STOP_RUN=hooks/leftovers/run.sh LIB_ANTIGRAVITY_STOP=agent-kit-leftovers
   # Grok: its hooks file of the kit's own, the settings file that holds its permission rules and shell variables, and where
   # the kit writes in it.
   # shellcheck disable=SC2034  # read by install, update and doctor

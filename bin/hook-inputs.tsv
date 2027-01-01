@@ -12,6 +12,9 @@ command-guard	runtime	kit/bin/lib.sh
 command-guard	runtime	kit/hooks/agy-guard/denied.pl
 command-guard	runtime	kit/hooks/bg-job/
 command-guard	runtime	kit/hooks/kill-guard/
+command-guard	runtime	kit/hooks/leftovers/record.sh
+command-guard	runtime	kit/hooks/leftovers/session.pl
+command-guard	runtime	kit/hooks/leftovers/state.sh
 command-guard	runtime	kit/hooks/merge-word/
 command-guard	runtime	kit/hooks/push-guard/
 command-guard	runtime	kit/hooks/temp-rm/
@@ -30,6 +33,7 @@ leftovers	runtime	kit/bin/landing/removal-setting.sh
 leftovers	runtime	kit/bin/landing/task-files-lib.sh
 leftovers	runtime	kit/bin/lib.sh
 leftovers	runtime	kit/bin/stages/tracker-lib.sh
+leftovers	test	kit/hooks/command-guard/
 merge-word	runtime	kit/bin/gates/reviewed
 merge-word	runtime	kit/bin/gates/ship-plan
 merge-word	runtime	kit/bin/gates/spec-approved

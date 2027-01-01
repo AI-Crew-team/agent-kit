@@ -12,20 +12,20 @@
 #   --target codex (DIR is a Codex home, e.g. ~/.codex or CODEX_HOME) writes AGENTS.md (the claude render), links
 #   kit-bin, kit-docs, kit-agents and the skills whose metadata.tools has codex (kit, brain), and renders
 #   DIR/rules/kit.rules from kit/settings/claude/deny.json (one forbidden prefix rule per Bash deny entry). It merges
-#   kit/settings/codex/*.json into DIR/hooks.json: the guard (hooks/command-guard) and hooks/lanify-reminder. Codex skips each
+#   kit/settings/codex/*.json into DIR/hooks.json: the guard (hooks/command-guard), hooks/lanify-reminder and hooks/leftovers. Codex skips each
 #   until the person trusts it with /hooks. No rendered agents, CLAUDE.md, settings or config.toml; --project is refused. With a
 #   brain it also keeps one BRAIN_DIR line in DIR/.env, which Codex loads; other lines there are left alone.
 #   --target antigravity (DIR is the Gemini folder, ~/.gemini) writes config/AGENTS.md (the claude render plus an
 #   Antigravity section), links config/kit-bin, config/kit-docs, config/kit-agents and config/skills/<name> for the skills
 #   whose metadata.tools has antigravity (kit, brain), and merges the deny list, as command() and read_file() rules, into
 #   antigravity-cli/settings.json. Entries with no such form are printed: the guard hook enforces them. It also merges
-#   kit/settings/antigravity/*.json into config/hooks.json: that hook (hooks/command-guard) and hooks/lanify-reminder. --project is refused.
+#   kit/settings/antigravity/*.json into config/hooks.json: that hook (hooks/command-guard), hooks/lanify-reminder and hooks/leftovers. --project is refused.
 #   When DIR is ~/.gemini it also merges them into config/hooks.json of every T3 Code Antigravity folder that has a config/
 #   (<T3HOME>/<userdata|dev>/providers/antigravity/<64 hex>), because T3 Code runs agy with --gemini-dir there. Those
 #   files are recorded by absolute path; install never makes a T3 folder, and --uninstall takes the kit's entries out again.
 #   --target grok (DIR is a Grok home, ~/.grok or GROK_HOME) writes AGENTS.md (the claude render), links kit-bin, kit-docs,
 #   kit-agents and the skills whose metadata.tools has grok (kit, brain), and merges kit/settings/grok/*.json into
-#   DIR/hooks/agent-kit.json: the guard hook and hooks/lanify-reminder. In DIR/config.toml it adds the deny list to permission.deny and, with a brain,
+#   DIR/hooks/agent-kit.json: the guard hook, hooks/lanify-reminder and hooks/leftovers. In DIR/config.toml it adds the deny list to permission.deny and, with a brain,
 #   sets env.BRAIN_DIR (bin/toml-entries.pl; every other byte stays, and the file is never backed up: it may hold keys).
 #   Entries Grok has no rule for are printed: the guard hook enforces them. --project is refused.
 #
@@ -373,7 +373,7 @@ lib_say "install: $profile$([ "$dry" -eq 1 ] && echo ' (dry run)')$([ "$uninstal
 if [ "$target" = "$TARGET_CODEX" ] && [ "$uninstall" -eq 0 ]; then
   say "· by hand: run a Codex session once to confirm AGENTS.md and the skills load (README, Codex section)"
   [ ! -d "$kit/$LIB_CODEX_SETTINGS_FOLDER" ] ||
-    say "· by hand: in a Codex session run /hooks and trust the kit's guard (command-guard) and its session reminder (lanify-reminder); Codex skips each until then"
+    say "· by hand: in a Codex session run /hooks and trust the kit's guard (command-guard), its session reminder (lanify-reminder) and its cleanup check (leftovers); Codex skips each until then"
 fi
 if [ "$target" = "$TARGET_GROK" ] && [ "$uninstall" -eq 0 ]; then
   say "· by hand: run a Grok session once to confirm AGENTS.md, the skills and the deny list load (README, Grok section)"
@@ -780,13 +780,15 @@ while IFS= read -r pair; do
   # What the file holds before the merge: in a T3 file, the kit's guard command comes out of a group it shares.
   unmixed="$current"
   case "$name" in /*)
-    # In a T3 file the guard and the session reminder of any release are the kit's own, recorded or not (a rollback forgets them).
+    # In a T3 file the guard, the session reminder and the cleanup check of any release are the kit's own, recorded or not (a rollback forgets them).
     had="$(jq --argjson mine "$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" --arg m "$LIB_ANTIGRAVITY_REMINDER" \
-      --arg remind "$LIB_REMINDER_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ"'
+      --arg remind "$LIB_REMINDER_RUN" --arg e "$LIB_ANTIGRAVITY_STOP" --arg stop "$LIB_STOP_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ"'
       (((try .[$g].PreToolUse catch null) // []) | if type == "array" then
         map(select(((.hooks // []) | length) > 0 and all(.hooks[]?; (.command // "") | contains($run)))) | map({path: [$g, "PreToolUse"], item: .}) else [] end)
       + (((try .[$m].SessionStart catch null) // []) | if type == "array" then
-        map(select(type == "object" and ((.command // "") | kit_command($remind)))) | map({path: [$m, "SessionStart"], item: .}) else [] end)' <<<"$current")" \
+        map(select(type == "object" and ((.command // "") | kit_command($remind)))) | map({path: [$m, "SessionStart"], item: .}) else [] end)
+      + (((try .[$e].Stop catch null) // []) | if type == "array" then
+        map(select(type == "object" and ((.command // "") | kit_command($stop)))) | map({path: [$e, "Stop"], item: .}) else [] end)' <<<"$current")" \
       '. + $mine | unique' <<<"$had")"
     unmixed="$(jq --arg g "$LIB_ANTIGRAVITY_GUARD" --arg run "$LIB_GUARD_RUN" --arg tool "$TARGET_ANTIGRAVITY" "$KIT_COMMAND_JQ$UNMIX_GUARD_JQ" <<<"$current")" ;;
   esac
@@ -807,7 +809,7 @@ while IFS= read -r pair; do
       . as $file | [($r | split(" "))[] | . as $p | select(any($file | .. | objects | .command? | strings; kit_command($p)))] | join(" ")' <<<"$unmixed")"
     [ -z "$removed_hooks" ] || say "- $name hooks: $removed_hooks (retired hooks)"
   else cleaned="$current"; fi
-  # The command of the guard, or of the session reminder, is the kit's also when a person put a hook beside it in its group or
+  # The command of the guard, the session reminder or the cleanup check is the kit's also when a person put a hook beside it in its group or
   # changed its limit: it comes out, and the merge below adds the kit's entry again or, at uninstall, does not. A leftover guard
   # would refuse every call in Codex.
   if [ "$target" != "$TARGET_CLAUDE" ] && [ "$name" != "$ANTIGRAVITY_SETTINGS" ]; then
@@ -817,6 +819,7 @@ while IFS= read -r pair; do
     if [ "$edited" != "$EMPTY_LIST" ]; then
       noun="session reminder"
       jq -e --arg run "$LIB_GUARD_RUN" "$ITEM_COMMANDS_JQ"'any(.[]; any(item_commands[]; contains($run)))' <<<"$edited" >/dev/null && noun=guard
+      jq -e --arg run "$LIB_STOP_RUN" "$ITEM_COMMANDS_JQ"'any(.[]; any(item_commands[]; contains($run)))' <<<"$edited" >/dev/null && noun="cleanup check"
       if jq -e --argjson edited "$edited" "$LIB_DROP_HOOKS_JQ$ITEM_COMMANDS_JQ"'. as $file | any($edited[]; . as $e | item_commands as $cmds | $file | getpath($e.path) | shared_group(IN($cmds[])))' <<<"$cleaned" >/dev/null; then
         say "~ $name: took the kit's $noun out of a group that also holds a hook of yours; yours stays$([ "$target" != "$TARGET_CODEX" ] || echo ' (run /hooks in Codex and trust it again)')"
       else say "~ $name: the kit's $noun entry was changed by hand"; fi
@@ -1013,10 +1016,10 @@ else
   # shellcheck disable=SC2086  # the project globs must expand here
   hooks_json="$(for d in "$kit/$HOOKS_FOLDER"/*/ $project_hooks; do
     [ -d "$d" ] || continue   # no hooks: the glob stays literal
-    # A Claude profile runs every hook, the other targets the ones behind their guard and the session reminder.
+    # A Claude profile runs every hook, the other targets the ones behind their guard, the session reminder and the cleanup check.
     case "$target" in
       ("$TARGET_CLAUDE") ;;
-      (*) case " $LIB_GUARD_HOOKS $LIB_REMINDER_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
+      (*) case " $LIB_GUARD_HOOKS $LIB_REMINDER_HOOKS $LIB_STOP_HOOKS " in (*" $(basename "$d") "*) ;; (*) continue ;; esac
           [ -d "$kit/settings/$target" ] || continue ;;
     esac
     jq -n --arg p "${d%/}" --arg h "$(tree_hash "${d%/}")" '{path: $p, hash: $h}'

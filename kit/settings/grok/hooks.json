@@ -1,4 +1,5 @@
 {"hooks": {
   "PreToolUse": [{"hooks": [{"type": "command", "command": "bash '@KIT@/hooks/command-guard/run.sh' grok", "timeout": 60, "failClosed": true}]}],
-  "SessionStart": [{"hooks": [{"type": "command", "command": "bash '@KIT@/hooks/lanify-reminder/run.sh' grok", "timeout": 5}]}]
+  "SessionStart": [{"hooks": [{"type": "command", "command": "bash '@KIT@/hooks/lanify-reminder/run.sh' grok", "timeout": 5}]}],
+  "Stop": [{"hooks": [{"type": "command", "command": "bash '@KIT@/hooks/leftovers/run.sh' grok", "timeout": 15}]}]
 }}
