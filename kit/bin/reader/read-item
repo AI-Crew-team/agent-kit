@@ -70,10 +70,10 @@ item="$READER_WORK/item.json"   # {title, body, url, state, written_by}
 # shellcheck disable=SC2016  # $vars below are jq's
 readonly FROM_SHOW='
   split("\n") as $l
-  | (($l | to_entries | map(select(.key > 0 and .value == "")) | .[0].key) // ($l | length)) as $end
-  | $l[1:$end] as $head
+  | (($l | to_entries | map(select(.key > 0 and .value == "")) | .[0].key) // ($l | length)) as $blank
+  | $l[1:$blank] as $head
   | ([$head[] | select(startswith("written-by: "))] | length) as $claims
-  | {title: ($l[0] // ""), body: ($l[($end + 1):] | join("\n") | sub("\n+$"; "")), url: "",
+  | {title: ($l[0] // ""), body: ($l[($blank + 1):] | join("\n") | sub("\n+$"; "")), url: "",
      state: ([$head[] | select(startswith("status: ")) | ltrimstr("status: ")][0] // ""),
      written_by: (if $claims == 1 and ($head | length) > 1 and ($head[-2] | startswith("author: ")) and ($head[-1] | startswith("written-by: "))
                   then ($head[-1] | ltrimstr("written-by: ")) else "unknown" end)}'
