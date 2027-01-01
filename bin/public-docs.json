@@ -197,7 +197,7 @@
     },
     "cleanup-handback": {
       "kind": "sends-back",
-      "summary": "A reply that hands you a command to delete temporary files the agent should remove itself.",
+      "summary": "A reply that hands you a command to delete temporary files, that asks you for a yes to stop something the agent started, or that leaves a server or container it recorded still running.",
       "off": "AGENT_KIT_CLEANUP_HANDBACK"
     },
     "empty-search": {

@@ -1,64 +1,157 @@
 #!/usr/bin/env bash
-# started: records PID, start time and item for each server, preview or watcher a stage starts, so cleanup stops
-# exactly those and nothing else.
-# Usage: kit/bin/stages/started add --item N [--label TEXT] PID
-#        kit/bin/stages/started list [--item N]
-#        kit/bin/stages/started stop --item N [--grace SECONDS]
-#        kit/bin/stages/started forget --item N
-#   Rows are in <git common dir>/agent-kit/started.tsv, shared by every linked worktree: item, pid, start time (as
-#   `ps -o lstart=` prints it), label, epoch seconds, tab separated.
-#   add: refuses (exit 2) a PID that is not running. list: `PID<TAB>ITEM<TAB>LABEL<TAB>alive|gone|reused`, where reused
-#   is a PID that runs with another start time. stop: for each row of the item, a PID that runs with the recorded start
-#   time gets TERM, then KILL after the grace period (default 3 seconds), and prints `stopped PID LABEL`; a PID that is
-#   gone prints `gone PID LABEL`; a PID with another start time is left alone and prints `reused PID LABEL: start time
-#   differs, left alone`. Every row of the item is removed. It signals a recorded PID only, never a pattern.
-#   forget: drops the rows, touches no process. Exit 0 for all outcomes of stop; exit 2 on a usage error, a PID that is
-#   not running (add), or outside a git worktree.
+# started: records the servers, previews, watchers and Docker objects a session or stage starts, so cleanup stops exactly
+# those and nothing else.
+# Usage: kit/bin/stages/started add (--item N | --session) [--label TEXT] TARGET
+#        kit/bin/stages/started list [--item N | --session [--pending]]
+#        kit/bin/stages/started stop (--item N | --session) [--grace SECONDS]
+#        kit/bin/stages/started forget (--item N | --session)
+#        kit/bin/stages/started keep --session --why TEXT [TARGET...]
+#   TARGET is a PID, container:NAME_OR_ID, network:NAME_OR_ID, volume:NAME or compose:PROJECT (every container, network and
+#   volume with the label com.docker.compose.project=PROJECT, one row each). A row stores an identity: a PID's start time (as
+#   `ps -o lstart=` prints it), a container's or network's full id, a volume's name with its CreatedAt.
+#   Rows: --item rows are in <git common dir>/agent-kit/started.tsv, shared by every linked worktree: item, target, identity,
+#   label, epoch seconds, tab separated. --session rows are in $HOME/.local/state/agent-kit/started.tsv, or the file in
+#   AGENT_KIT_STARTED_FILE, and work outside a git repository; they carry a sixth column, the time of a keep. Every write of a
+#   rows file is under a lock (<file>.lock) that a dead holder cannot keep; recording an object twice keeps one row, the new label.
+#   The session id is AGENT_KIT_SESSION_ID (the hook's), else the session variable of the tool that runs this command
+#   (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, GROK_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID). A tool started from another
+#   inherits its variables, so with more than one set the tool is told by the process above this one (agent_tool_session in
+#   lib.sh); when that is not sure, it exits 2 and says to use --item.
+#   Docker rows belong to the Docker context they were recorded in (docker context): stop them before you switch it.
+#   add: refuses (exit 2) a PID that is not running, a Docker object that does not exist, docker not answering, and an object
+#   created more than 15 minutes ago (it looks like something that was there before; for compose: each such object is skipped
+#   with a line on stderr, exit 2 only when none was fresh).
+#   list: `TARGET<TAB>ITEM-OR-SESSION<TAB>LABEL<TAB>STATE`; STATE is alive, gone, reused (a PID with another start time, a
+#   volume with another CreatedAt) or unknown (docker does not answer). --pending shows only the alive rows that are not kept, process rows first.
+#   Volumes need a Docker server of version 23 or later (before it a volume's CreatedAt changes with its data, so an old database
+#   volume could look fresh): add volume: is refused, compose: skips volumes with a line on stderr, and stop leaves a volume's row
+#   (`kept`), when the server is older or its version cannot be read.
+#   stop: signals recorded PIDs (TERM, then KILL after the grace period, default 3 seconds), then removes recorded containers
+#   (`docker rm -f -v ID`), networks and volumes (never forced), by the recorded id or name only, and prints `stopped TARGET
+#   LABEL`, `gone TARGET LABEL`, or `reused TARGET LABEL: ... left alone`. When docker does not answer or refuses (in use) it
+#   prints `kept TARGET LABEL: REASON` and the row stays for a later stop. A row leaves the file only once its outcome is
+#   stopped, gone or reused, so a stop that is interrupted loses none. It never prunes, never runs `docker compose down`,
+#   never uses a filter or a name pattern in a removal. Every docker call is bounded (AGENT_KIT_DOCKER_TIMEOUT, default 5 s):
+#   docker-run.pl ends a slow client with TERM, then KILL, also when this tool gets a signal.
+#   keep: marks the session's rows (all, or the named TARGETs) as still needed for 4 hours, so the Stop hook leaves them.
+#   forget: drops the rows, touches nothing. Exit 0 for all outcomes of stop; exit 2 on a usage error, a target that cannot be
+#   recorded, no session id (use --item), or --item outside a git worktree.
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,15p'
 readonly OPTION_WORDS=2
 readonly DEFAULT_GRACE_SECONDS=3
 readonly POLLS_PER_SECOND=10
 readonly POLL_INTERVAL=0.1
+readonly KEEP_SECONDS=14400
+readonly FIELD_SEP=$'\037'
+readonly TAB=$'\t'
 readonly STATE_DIR=agent-kit
 readonly ROWS_FILE=started.tsv
+readonly PARTS_REL=../started
+readonly SESSION_VARS="CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID"
+readonly LIB_REL=../lib.sh
+readonly TOOL_SURE=1
+readonly TOOL_NONE=-
+readonly SIGNAL_EXIT_BASE=128
+readonly SHORT_ID_LENGTH=12
+readonly SIGNO_HUP=1 SIGNO_INT=2 SIGNO_ALRM=14 SIGNO_TERM=15
+readonly SESSION_REL=.local/state/agent-kit/started.tsv
 readonly SUB_ADD=add
 readonly SUB_LIST=list
 readonly SUB_STOP=stop
 readonly SUB_FORGET=forget
+readonly SUB_KEEP=keep
 readonly STATE_ALIVE=alive
 readonly STATE_GONE=gone
 readonly STATE_REUSED=reused
+readonly STATE_UNKNOWN=unknown
 readonly SIGNAL_TERM=TERM
 readonly SIGNAL_KILL=KILL
-case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+readonly HELP_RANGE='2,/^set -uo/'
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+case "${1:-}" in -h|--help) sed -n "${HELP_RANGE}{/^set -uo/!p;}" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "started: $*" >&2; exit "$EXIT_USAGE"; }
 
-[ $# -ge 1 ] || die "usage: started add|list|stop|forget ... (try --help)"
+[ $# -ge 1 ] || die "usage: started add|list|stop|forget|keep ... (try --help)"
 sub="$1"; shift
-case "$sub" in "$SUB_ADD" | "$SUB_LIST" | "$SUB_STOP" | "$SUB_FORGET") ;; *) die "unknown subcommand '$sub' (add, list, stop, forget)" ;; esac
-item=""; label=""; grace="$DEFAULT_GRACE_SECONDS"; pid=""
+case "$sub" in "$SUB_ADD" | "$SUB_LIST" | "$SUB_STOP" | "$SUB_FORGET" | "$SUB_KEEP") ;; *) die "unknown subcommand '$sub' (add, list, stop, forget, keep)" ;; esac
+item=""; session=0; pending=0; label=""; grace="$DEFAULT_GRACE_SECONDS"; why=""; have_why=0; targets=""; ntargets=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --item) [ $# -ge "$OPTION_WORDS" ] && [ -n "$2" ] || die "--item needs an id"; item="$2"; shift "$OPTION_WORDS" ;;
+    --session) session=1; shift ;;
+    --pending) pending=1; shift ;;
     --label) [ $# -ge "$OPTION_WORDS" ] || die "--label needs text"; label="$2"; shift "$OPTION_WORDS" ;;
+    --why) [ $# -ge "$OPTION_WORDS" ] || die "--why needs text"; why="$2"; have_why=1; shift "$OPTION_WORDS" ;;
     --grace) [ $# -ge "$OPTION_WORDS" ] || die "--grace needs seconds"; grace="$2"; shift "$OPTION_WORDS" ;;
     -*) die "unknown argument: $1 (try --help)" ;;
-    *) [ -z "$pid" ] || die "one PID only"; pid="$1"; shift ;;
+    *) targets="$targets$1"$'\n'; ntargets=$((ntargets + 1)); shift ;;
   esac
 done
+label="${label//$TAB/ }"; label="${label//$'\n'/ }"
 case "$grace" in '' | *[!0-9]*) die "--grace is a whole number of seconds" ;; esac
 case "$item" in *[!A-Za-z0-9._-]*) die "an item id is letters, digits, '.', '_' and '-'" ;; esac
+[ -z "$item" ] || [ "$session" = 0 ] || die "give --item or --session, not both"
+if [ "$pending" = 1 ]; then { [ "$sub" = "$SUB_LIST" ] && [ "$session" = 1 ]; } || die "--pending belongs to list --session"; fi
 case "$sub" in
-  "$SUB_ADD") [ -n "$item" ] || die "add needs --item"; case "$pid" in '' | *[!0-9]*) die "add needs a numeric PID" ;; esac ;;
-  "$SUB_STOP" | "$SUB_FORGET") [ -n "$item" ] || die "$sub needs --item" ;;
+  "$SUB_ADD" | "$SUB_STOP" | "$SUB_FORGET")
+    [ -n "$item" ] || [ "$session" = 1 ] || die "$sub needs --item or --session" ;;
+  "$SUB_KEEP")
+    [ -z "$item" ] || die "keep takes --session, not --item"
+    [ "$session" = 1 ] || die "keep needs --session"
+    { [ "$have_why" = 1 ] && [ -n "$why" ]; } || die "keep needs --why TEXT, the reason the rows are still needed" ;;
 esac
-[ "$sub" = "$SUB_ADD" ] || [ -z "$pid" ] || die "$sub takes no PID"
+case "$sub" in
+  "$SUB_ADD") [ "$ntargets" -eq 1 ] || die "add needs one target: a PID, container:X, network:X, volume:X or compose:PROJECT" ;;
+  "$SUB_KEEP") ;;
+  *) [ "$ntargets" -eq 0 ] || die "$sub takes no target" ;;
+esac
+target="${targets%$'\n'}"
 
-git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
-common="$(git rev-parse --path-format=absolute --git-common-dir)"
-tsv="$common/$STATE_DIR/$ROWS_FILE"
+# session_id: AGENT_KIT_SESSION_ID, else the one session variable that is set, else (more than one set: a tool started from
+# another inherits its variables) the id of the tool that is surely above this process. Sets SID; dies when none can be chosen.
+session_id() {
+  local v ids="" n=0 got sure tool_id
+  SID="${AGENT_KIT_SESSION_ID:-}"
+  [ -z "$SID" ] || return 0
+  for v in $SESSION_VARS; do
+    [ -n "${!v:-}" ] || continue
+    case $'\n'"$ids" in *$'\n'"${!v}"$'\n'*) continue ;; esac
+    ids="$ids${!v}"$'\n'; n=$((n + 1)); SID="${!v}"
+  done
+  [ "$n" -gt 0 ] || die "no session id in the environment ($(sed 's/ /, /g' <<<"$SESSION_VARS")); use --item instead"
+  [ "$n" -eq 1 ] && return 0
+  got="$(bash -c 'source "$1" && agent_tool_session' bash "$here/$LIB_REL" 2>/dev/null)"
+  read -r _ _ sure tool_id <<<"$got"
+  if [ "${sure:-}" = "$TOOL_SURE" ] && [ -n "${tool_id:-}" ] && [ "$tool_id" != "$TOOL_NONE" ]; then SID="$tool_id"; return 0; fi
+  die "more than one session id is set and the tool that runs this command cannot be told for sure; use --item instead"
+}
+# on_signal CODE: the tool is ended from outside (the Stop hook's limit, a caller): no docker client or temporary file stays.
+on_signal() { end_docker; drop_copy; exit "$1"; }
+on_term() { on_signal $((SIGNAL_EXIT_BASE + SIGNO_TERM)); }
+on_int() { on_signal $((SIGNAL_EXIT_BASE + SIGNO_INT)); }
+on_hup() { on_signal $((SIGNAL_EXIT_BASE + SIGNO_HUP)); }
+on_alrm() { on_signal $((SIGNAL_EXIT_BASE + SIGNO_ALRM)); }
+trap on_term TERM
+trap on_int INT
+trap on_hup HUP
+trap on_alrm ALRM
+
+if [ "$session" = 1 ]; then
+  session_id
+  case "$SID" in *"$TAB"* | *$'\n'*) die "the session id holds a tab or a newline" ;; esac
+  owner="$SID"
+  tsv="${AGENT_KIT_STARTED_FILE:-$HOME/$SESSION_REL}"
+else
+  git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
+  common="$(git rev-parse --path-format=absolute --git-common-dir)"
+  tsv="$common/$STATE_DIR/$ROWS_FILE"
+  owner="$item"
+fi
+# shellcheck source=../started/rows.sh
+source "$here/$PARTS_REL/rows.sh"
+# shellcheck source=../started/docker.sh
+source "$here/$PARTS_REL/docker.sh"
 
 lstart() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 # state PID RECORDED-START: alive, gone or reused.
@@ -69,58 +162,93 @@ state() {
   elif [ "$now" = "$(sed 's/^ *//; s/ *$//' <<<"$2")" ]; then echo "$STATE_ALIVE"
   else echo "$STATE_REUSED"; fi
 }
-# drop_item N: remove the rows of the item.
-drop_item() {
-  local t
-  [ -f "$tsv" ] || return 0
-  t="$(mktemp "$tsv.XXXXXX")" || return 0
-  awk -F'\t' -v n="$1" '$1 != n' "$tsv" >"$t" && mv "$t" "$tsv" || rm -f "$t"
+kind_of() { case "$1" in container:* | network:* | volume:*) echo "${1%%:*}" ;; *) echo process ;; esac; }
+# display TARGET: PIDs and volume names as they are, container and network ids shortened.
+display() {
+  case "$1" in
+    container:* | network:*) echo "${1%%:*}:$(cut -c1-"$SHORT_ID_LENGTH" <<<"${1#*:}")" ;;
+    *) echo "$1" ;;
+  esac
+}
+# row_state TARGET IDENTITY: sets ROW_STATE.
+row_state() {
+  case "$1" in
+    container:* | network:* | volume:*) docker_state "${1%%:*}" "${1#*:}" "$2" ;;
+    *) ROW_STATE="$(state "$1" "$2")" ;;
+  esac
+}
+# is_kept TIME: a keep lasts KEEP_SECONDS.
+is_kept() {
+  case "$1" in '' | *[!0-9]* | 0) return 1 ;; esac
+  [ $(( $(date +%s) - $1 )) -lt "$KEEP_SECONDS" ]
+}
+# stop_processes: signals the owner's recorded PIDs (ROWS): TERM, then KILL after the grace period. A row leaves the file once its
+# outcome is reached (stopped, gone or reused); a stop that is ended while it waits leaves it.
+stop_processes() {
+  local row p st lb waiting="" i=0 limit still
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    IFS="$FIELD_SEP" read -r _ p st lb _ <<<"$row"
+    [ "$(kind_of "$p")" = process ] || continue
+    case "$(state "$p" "$st")" in
+      "$STATE_GONE") echo "gone $p $lb"; remove_row "$row" ;;
+      "$STATE_REUSED") echo "reused $p $lb: start time differs, left alone"; remove_row "$row" ;;
+      "$STATE_ALIVE") kill -"$SIGNAL_TERM" "$p" 2>/dev/null; waiting="$waiting$row"$'\n' ;;
+    esac
+  done <<<"$ROWS"
+  [ -n "$waiting" ] || return 0
+  limit=$((grace * POLLS_PER_SECOND))
+  while [ "$i" -lt "$limit" ]; do
+    still=0
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      IFS="$FIELD_SEP" read -r _ p st _ <<<"$row"
+      [ "$(state "$p" "$st")" = "$STATE_ALIVE" ] && still=1
+    done <<<"$waiting"
+    [ "$still" -eq 1 ] || break
+    sleep "$POLL_INTERVAL"; i=$((i + 1))
+  done
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    IFS="$FIELD_SEP" read -r _ p st lb _ <<<"$row"
+    if [ "$(state "$p" "$st")" = "$STATE_ALIVE" ]; then kill -"$SIGNAL_KILL" "$p" 2>/dev/null; fi
+    echo "stopped $p $lb"; remove_row "$row"
+  done <<<"$waiting"
 }
 
 case "$sub" in
   "$SUB_ADD")
-    start="$(lstart "$pid")"
-    [ -n "$start" ] || die "process $pid is not running; nothing to record"
-    mkdir -p "$common/$STATE_DIR" || die "cannot write $common/$STATE_DIR"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$item" "$pid" "$start" "$label" "$(date +%s)" >>"$tsv" ;;
+    case "$target" in
+      container:* | network:* | volume:*) add_docker_target "${target%%:*}" "${target#*:}" ;;
+      compose:*) add_compose "${target#compose:}" ;;
+      '' | *[!0-9]*) die "add needs a PID, container:X, network:X, volume:X or compose:PROJECT, not '$target'" ;;
+      *)
+        start="$(lstart "$target")"
+        [ -n "$start" ] || die "process $target is not running; nothing to record"
+        append_row "$target" "$start" ;;
+    esac ;;
   "$SUB_LIST")
     [ -f "$tsv" ] || exit 0
-    while IFS=$'\t' read -r it p st lb _; do
-      [ -n "$p" ] || continue
-      [ -z "$item" ] || [ "$it" = "$item" ] || continue
-      printf '%s\t%s\t%s\t%s\n' "$p" "$it" "$lb" "$(state "$p" "$st")"
-    done <"$tsv" ;;
-  "$SUB_FORGET") drop_item "$item" ;;
+    if [ "$session" = 0 ] && [ -z "$item" ]; then rows="$(tr '\t' "$FIELD_SEP" <"$tsv")"; else rows="$(owner_rows)"; fi
+    # --pending serves the Stop hook, which has a short limit: the process rows come first, so a docker that hangs costs it none.
+    if [ "$pending" = 1 ]; then rows="$(awk -F"$FIELD_SEP" '$2 !~ /^(container|network|volume):/' <<<"$rows")"$'\n'"$(awk -F"$FIELD_SEP" '$2 ~ /^(container|network|volume):/' <<<"$rows")"; fi
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      IFS="$FIELD_SEP" read -r o t id lb _ kp <<<"$row"
+      [ -n "$t" ] || continue
+      row_state "$t" "$id"
+      if [ "$pending" = 1 ]; then
+        [ "$ROW_STATE" = "$STATE_ALIVE" ] || continue
+        ! is_kept "${kp:-}" || continue
+      fi
+      printf '%s\t%s\t%s\t%s\n' "$(display "$t")" "$o" "$lb" "$ROW_STATE"
+    done <<<"$rows" ;;
+  "$SUB_FORGET") drop_owner ;;
+  "$SUB_KEEP") keep_rows ;;
   "$SUB_STOP")
     [ -f "$tsv" ] || exit 0
-    # Rows of the item first, so the signalling below never reads a file another session rewrites.
-    rows="$(awk -F'\t' -v n="$item" '$1 == n' "$tsv")"
-    drop_item "$item"
-    waiting=""
-    while IFS=$'\t' read -r _ p st lb _; do
-      [ -n "$p" ] || continue
-      case "$(state "$p" "$st")" in
-        "$STATE_GONE") echo "gone $p $lb" ;;
-        "$STATE_REUSED") echo "reused $p $lb: start time differs, left alone" ;;
-        "$STATE_ALIVE") kill -"$SIGNAL_TERM" "$p" 2>/dev/null; waiting="$waiting$p"$'\t'"$st"$'\t'"$lb"$'\n' ;;
-      esac
-    done <<<"$rows"
-    [ -z "$waiting" ] || {
-      i=0; limit=$((grace * POLLS_PER_SECOND))
-      while [ "$i" -lt "$limit" ]; do
-        still=0
-        while IFS=$'\t' read -r p st _; do
-          [ -n "$p" ] || continue
-          [ "$(state "$p" "$st")" = "$STATE_ALIVE" ] && still=1
-        done <<<"$waiting"
-        [ "$still" -eq 1 ] || break
-        sleep "$POLL_INTERVAL"; i=$((i + 1))
-      done
-      while IFS=$'\t' read -r p st lb; do
-        [ -n "$p" ] || continue
-        if [ "$(state "$p" "$st")" = "$STATE_ALIVE" ]; then kill -"$SIGNAL_KILL" "$p" 2>/dev/null; fi
-        echo "stopped $p $lb"
-      done <<<"$waiting"
-    } ;;
+    ROWS="$(owner_rows)"
+    stop_processes
+    for kind in $KINDS; do stop_docker_rows "$kind"; done ;;
 esac
 exit 0
