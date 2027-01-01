@@ -7,7 +7,7 @@
 # Actions: ok | hold (wait for $S/release or $S/release.<slice>) | hang | slow (writes for a while) | queued (waits for the
 # check lock) | die | commitdie | noresult | otherattempt | wronghead | noreview | fixfirst | lastfixfirst | autoloopverdict
 # | broken (the check fails on the head) | file (writes $S/file.<slice>) | shared (writes shared.txt) | blocked | needsinput
-# | stalereview | shortreview | noheadreview | holdfile (hold, then file) | ask (asks on every call)
+# | stalereview | testsafter (a test file committed after the review) | shortreview | noheadreview | holdfile (hold, then file) | ask (asks on every call)
 # Stub t3 only, in $S/t3/<slice>.<call> (else $S/t3/<slice>): restart | gone | lost | down | ended:<status> | two | waits
 # | vanish (the thread is named, then no longer listed) | pend:<status>:<exit> (the turn ends with a background task running;
 # the worker goes on at $S/release) | pendres:<status>:<exit> (the worker ended, a task still runs) | pendinput:<status>:<exit>
@@ -133,6 +133,7 @@ case "$act" in
   lastfixfirst) work; printf 'Head: %s\nVerdict: merge\n' "$(git rev-parse HEAD)" >"$dir/review-2.md"
                 printf 'Head: %s\nVerdict: fix first\n' "$(git rev-parse HEAD)" >"$dir/review-10.md"; result done ;;
   stalereview) work; review 'Verdict: merge' "$(git rev-parse HEAD~1)"; result done ;;
+  testsafter) work; review 'Verdict: merge'; mkdir -p tests; echo x >tests/late.sh; commit tests; result done ;;
   shortreview) work; review 'Verdict: merge' "$(git rev-parse --short HEAD)"; result done ;;
   noheadreview) work; printf 'Review\n\nVerdict: merge\n' >"$dir/review-1.md"; result done ;;
   holdfile) hold; echo "$slice" >"$(cat "$S/file.$slice")"; work; done_well ;;
