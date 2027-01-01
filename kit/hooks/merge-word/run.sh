@@ -124,8 +124,11 @@ readonly TAG_VERIFIED=verified
 readonly TAG_GLAB=glab
 readonly TAG_EDIT=edit
 readonly TAG_UNVERIFIED=unverified
-# A record's branch, a NUL, then its item as `jq -r` prints it: one start of jq for both.
-readonly ITEM_JQ='(.branch // empty), "\u0000", ((.item // empty) | ., "\n")'
+# A record's branch, a NUL, then its item as `jq -r` prints it: one start of jq for both. A NUL inside either value goes
+# first, as a shell drops it when it reads them, so that the only NUL is the one between them.
+# shellcheck disable=SC2016  # jq variables
+readonly ITEM_JQ='def plain: if type == "string" then explode - [0] | implode else . end;
+  (.branch // empty | plain), "\u0000", ((.item // empty | plain) | ., "\n")'
 # shellcheck disable=SC2016  # jq variables
 readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $p | ($p.tool_input | objects | .command | strings) as $cmd
   | [(($p.cwd | strings) // ""), (($p.transcript_path | strings) // ""), (($p.agent_id | strings) // ""), $cmd] | join("\u001f")'

@@ -52,10 +52,20 @@ readonly SHIP_ID_RE='^#?(([A-Za-z][A-Za-z0-9]*-)?[0-9]+(\.[0-9]+)*)$'
 readonly RECORD_CR_JQ='(.cr // "" | tostring) as $c | $c == $cr or ($c | endswith("/" + $cr))'
 # The prefix of the jq variable that holds the text of record file number N.
 readonly RECORD_VAR=record
-# The numbers of the record files that name $cr. Each file is parsed on its own (fromjson takes exactly one document), so a
-# broken file, or one with no final newline, changes nothing about its neighbours.
+# The characters a file may hold for the one run over all records to judge it: none below the first printed one but the
+# white space of JSON (tab, line feed, return), and no replacement for bytes that are no UTF-8. jq reads a file from a
+# variable and as its input differently there (jq 1.6 on a NUL or an RS byte).
+readonly JSON_SPACE_CODES='[9, 10, 13]'
+readonly FIRST_PRINTED_CODE=32
+readonly REPLACEMENT_CODE=65533
+# The numbers of the record files that name $cr. Each file is parsed on its own (fromjson takes exactly one document), so
+# one with no final newline changes nothing about its neighbours. A file with another character, or one that does not parse,
+# ends the run with an error: request_records then lets each file be read by itself.
 # shellcheck disable=SC2016  # jq variables
-readonly RECORDS_JQ='range(0; $n) as $i | select(try ($ARGS.named["\($var)\($i)"] | fromjson | '"$RECORD_CR_JQ"') catch false) | $i'
+readonly RECORDS_JQ='def odd: . == '"$REPLACEMENT_CODE"' or (. < '"$FIRST_PRINTED_CODE"' and ([.] - '"$JSON_SPACE_CODES"') != []);
+  range(0; $n) as $i | $ARGS.named["\($var)\($i)"] as $text
+  | if ($text | explode | any(odd)) then error("unsure") else . end
+  | select($text | fromjson | '"$RECORD_CR_JQ"') | $i'
 # jq: a typed slash command, recorded as tags, as the text "/name args" the owner's-message reader counts. Outside T3 Code a
 # message that merely starts with a slash is no command (Claude Code records a typed one as tags), so it is marked.
 # shellcheck disable=SC2016  # jq variables
@@ -241,7 +251,7 @@ request_records() {   # request_records DIR CR
     while IFS= read -r i; do [ -z "$i" ] || printf '%s\n' "${files[i]}"; done <<<"$hits"
     return 0
   fi
-  # That run failed (a file it cannot read, say): each file by itself, so that one does not hide the others.
+  # That run is unsure or failed: each file by itself, so that one does not hide the others.
   for record in "${files[@]}"; do
     ! jq -e -s --arg cr "$cr" "length == 1 and (.[0] | $RECORD_CR_JQ)" "$record" >/dev/null || printf '%s\n' "$record"
   done
