@@ -7,37 +7,39 @@ source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-readonly GUARDS="command-guard merge-word push-guard"
+readonly GUARDS="command-guard leftovers merge-word push-guard"
 readonly TABLE=bin/hook-inputs.tsv SELECTOR=bin/tests-affected
 # PATH|hooks, in the order of their names
-expected="kit/hooks/agy-guard/denied.pl|agy-guard command-guard
-kit/hooks/bg-job/run.sh|bg-job command-guard
-kit/hooks/bg-job/scan.pl|bg-job command-guard
+expected="kit/hooks/agy-guard/denied.pl|agy-guard command-guard leftovers
+kit/hooks/bg-job/run.sh|bg-job command-guard leftovers
+kit/hooks/bg-job/scan.pl|bg-job command-guard leftovers
 kit/hooks/cleanup-handback/handback.pl|cleanup-handback
-kit/hooks/command-guard/run.sh|command-guard
-kit/hooks/command-guard/maps/common.jq|command-guard
+kit/hooks/command-guard/run.sh|command-guard leftovers
+kit/hooks/command-guard/maps/common.jq|command-guard leftovers
 kit/hooks/empty-search/run.sh|empty-search
-kit/hooks/kill-guard/kills.pl|command-guard kill-guard
+kit/hooks/kill-guard/kills.pl|command-guard kill-guard leftovers
 kit/hooks/lanify-reminder/run.sh|lanify-reminder
-kit/hooks/leftovers/session.pl|leftovers
-kit/hooks/merge-word/asks.pl|command-guard merge-word
-kit/hooks/merge-word/cheap.sh|command-guard merge-word
-kit/hooks/merge-word/grants.sh|command-guard merge-word
-kit/hooks/merge-word/lands.pl|command-guard merge-word
+kit/hooks/leftovers/record.sh|command-guard leftovers
+kit/hooks/leftovers/session.pl|command-guard leftovers
+kit/hooks/leftovers/state.sh|command-guard leftovers
+kit/hooks/merge-word/asks.pl|command-guard leftovers merge-word
+kit/hooks/merge-word/cheap.sh|command-guard leftovers merge-word
+kit/hooks/merge-word/grants.sh|command-guard leftovers merge-word
+kit/hooks/merge-word/lands.pl|command-guard leftovers merge-word
 kit/hooks/merge-word/request.sh|$GUARDS
-kit/hooks/merge-word/rest.pl|command-guard merge-word
-kit/hooks/merge-word/review.sh|command-guard merge-word
+kit/hooks/merge-word/rest.pl|command-guard leftovers merge-word
+kit/hooks/merge-word/review.sh|command-guard leftovers merge-word
 kit/hooks/push-guard/alone.pl|$GUARDS
-kit/hooks/push-guard/guard.sh|command-guard kill-guard merge-word push-guard temp-rm
+kit/hooks/push-guard/guard.sh|command-guard kill-guard leftovers merge-word push-guard temp-rm
 kit/hooks/push-guard/push-options.pl|$GUARDS
-kit/hooks/push-guard/pushes.pl|command-guard push-guard
-kit/hooks/push-guard/shell-reader.pl|agy-guard cleanup-handback command-guard kill-guard merge-word push-guard temp-rm
+kit/hooks/push-guard/pushes.pl|command-guard leftovers push-guard
+kit/hooks/push-guard/shell-reader.pl|agy-guard cleanup-handback command-guard kill-guard leftovers merge-word push-guard temp-rm
 kit/hooks/push-guard/tags.sh|$GUARDS
-kit/hooks/reviewed-fixture.sh|$GUARDS
-kit/hooks/temp-rm/run.sh|command-guard temp-rm
-kit/hooks/temp-rm/targets.pl|command-guard temp-rm
+kit/hooks/reviewed-fixture.sh|command-guard merge-word push-guard
+kit/hooks/temp-rm/run.sh|command-guard leftovers temp-rm
+kit/hooks/temp-rm/targets.pl|command-guard leftovers temp-rm
 kit/hooks/watch/run.sh|watch
-kit/settings/claude/deny.json|command-guard
+kit/settings/claude/deny.json|command-guard leftovers
 kit/bin/cleanup/leftovers|leftovers
 kit/bin/checks/commit-hooks|update-check
 kit/bin/checks/project-checks|update-check
@@ -46,34 +48,34 @@ kit/bin/gates/next-step|next-step
 kit/bin/gates/playtest-handoff|next-step
 kit/bin/gates/reviewed|$GUARDS
 kit/bin/gates/ship-plan|$GUARDS
-kit/bin/gates/spec-approved|command-guard merge-word next-step
-kit/bin/stages/feature-docs|command-guard merge-word next-step
+kit/bin/gates/spec-approved|command-guard leftovers merge-word next-step
+kit/bin/stages/feature-docs|command-guard leftovers merge-word next-step
 kit/bin/host/lanify-sessions|lanify-reminder
 kit/bin/host/lanify-shared/connection.sh|lanify-reminder
 kit/bin/host/lanify-shared/folder-state.sh|lanify-reminder
-kit/bin/landing/branch-cleanup.sh|command-guard merge-word next-step
+kit/bin/landing/branch-cleanup.sh|command-guard leftovers merge-word next-step
 kit/bin/landing/landed-refs|leftovers next-step
 kit/bin/landing/owner-record.sh|$GUARDS
 kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step push-guard session-sweep update-check
 kit/bin/landing/sweep|session-sweep
 kit/bin/landing/task-files-lib.sh|leftovers next-step
-kit/bin/landing/worktree-guard.sh|command-guard temp-rm
+kit/bin/landing/worktree-guard.sh|command-guard leftovers temp-rm
 kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep update-check
 kit/bin/machine-settings.sh|update-check
 kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check
 kit/bin/models/tier|round-limit
-kit/bin/open-repos.pl|command-guard push-guard
-kit/bin/ship/prerequisites|command-guard merge-word next-step
-kit/bin/ship/prerequisites.sh|command-guard merge-word next-step
-kit/bin/ship/related-repo|command-guard merge-word next-step
+kit/bin/open-repos.pl|command-guard leftovers push-guard
+kit/bin/ship/prerequisites|command-guard leftovers merge-word next-step
+kit/bin/ship/prerequisites.sh|command-guard leftovers merge-word next-step
+kit/bin/ship/related-repo|command-guard leftovers merge-word next-step
 kit/bin/slices/build-order|next-step
 kit/bin/slices/parent-command|next-step
 kit/bin/slices/session-ids.sh|next-step
 kit/bin/stages/autoloop-on|next-step
 kit/bin/stages/held|session-sweep
 kit/bin/stages/live-note|next-step
-kit/bin/stages/scratch-clean|command-guard temp-rm
+kit/bin/stages/scratch-clean|command-guard leftovers temp-rm
 kit/bin/stages/thread-handoff|next-step
 kit/bin/stages/tracker-lib.sh|leftovers next-step update-check
 kit/models.json|round-limit update-check
@@ -117,7 +119,7 @@ done <"$src/$TABLE"
 
 # a file that goes or moves: the hooks that read it before, too
 g rm -q kit/bin/open-repos.pl; drop kit/bin/open-repos.pl
-check "a deleted input, its row gone with it" "command-guard push-guard" "$(hooks)"; undo
+check "a deleted input, its row gone with it" "command-guard leftovers push-guard" "$(hooks)"; undo
 g mv kit/bin/models/tier kit/bin/models/level; perl -pi -e 's{bin/models/tier$}{bin/models/level}' "$repo/$TABLE"
 check "a moved input" "round-limit" "$(hooks)"; undo
 g rm -q kit/bin/open-repos.pl
@@ -126,7 +128,7 @@ contains "a deleted input that still has its row" "not there: kit/bin/open-repos
 # a change to the table alone: the hooks whose inputs changed, those that read another hook whole included
 printf 'watch\truntime\tkit/bin/lib.sh\n' >>"$repo/$TABLE"; perl -ni -e 'print unless /^watch\tnone/' "$repo/$TABLE"
 check "a new input for one hook" "watch" "$(hooks)"; undo
-drop kit/bin/open-repos.pl; check "an input that push-guard lost" "command-guard push-guard" "$(hooks)"; undo
+drop kit/bin/open-repos.pl; check "an input that push-guard lost" "command-guard leftovers push-guard" "$(hooks)"; undo
 echo '# a comment' >>"$repo/$TABLE"; check "a comment in the table" "" "$(hooks)"; undo
 
 # a base from before the table knows no former readers: every hook runs
