@@ -369,8 +369,156 @@ if command -v sqlite3 >/dev/null 2>&1; then
   allows "T3: a pair" "$app" "$in_t3" "$pair_merge"
   refused "T3: item 12 in api" "$app" "$in_t3" "$(in_api "$API_FEATURE")"
 fi
+# --- a bare number in a later message speaks of the repository the run was typed in ----------------------------------------------
+# Every merge here is pinned to a commit on record, so today's rule about the commit refuses none of them.
+readonly OWNER_TYPED_FIX="fix the typo"
+readonly QUESTION="what is the status?"
+head_of() { git -C "$1" rev-parse HEAD; }   # head_of DIR
+shown() {   # shown REPO-DIR REPO BRANCH NUMBER: the owner was shown the commit of BRANCH, request NUMBER
+  (cd "$1" && "$tmp/kit/bin/gates/reviewed" set --branch "$3" --cr "$(link_of "$2" "$4")" >/dev/null) || fail "fixture: no reviewed record for $2 $3"
+  printf 'Head: %s\n' "$(head_of "$1")" >"$1/.git/9a-record.md"
+}
+shown "$app" app "feat/$FEATURE-one" "$APP_FEATURE"
+shown "$api" api "feat/$FIRST-x" "$API_FIRST"
+shown "$api" api "feat/$FEATURE-x" "$API_FEATURE"
+shown "$api" api "feat/$OTHER-x" "$API_OTHER"
+shown "$web" web "feat/$FIRST-w" "$WEB_FIRST"
+shown "$web" web "feat/$SECOND-x" "$WEB_SECOND"
+shown "$other" other "feat/$FIRST-o" "$ELSE_FIRST"
 
-# --- a home without an origin: two worktrees of it are one repository -------------------------------------------------------------
+# The three commands that merge. front_pin, gh_pin, glab_pin: DIR REF, the command for a request of the repository of DIR.
+front_pin() { echo "kit-bin/host/code-host merge $2 --method squash --record $1/.git/9a-record.md"; }
+gh_pin() { echo "gh pr merge $2 --match-head-commit $(head_of "$1")"; }
+glab_pin() { echo "glab mr merge $2 --sha $(head_of "$1")"; }
+readonly BY_ALL="front_pin gh_pin glab_pin"
+
+# said CWD TEXT...: /auto-ship 12 typed in app, then each TEXT as a later message recorded in CWD.
+said() {
+  local cwd="$1" t; shift
+  local lines=("$(typed "$app" auto-ship "$FEATURE")")
+  for t in "$@"; do lines+=("$(rec "$cwd" "$t")"); done
+  transcript "${lines[@]}"
+}
+unrun() { transcript "$(rec "$app" "$1")"; }   # unrun TEXT: the same words with no run open
+
+# B's own item 12 and a bare number. Each command, each way to reach the request, each wording.
+for words in "merge #$FEATURE" "merge $FEATURE" "yes, merge #$FEATURE"; do
+  t="$(said "$app" "$words")"
+  # Every command for the first wording, one for the others: what differs there is the reading of the message.
+  commands=gh_pin
+  [ "$words" != "merge #$FEATURE" ] || commands="$BY_ALL"
+  for by in $commands; do
+    b="$("$by" "$api" "$API_FEATURE")"
+    denies "'$words', $by, B's 12 from B's worktree" "$api_wt" "$t" "$b"
+    denies "'$words', $by, B's 12 from B's main checkout" "$api" "$t" "$b"
+    denies "'$words', $by, B's 12 after cd" "$app" "$t" "cd $api && $b"
+    denies "'$words', $by, B's 12 by link, from B" "$api" "$t" "$("$by" "$api" "$(link_of api "$API_FEATURE")")"
+    denies "'$words', $by, B's 12 by link, from home" "$app" "$t" "$("$by" "$api" "$(link_of api "$API_FEATURE")")"
+    # Twins: home's 12 as today, and B's 12 once the message names it by its link.
+    allows "'$words', $by, home's 12" "$app" "$t" "$("$by" "$app" "$APP_FEATURE")"
+    link_said="$(said "$app" "merge $(link_of api "$API_FEATURE")")"
+    allows "$by, B's 12 named by link, from B's worktree" "$api_wt" "$link_said" "$b"
+    allows "$by, B's 12 named by link, from B's main checkout" "$api" "$link_said" "$b"
+    allows "$by, B's 12 named by link, link on the command line from B" "$api" "$link_said" "$("$by" "$api" "$(link_of api "$API_FEATURE")")"
+    # Twin: the same words with no run open.
+    allows "'$words', no run, $by, B's 12" "$api_wt" "$(unrun "$words")" "$b"
+  done
+done
+to_twelve="$(said "$app" "merge #$FEATURE")"
+# Only the front door merges home's request from B's folder: gh and glab merge in the repository they run in.
+allows "front door, home's 12 by link from B" "$api_wt" "$to_twelve" "$(front_pin "$app" "$(link_of app "$APP_FEATURE")")"
+denies "gh -R in B, B's item $FEATURE" "$api" "$to_twelve" "$(gh_pin "$api" "$API_FEATURE") -R $TWO_OWNER/api"
+denies "glab -R in B, B's item $FEATURE" "$api" "$to_twelve" "$(glab_pin "$api" "$API_FEATURE") -R $TWO_OWNER/api"
+allows "gh -R at home, home's item $FEATURE" "$app" "$to_twelve" "$(gh_pin "$app" "$APP_FEATURE") -R $TWO_OWNER/app"
+
+# A number that names the request itself is as bare: only a listed pair passes.
+for form in "PR " "!"; do
+  denies "merge $form$API_FEATURE: B's unlisted request" "$api" "$(said "$app" "merge $form$API_FEATURE")" "$(gh_pin "$api" "$API_FEATURE")"
+  allows "merge $form$API_FIRST: B's listed request" "$api" "$(said "$app" "merge $form$API_FIRST")" "$(gh_pin "$api" "$API_FIRST")"
+  allows "merge $form$API_FEATURE, no run" "$api" "$(unrun "merge $form$API_FEATURE")" "$(gh_pin "$api" "$API_FEATURE")"
+done
+
+# Another item of B that the plan does not list.
+for by in $BY_ALL; do
+  denies "$by: 'merge #$OTHER', B's unlisted item" "$api_wt" "$(said "$app" "merge #$OTHER")" "$("$by" "$api" "$API_OTHER")"
+  allows "$by: 'merge #$OTHER', no run" "$api_wt" "$(unrun "merge #$OTHER")" "$("$by" "$api" "$API_OTHER")"
+done
+
+# "merge #13": B's pair, and 13 in a third repository.
+to_first="$(said "$app" "merge #$FIRST")"
+for by in $BY_ALL; do
+  allows "$by: 13, B's pair from B's worktree" "$api_wt" "$to_first" "$("$by" "$api" "$API_FIRST")"
+  allows "$by: 13, B's pair after cd" "$app" "$to_first" "cd $api && $("$by" "$api" "$API_FIRST")"
+  denies "$by: 13, web's 13" "$web" "$to_first" "$("$by" "$web" "$WEB_FIRST")"
+  denies "$by: 13, web's 13 after cd" "$app" "$to_first" "cd $web && $("$by" "$web" "$WEB_FIRST")"
+  denies "$by: 13, an unlisted repository's 13" "$other" "$to_first" "$("$by" "$other" "$ELSE_FIRST")"
+  allows "$by: web's 13 named by link" "$web" "$(said "$app" "merge $(link_of web "$WEB_FIRST")")" "$("$by" "$web" "$WEB_FIRST")"
+  allows "$by: web's 13, no run" "$web" "$(unrun "merge #$FIRST")" "$("$by" "$web" "$WEB_FIRST")"
+done
+
+# Several merges in one command: each must pass.
+to_thirteen="$(said "$app" "merge #$FIRST")"
+two_thirteens="$(gh_pin "$api" "$API_FIRST") && cd $web && $(gh_pin "$web" "$WEB_FIRST")"
+denies "B's 13 and then web's 13" "$api" "$to_thirteen" "$two_thirteens"
+allows "B's 13 twice" "$api" "$to_thirteen" "$(gh_pin "$api" "$API_FIRST") && $(gh_pin "$api" "$API_FIRST")"
+
+# The approval kept past a harmless question (grants.sh), also when the message was recorded in B's folder.
+for at in "$app" "$api"; do
+  kept="$(said "$at" "merge #$FEATURE" "$QUESTION")"
+  latest="$(said "$at" "merge #$FEATURE")"
+  for by in $BY_ALL; do
+    b="$("$by" "$api" "$API_FEATURE")"
+    for t in "$latest" "$kept"; do
+      label="$by, said in ${at##*/}"; [ "$t" = "$latest" ] || label="$label, then a question"
+      denies "$label: B's 12 from B" "$api" "$t" "$b"
+      denies "$label: B's 12 after cd" "$app" "$t" "cd $api && $b"
+    done
+    # An item id approved in B's folder is no approval at home, so home's twin is for the run's own folder only.
+    [ "$at" != "$app" ] || allows "$by, then a question: home's 12" "$app" "$kept" "$("$by" "$app" "$APP_FEATURE")"
+  done
+done
+for by in $BY_ALL; do
+  b="$("$by" "$api" "$API_FEATURE")"
+  allows "$by: B's 12 by link, then a question" "$api" "$(said "$app" "merge $(link_of api "$API_FEATURE")" "$QUESTION")" "$b"
+  allows "$by: B's 13 by number, then a question" "$api" "$(said "$api" "merge #$FIRST" "$QUESTION")" "$("$by" "$api" "$API_FIRST")"
+  denies "$by: web's 13 by number, then a question" "$web" "$(said "$web" "merge #$FIRST" "$QUESTION")" "$("$by" "$web" "$WEB_FIRST")"
+done
+
+# A plan's Item: line is an id too.
+plan_said="$(transcript "$(typed "$app" auto-ship private/ship/p.md)" "$(rec "$app" "merge #$FEATURE")")"
+denies "a plan's run: B's 12" "$api" "$plan_said" "$(gh_pin "$api" "$API_FEATURE")"
+allows "a plan's run: home's 12" "$app" "$plan_said" "$(gh_pin "$app" "$APP_FEATURE")"
+
+# What does not change: a run that is over, a run with no id, a home that is not known.
+stopped="$(said "$app" "stop" "merge #$FEATURE")"
+other_command="$(transcript "$(typed "$app" auto-ship "$FEATURE")" "$(typed "$app" build "$FOREIGN")" "$(rec "$app" "merge #$FEATURE")")"
+no_id_said="$(transcript "$(typed "$app" auto-ship "$OWNER_TYPED_FIX")" "$(rec "$app" "merge #$FEATURE")")"
+for by in $BY_ALL; do
+  b="$("$by" "$api" "$API_FEATURE")"
+  allows "$by: a stopped run" "$api" "$stopped" "$b"
+  allows "$by: a run ended by another command" "$api" "$other_command" "$b"
+  allows "$by: a run with no id" "$api" "$no_id_said" "$b"
+  for where in "" "$tmp/world/outside" "$tmp/world/gone"; do
+    allows "$by: home '$where'" "$api" "$(transcript "$(typed "$where" auto-ship "$FEATURE")" "$(rec "$app" "merge #$FEATURE")")" "$b"
+  done
+done
+
+# The owner's yes to the agent's question names its requests by link, and stays as it is.
+asks_then() {   # asks_then QUESTION ANSWER: /auto-ship 12, the agent's QUESTION, the owner's ANSWER
+  transcript "$(typed "$app" auto-ship "$FEATURE")" \
+    "$(jq -nc --arg c "$app" --arg t "$1" --arg at "$TYPED" '{type: "assistant", isSidechain: false, cwd: $c, timestamp: $at,
+      message: {role: "assistant", content: [{type: "text", text: $t}]}}')" \
+    "$(rec "$app" "$2")"
+}
+l12="$(link_of api "$API_FEATURE")" l13="$(link_of web "$WEB_FIRST")"
+for by in $BY_ALL; do
+  b="$("$by" "$api" "$API_FEATURE")" w="$("$by" "$web" "$WEB_FIRST")"
+  allows "$by: yes to a question with a link" "$api" "$(asks_then "Can I merge $l12?" yes)" "$b"
+  allows "$by: merge both" "$web" "$(asks_then "Can I merge $l12 and $l13?" "merge both")" "$w"
+  allows "$by: yes to all" "$web" "$(asks_then "1. Can I merge $l12?${nl}2. Can I merge $l13?" "yes to all")" "$w"
+done
+
+: two worktrees of it are one repository -------------------------------------------------------------
 git -C "$app" remote remove origin
 allows "no origin: a worktree of home" "$app_wt" "$HOME_RUN" "$(front "$APP_FEATURE")"
 allows "no origin: unknown item passes as before" "$app_wt" "$HOME_RUN" "$(front "$API_UNKNOWN")"
