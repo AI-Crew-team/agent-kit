@@ -14,6 +14,7 @@
 #      is refused (exit 2).
 #   3. `landing-message --file TEXT --item N` must compose the text (else its line and exit 1). The text handed on is its
 #      title, which ends with the task id (a title that has the suffix keeps one), and the original description unchanged.
+#   3a. In a project with shared feature docs, `feature-docs check BRANCH request` must pass (else its line and exit 1).
 #   4. Unless --no-check, `check-commit` runs on HEAD with its output on stderr; when it fails the run exits with its code
 #      and nothing is opened. An adapter with no `check` key gets one line on stderr and the run goes on. --no-check is for
 #      /playtest, which opens the request while its checks run.
@@ -43,7 +44,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../lib.sh"
 readonly EXIT_FAILED=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,40p'
+readonly HELP_LINES='2,41p'
 readonly OPTION_WORDS=2
 readonly ORIGIN_WORKFLOW=workflow
 readonly ORIGIN_OTHER=other
@@ -52,6 +53,7 @@ readonly KEY_CHECK=.check
 readonly KEY_PROD_BRANCH=.environments.prod.branch
 readonly DEFAULT_PROD_BRANCH=main
 readonly TOOL_LANDING_MESSAGE=landing-message
+readonly TOOL_FEATURE_DOCS=feature-docs
 readonly TOOL_CHECK_COMMIT=check-commit
 readonly TOOL_CR_RECORD=cr-record
 readonly TOOL_CODE_HOST=code-host
@@ -124,6 +126,11 @@ if ! composed="$("$(kit_tool "$TOOL_LANDING_MESSAGE")" --file "$scratch/in.md" -
 fi
 title="$(head -n 1 <<<"$composed")"
 { printf '%s\n' "$title"; sed '1d' "$scratch/in.md"; } >"$scratch/text.md"
+
+# A spec that is only on this machine stops the request before anything is pushed (kit-docs/feature-docs.md).
+if [ "$(feature_docs_mode)" = "$LIB_FEATURE_DOCS_SHARED" ]; then
+  "$(kit_tool "$TOOL_FEATURE_DOCS")" check "$branch" request || exit "$EXIT_FAILED"
+fi
 
 # The check.
 if [ "$run_check" -eq 1 ]; then

@@ -822,6 +822,7 @@ done
 
 # --- projects and brain -------------------------------------------------------
 for d in ${projects[@]+"${projects[@]}"}; do
+  ! (unset AGENT_KIT_PROJECT; cd "$d" 2>/dev/null && feature_docs_unset) || warn "feature docs: $d: $LIB_FEATURE_DOCS_UNSET"
   echo "doctor: project $d"
   found=0
   for f in "${PROJECT_DOCS[@]}"; do
