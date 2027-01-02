@@ -89,13 +89,17 @@ payload() {
       end'
 }
 writes_note() {   # writes_note LABEL FILE TOOL: the installed command, given that tool's payload
-  local cmd out note="$HOME/.config/lanify-connect/notes/$SESSION.json"
+  local cmd out left note="$HOME/.config/lanify-connect/notes/$SESSION.json"
   cmd="$(commands "$2" "$3" | grep "$HOOK_REL")"
   [ -n "$cmd" ] || { bad "$1: no installed command to run"; return; }
   rm -rf "$HOME/.config/lanify-connect"; mkdir -p "$HOME/.config/lanify-connect"
   echo '{"/a": {"written": "0"}}' >"$HOME/.config/lanify-connect/setup.json"
   out="$(cd "$tmp" && payload "$3" failed | sh -c "$cmd" 2>&1)" && [ -z "$out" ] || bad "$1: a failed launch: exit or output: $out"
   [ ! -e "$note" ] || bad "$1: a failed launch wrote a note"
+  out="$(cd "$tmp" && payload "$3" ok | jq -c 'del(.session_id, .sessionId, .conversationId, .rootConversationId)' | sh -c "$cmd" 2>&1)" &&
+    [ -z "$out" ] || bad "$1: a launch with no session id: exit or output: $out"
+  left="$(find "$HOME/.config/lanify-connect" -path '*/notes/*' -type f)"
+  [ -z "$left" ] || { bad "$1: a launch with no session id wrote ${left##*/}"; rm -f "$HOME/.config/lanify-connect/notes/"*; }
   out="$(cd "$tmp" && payload "$3" ok | sh -c "$cmd" 2>&1)" && [ -z "$out" ] || bad "$1: exit or output: $out"
   [ "$(jq -cS . "$note" 2>/dev/null)" = "$(jq -ncS --arg t "$ITEM" '{leave: $t}')" ] || bad "$1: no leave note from the installed command"
 }

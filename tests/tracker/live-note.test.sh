@@ -194,7 +194,10 @@ nt end FAILED; note_is "a later end after a leave" '{"leave": "LAN-5", "end": "F
 fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$ITEM"; note_is "end --task of the task left" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
 fresh; nt leave "$NUMBER_ITEM"; nt end SUCCEEDED --task "$NUMBER"; note_is "end --task with a number" '{"leave": "DEM-107", "end": "SUCCEEDED"}'
 fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of another task" '{"leave": "LAN-5"}'
-nt end SUCCEEDED --role Build; note_is "a role filter does not match a leave" '{"leave": "LAN-5"}'
+# a leave note has no role, so a role filter does not drop its end
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Build; quiet "end --role after a leave"
+note_is "end --role after a leave writes the end and keeps the leave" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Build --task "$OTHER_ITEM"; note_is "end --role for another task" '{"leave": "LAN-5"}'
 # a task chosen after the launch wins
 fresh; nt leave "$ITEM"; nt role Build "$ITEM"; note_is "a later role replaces the leave" '{"role": "Build", "task": "LAN-5"}'
 fresh; nt leave "$ITEM"; nt end SUCCEEDED; nt role Planning "$OTHER_ITEM"
