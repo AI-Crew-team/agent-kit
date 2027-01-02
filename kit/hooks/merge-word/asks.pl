@@ -400,7 +400,7 @@ sub replay {
         delete $gone{$_} for map { number($_) } @{ $q->{all} };
         $since = '';
       }
-      ($answer, $read, $links, $whole) = answer($typed);
+      ($answer, $read, $links, $whole) = hides_commit($text) ? () : answer($typed);
       ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
       # A numbered answer says which question its "no" is for, when it was read against one.
       $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
@@ -471,12 +471,12 @@ sub replay {
       $since .= "$named ; ";
     }
     # An approval of one commit replaces the earlier ones of the same requests, which may be for another commit: those it
-    # names as requests, else every one asked about, since an item may be any of them. These lines come last in the block, so
+    # names, else those asked about. An item may be any request, so it ends them all. These lines come last in the block, so
     # that they end only what is older than this message.
-    if (@commits && !@asked) { @blocks = () }
-    elsif (@commits) {
-      my $requests = @ordered && !grep { !/^(?:\Q$REQUEST\E|\Q$LINKED\E)/ } @{ named_requests($text) // [''] };
-      push @block, map { join($FIELD, 'D', $_) } $requests ? () : @asked, (map { "$REQUEST$_" } @ordered), $GRANT_DENIED_ALL;
+    if (@commits) {
+      my $item = grep { !/^(?:\Q$REQUEST\E|\Q$LINKED\E)/ } @{ named_requests($text) // [] };
+      if ($item || !@asked) { @blocks = () }
+      else { push @block, map { join($FIELD, 'D', $_) } @ordered ? (map { "$REQUEST$_" } @ordered) : @asked, $GRANT_DENIED_ALL }
     }
     push @blocks, \@block;
   }

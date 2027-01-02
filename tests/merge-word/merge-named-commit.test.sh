@@ -39,6 +39,33 @@ done
 setup "$ask_ab"; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"
 pass 'two asked, the one of the commit' "$A"; held 'two asked, the other one' "$B"
 says ok; owner thanks; pass 'two asked, the one of the commit, later' "$A"; held 'two asked, the other one, later' "$B"
+# An item can be any request: an approval that names one and another commit leaves no earlier word standing in for it.
+for w in "I approve $OTHER_COMMIT, merge $ITEM" "I approve $OTHER_COMMIT, second review for $ITEM: yes, merge"; do
+  for first in merge yes; do
+    setup "Can I merge $LA?"; item_record ra "$LA" "$ITEM"; owner "$first"; says "Can I merge $LB?"; owner "$w"
+    held "another commit for an item after '$first' ($w)" "$A"
+    expect "another commit for an item after '$first' ($w): landing" deny "$LAND" "$tmp/ra"
+    says ok; owner thanks; held "another commit for an item after '$first' ($w), later" "$A"
+  done
+done
+# A commit inside a code block or pasted text is not read, so the approval of it is none.
+fence='```'
+for w in "I approve${nl}$fence${nl}$OTHER_COMMIT${nl}$fence${nl}merge" "I approve ${fence}$OTHER_COMMIT$fence, merge" "I approve: ${fence}$OTHER_COMMIT$fence" \
+  "I approve <pasted_content id=\"1\">$OTHER_COMMIT</pasted_content id=\"1\">, merge" "merge ${fence}$OTHER_COMMIT$fence" \
+  "I approve commit${nl}${fence}text${nl}$OTHER_COMMIT fix the login${nl}$fence${nl}merge"; do
+  asked; owner "$w"; expect "a commit in a block ($w)" deny "$MERGE" "$tmp/$REPO"
+  says ok; owner thanks; expect "a commit in a block ($w), later" deny "$MERGE" "$tmp/$REPO"
+done
+asked; owner "merge${nl}${fence}${nl}a log that speaks of $OTHER_COMMIT${nl}$fence"; expect 'a log beside the merge' '' "$MERGE" "$tmp/$REPO"
+# A running /auto-ship merges without asking, but not past an approval of another commit.
+SHIP="<command-name>/auto-ship</command-name><command-args>$ITEM</command-args>"
+FRONT="kit-bin/host/code-host merge $A --method squash --outside-workflow --expected-head $HEAD_SHA"
+for w in "I approve $OTHER_COMMIT" "I approve ${fence}$OTHER_COMMIT$fence"; do
+  asked Done.; owner "$SHIP"; expect 'a run merges its request' '' "$FRONT" "$tmp/$REPO"
+  says "Can I merge $LINK?"; owner "$w"; expect "a run, and another commit ($w)" deny "$FRONT" "$tmp/$REPO"
+done
+asked Done.; owner "$SHIP"; says "Can I merge $LINK?"; owner "I approve ${HEAD_SHA:0:NAMED_SHA}"
+expect 'a run, and its commit' '' "$FRONT" "$tmp/$REPO"
 # The same where no agent message names a request.
 asked Done.; owner "I approve $OTHER_COMMIT, merge"; decide "$MERGE" "$tmp/$REPO"; names_both 'another commit, no question' "$OTHER_COMMIT"
 asked Done.; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"; expect 'the commit, no question' '' "$MERGE" "$tmp/$REPO"

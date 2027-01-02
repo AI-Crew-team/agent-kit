@@ -47,11 +47,32 @@ my $ASIDE = qr/(?:$REVIEW\s*[:,]?\s*$AGREED|$AGREED\s+to\s+$REVIEW)(?=\s*(?:,|an
 # With such an answer these could make the merge wait for the review.
 my $IN_ORDER = qr/\b(?:then|so|after|afterwards|before|once|first|next|when|until)\b/i;
 
+# A block the reader leaves out: pasted content or a code block.
+my $BLOCK = qr{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>|```.*?```}s;
+my $BLOCK_MARK = "\x02";
+my $SHA = qr/(?<![a-z0-9])[0-9a-f]{7,40}(?![a-z0-9])/i;
+
+# Whether a block of TEXT holds the commit the owner approves: nothing but a commit, or one right after "approve". It is left
+# out of what is read, so the message may not count as an approval of any commit.
+sub hides_commit {
+  my ($t) = @_;
+  my @blocks;
+  $t =~ s/\x02/ /g;
+  $t =~ s/($BLOCK)/push @blocks, $1; $BLOCK_MARK/ge;
+  my $beside = $t =~ /\bapproved?[\s,:.]*(?:(?:it|this|that|them|commit)\b[\s,:.]*)*$BLOCK_MARK/i;
+  for (@blocks) {
+    s/^<[^>]*>|<[^>]*>$|```//g;
+    return 1 if /^\W*(?:commit\s+)?$SHA\W*$/i || $beside && /$SHA/;
+  }
+  return 0;
+}
+
 # (\%read) for TEXT, or nothing when any part of it is not read. yes: it says yes; merge: it says merge; all, both: the
 # words; ids: named by a merge; loose: named on their own; no: named by a refusal; done: named by the report; about: what
 # the answer to another question names, where the merge names nothing; commits: the commits approved, in lower case.
 sub read_message {
   my ($t) = @_;
+  return if hides_commit($t);
   my $chars = decode('UTF-8', $t);
   return if $chars =~ /(?=\p{L})\P{Latin}/;
   $chars =~ s/\x{2019}/\x27/g;
@@ -178,8 +199,10 @@ sub marked {
   return ($text, "$words\n");
 }
 
-# The commits MESSAGE approves: what merges on its word has to be each of them. None when the message is not read.
+# The commits MESSAGE approves: what merges on its word has to be each of them. None when the message is not read, and
+# BLOCK_MARK, which no commit starts with, for one in a block.
 sub named_commits {
+  return ($BLOCK_MARK) if hides_commit($_[0]);
   my (undef, $words) = marked($_[0]);
   my $m = read_message($words) or return ();
   return @{ $m->{commits} };
