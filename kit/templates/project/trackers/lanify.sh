@@ -63,9 +63,17 @@
 #                       scripts/tracker.sh description DEM-7 >card.md    # line 1: the revision, say 4
 #                       tail -n +2 card.md >new.md                       # edit new.md
 #                       AGENT_KIT_LANIFY_WRITE=1 scripts/tracker.sh set-description DEM-7 4 <new.md
-#   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. The only
-#                     command that needs no project; `kit-bin/host/lanify-setup` checks a connection with it.
+#   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. It and
+#                     `check-server` need no project; `kit-bin/host/lanify-setup` checks a connection with it.
+#   check-server      exit 0 when this computer's connection is the server agent-kit.json names in tracker.server, or it names
+#                     none; else exit 2. Needs no token and sends no request. `kit-bin/host/lanify` runs it before it reads the token.
 #   There is no `moments` command: the moments live in agent-kit.json's tracker.moments.
+#
+# tracker.server, the server a repo's task numbers belong to
+#   Optional in agent-kit.json: the Lanify address, such as "https://api.lanify.app". Two servers can have a project with the same
+#   key, so the same number is another task on each. When the connection names another scheme, host or port, every command
+#   but `workspace`, which names no task, exits 2 before any request, reads too. The value is only compared with the connection and
+#   never used as the address: a repo cannot say where the token goes. No key: no check.
 #
 # The scan before a write
 #   Every text a write would send goes through `bin/checks/scan-text` first: secrets, and the owner's private phrases on a
@@ -140,6 +148,10 @@ readonly CMD_CHECK_SPEC_LINK="check-spec-link"
 readonly SPEC_ARGS=2
 readonly CMD_DESCRIPTION="description"
 readonly CMD_SET_DESCRIPTION="set-description"
+readonly CMD_CHECK_SERVER="check-server"
+readonly SERVER_KEY="tracker.server"
+readonly SERVER_SET="="   # before a value jq prints, so that an empty string is not read as no key
+readonly SERVER_NOT_TEXT="?"
 readonly SET_DESCRIPTION_ARGS=2
 readonly REVISION_PATTERN='^[0-9]+$'
 readonly CODE_STALE="STALE_REVISION"
@@ -203,6 +215,7 @@ readonly LANIFY_LOOPBACK_URL="^http://(localhost|127\.$IPV4_OCTET\.$IPV4_OCTET\.
 readonly HTTPS_DNS_LABEL='[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?'
 readonly HTTPS_HOST="($HTTPS_DNS_LABEL(\.$HTTPS_DNS_LABEL)*\.?|\[[0-9a-fA-F:.]+\])"
 readonly LANIFY_HTTPS_URL="^https://$HTTPS_HOST(:[0-9]+)?(/[^?#]*)?\$"
+readonly SERVER_VALUE="^https?://$HTTPS_HOST(:[0-9]+)?(/[^?#[:space:][:cntrl:]]*)?\$"
 
 readonly Q_PROJECT='query AgentProject { agentViewer { workspace { id slug projects { id key lanes { id name status position } labels { id name } } } } }'
 readonly Q_WORKSPACE='query AgentWorkspace { agentViewer { connection { access } workspace { slug name } } }'
@@ -282,7 +295,7 @@ finish() {   # the EXIT trap: a write that ended on an error nobody reported, su
 trap finish EXIT
 
 usage() {
-  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | description N | set-description N REVISION | workspace" >&2
+  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | description N | set-description N REVISION | check-server | workspace" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -328,12 +341,13 @@ origin_of() {   # origin_of URL: its scheme, host and port in lower case
   printf '%s://%s\n' "${1%%://*}" "${rest%%[/?#]*}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
 }
 
-need_settings() {
-  [ -n "$auth_token" ] || die "LANIFY_TOKEN is not set: provide the agent token through your secret store" "$EXIT_FAILED"
-  case "$auth_token" in *[[:cntrl:]]*) die "LANIFY_TOKEN has a control character" ;; esac
+resolve_url() {   # sets URL, the connection's address, or nothing
   URL="${AGENT_KIT_LANIFY_URL:-$(cfg_value "$KEY_URL")}"
-  [ -n "$URL" ] || die "AGENT_KIT_LANIFY_URL is not set and the machine-local file has no url= line"
   URL="${URL%/}"
+}
+
+# valid_url: the connection's address is one the token may go to. Requires resolve_url. It prints nothing of the address.
+valid_url() {
   case "$URL" in
     *[[:space:][:cntrl:]]*) die "AGENT_KIT_LANIFY_URL has whitespace or a control character" ;;
   esac
@@ -342,6 +356,32 @@ need_settings() {
   elif [[ ! "$URL" =~ $LANIFY_LOOPBACK_URL ]]; then
     die "AGENT_KIT_LANIFY_URL must use HTTPS except on loopback"
   fi
+}
+
+# check_server: refuses when agent-kit.json names another server than the connection's. Requires resolve_url.
+check_server() {
+  local file want
+  file="$(project_file)"
+  [ -n "$file" ] || return 0
+  want="$(jq -r --arg set "$SERVER_SET" --arg other "$SERVER_NOT_TEXT" \
+    '.tracker?.server? | if . == null then empty else $set + (if type == "string" then . else $other end) end' "$file" 2>/dev/null)" \
+    || die "$file is not readable JSON"
+  [ -n "$want" ] || return 0
+  want="${want#"$SERVER_SET"}"
+  [[ "$want" =~ $SERVER_VALUE ]] || die "$SERVER_KEY in $file is not an http(s) address, such as https://api.lanify.app"
+  [ -n "$URL" ] || die "$SERVER_KEY in $file names $(origin_of "$want"), and this computer has no connection: run kit-bin/host/lanify-setup"
+  valid_url   # before it is named: an address with a password or a control character is refused without printing it
+  [ "$(origin_of "$want")" != "$(origin_of "$URL")" ] || return 0
+  die "this repo's task numbers belong to $(origin_of "$want") ($SERVER_KEY in $file), and this computer is connected to $(origin_of "$URL"): nothing was read or written. Connect this computer to $(origin_of "$want"): run the connect command from that Lanify, or kit-bin/host/lanify-setup (without the connector, url= in $HOME/$DEFAULT_CONFIG_REL or AGENT_KIT_LANIFY_URL)"
+}
+
+need_settings() {
+  resolve_url
+  [ "$cmd" = "$CMD_WORKSPACE" ] || check_server
+  [ -n "$auth_token" ] || die "LANIFY_TOKEN is not set: provide the agent token through your secret store" "$EXIT_FAILED"
+  case "$auth_token" in *[[:cntrl:]]*) die "LANIFY_TOKEN has a control character" ;; esac
+  [ -n "$URL" ] || die "AGENT_KIT_LANIFY_URL is not set and the machine-local file has no url= line"
+  valid_url
   # The Lanify connector stores its token as `<token> <server>`: it goes to that server only.
   case "$auth_token" in
     *' '*)
@@ -539,9 +579,9 @@ cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK" | "$CMD_DESCRIPTION" | "$CMD_SET_DESCRIPTION") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK" | "$CMD_DESCRIPTION" | "$CMD_SET_DESCRIPTION" | "$CMD_CHECK_SERVER") ;;
   '') usage ;;
-  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link | description | set-description | workspace)" ;;
+  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link | description | set-description | check-server | workspace)" ;;
 esac
 if [ "${AGENT_KIT_LANIFY_WRITE:-}" != 1 ]; then
   case "$cmd" in
@@ -587,6 +627,7 @@ case "$cmd" in
     [[ "$2" =~ $SPEC_URL_PATTERN ]] || die "the URL must be one https address with no spaces"
     SPEC_URL="$2"
     ;;
+  "$CMD_CHECK_SERVER") [ $# -eq 0 ] || die "usage: lanify.sh check-server" ;;
   "$CMD_DESCRIPTION")
     [ $# -eq 1 ] || die "usage: lanify.sh description N"
     valid_id "$1"
@@ -618,6 +659,11 @@ case "$cmd" in
     trap 'die "stopped by a signal" "$EXIT_FAILED"' INT TERM HUP
     ;;
 esac
+if [ "$cmd" = "$CMD_CHECK_SERVER" ]; then
+  resolve_url
+  check_server
+  exit 0
+fi
 need_settings
 
 case "$cmd" in
