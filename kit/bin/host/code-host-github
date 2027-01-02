@@ -17,6 +17,7 @@
 # out in a worktree here, deleted before (so brought back), or not at the merged commit (branch-cleanup.sh). The push has a
 # lease on that commit; a failure is one line on stderr. The deletion is logged and printed on stderr with the full commit
 # and the command that brings the branch back. A head the host already removed is logged too, so a restored one stays.
+# A call that only reads waits out a rate limit (api/rate-limit.sh); a call that writes is sent once.
 # Never forces a push, closes a pull request or merges with --admin, and deletes no other branch.
 set -euo pipefail
 
@@ -60,6 +61,7 @@ if [ "${1:-}" = merge ] && ! why="$("$(cd "$(dirname "$0")" && pwd -P)/../landin
 fi
 command -v gh >/dev/null 2>&1 || die "gh is not on PATH"
 command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+source "$(dirname "${BASH_SOURCE[0]}")/api/rate-limit.sh"
 
 origin() {   # sets HOST and REPO (owner/name) from the origin remote
   local url
@@ -82,8 +84,10 @@ target() {   # target CR: sets HOST, REPO, NUMBER and R (the -R value)
 }
 
 graphql() {   # graphql QUERY [gh api -f/-F args...]: prints the answer; exit 2 when GitHub cannot find it
-  local q="$1" raw rc=0; shift
-  raw="$(gh api --hostname "$HOST" graphql -f query="$q" "$@" 2>&1)" || rc=$?
+  local q="$1" raw rc=0 run=rl_read; shift
+  # A mutation is sent once; a query only reads.
+  [[ "$q" != mutation* ]] || run="command"
+  raw="$("$run" gh api --hostname "$HOST" graphql -f query="$q" "$@" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ] && [[ "$raw" =~ $NOT_FOUND_RE ]]; then die "$R#${NUMBER:-}: GitHub cannot find it"; fi
   [ "$rc" -eq 0 ] || die "gh failed: ${raw##*$'\n'}" "$EXIT_FAILED"
   printf '%s\n' "$raw"
@@ -205,7 +209,7 @@ load_cleanup() {   # the shared rules of branch cleanup
 api_or_missing() {
   local out err rc=0
   err="$(mktemp)"
-  out="$(gh api --hostname "$HOST" "$1" 2>"$err")" || rc=$?
+  out="$(rl_read gh api --hostname "$HOST" "$1" 2>"$err")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -qF "$HOST_NOT_FOUND" "$err"; then rm -f "$err"; return 0; fi
     echo "$DRIVER_NAME: gh failed: $(tail -n 1 "$err")" >&2; rm -f "$err"; exit "$EXIT_FAILED"
@@ -238,8 +242,8 @@ host_protected() {
 # host_open NAME: true when an open request (a draft too) of this repository has NAME as its head, or any has it as its base.
 host_open() {
   local from into
-  from="$(gh pr list -R "$HOST/$REPO" --head "$1" --state open --limit "$LIST_LIMIT" --json isCrossRepository)" || die "gh pr list failed" "$EXIT_FAILED"
-  into="$(gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url)" || die "gh pr list failed" "$EXIT_FAILED"
+  from="$(rl_read gh pr list -R "$HOST/$REPO" --head "$1" --state open --limit "$LIST_LIMIT" --json isCrossRepository)" || die "gh pr list failed" "$EXIT_FAILED"
+  into="$(rl_read gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url)" || die "gh pr list failed" "$EXIT_FAILED"
   jq -rn --argjson f "$from" --argjson i "$into" '([$f[] | select(.isCrossRepository != true)] | length) + ($i | length) > 0'
 }
 
@@ -247,7 +251,7 @@ cmd_branch() {
   local merged protected open
   [ -n "${1:-}" ] || die "usage: branch NAME"
   origin
-  merged="$(gh pr list -R "$HOST/$REPO" --head "$1" --state merged --limit "$LIST_LIMIT" --json headRefOid,baseRefName,mergedAt,url,isCrossRepository)" ||
+  merged="$(rl_read gh pr list -R "$HOST/$REPO" --head "$1" --state merged --limit "$LIST_LIMIT" --json headRefOid,baseRefName,mergedAt,url,isCrossRepository)" ||
     die "gh pr list failed" "$EXIT_FAILED"
   protected="$(host_protected "$1")" || exit "$EXIT_FAILED"
   open="$(host_open "$1")" || exit "$EXIT_FAILED"
@@ -262,7 +266,7 @@ cmd_merged() {
   enc="$(jq -rn --arg b "$base" '$b | @uri')"
   while :; do
     [ "$page" -le "$MAX_PAGES" ] || die "more than $MAX_PAGES pages of closed pull requests: the list is not complete" "$EXIT_FAILED"
-    raw="$(gh api --hostname "$HOST" "repos/$REPO/pulls?state=closed&base=$enc&sort=updated&direction=desc&per_page=$PAGE_SIZE&page=$page")" ||
+    raw="$(rl_read gh api --hostname "$HOST" "repos/$REPO/pulls?state=closed&base=$enc&sort=updated&direction=desc&per_page=$PAGE_SIZE&page=$page")" ||
       die "gh api failed on page $page: the list is not complete" "$EXIT_FAILED"
     more="$(jq -r --arg since "$since" --argjson size "$PAGE_SIZE" \
       'if type == "array" then length == $size and .[-1].updated_at >= $since else error("no list") end' <<<"$raw")" || more=""
@@ -282,7 +286,7 @@ delete_head() {
   load_cleanup
   bc_allowed "$DRIVER_NAME" || return 0
   of_repo="$HOST/$REPO"
-  facts="$(gh pr view "$NUMBER" -R "$R" --json headRefName,baseRefName,isCrossRepository)" || die "cannot read the merged request; its branch stays" "$EXIT_FAILED"
+  facts="$(rl_read gh pr view "$NUMBER" -R "$R" --json headRefName,baseRefName,isCrossRepository)" || die "cannot read the merged request; its branch stays" "$EXIT_FAILED"
   [ "$(jq -r '.isCrossRepository == true' <<<"$facts")" = false ] || return 0
   name="$(jq -r '.headRefName // empty' <<<"$facts")"
   [ -n "$name" ] || return 0
@@ -364,13 +368,13 @@ cmd_item() {
 cmd_find() {
   [ -n "${1:-}" ] || die "usage: find BRANCH"
   origin
-  gh pr list -R "$HOST/$REPO" --head "$1" --state open --json url --jq '.[0].url // empty' || die "gh pr list failed" "$EXIT_FAILED"
+  rl_read gh pr list -R "$HOST/$REPO" --head "$1" --state open --json url --jq '.[0].url // empty' || die "gh pr list failed" "$EXIT_FAILED"
 }
 
 cmd_list() {
   [ -n "${1:-}" ] || die "usage: list BASE"
   origin
-  gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url,createdAt \
+  rl_read gh pr list -R "$HOST/$REPO" --base "$1" --state open --limit "$LIST_LIMIT" --json url,createdAt \
     --jq 'sort_by(.createdAt) | .[].url' || die "gh pr list failed" "$EXIT_FAILED"
 }
 
@@ -379,11 +383,11 @@ cmd_label() {   # label CR add|remove NAME: the request's label set is read firs
   target "${1:-}"
   case "$verb" in add|remove) ;; *) die "usage: label CR add|remove NAME" ;; esac
   [ -n "$name" ] || die "usage: label CR add|remove NAME"
-  have="$(gh pr view "$NUMBER" -R "$R" --json labels --jq '.labels[].name')" || die "gh pr view failed" "$EXIT_FAILED"
+  have="$(rl_read gh pr view "$NUMBER" -R "$R" --json labels --jq '.labels[].name')" || die "gh pr view failed" "$EXIT_FAILED"
   if grep -Fxq -- "$name" <<<"$have"; then on=1; fi
   if [ "$verb" = add ]; then
     if [ -z "$on" ]; then
-      defined="$(gh label list -R "$R" --limit "$LIST_LIMIT" --json name --jq '.[].name')" || die "gh label list failed" "$EXIT_FAILED"
+      defined="$(rl_read gh label list -R "$R" --limit "$LIST_LIMIT" --json name --jq '.[].name')" || die "gh label list failed" "$EXIT_FAILED"
       if ! grep -Fxq -- "$name" <<<"$defined"; then gh label create "$name" -R "$R" >&2 || die "gh label create failed" "$EXIT_FAILED"; fi
       gh pr edit "$NUMBER" -R "$R" --add-label "$name" >&2 || die "gh pr edit failed" "$EXIT_FAILED"
     fi
@@ -444,7 +448,7 @@ cmd_merge() {
   before="$(where_it_stands | jq -r .state)" || before=""
   if [ -n "$message" ] && [ "$method" = squash ]; then
     # A squash lands one commit whose subject is the request's title, not GitHub's default (the first commit's subject).
-    title="$(gh pr view "$NUMBER" -R "$R" --json title --jq .title)" && [ -n "$title" ] || die "gh pr view could not read the title" "$EXIT_FAILED"
+    title="$(rl_read gh pr view "$NUMBER" -R "$R" --json title --jq .title)" && [ -n "$title" ] || die "gh pr view could not read the title" "$EXIT_FAILED"
     gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --subject "$title" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
   elif [ -n "$message" ]; then gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" --body "$message" >&2 || die "gh pr merge failed" "$EXIT_FAILED"
   else gh pr merge "$NUMBER" -R "$R" "$flag" --match-head-commit "$expected" >&2 || die "gh pr merge failed" "$EXIT_FAILED"; fi
@@ -476,7 +480,7 @@ cmd_draft() {
     off) gh pr ready "$NUMBER" -R "$R" >&2 || die "gh pr ready failed" "$EXIT_FAILED" ;;
     *) die "usage: draft CR on|off" ;;
   esac
-  gh pr view "$NUMBER" -R "$R" --json url --jq .url
+  rl_read gh pr view "$NUMBER" -R "$R" --json url --jq .url
 }
 
 cmd_reply() {
@@ -501,14 +505,14 @@ cmd_resolve() {
 cmd_log() {
   target "${1:-}"
   [ -n "${2:-}" ] || { echo "no log: this check is a status from an outside service; open its link"; return 0; }
-  gh run view "$2" -R "$R" --log-failed || die "gh run view failed" "$EXIT_FAILED"
+  rl_read gh run view "$2" -R "$R" --log-failed || die "gh run view failed" "$EXIT_FAILED"
 }
 
 cmd_rerun() {
   target "${1:-}"
   [ -n "${2:-}" ] || die "this check has no run to rerun"
   gh run rerun "$2" -R "$R" --failed >&2 || die "gh run rerun failed" "$EXIT_FAILED"
-  gh run view "$2" -R "$R" --json url --jq .url
+  rl_read gh run view "$2" -R "$R" --json url --jq .url
 }
 
 # Fields confirmed against the docs (20 Dec 2026): `gh run list --branch B --limit N --json` offers status, conclusion, url, headSha,
@@ -521,7 +525,7 @@ cmd_pipeline() {   # pipeline REF: the newest workflow run on the branch REF as 
   local runs
   [ -n "${1:-}" ] || die "usage: pipeline REF"
   origin
-  runs="$(gh run list -R "$HOST/$REPO" --branch "$1" --limit "$NEWEST_ONLY" --json "$RUN_FIELDS")" || die "gh run list failed" "$EXIT_FAILED"
+  runs="$(rl_read gh run list -R "$HOST/$REPO" --branch "$1" --limit "$NEWEST_ONLY" --json "$RUN_FIELDS")" || die "gh run list failed" "$EXIT_FAILED"
   # shellcheck disable=SC2016  # $vars below are jq's
   jq -c '(.[0] // null) as $r
     | if $r == null then {state: "none", url: "", sha: ""}

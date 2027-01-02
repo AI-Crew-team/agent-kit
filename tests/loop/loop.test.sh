@@ -514,6 +514,27 @@ s_ready_held() {
   lacks_text "ready-held: no .env in the output" ".env" "$S/out"
 }
 
+# a ready end whose removal stops half way says so: nothing else names the folder that is left
+s_ready_half() {
+  new_scene ready-half
+  mkdir -p "$S/halfshim"
+  local real_git; real_git="$(command -v git)"
+  cat >"$S/halfshim/git" <<SHIM
+#!/usr/bin/env bash
+case " \$* " in
+  *" worktree remove "*)
+    for last in "\$@"; do :; done
+    admin="\$("$real_git" -C "\$last" rev-parse --absolute-git-dir)"
+    rm -rf "\$last/.git" "\$admin"
+    echo "cannot delete" >&2; exit 1 ;;
+esac
+exec "$real_git" "\$@"
+SHIM
+  chmod +x "$S/halfshim/git"
+  PATH="$S/halfshim:$PATH" drive "$LIMIT_LONG" "$ITEM"; check "ready-half: exit 0" 0 "$rc"
+  case "$(cat "$S/out")" in *"git removed only part of it"*) ;; *) bad "ready-half: nothing says what is left"; fails=$((fails+1)) ;; esac
+}
+
 # =============================================================================================================================
 # (iii) the happy path, and what every session is started with (xi, xiii)
 # =============================================================================================================================

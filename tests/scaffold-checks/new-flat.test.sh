@@ -91,4 +91,9 @@ no_ "shell: no vue-template call without a .vue file" grep -q 'vue-template' <<<
 yes_ "shell: the structure baseline is in the first commit" in_head "$P" "$STRUCTURE_BASELINE"
 check_passes shell
 all_checks_pass shell "$P"
+# the installed kit is a read-only copy (agent-kit update): what the project gets from it stays writable
+cp -R "$src/kit" "$tmp/kit-copy"; chmod -R a-w "$tmp/kit-copy"
+answers ro "$vue"
+SC="$tmp/kit-copy/skills/scaffold/scripts/scaffold.sh" built read-only
+is "read-only kit: no folder or file the project got is read-only" "" "$(cd "$P" && find . -path ./.git -prune -o ! -type l ! -perm -u=w -print 2>&1)"
 exit "$fails"

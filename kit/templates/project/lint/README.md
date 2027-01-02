@@ -8,7 +8,7 @@ The rest of this folder fails a project on values written in place (`literals`) 
 
 `/scaffold` does this for a new or adapted project that has code the checks can read: it copies the folder to `scripts/lint/`, writes the baselines and puts the calls in the `check` command, behind the folder structure check. In the private layout the folder is `private/scripts/lint/`, and each call names the runner and its baseline through `$(git rev-parse --path-format=absolute --git-common-dir)/..`, the main worktree, because only that one holds `private/`. A check is left out only when a tool it needs is missing (`go`, `python3`, a linter or the Vue compiler; one on `PATH` that does not answer its version call, such as a version manager's shim with no version set, is missing), and the hand-over says how to add it. A tool that is there and fails or is killed stops the run, which names the check and the reason: a new project has no first commit yet, an existing one is not changed any further, and the same command finishes once the cause is gone. To do it by hand:
 
-1. Copy this whole folder to the project's `scripts/lint/` folder. Its `package.json` lets the files load in a CommonJS project too.
+1. Copy this whole folder to the project's `scripts/lint/` folder. Its `package.json` lets the files load in a CommonJS project too. An installed release of the kit is read-only, and `cp -R` keeps that, so run `chmod -R u+w scripts/lint` after the copy.
 2. Have Node 22 or newer, git, `python3` for Python and shell files, and `go` for Go files (Swift needs no tool). The linter is the project's own: oxlint or ESLint with its usual config. `literals` adds its rule by itself, so you edit no linter config.
 3. Adopt today's cases, then commit the baseline files:
 
@@ -73,7 +73,7 @@ The linter has to be able to read each file it gets. ESLint needs a TypeScript p
 
 ## Take a newer copy
 
-1. Copy this whole folder over the project's `scripts/lint/` again.
+1. Copy this whole folder over the project's `scripts/lint/` again, then run `chmod -R u+w scripts/lint`.
 2. Run `node scripts/lint/code-checks.mjs literals --update-baseline`, and the same with `vue-template`. Cases that the new copy lets through leave the baseline. Commit the baseline files, and you are done.
 3. When it refuses, the new copy reads files that the old one skipped, and the output lists their cases. Name the values, or put a folder that nobody in the project writes under `exclude` in `agent-kit.json`. Then run step 2 again.
 4. To adopt the rest as old cases, write a baseline under a new name, in a change request with nothing else in it:

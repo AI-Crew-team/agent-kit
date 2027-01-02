@@ -114,6 +114,7 @@ readonly TOOL_SWEEP=sweep
 readonly SWEEP_BRANCHES=--branches
 readonly SWEEP_JUST_LANDED=--just-landed
 readonly TOOL_RETIRE=retire-worktree
+readonly EXIT_RETIRE_PARTIAL=3
 readonly TOOL_REVIEWED=reviewed
 readonly TOOL_MAY_MERGE=may-merge
 readonly MERGE_WAITS=1
@@ -651,7 +652,13 @@ tools="$here/.."; snap=""
 if [ "$keep" -eq 0 ] && [ "$top" != "$main" ]; then
   if snap="$(mktemp -d 2>/dev/null)" && cp -R "$here/../." "$snap" 2>/dev/null; then tools="$snap"; else [ -z "$snap" ] || rm -rf "$snap"; snap=""; fi
   # A worktree that stays is not named: a later sweep takes it once it is clean.
-  if out="$("$(kit_tool "$TOOL_RETIRE" "$tools")" "$top" 2>/dev/null)"; then echo "$out"; nwt=$((nwt + 1)); fi
+  rc_retire=0
+  out="$("$(kit_tool "$TOOL_RETIRE" "$tools")" "$top" 2>/dev/null)" || rc_retire=$?
+  case "$rc_retire" in
+    0) echo "$out"; nwt=$((nwt + 1)) ;;
+    # Half removed: nothing finds the rest later, so this is said.
+    "$EXIT_RETIRE_PARTIAL") echo "catch-up: $out" >&2 ;;
+  esac
 fi
 if [ -n "$item" ]; then
   out="$("$(kit_tool "$TOOL_STARTED" "$tools")" "$STARTED_STOP" --item "$item" 2>&1)"
