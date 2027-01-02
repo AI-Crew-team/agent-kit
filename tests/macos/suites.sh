@@ -11,6 +11,7 @@ set -euo pipefail
 readonly PARTS=5 NEW_SECONDS=10 SUITE_JOBS=3 EXIT_USAGE=2
 readonly SECONDS_FILE=tests/macos/seconds.tsv LINUX_LIST=bin/linux-suites.tsv LAPTOP_LIST=bin/laptop-suites.tsv
 readonly SUITE_FIELD=2   # in a line of SECONDS_FILE
+readonly PIPE_SIGNAL_BACK='$SIG{PIPE} = "DEFAULT"; exec @ARGV or die'
 readonly SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd "$(dirname "$0")/../.."
 
@@ -38,8 +39,9 @@ run)
   for name in $(env | sed -nE 's/=.*//;/^(CI$|GITHUB_|RUNNER_|HOMEBREW_|ACTIONS_)/p'); do unset "$name"; done
   export PATH="$tools/bin:$SYSTEM_PATH" PYTHONUSERBASE="$tools/python" AGENT_KIT_TEST_NODE_MODULES="$tools/node_modules" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS"
   echo "macOS $(sw_vers -productVersion), $(bash --version | head -n 1), $(python3 --version), $(perl -e 'print "perl $^V"'), $(git --version), $(jq --version), node $(node --version)"
+  # GitHub starts its jobs with SIGPIPE ignored, which a shell cannot undo: a writer whose reader is gone would print an error
   # shellcheck disable=SC2086  # one word per suite
-  bash tests/run.sh $suites
+  perl -e "$PIPE_SIGNAL_BACK" bash tests/run.sh $suites
   ;;
 *) echo "usage: tests/macos/suites.sh list PART | run TOOLS PART" >&2; exit "$EXIT_USAGE" ;;
 esac

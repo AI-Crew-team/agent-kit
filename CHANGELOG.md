@@ -79,6 +79,7 @@
 - Fix: on a Mac without a newer bash, autoloop could call a finished playtest missing, or not see saved build progress, when its file was written in the same second as the session started. It now compares file times below a second.
 - Fix: a Mac without a newer bash took an item id, tag or project name with an accented letter, and answered a tool call over the size limit with "too slow" instead of "too long". The call was refused both times.
 - **Six default tracker statuses replace the previous eight.** New projects and the file and GitHub tracker templates now default to Backlog, To do, In progress, Review, Merged and Done. In the default moments map, `planning-started`, `build-started` and `sent-back` move an item to In progress, `build-finished` moves it to Review, `landed` moves it to Merged, `released` moves it to Done, and `spec-approved` and `release-checked` move nothing. Projects with their own `statuses.txt` or labels keep working unchanged; to move to the new names, add `merged` above `done` in `statuses.txt` (on GitHub, copy the new `github.sh` and run `setup-labels`) and update `tracker.moments`.
+- The kit's own literal check passes with the Python of a plain Mac too: one message in `feature-files` read differently there. What it says is unchanged.
 
 ## v0.0.7
 

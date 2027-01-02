@@ -194,8 +194,10 @@ one_case() {
 }
 
 # finished_case: three suites; the first ends at once but leaves a child in its group (so its group number is still in use), the other two wait on a gate. After the first suite is gone, INT must
-# signal the two that run and never the finished one, whose group number may have been reused. SHELLOPTS=xtrace makes every
-# run.sh print each command to the error file, so the `kill -TERM -- -PID` lines say which groups were signalled.
+# signal the two that run and never the finished one, whose group number may have been reused. BASH_ENV turns on xtrace in every
+# run.sh, which then prints each command to the error file, so the `kill -TERM -- -PID` lines say which groups were signalled.
+# SHELLOPTS=xtrace would do that too, but a Mac's sh is bash 3.2 in POSIX mode: it adds `posix` to an exported SHELLOPTS, and
+# the run.sh it starts then refuses its own `< <(...)`.
 finished_case() {
   local label=finished repo pg n pids="" began first trace
   repo="$tmp/repo-$label"; git init -q -b main "$repo"
@@ -211,7 +213,8 @@ finished_case() {
   git -C "$repo" add -A; git -C "$repo" commit -qm c
   mkdir -p "$tmp/runtmp-$label"
   cd "$repo" || return 1
-  env SHELLOPTS=xtrace TMPDIR="$tmp/runtmp-$label" perl -e "$OWN_GROUP" bash tests/run.sh >"$tmp/$label.out" 2>"$tmp/$label.err" & pg=$!
+  echo 'set -x' >"$tmp/$label.trace.sh"
+  BASH_ENV="$tmp/$label.trace.sh" TMPDIR="$tmp/runtmp-$label" perl -e "$OWN_GROUP" bash tests/run.sh >"$tmp/$label.out" 2>"$tmp/$label.err" & pg=$!
   cd "$tmp" || return 1
   started_pids="$started_pids $pg"
   wait_file "$tmp/$label-pid-first"; first="$(cat "$tmp/$label-pid-first")"
