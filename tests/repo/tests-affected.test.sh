@@ -89,11 +89,11 @@ picks() {
   git -C "$clone" checkout -q -- .
 }
 for file in packaging/lib.sh tests/linux/build.sh tests/linux/common.sh tests/lib/dist.sh tests/results/incomplete.sh .github/workflows/linux-package-tests.yml; do
-  picks "$file" package publish repo wrapper
+  picks "$file" package publish repo wrapper-takeover wrapper
 done
-picks packaging/linux/agent-kit.sh package publish wrapper
-picks agent-kit wrapper
-picks install.sh wrapper
+picks packaging/linux/agent-kit.sh package publish wrapper-takeover wrapper
+picks agent-kit wrapper-takeover wrapper
+picks install.sh wrapper-takeover wrapper
 picks LICENSE package
 picks packaging/apk.py package publish repo
 picks packaging/build-linux-repo package publish repo
