@@ -19,6 +19,7 @@ my @FIRSTS = qw(yes merge);
 my @BETWEEN = ('ok', '');
 my $SETUP_TASK = 'finish the three changes';
 my $FENCE = '```';
+my $COMMIT = '9cb74e14';
 
 # Each request has its repository and branch. In the second layout A, B and C are three branches of one repository.
 my %APART = (A => [ $A, 'ra', 'feat/ra' ], B => [ $B, 'rb', 'feat/rb' ], C => [ $C, 'rc', 'feat/rc' ], D => [ $D, 'rd', 'feat/rd' ]);
@@ -535,8 +536,39 @@ sub latest_naming {
   }
 }
 
+# --- An answer that settles more than the merge. ---------------------------------------------------------------------
+sub more_than_the_merge {
+  table('more than the merge');
+  now_and_later("another answer beside the merge ($_)", 'AB', [ ab(), o($_) ])
+    for 'I approve, second review yes, merge', 'second review yes, merge', 'merge, second review yes', 'merge them, second review yes',
+    'merge it please, and yes to the second review', 'yes to the second review, merge', 'ok, yes to a third review, merge them',
+    'Second review: yes. Merge.', 'The second review: ok, merge now', "I approve\nsecond review yes\nmerge", 'second review yes, merge and continue',
+    'approve, merge', 'approve and merge', 'Approve. Merge', 'I approve it. Merge', 'I approve them, merge', "I approve $COMMIT, merge",
+    "I approve `$COMMIT`, second review yes, merge", "approved $COMMIT, merge", "I approve commit $COMMIT. Merge them", 'I approve', 'approve',
+    "I approve $COMMIT", "merge !$A and !$B, second review yes";
+  now_and_later("a request named beside the merge ($_)", 'A', [ ab(), o($_) ])
+    for "second review for !$A: yes, merge", "second review of PR $A yes, merge", "yes to the second review for $LA, merge",
+    "second review for !$A: yes, merge !$A", "I approve, second review for !$A: yes, merge", "merge !$A, second review yes";
+  now_and_later("approves nothing ($_)", '', [ ab(), o($_) ])
+    for 'second review yes', 'yes to the second review', 'I approve, second review yes', 'second review no, merge', 'second review no. Merge',
+    'merge, second review no', 'no to the second review, merge', 'second review no, merge?', 'second review yes, merge?', 'second review, merge',
+    'second review yes, then merge', 'yes to the second review, then merge', 'second review yes. Then merge', 'second review yes, so merge',
+    'merge, then second review yes', 'merge after the second review', 'second review yes, merge after it', 'second review yes, merge later',
+    "second review yes, don't merge", "second review yes, but don't merge yet", 'second review yes, no merge', 'second review yes if green, merge',
+    'second review yes merge', 'the second review says yes, merge', 'review yes, merge', "approve, but don't merge yet", 'I approve, merge later',
+    'I approve, but wait', 'I approve, merge when CI is green', 'I approve the design, merge', "I don't approve, merge", 'I approve? merge',
+    'I would approve, merge', 'do you approve, merge', 'I approve merge requests every day', "I approve $COMMIT-rc, merge", 'I approve abc, merge',
+    "second review for !$A: yes, merge !$B", "second review for !$A: no, merge !$B", "second review for !$A: yes, merge both",
+    "second review for !$A: yes, third review for !$B: yes, merge", "> I approve, merge", '"I approve, merge"';
+  holds("a request the question did not name ($_)", '', [ ab(), o($_) ]) for "second review for !$D: yes, merge", "I approve, second review for !$D: yes, merge";
+  holds("no merge question ($_)", '', [ setup('Shall I continue?'), o($_) ]) for 'I approve', "I approve $COMMIT", 'approve';
+  # A commit named narrows what an earlier word covers to this one, which the full runs compare.
+  holds('the earlier word goes, the new one stands', 'AB', [ ab(), o('merge'), a("Can I merge $LA?"), o("I approve $COMMIT, merge") ]);
+}
+
 sub tables {
   @tables = ();
+  more_than_the_merge();
   one_answer(); words_that_name(); later_words(); no_approval(); kept_or_taken(); after_a_stop(); stop_and_pick(); whole_message();
   refusal_table(); beside_the_order(); one_reader(); what_the_owner_reads(); numbers_and_folders();
   table('the latest naming message');
