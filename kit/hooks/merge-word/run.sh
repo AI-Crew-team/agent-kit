@@ -98,6 +98,7 @@ readonly GRANT_CHANGED="The owner approved this merge, but not the commit it hol
 readonly UNPINNED_START="the merge names no commit"
 readonly OWNER_READER_REL=landing/owner-record.sh
 readonly UNIT_SEP=$'\x1f'
+readonly TR_FROM=a TR_TO=b   # one letter for the other: tr works
 readonly KIND_FRONT=front
 readonly LOG_UMASK=077
 readonly LOG_COMMAND_CHARS=200
@@ -186,11 +187,13 @@ branch_request() {   # branch_request DIR BRANCH
 
 # Exit 0 when every land command of CALLS lands items of NAMED only; else prints the ids of the first that does not.
 calls_named() {   # calls_named NAMED CALLS
-  local kind dir cr rest i ids
+  local kind dir cr rest i ids line_end=$'\n'
   while IFS=$'\x1f' read -r kind dir cr rest; do
     ids=()
+    # Split without a program: one that could not start would lose an id that refuses.
+    rest=${rest//$UNIT_SEP/$line_end}
     while IFS= read -r i; do [ -z "$i" ] || ids+=("$i"); done < <(
-      printf '%s\n' "$rest" | tr '\037' '\n'
+      printf '%s\n' "$rest"
       if [ "$dir" = "$UNKNOWN" ]; then echo "$UNKNOWN"
       elif [ "$kind" = "$KIND_AUTO" ]; then
         if [ "$cr" = "$UNKNOWN" ]; then echo "$UNKNOWN"; else request_items "$dir" "$cr"; fi
@@ -702,6 +705,8 @@ check() {
       LC_ALL=C IFS= read -r -d '' merges && LC_ALL=C IFS= read -r -d '' landings
   } < <(lands "$MODE_ALL") || exit 1
   [ -n "$lands_here$merges$landings$tagging" ] || return 0
+  # Names and repositories are compared through tr: without it they read as empty, and empty ones match or are left out.
+  [ "$(printf '%s' "$TR_FROM" | tr "$TR_FROM" "$TR_TO")" = "$TR_TO" ] || exit 1
 
   # A session another agent opened in a terminal of its own holds no owner's word.
   local reason="" above="" worded=""

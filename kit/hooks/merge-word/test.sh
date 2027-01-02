@@ -1709,16 +1709,33 @@ for t in "$plain" "$word"; do allows "$past" "$t" "$pub --tag v1.2.3 --latest --
 mk_shown two_pins; show_it; w="$(word_at "$SHOWN_WORD")"; move_on
 denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H1 --sha $H2"
 denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H2 --sha $H1"
-# A tr that cannot start or fails skips no comparison: neither the one of the pinned commit, nor the one of the repository.
-readonly OTHER_REPO=g/another
-for code in "$EXIT_STUB_ERROR" "$EXIT_JQ_MISSING"; do
-  mk_shown "no_tr_$code"; show_it; w="$(word_at "$SHOWN_WORD")"; move_on
-  mkdir -p "$tmp/no-tr-$code"; printf '#!/bin/sh\nexit %s\n' "$code" >"$tmp/no-tr-$code/tr"; chmod +x "$tmp/no-tr-$code/tr"
-  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H2"
-  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO glab mr merge $SHOWN_REQ --sha $H1"
-  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ -R $OTHER_REPO --sha $H1"
-  allows "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H1"
-  denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO glab mr merge $SHOWN_REQ --sha $H1"
+# A tr that cannot start or fails skips no comparison: neither the one of the pinned commit, nor the one of the repository,
+# nor the one with the request or the item the owner named. TR_LATER answers the check's own question about tr, then fails.
+readonly OTHER_REPO=g/another OTHER_NO=5 TR_LATER=later
+real_tr="$(command -v tr)"
+mk_shown no_tr; show_it; w="$(word_at "$SHOWN_WORD")"; other_word="$(transcript "$(said_at "$SHOWN_WORD" "merge $OTHER_NO")")"
+other_request="$(transcript "$(said_at "$SHOWN_WORD" "merge PR $OTHER_NO")")"; item_word="$(transcript "$(said_at "$SHOWN_WORD" "merge $SHOWN_ITEM")")"
+pinned="glab mr merge $SHOWN_REQ --sha $H1" land_item="~/.claude/kit-bin/landing/catch-up develop --item $OTHER_NO"
+# With a tr that works: what the same calls give.
+allows "$shown" "$w" "$pinned"
+denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO $pinned"
+denies "$shown" "$other_word" "$pinned"
+denies "$shown" "$other_request" "$pinned"
+allows "$shown" "$item_word" "${land_item% --item*}"
+denies "$shown" "$item_word" "$land_item"
+move_on
+for code in "$EXIT_STUB_ERROR" "$EXIT_JQ_MISSING" "$TR_LATER"; do
+  no_tr="$tmp/no-tr-$code"; mkdir -p "$no_tr"
+  if [ "$code" = "$TR_LATER" ]; then printf '#!/bin/sh\n[ "$1" != a ] || exec "%s" "$@"\nexit %s\n' "$real_tr" "$EXIT_STUB_ERROR"
+  else printf '#!/bin/sh\nexit %s\n' "$code"; fi >"$no_tr/tr"
+  chmod +x "$no_tr/tr"
+  PATH="$no_tr:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H2"
+  PATH="$no_tr:$PATH" denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO $pinned"
+  PATH="$no_tr:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ -R $OTHER_REPO --sha $H1"
+  PATH="$no_tr:$PATH" denies "$shown" "$other_word" "$pinned"
+  PATH="$no_tr:$PATH" denies "$shown" "$other_request" "$pinned"
+  PATH="$no_tr:$PATH" denies "$shown" "$item_word" "$land_item"
+  PATH="$no_tr:$PATH" denies "$shown" "$other_word" "${land_item% --item*}"
 done
 
 # The tag rules judge the owner's latest message when they run, not when the check began: a "stop" written while the merge
