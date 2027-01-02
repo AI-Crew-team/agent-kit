@@ -253,7 +253,7 @@ request_number() {   # request_number REF
 # the command names (empty: the folder's own): by a link to it, by its number as a request, or by its number or item as an
 # id (the item of a branch name, of a request record, or of the branch of DIR when REF is empty).
 merge_named() {   # merge_named NAMED REF DIR REPO
-  local named="$1" ref="$2" dir="$3" repo="$4" number="" shown="" here line i ids=() branch="" raw
+  local named="$1" ref="$2" dir="$3" repo="$4" number="" shown="" here line i ids=() branch="" raw linked
   [ "$ref" != "$UNKNOWN" ] || return 1
   [ -n "$ref" ] || [ "$dir" != "$UNKNOWN" ] || return 1
   [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
@@ -264,7 +264,8 @@ merge_named() {   # merge_named NAMED REF DIR REPO
   else
     number="$(request_number "$ref")"
     shown="${number:-$(branch_request "$dir" "$ref")}"
-    [ -z "$(link_repo "$ref")" ] || repo="$(link_repo "$ref")"
+    linked="$(link_repo "$ref")" || return 1
+    repo="${linked:-$repo}"
   fi
   raw="$repo"
   if [ -n "$raw" ] && [ "$raw" != "$UNKNOWN" ]; then repo="$(repo_name "$raw")"; repo="${repo:-$UNKNOWN}"; fi

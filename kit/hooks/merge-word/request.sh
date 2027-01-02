@@ -287,22 +287,23 @@ record_repos() {   # record_repos DIR NUMBER
   local record link common
   [ -n "$2" ] || return 0
   while IFS= read -r record; do
-    [ -z "$record" ] || link_repo "$(jq -r '.cr // empty' "$record")"
+    [ -z "$record" ] || link_repo "$(jq -r '.cr // empty' "$record")" || return 1
     echo
   done < <(request_records "$1" "$2")
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
   [ -d "$common/$LIB_REVIEWED_SUBDIR" ] || return 0
   while IFS= read -r link; do
-    ! [[ "$link" =~ $LINK_REF_RE ]] || [ "${BASH_REMATCH[$LINK_NUMBER_GROUP]}" != "$2" ] || { link_repo "$link"; echo; }
+    ! [[ "$link" =~ $LINK_REF_RE ]] || [ "${BASH_REMATCH[$LINK_NUMBER_GROUP]}" != "$2" ] || { link_repo "$link" && echo; } || return 1
   done < <(find "$common/$LIB_REVIEWED_SUBDIR" -type f -name "$REVIEWED_RECORDS" -exec jq -rR 'fromjson? | objects | .cr // empty' {} +)
 }
 
 # Exit 0 when REPO, which a command or the owner names, is another repository than the ones request NUMBER of folder DIR is
-# known in: the folder's origin, and the links of its records. Nothing known is nothing to differ from.
+# known in: the folder's origin, and the links of its records. Nothing known is nothing to differ from. A name that could not be
+# worked out (repo_name's tr failed) is not that: it counts as another repository, so that every caller refuses.
 other_repo() {   # other_repo DIR NUMBER REPO
   local known repo
-  known="$(repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)")"
-  known="$known $(record_repos "$1" "$2" | tr '\n' ' ')"
+  known="$(repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)")" || return 0
+  known="$known $(record_repos "$1" "$2")" || return 0
   [[ "$known" == *[![:space:]]* ]] || return 1
   for repo in $known; do ! same_repo "$3" "$repo" || return 1; done
   return 0
