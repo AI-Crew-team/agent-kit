@@ -34,6 +34,6 @@ The release gate counts the suites that GitHub passed on exactly the released co
 - The `linux` run holds the suites of `bin/linux-suites.tsv`, whose result says nothing about a Mac. One without a pass there runs on your Mac.
 - The suites of `bin/laptop-suites.tsv` always run on your Mac. The file says why.
 
-The gate prints the path of a file that says where each suite passed, with the link of the GitHub run. `AGENT_KIT_RELEASE_ALL_HERE=1` runs every suite on your Mac, for when GitHub has no Mac to give; `check` then leaves the `macos` run out. Set it for step 1 and step 2.
+The gate prints the path of a file that says where each suite passed, with the link of the GitHub run. `AGENT_KIT_RELEASE_ALL_HERE=1` runs every suite on your Mac, for when GitHub has no Mac to give; `check` then leaves the `macos` run out. Both step 1 and step 2 need it. The push guard refuses a tag push with anything else on its line, so start the agent with the variable set, or run the push yourself in a terminal that has it.
 
 Homebrew needs no pull request at a release: the formula installs only the launcher `homebrew/agent-kit.sh`, which downloads the newest release. When the launcher changed, a pull request before the release points `revision` in `Formula/agent-kit.rb` at the commit on `main` that holds it, and `bin/release check` stops until it does (`bin/check-formula`).

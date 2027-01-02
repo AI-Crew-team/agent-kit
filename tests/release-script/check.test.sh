@@ -198,6 +198,7 @@ seed_run macos.yml workflow_dispatch "$head" macos completed failure
 AGENT_KIT_RELEASE_ALL_HERE=1 release check "$VERSION"
 is "all suites here: exit code" "$RC_DONE" "$rc"
 is "all suites here: no Mac run is started" 0 "$(calls '^dispatched macos.yml$')"
+says "all suites here: the push needs the switch too" "AGENT_KIT_RELEASE_ALL_HERE=1 has to be in the environment of that push"
 is "all suites here: linux is" 1 "$(calls '^dispatched linux.yml$')"
 readonly RED_PART="suites macos last"
 new_case red-mac

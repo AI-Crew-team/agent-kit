@@ -133,7 +133,7 @@ check_formula() {
 }
 
 run_check() {
-  local newest linux macos="" windows published id
+  local newest linux macos="" macos_left_out="" windows published id
   check_machine
   check_checkout
   check_unused
@@ -149,7 +149,8 @@ run_check() {
   [[ "$newest" =~ $RELEASE_TAG_RE ]] || fail "cannot read the newest public release: $newest"
   ensure_run "$LINUX_WORKFLOW" "" "$HEAD_SHA"; linux="$RUN_ID"
   # when every suite runs on this computer, the gate asks nothing of GitHub's Macs, so their run must not stop the release
-  if [ "${AGENT_KIT_RELEASE_ALL_HERE:-}" != "$ALL_HERE" ]; then ensure_run "$MACOS_WORKFLOW" "" "$HEAD_SHA"; macos="$RUN_ID"; fi
+  if [ "${AGENT_KIT_RELEASE_ALL_HERE:-}" = "$ALL_HERE" ]; then macos_left_out=yes
+  else ensure_run "$MACOS_WORKFLOW" "" "$HEAD_SHA"; macos="$RUN_ID"; fi
   ensure_run "$WINDOWS_WORKFLOW" "" "$HEAD_SHA"; windows="$RUN_ID"
   ensure_run "$PUBLISHED_WORKFLOW" "$(published_title "$newest" "$FROM_RELEASE")" "$HEAD_SHA" \
     "version=$newest" "from=$FROM_RELEASE"
@@ -189,5 +190,7 @@ run_check() {
 
   say "ready. Next, as a call of its own: git push origin $VERSION"
   say "The push needs the owner's latest message to be: release $VERSION"
+  # the push guard takes the plain push only, so the switch cannot stand on its line
+  [ -z "$macos_left_out" ] || say "AGENT_KIT_RELEASE_ALL_HERE=$ALL_HERE has to be in the environment of that push too: a person runs it in a terminal that has it, or an agent that was started with it"
   say "After it: bin/release $COMMAND_FINISH $VERSION"
 }
