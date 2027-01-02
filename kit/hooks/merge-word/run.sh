@@ -106,6 +106,8 @@ readonly UNKNOWN="?"
 readonly PAIRS_TOOL=ship/prerequisites
 readonly PAIRS_OPT=--pairs
 readonly PAIRS_NO_SECTION=3
+# What pairs_once keeps in this shell, one place per id and home folder.
+PAIRS_KEYS=() PAIRS_ROWS=() PAIRS_WHYS=() PAIRS_RCS=()
 readonly PAIR_ROW_RE=$'^([^\t]+)\t([^\t]+)\t(/[^\t]*)$'
 readonly PAIR_ROW_ID=1
 readonly PAIR_ROW_PATH=3
@@ -122,6 +124,11 @@ readonly TAG_VERIFIED=verified
 readonly TAG_GLAB=glab
 readonly TAG_EDIT=edit
 readonly TAG_UNVERIFIED=unverified
+# A record's branch, a NUL, then its item as `jq -r` prints it: one start of jq for both. A NUL inside either value goes
+# first, as a shell drops it when it reads them, so that the only NUL is the one between them.
+# shellcheck disable=SC2016  # jq variables
+readonly ITEM_JQ='def plain: if type == "string" then explode - [0] | implode else . end;
+  (.branch // empty | plain), "\u0000", ((.item // empty | plain) | ., "\n")'
 # shellcheck disable=SC2016  # jq variables
 readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $p | ($p.tool_input | objects | .command | strings) as $cmd
   | [(($p.cwd | strings) // ""), (($p.transcript_path | strings) // ""), (($p.agent_id | strings) // ""), $cmd] | join("\u001f")'
@@ -152,10 +159,12 @@ recorded_item() {   # recorded_item DIR
 # The item ids of the request records in DIR's repository whose change request is CR: the record's item and the item of its
 # branch name.
 request_items() {   # request_items DIR CR
-  local record branch
+  local record branch item
   while IFS= read -r record; do
-    jq -r '.item // empty' "$record"
-    branch="$(jq -r '.branch // empty' "$record")"
+    branch="" item=""
+    { IFS= read -r -d '' branch; IFS= read -r -d '' item; } < <(jq -j "$ITEM_JQ" "$record")
+    while [[ "$branch" == *$'\n' ]]; do branch="${branch%$'\n'}"; done
+    printf '%s' "$item"
     item_from_name "$branch" || true
   done < <(request_records "$1" "$2")
 }
@@ -381,6 +390,19 @@ pairs_load() {
   PAIRS="$out"
 }
 
+# pairs_load, run once per id and home folder in one shell: a later question gets the same rows, reason and status. What a
+# subshell asks stays in it.
+pairs_once() {   # pairs_once ID
+  local key="$1$UNIT_SEP$SHIP_HOME" i=0 rc=0
+  while [ "$i" -lt "${#PAIRS_KEYS[@]}" ]; do
+    if [ "${PAIRS_KEYS[i]}" = "$key" ]; then PAIRS="${PAIRS_ROWS[i]}" PAIRS_WHY="${PAIRS_WHYS[i]}"; return "${PAIRS_RCS[i]}"; fi
+    i=$((i + 1))
+  done
+  pairs_load "$1" || rc=$?
+  PAIRS_KEYS[i]="$key" PAIRS_ROWS[i]="$PAIRS" PAIRS_WHYS[i]="$PAIRS_WHY" PAIRS_RCS[i]="$rc"
+  return "$rc"
+}
+
 # The item ids that tie request REF, merged from folder DIR, to an item in the repository of folder THERE: of its request
 # records and branch names. ? for a record it cannot read.
 request_ties() {   # request_ties REF DIR THERE
@@ -404,7 +426,7 @@ request_ties() {   # request_ties REF DIR THERE
 pair_allows() {   # pair_allows ID REF REPO RUNS_IN
   local id="$1" ref="$2" dir="${4:-$MW_CWD}" written row there pair item tied
   SHIP_REFUSED="this run covers only item $id and the prerequisites its plan lists in other repositories, each in its own repository"
-  pairs_load "$id" || { SHIP_REFUSED="$SHIP_REFUSED: ${PAIRS_WHY% }"; return 1; }
+  pairs_once "$id" || { SHIP_REFUSED="$SHIP_REFUSED: ${PAIRS_WHY% }"; return 1; }
   written="$(written_repo "$ref" "$3")"
   [ "$written" != "$UNKNOWN" ] && [ "$ref" != "$UNKNOWN" ] || return 1
   while IFS= read -r row; do
@@ -528,9 +550,13 @@ shown_names() {   # shown_names NAMED
 }
 
 # Exit 0 when the line only merges through the front door for the /auto-ship run that is open (part of request_reason).
+# check() asks twice about the same line, so the first answer is kept, with what it left in SHIP_* and BARE_*.
 run_covers() {   # run_covers MERGES LANDINGS TRANSCRIPT SUBAGENT
+  [ -z "$COVERS_RC" ] || return "$COVERS_RC"
+  COVERS_RC=1
   [ -n "$1" ] && [ -z "$2" ] && [ -z "$4" ] && only_front "$1" && [ -r "$3" ] && ship_run_open "$3" || return 1
-  if [ -n "$SHIP_NAMED" ]; then narrowed_allows "$1"; else ship_allows "$SHIP_ARGS" "$SHIP_AT" "$1"; fi
+  if [ -n "$SHIP_NAMED" ]; then narrowed_allows "$1"; else ship_allows "$SHIP_ARGS" "$SHIP_AT" "$1"; fi && COVERS_RC=0
+  return "$COVERS_RC"
 }
 
 # request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES: prints why the merge of a pull or merge request is refused, nothing when
@@ -673,7 +699,7 @@ check() {
   if [ -f "$bin/$OWNER_READER_REL" ] && source "$bin/$OWNER_READER_REL" && claude_agent_above "$transcript"; then
     transcript="" above="Nothing typed in this session counts as the owner's word: $OWNER_WHY. $NEXT_OWNER land it from a session or terminal of their own."
   fi
-  MW_SAID="$transcript" BARE_HELD="" BARE_ASKED="" SHIP_HEARD="" HEARD_READ=""
+  MW_SAID="$transcript" BARE_HELD="" BARE_ASKED="" SHIP_HEARD="" HEARD_READ="" COVERS_RC=""
   if [ -n "$lands_here" ]; then
     # The project of the folder the land command runs in, and the land string that made it one.
     local target="" target_land=""

@@ -20,8 +20,8 @@
 #     files a writing call names, anchored at the tool's own settings folder where Claude's entry is anchored at its own,
 #     and so does each settings file of tools.json. A path is read as given, trimmed, with ~ and $HOME expanded, joined to
 #     the folder and with . and .. resolved. Only the values under a path key are paths, never other text of a call.
-#   - a land command or a merge of a pull or merge request (../merge-word), a push to a long-lived branch (../push-guard), a kill by name (../kill-guard) and a job
-#     in the background (../bg-job). Each gets the Claude PreToolUse JSON for Bash. A land, a merge or a push of the dev branch
+#   - a land command or a merge of a pull or merge request (../merge-word), a push to a long-lived branch (../push-guard), a kill by name (../kill-guard), a job
+#     in the background (../bg-job) and a commit or request of an item whose spec is only here (../spec-guard). Each gets the Claude PreToolUse JSON for Bash. A land, a merge or a push of the dev branch
 #     passes when the owner's latest message in the session approves it, by the rules of Claude Code: owner_transcript hands the
 #     two guards what the owner typed. A session where nothing proves who typed is refused all three,
 #     except a push in a repository the owner listed in push_guard_off_in. push-guard alone also gets session_cwd, the
@@ -34,7 +34,7 @@
 # PowerShell text, and so is every call of TOOL claude. powershell.pl turns it into the Bash form the checks above read; a
 # command it cannot read for certain, or a failure of the reader, is refused. The paths it writes are held against the Edit
 # entries and the settings files too.
-# AGENT_KIT_TEMP_RM, AGENT_KIT_MERGE_WORD, AGENT_KIT_PUSH_GUARD, AGENT_KIT_KILL_GUARD and AGENT_KIT_BG_JOB=off turn their refusals off. Without jq
+# AGENT_KIT_TEMP_RM, AGENT_KIT_MERGE_WORD, AGENT_KIT_PUSH_GUARD, AGENT_KIT_KILL_GUARD, AGENT_KIT_BG_JOB and AGENT_KIT_SPEC_GUARD=off turn their refusals off. Without jq
 # or perl a call that names a land, a merge or a push is refused, and any other passes. A payload it cannot read, or a TOOL it
 # does not know: no output, exit 0. Works with bash 3.2.
 #
@@ -72,7 +72,7 @@ readonly WRITES_MARK=$'\x1e'
 readonly CLAUDE_AGENT=subagent
 readonly NEWLINE=$'\n'
 readonly MAPS_DIR=maps
-readonly GUARDS="merge-word push-guard kill-guard bg-job"
+readonly GUARDS="merge-word push-guard kill-guard bg-job spec-guard"
 readonly SHAPE_NESTED=nested
 readonly PUSH_GUARD=push-guard
 readonly TEMP_RM=temp-rm

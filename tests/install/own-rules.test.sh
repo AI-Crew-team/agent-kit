@@ -204,7 +204,7 @@ same_file codex "$tmp/agents.orig" "$prof/AGENTS.own.md"; has "$prof/AGENTS.md" 
 out="$(doc)"; check "codex: doctor" 0 $?
 out="$(inst --target codex --uninstall)"; same_file "codex: back" "$tmp/agents.orig" "$prof/AGENTS.md"; gone codex "$prof/AGENTS.own.md"
 cp -R "$src/kit/settings/antigravity" "$kit/settings/"; mkdir -p "$kit/hooks"
-for h in command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
+for h in command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
 for t in "$kit"/hooks/*/test.sh; do echo 'exit 0' >"$t"; done
 agy() { inst --target antigravity "$@"; }
 new_profile agy; mkdir "$prof/config"; agents_text >"$prof/config/AGENTS.md"

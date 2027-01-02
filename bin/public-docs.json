@@ -183,7 +183,7 @@
     },
     "command-guard": {
       "kind": "refuses",
-      "summary": "In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job` and `temp-rm` and blocks the files and commands listed below."
+      "summary": "In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job`, `temp-rm` and `spec-guard` and blocks the files and commands listed below."
     },
     "bg-job": {
       "kind": "refuses",
@@ -224,6 +224,11 @@
       "kind": "sends-back",
       "summary": "Sends a finished session back once when the files of a released task or its temporary files are still there, and tells you when they stay.",
       "off": "AGENT_KIT_LEFTOVERS"
+    },
+    "spec-guard": {
+      "kind": "refuses",
+      "summary": "In a project with shared feature docs, a commit or a change request for a task whose spec or plan is only on your computer. Docs-only changes pass.",
+      "off": "AGENT_KIT_SPEC_GUARD"
     },
     "session-sweep": {
       "kind": "background",

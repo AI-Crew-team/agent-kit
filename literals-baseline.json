@@ -202,7 +202,6 @@
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{CONFIG} is not committed on {dev}. Shared docs need the committed setup'","count":1},
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{KEY_APPROVERS} in {CONFIG} on {dev} must list numeric user IDs of the code host'","count":1},
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{TOOL}: {why}'","count":1},
-{"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{base}:{CONFIG}'","count":1},
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{head}^{{commit}}'","count":1},
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{os.path.basename(words[0])}: {reason}'","count":1},
 {"rule":"literal","path":"kit/bin/host/feature-approval","key":"f'{path} at the merge differs from the approved head'","count":1},

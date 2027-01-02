@@ -214,7 +214,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_ANTIGRAVITY_GUARD=agent-kit-guard LIB_ANTIGRAVITY_GUARD_LEGACY_RUN=hooks/agy-guard/run.sh
   # The guard Codex, Grok and Antigravity run before a tool call, the kit hooks it runs, and the time limit its header asks for.
   # shellcheck disable=SC2034  # read by install and doctor
-  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm"
+  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
   # The kit hooks of those three tools that are no guard: their scripts, and their members in Antigravity.
@@ -288,6 +288,8 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_RC_ERROR=2
   readonly LIB_ITEM_NUMBER_RE='^([0-9]+)-'
   readonly LIB_KEY_FEATURE_DOCS=.feature_docs LIB_FEATURE_DOCS_SHARED=shared LIB_DOCS_ROOT=docs/features
+  # shellcheck disable=SC2034  # read by spec-guard and doctor
+  readonly LIB_FEATURE_DOCS_UNSET='This project has no feature_docs setting in agent-kit.json, so specs and plans stay on this machine. To share them with the team set "feature_docs": "shared" and "feature_docs_approvers" (kit-docs/feature-docs.md); to keep them here and end this note set "feature_docs": "private".'
   readonly LIB_LINE_FEATURE=Feature LIB_LINE_SPEC=Spec LIB_LINE_CLEANUP=Cleanup LIB_CLEANUP_RE='^[^ ]+ [1-9][0-9]* [0-9a-f]{40}$'
   readonly LIB_DOCS_FEATURE=feature LIB_DOCS_CLEANUP=cleanup   # what docs_request prints
   readonly LIB_ITEM_KEY_RE='^([A-Z][A-Z0-9]*-[0-9]+)-'
@@ -1109,6 +1111,50 @@ project_key() {   # project_key KEY
   jq -r "$1 | select(. != null)" "$f" 2>/dev/null || true
 }
 
+# dev_branch: environments.dev.branch, default main. A checkout with no adapter at all asks the one committed on the
+# remote's default branch, else on main, so that a branch from before the setup still finds the development branch.
+dev_branch() {
+  local dev ref
+  dev="$(project_key "$LIB_KEY_DEV_BRANCH")"
+  if [ -z "$dev" ] && [ -z "$(project_config)" ]; then
+    for ref in "${LIB_ORIGIN_REFS}HEAD" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH"; do
+      dev="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null | jq -r "$LIB_KEY_DEV_BRANCH // empty" 2>/dev/null)"
+      [ -z "$dev" ] || break
+    done
+  fi
+  printf '%s\n' "${dev:-$LIB_DEFAULT_BRANCH}"
+}
+
+# committed_dev_adapter: agent-kit.json as committed on the development branch, as last fetched. Exit 1 when there is none
+# there: no remote branch, or the file is not committed on it or is no JSON object. Nothing is fetched.
+committed_dev_adapter() {
+  local json
+  json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$LIB_ORIGIN_REFS$(dev_branch):$LIB_ADAPTER_FILE" 2>/dev/null)" || return 1
+  jq -e 'type == "object"' <<<"$json" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$json"
+}
+
+# dev_adapter: the same, and none when $AGENT_KIT_PROJECT names an adapter, which then stands for it.
+dev_adapter() {
+  [ -z "${AGENT_KIT_PROJECT:-}" ] || [ ! -f "$AGENT_KIT_PROJECT" ] || return 1
+  committed_dev_adapter
+}
+
+# feature_docs_mode: `feature_docs` of the development branch, so that a checkout that is behind cannot skip the rule; the
+# checkout's own when the development branch has no adapter. Nothing when the key is not set.
+feature_docs_mode() {
+  local json
+  if json="$(dev_adapter)"; then jq -r "$LIB_KEY_FEATURE_DOCS | select(. != null)" <<<"$json" 2>/dev/null || true
+  else project_key "$LIB_KEY_FEATURE_DOCS"; fi
+}
+
+# feature_docs_unset: exit 0 when the committed adapter (development branch, else HEAD) names a tracker and no feature_docs.
+feature_docs_unset() {
+  local json
+  json="$(dev_adapter)" || json="$(git cat-file blob "HEAD:$LIB_ADAPTER_FILE" 2>/dev/null)" || return 1
+  jq -e 'type == "object" and (.tracker | type) == "object" and (has("feature_docs") | not)' <<<"$json" >/dev/null 2>&1
+}
+
 # The ref a change is diffed against: FLAG (a --base value, may be empty), else the adapter's `base`, else
 # origin/<environments.dev.branch> when set, else origin/main. A repo with no remote named origin and no
 # refs/remotes/origin/* has no origin to diff against: there it is the local branch, without the origin/ prefix.
@@ -1839,7 +1885,7 @@ text_line() {
 # names a request and a commit. The one test for open-request, auto-land and feature-docs.
 docs_request() {
   local mode
-  mode="$(project_key "$LIB_KEY_FEATURE_DOCS")"
+  mode="$(feature_docs_mode)"
   [ -n "$mode" ] || return 0
   if [ "$mode" = "$LIB_FEATURE_DOCS_SHARED" ] && [ -n "$(text_line "$LIB_LINE_FEATURE" "$1")" ] && [[ "$(text_line "$LIB_LINE_SPEC" "$1")" == "$LIB_DOCS_ROOT/"* ]]; then
     printf '%s\n' "$LIB_DOCS_FEATURE"

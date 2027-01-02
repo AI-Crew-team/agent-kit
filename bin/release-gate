@@ -2,7 +2,9 @@
 # lefthook pre-push: when the push carries a tag, run every suite on the tag's commit that has no valid pass in the
 # check ledger (kit/bin/checks/check-ledger: a pass belongs to the contents of a suite's inputs, so a suite that passed on the
 # same files, at a commit or in catch-up, is not run again), in a temporary detached worktree, so uncommitted files in
-# the main tree (other sessions' work) neither help nor break the run. Each suite that passes is recorded. A tag commit
+# the main tree (other sessions' work) neither help nor break the run. Each suite that passes is recorded: by the tag's own
+# tests/run.sh with --record, soon after the suite ends, when that runner holds the RECORD_PROTOCOL line, so a push that is
+# stopped midway keeps those passes; for an older runner by the gate, after the run. A tag commit
 # without kit/bin/checks/check-ledger, or a ledger that cannot answer, runs every suite.
 # It then runs the full kit/bin/doctor (no options) in that worktree, once, after the suites, and refuses the push when it fails;
 # a tag commit without kit/bin/doctor and without bin/hook-inputs.tsv skips it. Commits run no hook test, so each hook that bin/hook-inputs.tsv names there must have
@@ -34,6 +36,8 @@ readonly DOCTOR_IDENTITY=release-doctor
 readonly DOCTOR_OUT=doctor.out
 readonly HOOK_TABLE=bin/hook-inputs.tsv   # one from before the table has no list of hooks to compare with
 readonly PROTOCOL_LINE='^readonly RESULT_PROTOCOL=2$'   # in the tag's tests/run.sh: it prints pass, FAIL, SKIP or PENDING per suite
+readonly RECORD_LINE='^readonly RECORD_PROTOCOL=1$'   # in the tag's tests/run.sh: --record records each suite as it ends
+readonly RECORD_FLAG=--record
 readonly LIVE_PATTERN='^tests/live/'
 readonly INCOMPLETE_CALL='(^|[^A-Za-z0-9_-])incomplete "'
 readonly LINUX_PATTERN='^tests/linux-[^/]*[.]test[.]sh$'
@@ -71,12 +75,12 @@ record_results() {
   # shellcheck disable=SC2086
   (cd "$wt" && "$ledger" "$LEDGER_RECORD" --result "$1" $2 >/dev/null 2>&1) || true
 }
-# run_suites: run what the ledger does not answer for on $wt, the tag's commit, and record it. Exit 1 when the suites do not
+# run_suites: run what the ledger does not answer for on $wt, the tag's commit, and record it (or the runner does). Exit 1 when the suites do not
 # prove the commit. Uses $ledger, the ledger of $wt.
 run_suites() {
   local suites run_list reusable always="" use_ledger=0 checked=0 out="$wt/../$RUN_OUT"
-  local miss rc tee_rc problem pending skipped short
-  local -a codes
+  local miss rc tee_rc problem pending skipped short runner_records=0
+  local -a codes record_args=()
   short="$(git rev-parse --short "$commit")"
   # every suite by name, tests/live/ included: run.sh with no names leaves live/ out
   suites="$(git -C "$wt" ls-files "$SUITES_GLOB")" || { echo "release-gate: cannot list the suites of $tag" >&2; return 1; }
@@ -104,8 +108,11 @@ run_suites() {
   fi
   if [ "$use_ledger" -eq 1 ]; then echo "release-gate: running the suites with no pass in the ledger on $tag ($short)"
   else echo "release-gate: running every suite on $tag ($short)"; fi
+  if [ "$use_ledger" -eq 1 ] && [ "$checked" -eq 1 ] && command -p grep -q "$RECORD_LINE" "$wt/$RUNNER"; then
+    runner_records=1; record_args=("$RECORD_FLAG")
+  fi
   # shellcheck disable=SC2086
-  "$wt/$RUNNER" $run_list 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}"); rc="${codes[0]}"; tee_rc="${codes[1]}"
+  "$wt/$RUNNER" ${record_args[@]+"${record_args[@]}"} $run_list 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}"); rc="${codes[0]}"; tee_rc="${codes[1]}"
   if [ "$checked" -eq 0 ]; then
     record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
     [ "$rc" -eq 0 ] && ! command -p grep -q "$FAIL_LINE" "$out"
@@ -118,8 +125,10 @@ run_suites() {
   if [ "$rc" -ne 0 ] && [ -z "$skipped" ] && ! command -p grep -q "$FAIL_LINE" "$out"; then
     echo "release-gate: the runner failed (exit $rc) and names no suite for it" >&2; return 1
   fi
-  record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
-  record_results "$RESULT_FAIL" "$(printf '%s\n%s\n' "$(suites_with FAIL "$out")" "$skipped" | sed '/^$/d')"
+  if [ "$runner_records" -eq 0 ]; then
+    record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
+    record_results "$RESULT_FAIL" "$(printf '%s\n%s\n' "$(suites_with FAIL "$out")" "$skipped" | sed '/^$/d')"
+  fi
   if [ -n "$pending" ]; then
     if [ "$(uname -s)" = "$LINUX_SYSTEM" ] || [ -n "$(command -p grep -v "$LINUX_PATTERN" <<<"$pending")" ]; then
       echo "release-gate: a suite is pending that belongs here: $(tr '\n' ' ' <<<"$pending")" >&2; return 1

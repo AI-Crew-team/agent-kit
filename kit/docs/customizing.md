@@ -35,7 +35,7 @@ Install also stops if `settings.json` holds a plain value that differs from the 
 
 Set any of these to `off` in the environment your tool starts from:
 
-`AGENT_KIT_PUSH_GUARD`, `AGENT_KIT_KILL_GUARD`, `AGENT_KIT_MERGE_WORD`, `AGENT_KIT_BG_JOB`, `AGENT_KIT_EMPTY_SEARCH`, `AGENT_KIT_NEXT_STEP`, `AGENT_KIT_ROUND_LIMIT`, `AGENT_KIT_CLEANUP_HANDBACK`, `AGENT_KIT_SESSION_SWEEP`, `AGENT_KIT_UPDATE_CHECK`, `AGENT_KIT_MODEL_REFRESH` and `AGENT_KIT_LIVE_NOTE`.
+`AGENT_KIT_PUSH_GUARD`, `AGENT_KIT_KILL_GUARD`, `AGENT_KIT_MERGE_WORD`, `AGENT_KIT_BG_JOB`, `AGENT_KIT_SPEC_GUARD`, `AGENT_KIT_EMPTY_SEARCH`, `AGENT_KIT_NEXT_STEP`, `AGENT_KIT_ROUND_LIMIT`, `AGENT_KIT_CLEANUP_HANDBACK`, `AGENT_KIT_SESSION_SWEEP`, `AGENT_KIT_UPDATE_CHECK`, `AGENT_KIT_MODEL_REFRESH` and `AGENT_KIT_LIVE_NOTE`.
 
 The `watch` hook only logs and has no switch. The unattended loop ignores your `AGENT_KIT_PUSH_GUARD` and `AGENT_KIT_MERGE_WORD` in the sessions it starts. [The kit README](../README.md#the-deny-list-and-the-watch-hook) says what each hook does.
 

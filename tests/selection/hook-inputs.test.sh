@@ -30,12 +30,14 @@ kit/hooks/merge-word/request.sh|$GUARDS
 kit/hooks/merge-word/rest.pl|command-guard leftovers merge-word
 kit/hooks/merge-word/review.sh|command-guard leftovers merge-word
 kit/hooks/push-guard/alone.pl|$GUARDS
-kit/hooks/push-guard/guard.sh|command-guard kill-guard leftovers merge-word push-guard temp-rm
+kit/hooks/push-guard/guard.sh|command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
 kit/hooks/push-guard/push-options.pl|$GUARDS
 kit/hooks/push-guard/pushes.pl|command-guard leftovers push-guard
-kit/hooks/push-guard/shell-reader.pl|agy-guard cleanup-handback command-guard kill-guard leftovers merge-word push-guard temp-rm
+kit/hooks/push-guard/shell-reader.pl|agy-guard cleanup-handback command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
 kit/hooks/push-guard/tags.sh|$GUARDS
 kit/hooks/reviewed-fixture.sh|command-guard merge-word push-guard
+kit/hooks/spec-guard/commits.pl|command-guard leftovers spec-guard
+kit/hooks/spec-guard/run.sh|command-guard leftovers spec-guard
 kit/hooks/temp-rm/run.sh|command-guard leftovers temp-rm
 kit/hooks/temp-rm/targets.pl|command-guard leftovers temp-rm
 kit/hooks/thread-leave/run.sh|thread-leave
@@ -50,7 +52,7 @@ kit/bin/gates/playtest-handoff|next-step
 kit/bin/gates/reviewed|$GUARDS
 kit/bin/gates/ship-plan|$GUARDS
 kit/bin/gates/spec-approved|command-guard leftovers merge-word next-step
-kit/bin/stages/feature-docs|command-guard leftovers merge-word next-step
+kit/bin/stages/feature-docs|command-guard leftovers merge-word next-step spec-guard
 kit/bin/host/lanify-sessions|lanify-reminder
 kit/bin/host/lanify-shared/connection.sh|lanify-reminder
 kit/bin/host/lanify-shared/folder-state.sh|lanify-reminder
@@ -61,7 +63,7 @@ kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step 
 kit/bin/landing/sweep|session-sweep
 kit/bin/landing/task-files-lib.sh|leftovers next-step
 kit/bin/landing/worktree-guard.sh|command-guard leftovers temp-rm
-kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep thread-leave update-check
+kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep spec-guard thread-leave update-check
 kit/bin/machine-settings.sh|update-check
 kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check

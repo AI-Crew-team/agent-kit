@@ -52,9 +52,28 @@
 #                     code block. Two of the kit's, or an unclosed fence with none, are refused. No write when it already matches. Sent with the revision read, then read back.
 #   check-spec-link N URL
 #                     exit 0 when the description holds exactly that one line, else 1. Writes nothing.
-#   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. The only
-#                     command that needs no project; `kit-bin/host/lanify-setup` checks a connection with it.
+#   description N     print the task's revision on the first line, then the description exactly as Lanify holds it, with no
+#                     newline added. Writes nothing.
+#   set-description N REVISION
+#                     replace the description with stdin, byte for byte; only the description is sent. REVISION is the one
+#                     `description N` printed: when the task has another by now, nothing is written (exit 1), and the caller reads
+#                     again and redoes the edit. The adapter never takes a newer revision itself. No write when the text is
+#                     already the same. A blank stdin, or one that is not UTF-8 text, is refused (exit 2). Sent, then read back. The `Spec: ` line is part of the
+#                     description: keep it in the new text.
+#                       scripts/tracker.sh description DEM-7 >card.md    # line 1: the revision, say 4
+#                       tail -n +2 card.md >new.md                       # edit new.md
+#                       AGENT_KIT_LANIFY_WRITE=1 scripts/tracker.sh set-description DEM-7 4 <new.md
+#   workspace         print the workspace's slug, its name and what the token may do (READ or READ_WRITE), one per line. It and
+#                     `check-server` need no project; `kit-bin/host/lanify-setup` checks a connection with it.
+#   check-server      exit 0 when this computer's connection is the server agent-kit.json names in tracker.server, or it names
+#                     none; else exit 2. Needs no token and sends no request. `kit-bin/host/lanify` runs it before it reads the token.
 #   There is no `moments` command: the moments live in agent-kit.json's tracker.moments.
+#
+# tracker.server, the server a repo's task numbers belong to
+#   Optional in agent-kit.json: the Lanify address, such as "https://api.lanify.app". Two servers can have a project with the same
+#   key, so the same number is another task on each. When the connection names another scheme, host or port, every command
+#   but `workspace`, which names no task, exits 2 before any request, reads too. The value is only compared with the connection and
+#   never used as the address: a repo cannot say where the token goes. No key: no check.
 #
 # The scan before a write
 #   Every text a write would send goes through `bin/checks/scan-text` first: secrets, and the owner's private phrases on a
@@ -75,14 +94,14 @@
 #      or could not scan: no mutation is sent.
 #
 # A write that failed
-#   A write (new, create-slice, file-bug, move, set-spec-link) that exits 1 is saved as one file in ~/.local/state/agent-kit/lanify/failed/: its
+#   A write (new, create-slice, file-bug, move, set-spec-link, set-description) that exits 1 is saved as one file in ~/.local/state/agent-kit/lanify/failed/: its
 #   command, project, folder, whether it was sent, the error, and its stdin. The error message names the file. Nothing reads
 #   these files or sends them again: check the task in Lanify first, since a request with no answer may have been applied. A
 #   call that exits 2 was refused, not failed, and is not saved.
 #
 # Never
-#   Deletes or archives anything. Creates labels, lanes or projects. Edits a title, or any part of a description but the
-#   `Spec: ` line. Retries a mutation.
+#   Deletes or archives anything. Creates labels, lanes or projects. Edits a title. Changes a description except by
+#   `set-spec-link` (its `Spec: ` line) and `set-description` (the whole text, at the revision read). Retries a mutation.
 #   Prints, logs or stores the token. Sends anything to curl with -v, --trace, -i or -D.
 set +x
 set -eu
@@ -104,6 +123,7 @@ readonly SIZES="XS S M L XL"
 readonly METHOD_POST="POST"
 readonly BODY_FILE="body.json"
 readonly RESP_FILE="resp.json"
+readonly INPUT_FILE="description.md"
 readonly WORK_TEMPLATE="tracker-lanify.XXXXXX"
 readonly DEFAULT_TMPDIR="/tmp"
 readonly DEFAULT_CONFIG_REL=".config/agent-kit/lanify"
@@ -126,6 +146,15 @@ readonly CMD_WORKSPACE="workspace"
 readonly CMD_SET_SPEC_LINK="set-spec-link"
 readonly CMD_CHECK_SPEC_LINK="check-spec-link"
 readonly SPEC_ARGS=2
+readonly CMD_DESCRIPTION="description"
+readonly CMD_SET_DESCRIPTION="set-description"
+readonly CMD_CHECK_SERVER="check-server"
+readonly SERVER_KEY="tracker.server"
+readonly SERVER_SET="="   # before a value jq prints, so that an empty string is not read as no key
+readonly SERVER_NOT_TEXT="?"
+readonly SET_DESCRIPTION_ARGS=2
+readonly REVISION_PATTERN='^[0-9]+$'
+readonly CODE_STALE="STALE_REVISION"
 readonly CODE_FORBIDDEN="FORBIDDEN"
 readonly SPEC_LINE_PREFIX="Spec: "
 readonly SPEC_URL_PATTERN='^https://[^[:space:][:cntrl:]]+$'
@@ -186,6 +215,7 @@ readonly LANIFY_LOOPBACK_URL="^http://(localhost|127\.$IPV4_OCTET\.$IPV4_OCTET\.
 readonly HTTPS_DNS_LABEL='[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?'
 readonly HTTPS_HOST="($HTTPS_DNS_LABEL(\.$HTTPS_DNS_LABEL)*\.?|\[[0-9a-fA-F:.]+\])"
 readonly LANIFY_HTTPS_URL="^https://$HTTPS_HOST(:[0-9]+)?(/[^?#]*)?\$"
+readonly SERVER_VALUE="^https?://$HTTPS_HOST(:[0-9]+)?(/[^?#[:space:][:cntrl:]]*)?\$"
 
 readonly Q_PROJECT='query AgentProject { agentViewer { workspace { id slug projects { id key lanes { id name status position } labels { id name } } } } }'
 readonly Q_WORKSPACE='query AgentWorkspace { agentViewer { connection { access } workspace { slug name } } }'
@@ -204,7 +234,7 @@ readonly CHILD_JQ='
 readonly Q_SEARCH='query ProjectTasks($projectId: ID!) { tasks(projectId: $projectId) { identifier title description done } }'
 readonly M_CREATE='mutation CreateTask($input: NewTaskInput!) { createTask(input: $input) { id identifier } }'
 readonly M_MOVE='mutation MoveTasks($ids: [ID!]!, $laneId: ID!) { moveTasks(ids: $ids, laneId: $laneId) { id identifier } }'
-readonly M_UPDATE='mutation UpdateTask($id: ID!, $revision: Int!, $input: UpdateTaskInput!) { updateTask(id: $id, revision: $revision, input: $input) { id identifier revision description } }'
+readonly M_UPDATE='mutation UpdateTask($id: ID!, $revision: Int!, $input: TaskPatchInput!) { updateTask(id: $id, revision: $revision, input: $input) { id identifier revision description } }'
 
 WORK=""        # the temporary folder
 here="$(cd "$(dirname "$0")" && pwd -P)"
@@ -216,6 +246,7 @@ OUTCOME="$NOT_SENT"
 ARGS=("$@")
 SPEC_URL=""        # the URL being written by set-spec-link
 TASK_REVISION=0    # the revision guard for UpdateTask, set by load_task
+READ_AGAIN=""      # what a refused set-description tells the caller to do
 
 # save_failed MESSAGE: keeps the write that failed; sets NOTE to what the message says about it
 save_failed() {
@@ -264,7 +295,7 @@ finish() {   # the EXIT trap: a write that ended on an error nobody reported, su
 trap finish EXIT
 
 usage() {
-  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | workspace" >&2
+  echo "usage: lanify.sh new [SIZE] | show N | size N | create-slice N [item] | children N | file-bug Bug|Critical | move N STATUS [--close] | statuses | search TEXT | set-spec-link N URL | check-spec-link N URL | description N | set-description N REVISION | check-server | workspace" >&2
   exit "$EXIT_USAGE"
 }
 
@@ -310,12 +341,13 @@ origin_of() {   # origin_of URL: its scheme, host and port in lower case
   printf '%s://%s\n' "${1%%://*}" "${rest%%[/?#]*}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
 }
 
-need_settings() {
-  [ -n "$auth_token" ] || die "LANIFY_TOKEN is not set: provide the agent token through your secret store" "$EXIT_FAILED"
-  case "$auth_token" in *[[:cntrl:]]*) die "LANIFY_TOKEN has a control character" ;; esac
+resolve_url() {   # sets URL, the connection's address, or nothing
   URL="${AGENT_KIT_LANIFY_URL:-$(cfg_value "$KEY_URL")}"
-  [ -n "$URL" ] || die "AGENT_KIT_LANIFY_URL is not set and the machine-local file has no url= line"
   URL="${URL%/}"
+}
+
+# valid_url: the connection's address is one the token may go to. Requires resolve_url. It prints nothing of the address.
+valid_url() {
   case "$URL" in
     *[[:space:][:cntrl:]]*) die "AGENT_KIT_LANIFY_URL has whitespace or a control character" ;;
   esac
@@ -324,6 +356,32 @@ need_settings() {
   elif [[ ! "$URL" =~ $LANIFY_LOOPBACK_URL ]]; then
     die "AGENT_KIT_LANIFY_URL must use HTTPS except on loopback"
   fi
+}
+
+# check_server: refuses when agent-kit.json names another server than the connection's. Requires resolve_url.
+check_server() {
+  local file want
+  file="$(project_file)"
+  [ -n "$file" ] || return 0
+  want="$(jq -r --arg set "$SERVER_SET" --arg other "$SERVER_NOT_TEXT" \
+    '.tracker?.server? | if . == null then empty else $set + (if type == "string" then . else $other end) end' "$file" 2>/dev/null)" \
+    || die "$file is not readable JSON"
+  [ -n "$want" ] || return 0
+  want="${want#"$SERVER_SET"}"
+  [[ "$want" =~ $SERVER_VALUE ]] || die "$SERVER_KEY in $file is not an http(s) address, such as https://api.lanify.app"
+  [ -n "$URL" ] || die "$SERVER_KEY in $file names $(origin_of "$want"), and this computer has no connection: run kit-bin/host/lanify-setup"
+  valid_url   # before it is named: an address with a password or a control character is refused without printing it
+  [ "$(origin_of "$want")" != "$(origin_of "$URL")" ] || return 0
+  die "this repo's task numbers belong to $(origin_of "$want") ($SERVER_KEY in $file), and this computer is connected to $(origin_of "$URL"): nothing was read or written. Connect this computer to $(origin_of "$want"): run the connect command from that Lanify, or kit-bin/host/lanify-setup (without the connector, url= in $HOME/$DEFAULT_CONFIG_REL or AGENT_KIT_LANIFY_URL)"
+}
+
+need_settings() {
+  resolve_url
+  [ "$cmd" = "$CMD_WORKSPACE" ] || check_server
+  [ -n "$auth_token" ] || die "LANIFY_TOKEN is not set: provide the agent token through your secret store" "$EXIT_FAILED"
+  case "$auth_token" in *[[:cntrl:]]*) die "LANIFY_TOKEN has a control character" ;; esac
+  [ -n "$URL" ] || die "AGENT_KIT_LANIFY_URL is not set and the machine-local file has no url= line"
+  valid_url
   # The Lanify connector stores its token as `<token> <server>`: it goes to that server only.
   case "$auth_token" in
     *' '*)
@@ -431,6 +489,9 @@ gql() {
   if jq -e '(.errors // []) | length > 0' "$RESP" >/dev/null 2>&1; then
     case "$op" in
       CreateTask | MoveTasks | UpdateTask) OUTCOME="$SENT_REFUSED"
+        if [ "$WRITE_CMD" = "$CMD_SET_DESCRIPTION" ]; then
+          case "$(error_codes)" in *"$CODE_STALE"*) die "nothing written, the card changed during the write$(error_codes). $READ_AGAIN" "$EXIT_FAILED" ;; esac
+        fi
         case "$(error_codes)" in *"$CODE_FORBIDDEN"*) die "Lanify refused the write$(error_codes): this token may only read here. In Lanify, open Agents, your agent, and give it read and write access" "$EXIT_FAILED" ;; esac
         die "Lanify returned GraphQL errors$(error_codes). The write was not retried" "$EXIT_FAILED" ;;
       *) die "Lanify returned GraphQL errors$(error_codes)" "$EXIT_FAILED" ;;
@@ -488,6 +549,22 @@ create() {
   jq -r '.data.createTask.identifier' "$RESP"
 }
 
+# update_description N VARIABLES-JSON-OF-{text} REVISION: sends the text, then reads the card back. Requires load_task N.
+update_description() {
+  gql UpdateTask "$M_UPDATE" "$(jq -c --arg id "$(jq -r '.id' <<<"$TASK")" --argjson rev "$3" \
+    '{id: $id, revision: $rev, input: {description: .text}}' <<<"$2")"
+  jq -e '(.data.updateTask.identifier // "") != ""' "$RESP" >/dev/null \
+    || request_failure "Lanify returned a missing or invalid mutation result" UpdateTask
+  load_task "$1"
+  jq -e --argjson want "$2" '.description == $want.text' <<<"$TASK" >/dev/null \
+    || die "the description read back is not the one sent" "$EXIT_FAILED"
+}
+
+# task_revision N: the loaded task's revision
+task_revision() {
+  jq -er '.revision | numbers' <<<"$TASK" || die "Lanify gave no revision for $1" "$EXIT_FAILED"
+}
+
 # spec_edit: the loaded task's description with the Spec line set to SPEC_URL, as the JSON of SPEC_JQ
 spec_edit() {
   local edit
@@ -502,13 +579,13 @@ cmd="${1:-}"
 [ $# -eq 0 ] || shift
 
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK") ;;
+  "$CMD_NEW" | "$CMD_SHOW" | "$CMD_SIZE" | "$CMD_CREATE_SLICE" | "$CMD_CHILDREN" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_STATUSES" | "$CMD_SEARCH" | "$CMD_WORKSPACE" | "$CMD_SET_SPEC_LINK" | "$CMD_CHECK_SPEC_LINK" | "$CMD_DESCRIPTION" | "$CMD_SET_DESCRIPTION" | "$CMD_CHECK_SERVER") ;;
   '') usage ;;
-  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link | workspace)" ;;
+  *) die "unknown command (usage: lanify.sh new | show | size | create-slice | children | file-bug | move | statuses | search | set-spec-link | check-spec-link | description | set-description | check-server | workspace)" ;;
 esac
 if [ "${AGENT_KIT_LANIFY_WRITE:-}" != 1 ]; then
   case "$cmd" in
-    "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK")
+    "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK" | "$CMD_SET_DESCRIPTION")
       die "set AGENT_KIT_LANIFY_WRITE=1 to enable writes"
       ;;
   esac
@@ -550,15 +627,43 @@ case "$cmd" in
     [[ "$2" =~ $SPEC_URL_PATTERN ]] || die "the URL must be one https address with no spaces"
     SPEC_URL="$2"
     ;;
+  "$CMD_CHECK_SERVER") [ $# -eq 0 ] || die "usage: lanify.sh check-server" ;;
+  "$CMD_DESCRIPTION")
+    [ $# -eq 1 ] || die "usage: lanify.sh description N"
+    valid_id "$1"
+    ;;
+  "$CMD_SET_DESCRIPTION")
+    [ $# -eq "$SET_DESCRIPTION_ARGS" ] || die "usage: lanify.sh set-description N REVISION"
+    valid_id "$1"
+    [[ "$2" =~ $REVISION_PATTERN ]] || die "the revision is the number on the first line of: description $1"
+    READ_AGAIN="Read it again with: description $1, then redo the edit on that text"
+    ;;
 esac
-case "$cmd" in "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG") read_item ;; esac
 case "$cmd" in
-  "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK")
+  "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG") read_item ;;
+  "$CMD_SET_DESCRIPTION")
+    ensure_work
+    cat >"$WORK/$INPUT_FILE"
+    RAW_INPUT="$(cat "$WORK/$INPUT_FILE"; printf x)"; RAW_INPUT="${RAW_INPUT%x}"   # the x keeps trailing newlines
+    # bash drops a NUL byte and jq replaces a byte that is not UTF-8, both without failing: either would change the text
+    if ! printf '%s' "$RAW_INPUT" | cmp -s - "$WORK/$INPUT_FILE" || ! jq -Rsj . "$WORK/$INPUT_FILE" | cmp -s - "$WORK/$INPUT_FILE"; then
+      die "stdin is not UTF-8 text, so it would not arrive as it is: nothing is sent"
+    fi
+    [ -n "${RAW_INPUT//[[:space:]]/}" ] || die "stdin is empty: the new description replaces the old one, so it is not sent"
+    ;;
+esac
+case "$cmd" in
+  "$CMD_NEW" | "$CMD_CREATE_SLICE" | "$CMD_FILE_BUG" | "$CMD_MOVE" | "$CMD_SET_SPEC_LINK" | "$CMD_SET_DESCRIPTION")
     WRITE_CMD="$cmd"
     ensure_work
     trap 'die "stopped by a signal" "$EXIT_FAILED"' INT TERM HUP
     ;;
 esac
+if [ "$cmd" = "$CMD_CHECK_SERVER" ]; then
+  resolve_url
+  check_server
+  exit 0
+fi
 need_settings
 
 case "$cmd" in
@@ -641,15 +746,28 @@ case "$cmd" in
     load_task "$1"
     edit="$(spec_edit)"
     [ "$(jq -r '.state' <<<"$edit")" != "$SPEC_SAME" ] || exit 0
-    TASK_REVISION="$(jq -er '.revision | numbers' <<<"$TASK")" || die "Lanify gave no revision for $1" "$EXIT_FAILED"
+    TASK_REVISION="$(task_revision "$1")"
     # JSON in and out keeps trailing newlines, which a shell substitution would drop
-    gql UpdateTask "$M_UPDATE" "$(jq -c --arg id "$(jq -r '.id' <<<"$TASK")" --argjson rev "$TASK_REVISION" \
-      '{id: $id, revision: $rev, input: {description: .text}}' <<<"$edit")"
-    jq -e '(.data.updateTask.identifier // "") != ""' "$RESP" >/dev/null \
-      || request_failure "Lanify returned a missing or invalid mutation result" UpdateTask
+    update_description "$1" "$edit" "$TASK_REVISION"
+    ;;
+
+  "$CMD_DESCRIPTION")
+    load_project
     load_task "$1"
-    jq -e --argjson want "$edit" '.description == $want.text' <<<"$TASK" >/dev/null \
-      || die "the description read back is not the one sent" "$EXIT_FAILED"
+    TASK_REVISION="$(task_revision "$1")"
+    printf '%s\n' "$TASK_REVISION"
+    jq -j '.description // ""' <<<"$TASK"
+    ;;
+
+  "$CMD_SET_DESCRIPTION")
+    load_project
+    load_task "$1"
+    edit="$(printf '%s' "$RAW_INPUT" | jq -Rsc '{text: .}')" || die "could not read the new description" "$EXIT_FAILED"
+    # the same text first, so that a second run of a write that worked is no error
+    jq -e --argjson want "$edit" '(.description // "") == $want.text' <<<"$TASK" >/dev/null && exit 0
+    TASK_REVISION="$(task_revision "$1")"
+    [ "$TASK_REVISION" = "$2" ] || die "nothing written, the card changed since revision $2 was read. $READ_AGAIN" "$EXIT_FAILED"
+    update_description "$1" "$edit" "$2"
     ;;
 
   "$CMD_STATUSES")
