@@ -231,14 +231,13 @@ for m in $moments; do hasf "stages.md: the Moments section names $m" "\`$m\`" "$
 for d in Backlog 'To do' 'In progress' Review Merged Done; do
   has "stages.md: the Moments section names default status $d" "$d" "$msec"
 done
-cl_v008="$(awk '/^## v0\.0\.8$/ { f = 1; next } f && /^## / { exit } f { print }' "$src/CHANGELOG.md")"
-cl_line="$(grep -iE 'default[^.\n]*status|status[^.\n]*default' <<<"$cl_v008" | head -n 1 || true)"
-[ -n "$cl_line" ] || { echo "  CHANGELOG.md: ## v0.0.8 has no entry naming the default statuses"; fails=$((fails+1)); }
-if [ -n "$cl_line" ]; then
-  for d in backlog 'to[- ]do' 'in[- ]progress' review merged 'done'; do
-    has "CHANGELOG.md: default statuses line names $d" "$d" "$cl_line"
-  done
-fi
+# The entry may sit under any version heading. It is a default-status line that names all six as whole words, so an older entry that
+# only mentions default statuses neither satisfies this nor stands in for it.
+cl_lines="$(grep -iE 'default[^.\n]*status|status[^.\n]*default' "$src/CHANGELOG.md" || true)"
+for d in backlog 'to[- ]do' 'in[- ]progress' review merged 'done'; do
+  cl_lines="$(grep -iwE -- "$d" <<<"$cl_lines" || true)"
+  [ -n "$cl_lines" ] || { echo "  CHANGELOG.md: no entry naming the default statuses names all six (none left at $d)"; fails=$((fails+1)); break; }
+done
 hits="$(cd "$src" && /usr/bin/grep -rni -e dev.testing -e ready.for.release kit README.md docs | cut -c1-120 || true)"
 [ -z "$hits" ] || { echo "  dev-testing or ready-for-release is still in kit, README.md or docs:"; sed 's/^/    /' <<<"$hits"; fails=$((fails+1)); }
 hasf "stages.md: only /release announces released" 'Only `/release` announces `released`' "$st"
