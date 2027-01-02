@@ -47,6 +47,7 @@ kit/settings/claude/deny.json|command-guard leftovers
 kit/bin/cleanup/leftovers|leftovers
 kit/bin/checks/check-pipeline|check-guard command-guard leftovers
 kit/bin/checks/full-check.pl|check-guard command-guard leftovers
+kit/bin/checks/test-run.pl|check-guard command-guard leftovers
 kit/bin/checks/commit-hooks|update-check
 kit/bin/checks/project-checks|update-check
 kit/bin/gates/build-ended|next-step

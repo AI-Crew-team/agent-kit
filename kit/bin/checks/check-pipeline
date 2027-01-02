@@ -59,7 +59,9 @@ matches() {
 live() {
   SHA="$(git rev-parse --verify --quiet "$1^{commit}")" || { echo "$TOOL: $1 is not a commit here" >&2; exit "$EXIT_USAGE"; }
   local ref
-  ref="$(check_pipeline_dev_ref)"; DEV="${ref#"$LIB_ORIGIN_REFS"}"
+  ref="$(check_pipeline_dev_refs)"
+  [ "$(wc -l <<<"$ref")" -eq 1 ] || none "several branches on origin name themselves the development branch ($(sed "s#^$LIB_ORIGIN_REFS##" <<<"$ref" | paste -sd' ' -)). Put $LIB_ADAPTER_FILE on the default branch, or delete the wrong ones"
+  DEV="${ref#"$LIB_ORIGIN_REFS"}"
   if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref:$LIB_ADAPTER_FILE" 2>/dev/null; then LOCAL_ADAPTER=1; else LOCAL_ADAPTER=""; fi
   TIP="$(git ls-remote "$LIB_ORIGIN" "$LIB_HEADS_PREFIX$DEV" 2>/dev/null)" || none "origin does not answer, so the pipeline of ${SHA:0:$LIB_SHORT_SHA} is not known. Try again later; a check on this computer would not count"
   TIP="$(cut -f "$TIP_FIELD" <<<"$TIP")"

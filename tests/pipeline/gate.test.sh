@@ -91,11 +91,23 @@ AGENT_KIT_PROJECT="$tmp/other.json" gate "private adapter, another in the enviro
 adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; save "chore: this branch as the development branch"; sha="$(head_of)"
 git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
 gitlab "$sha" success check-code=success; gate "private adapter, the pushed branch names itself" "$NOT_YET" "check-web"
+adapter '.environments.dev.branch = "main"' >"$P/private/agent-kit.json"; adapter 'del(.check_pipeline) | .environments.dev.branch = "dev"' >"$P/agent-kit.json"; save "chore: a branch called dev"; sha="$(head_of)"
+git -C "$P" push -q origin HEAD:refs/heads/dev 2>/dev/null; git -C "$P" fetch -q origin
+gitlab "$sha" success check-code=success; gate "private adapter, a pushed branch called dev" "$NOT_YET" "does not go into"
 # an adapter that only the development branch has so far
 project; git -C "$P" push -q origin "$(git -C "$P" commit-tree "$(git -C "$P" mktree </dev/null)" -m empty):refs/heads/main" --force 2>/dev/null
 adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; put web/b.txt b; save "chore: names itself"; sha="$(head_of)"
 git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
 gitlab "$sha" success check-code=success; gate "no adapter on main, the pushed branch names itself" "$NOT_YET" "check-web"
+# the same with a development branch of another name
+project '.environments.dev.branch = "staging"'; git -C "$P" push -q origin develop:staging 2>/dev/null
+git -C "$P" push -q origin "$(git -C "$P" commit-tree "$(git -C "$P" mktree </dev/null)" -m empty):refs/heads/main" --force 2>/dev/null
+adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; put web/b.txt b; save "chore: names itself"; sha="$(head_of)"
+git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
+gitlab "$sha" success check-code=success; gate "staging, the pushed branch names itself" "$NOT_YET" "does not go into"
+adapter '.environments.dev.branch = "fix/1-x" | .check_pipeline.jobs = ["check-code"]' >"$P/agent-kit.json"; save "chore: a weaker setting"; sha="$(head_of)"
+git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
+gitlab "$sha" success check-code=success; gate "two branches name themselves with a setting" "$NOT_YET" "several branches"
 edits() { (cd "$P" && "$cp_tool" edits HEAD); }
 project; put web/b.txt b; save "feat: b"; check "no edit of the pipeline" "" "$(edits)"
 for f in .gitlab-ci.yml web/.gitlab-ci.yml .github/workflows/x.yml scripts/ci/x.sh; do

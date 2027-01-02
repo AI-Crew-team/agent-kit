@@ -11,7 +11,7 @@ export HOME="$tmp/home"; mkdir -p "$HOME"
 export AGENT_KIT_CHECK_GUARD_LOG="$tmp/log.jsonl"
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
 unset AGENT_KIT_PROJECT
-fails=0
+fails=0 count=0 where=""
 bad() { echo "  $*"; fails=$((fails + 1)); }
 
 p="$tmp/p"; plain="$tmp/plain"
@@ -95,6 +95,31 @@ many='./internal/session ./tests/session ./tests/claude/... ./tests/one ./tests/
 for c in "go test -count=1 -timeout 9m $many" "PROGRAMS=\"\$d\" go test -count=1 -timeout 20m $many" 'go test ./tests/...' 'go test ./internal/... ./cmd/...' 'go test all' 'go test example.com/app/...' "cd internal; go test -v $many" \
   'wrap-check go' 'wrap-check go ./internal/session' "$tmp/bin/wrap-check go" 'pnpm exec vitest run' './node_modules/.bin/go test ./...'; do denies "$c" "$tmp/go"; done
 for c in 'go test ./tests/session' 'go test -failfast ./internal/session ./tests/session' 'go test ./tests/claude/...' 'go test' "go test -run TestOne $many" 'go test -run=TestOne ./tests/...' 'go vet ./...' 'go build ./...' 'wrap-check other'; do silent "$c" "$tmp/go"; done
+# the same tool in another spelling or with other options, and what runs only some of the tests
+of() { make_repo "$tmp/$1" "$(jq -nc --arg c "$2" '{check_pipeline: {jobs: ["check"]}, check: $c, environments: {dev: {branch: "develop"}}}')"; where="$tmp/$1"; }
+all() { local c; for c in "$@"; do denies "$c" "$where"; done; }
+some() { local c; for c in "$@"; do silent "$c" "$where"; done; }
+of go1 'go test -timeout 10m ./...'; mkdir -p "$where"/internal/{session,a,b} "$where"/tests/{a,b,c,d,e}; echo 'module example.com/app' >"$where/go.mod"
+all 'go test ./...' 'go test -timeout 9m ./...' "go test $many" 'go test ./tests/...' 'go test $(go list ./... | grep -v /vendor/)' 'go test ./tests/*' 'go test ./tests/{a,b,c,d,e}' \
+  'go test ./internal/*/...' 'go list ./... | xargs go test' 'go test example.com/app/...' 'cd internal && go test ./...'
+some 'cd internal/session && go test ./...' 'go test example.com/app/internal/session/...' 'go test ./tests/{a,b}' 'go test ./internal/*' 'go test $(go list ./internal/session/...)' 'go test -list . ./...'
+of go2 'go test ./cmd/... ./internal/... ./tests/...'; all 'go test ./...' 'go test ./cmd/... ./internal/... ./tests/...'; some 'go test ./cmd/app'
+of py1 'pytest -n auto'; mkdir -p "$where/tests/login"; echo x >"$where/tests/login/test_a.py"
+all 'pytest' "pytest -n $JOBS" 'python -m pytest' 'python3 -m pytest -q' 'uv run pytest' 'pytest tests/*.py' 'pytest -m "not live"'
+some 'pytest tests/login/*.py' 'pytest --version' 'pytest --collect-only' 'python -m pytest tests/login/test_a.py' 'python -m http.server' 'pytest --lf'
+of py2 'python -m pytest'; all 'pytest'
+of js 'pnpm exec vitest run'; mkdir -p "$where/web/src"; echo x >"$where/web/src/a.spec.ts"
+all 'pnpm vitest run' 'npx vitest run --coverage' 'vitest run web' 'vitest run --config vitest.config.ts'; some 'pnpm vitest run login' 'npx vitest run web/src/a.spec.ts' 'pnpm vitest --version'
+of ws 'pnpm test'; mkdir -p "$where/web/src"; echo '{"scripts": {"test": "vitest run"}}' >"$where/web/package.json"
+all 'pnpm --filter web test' 'npm test -w web' 'pnpm -C web test'; some 'pnpm --filter web test src/a.spec.ts' 'npm test -w web -- src/a.spec.ts' 'pnpm --filter web build'
+of rust 'cargo test'; all 'cargo test --all' 'cargo test --release'; some 'cargo test -p api' 'cargo test --test login' 'cargo test --lib' 'cargo build'
+LINE=7
+for c in "npx playwright test|e2e/login.spec.ts:$LINE" "rspec|spec/a_spec.rb:$LINE" 'rspec|-e login' "mix test|tests/a_test.exs:$LINE" 'phpunit|--filter testLogin' 'dotnet test|--filter Name~Login'; do
+  of "t$((++count))" "${c%%|*}"; mkdir -p "$where/e2e" "$where/spec" "$where/tests"; touch "$where/e2e/login.spec.ts" "$where/spec/a_spec.rb" "$where/tests/a_test.exs"
+  all "${c%%|*}"; some "${c/|/ }"
+done
+of make1 'make'; some 'make --version' 'make -n'; of task1 'task'; some 'task --list'
+of make2 'make -C web check'; all 'make -C web check' 'cd web && make check'; of task2 'task --dir web check'; all 'cd web && task check'
 silent 'npm run lint' "$tmp/two"; silent "cd $plain && npm run lint; cd web && npm test" "$tmp/two"
 # --- no branch and no edit turns it off ---
 git -C "$p" checkout -q -b fix/1-x; printf '{%s' "$rest" >"$p/agent-kit.json"; git -C "$p" commit -q -am "chore: drop the setting"

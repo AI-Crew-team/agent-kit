@@ -329,7 +329,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_SAMPLE_THEN_RUN="( $LIB_SAMPLE_START_SH ) >>\"\$2\" 2>/dev/null; exec sh -c \"\$3\""
   readonly LIB_CHECK_POLICY=1
   readonly LIB_KEY_CHECK_INPUTS=check_inputs
-  readonly LIB_PIPELINE_TOOL=check-pipeline LIB_USUAL_DEV_BRANCHES="develop dev"
+  readonly LIB_PIPELINE_TOOL=check-pipeline
   readonly LIB_PASS_STATE_DIR=agent-kit
   readonly LIB_PASS_CHECKS_DIR=checks
   readonly LIB_PASS_LEDGER_TOOL=check-ledger
@@ -1409,28 +1409,37 @@ check_own_pass_valid() {
 # The pipeline as the check. A project whose agent-kit.json has `check_pipeline` (docs/check-pipeline.md) lets its pipeline
 # decide: a recorded pass on this computer proves nothing there, and the full check is not started here.
 
-# check_pipeline_dev_ref: the remote-tracking ref of the development branch. The adapter on origin's default branch names it
-# when it has one, else the one on origin's develop or dev that names that branch itself, else private/agent-kit.json of the
-# main folder, so that a branch cannot point the kit at another one by its own edit. Only then the adapter in use names it.
-check_pipeline_dev_ref() {
-  local json ref name common
+# check_pipeline_dev_refs: the remote-tracking ref of the development branch. The adapter on origin's default branch names it when
+# it has one, else private/agent-kit.json of the main folder, so that a branch cannot point the kit at another one by its own
+# edit. With neither, every branch of origin whose own adapter names that branch counts, those with `check_pipeline` first and
+# alone: a pushed branch can add itself, never take the real one away. More than one line: nobody can tell which it is.
+check_pipeline_dev_refs() {
+  local json ref common blob branch branches with="" without=""
   for ref in "${LIB_ORIGIN_REFS}HEAD" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH"; do
     json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
     printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" <<<"$json" 2>/dev/null)"
     return 0
-  done
-  for name in $LIB_USUAL_DEV_BRANCHES; do
-    json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$LIB_ORIGIN_REFS$name:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
-    [ "$(jq -r "$LIB_KEY_DEV_BRANCH // empty" <<<"$json" 2>/dev/null)" = "$name" ] || continue
-    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$name"; return 0
   done
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   json="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
   if [ -n "$common" ] && [ -f "$json" ]; then
     printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" "$json" 2>/dev/null)"; return 0
   fi
+  # Each different adapter on origin once, with the branches that hold it.
+  branches="$(git for-each-ref --format="%(refname):$LIB_ADAPTER_FILE" "$LIB_ORIGIN_REFS" 2>/dev/null | while IFS= read -r ref; do printf '%s %s\n' "$ref" "$ref"; done \
+    | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' 2>/dev/null | grep ' blob ')" || branches=""
+  while IFS= read -r blob; do
+    [ -n "$blob" ] || continue
+    json="$(git cat-file blob "$blob" 2>/dev/null)"
+    branch="$(jq -r "$LIB_KEY_DEV_BRANCH // empty" <<<"$json" 2>/dev/null)"
+    [ -n "$branch" ] && grep -Fxq "$blob blob $LIB_ORIGIN_REFS$branch:$LIB_ADAPTER_FILE" <<<"$branches" || continue
+    if jq -e '.check_pipeline != null' <<<"$json" >/dev/null 2>&1; then with+="$LIB_ORIGIN_REFS$branch"$'\n'; else without+="$LIB_ORIGIN_REFS$branch"$'\n'; fi
+  done < <(cut -d' ' -f1 <<<"$branches" | sort -u)
+  if [ -n "$with" ]; then printf '%s' "$with"; return 0; fi
+  if [ -n "$without" ]; then printf '%s' "$without"; return 0; fi
   printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(dev_branch)"
 }
+check_pipeline_dev_ref() { check_pipeline_dev_refs | head -n 1; }
 
 # check_pipeline_adapter: the adapter whose `check_pipeline` counts: the one committed on origin's development branch, as
 # last fetched, so a branch, an edit here or $AGENT_KIT_PROJECT cannot drop or change the key. Only when none is committed

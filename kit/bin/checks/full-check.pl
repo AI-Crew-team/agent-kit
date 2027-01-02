@@ -7,15 +7,11 @@
 #   runs outside it is left out.
 #   match prints the first of them that the command runs, else nothing. A text of several commands is run when the command
 #   holds them all, in any order and any folder of the repository. Options added anywhere, with their values, do not hide a
-#   command. An option of the text itself must be there, except for a runner (make, a package script, go, pytest and such),
-#   where it only changes how the same thing runs. A command is a narrow run, and not that one, when one of these
-#   follows: a test filter with a value (`-t` and the like for a package script, `-run` for go, `-k` for Python, a name for
-#   cargo), a test file that exists (`a.spec.ts`, `test_a.py`, or a source file in a test folder), FILE::NAME, a folder
-#   below another one seen from where it runs (`tests/login`, not `tests`), or {files} or {dirs}, for which check-changed puts what changed. More than three such
-#   folders are no narrow run. Where the full check is `go test ./...`, so is `go test` with more than three packages, or with
-#   `...` at the top or one folder below it (`./tests/...`, not `./tests/login/...`). FC_CHANGED=1 leaves the count out, for
-#   folders that check-changed filled in. None of them narrows make,
-#   task, just, a script by its path, a program this file does not know (but for {files} and {dirs}), or a package script that is itself several commands. `make` alone is not `make dev`.
+#   command. A test tool counts as the same run with any options and any spelling (`python -m pytest`, `npx vitest`, a tool by
+#   its path) unless it runs only some of the tests (test-run.pl). A package script that is one command takes the same
+#   filters and files. make, task, just, a script by its path, a package script of several commands and a program this file
+#   does not know are the check whatever follows them, and make, task and just take several targets. `make` alone is not
+#   `make dev`. {files} and {dirs} stand for what check-changed puts there.
 #   Commands are read as bash reads them (../../hooks/push-guard/shell-reader.pl): only a word in command position counts,
 #   so a mention in quotes, a heredoc or an argument is none. `pnpm run check`, `npm run check` and `pnpm -C web check`
 #   are one command, and so are `bash scripts/x.sh` and `./scripts/x.sh`. A folder that only the running shell knows
@@ -31,6 +27,7 @@ use JSON::PP ();
 
 our $home = $ENV{HOME} // '';
 require File::Spec->catfile($RealBin, (File::Spec->updir) x 2, 'hooks', 'push-guard', 'shell-reader.pl') or die;
+require File::Spec->catfile($RealBin, 'test-run.pl') or die;
 
 my $MODE_DIRS = 'dirs';
 my $MAX_DEPTH = 8;
@@ -41,22 +38,13 @@ my %PACKAGE_TOOLS = map { $_ => 1 } qw(pnpm npm yarn bun);
 my $PACKAGE_TOOL = 'package-script';
 my %RUN_WORDS = map { $_ => 1 } qw(run run-script);
 my $PACKAGE_VALUES = qr/^(?:-C|--dir|--cwd|--prefix|-F|--filter|-w|--workspace)$/;
-my $SCRIPT_FILTER = qr/^(?:-t|--testNamePattern|--test-name-pattern|-g|--grep)(?:=(.*))?$/;
-my %FILTERS = ((map { $_ => $SCRIPT_FILTER } $PACKAGE_TOOL, qw(npx bunx node vitest jest mocha playwright)), go => qr/^--?run(?:=(.*))?$/);
-my $PYTHON = qr/^(?:python[0-9.]*|pytest|py\.test|uv|poetry|tox|nox)$/;
-my %RUNNERS = map { $_ => 1 } $PACKAGE_TOOL, qw(make gmake task go-task just rake go cargo pytest py.test tox nox vitest jest mocha playwright npx bunx);
-my %TEST_TOOLS = map { $_ => 1 } qw(node deno phpunit rspec mix dotnet swift ava tap bats);
-my $GO_ALL = qr{^(?:all|(?:\./)?\.\.\.)$};
-my $GO_WIDE = qr{^(?:\./)?(?:[^/.][^/]*/)?\.\.\.$|^all$|(?:^|/)\.\./.*\.\.\.$|^[^.][^/]*\.[^/]*/.*\.\.\.$};
-my $NARROW_FOLDERS = 3;
-my $PYTHON_FILTER = qr/^-k(?:=?(.+))?$/;
+my $WORKSPACE = qr/^(?:-F|--filter|-w|--workspace)(?:=(.*))?$/;
+my %SCRIPT_TOOLS = map { $_ => 1 } qw(vitest jest mocha playwright);
+my $EXEC_WORD = qr/^(?:exec|dlx|x)$/;
 my %WHOLE = map { $_ => 1 } qw(make gmake task go-task just rake);   # a name runs the same thing whatever follows it
-my $CARGO = 'cargo';
-my $TEST_NAME = qr{(?:^|/)(?:test_[^/]*|[^/]*[._-](?:test|spec)\.[^/]*)$}i;
-my $IN_TEST_FOLDER = qr{(?:^|/)(?:tests?|specs?|__tests__|e2e)/}i;
-my $SETTINGS_FILE = qr{config|\.(?:ini|cfg|toml|json|ya?ml|lock)$}i;
-# Options that take no value, so that the word after them stands for itself.
-my $FLAG = qr/^(?:--|-[xvqsl]+|-[A-Za-z]\d+|-race|-short|-failfast|-json|-cover|-msan|-asan|--(?:verbose|quiet|silent|release|run|no-color|watchAll|coverage))$/;
+my $EXPLAINS = qr/^(?:--version|--help|-h|-n|--dry-run|--just-print|--dry|--list|--list-all|--summary)$/;
+my %RUNNERS = map { $_ => 1 } $PACKAGE_TOOL, keys %WHOLE, qw(tox nox go cargo);   # their options only change how the same thing runs
+my $FLAG = qr/^(?:--|-[xvqsl]+|-[A-Za-z]\d+|--(?:verbose|quiet|silent|run))$/;
 my %FOLDER_OPTION = ((map { $_ => qr/^(?:-C|--dir|--cwd|--prefix)(?:=(.*))?$/ } qw(pnpm npm yarn bun)), (map { $_ => qr/^(?:-C|--directory)(?:=(.*))?$/ } qw(make gmake)),
   (map { $_ => qr/^(?:-d|--dir)(?:=(.*))?$/ } qw(task go-task)), just => qr/^(?:-d|--working-directory)(?:=(.*))?$/, go => qr/^-C(?:=(.*))?$/);
 my $CHANGED_WORD = qr/^\{(?:files|dirs)\}$/;
@@ -96,6 +84,7 @@ sub commands {
       $v;
     } grep { $_->{t} eq 'w' } @t;
     my $at = $dir;
+    my $listed = @w && $w[0] =~ m{(?:^|/)xargs$} && $text =~ /\bgo list\b([^|;&]*)/ ? "\$(go list$1)" : undef;   # go list ... | xargs go test
     while (@w) {
       if ($w[0] =~ $ASSIGNMENT || $KEYWORDS{$w[0]}) { shift @w; next }
       my $wrapper = wrapper_of(@w) or last;
@@ -134,6 +123,7 @@ sub commands {
         last;
       }
     }
+    push @w, $listed if defined $listed && $name eq 'go';
     push @found, [$at, @w];
   };
   for my $t (tokens($text)) {
@@ -152,9 +142,18 @@ sub plain {
   (my $name = $w[0]) =~ s{.*/}{};
   if ($PACKAGE_TOOLS{$name}) {
     shift @w;
-    while (@w && $w[0] =~ /^-/) { my $option = shift @w; shift @w if $option =~ $PACKAGE_VALUES && @w }
+    my $options = sub { while (@w && $w[0] =~ /^-/) { my $option = shift @w; shift @w if $option =~ $PACKAGE_VALUES && @w } };
+    $options->();
+    if (@w && $w[0] =~ $EXEC_WORD) { shift @w; $options->(); return @w ? plain($dir, $root, @w) : ($PACKAGE_TOOL) }
     shift @w if @w && $RUN_WORDS{$w[0]};
+    $options->();
+    return @w if @w && $SCRIPT_TOOLS{$w[0]};
     return ($PACKAGE_TOOL, @w);
+  }
+  if (my $option = $FOLDER_OPTION{$name}) {   # its folder is known already
+    my @kept;
+    while (@w) { my $word = shift @w; if ($word =~ $option) { shift @w unless defined $1; next } push @kept, $word unless $word =~ /^-C./ }
+    @w = @kept;
   }
   if ($w[0] =~ m{/}) { $w[0] = $w[0] =~ /\$/ ? $w[0] : './' . File::Spec->abs2rel(folder($w[0], $dir), $root) }
   return @w;
@@ -170,26 +169,18 @@ sub same_program {
   return $want =~ m{(?:^|/)\Q$end\E$};
 }
 
-# Is NAME, a script of the package.json that DIR sees, more than one command? What follows it then narrows the last one only.
-sub several {
-  my ($name, $dir, $root) = @_;
-  while (1) {
-    my $file = File::Spec->catfile($dir, $PACKAGE_FILE);
-    if (open my $in, '<', $file) {
-      my $package = eval { JSON::PP->new->utf8->decode(join '', <$in>) };
-      my $script = ref $package eq 'HASH' && ref $package->{scripts} eq 'HASH' ? $package->{scripts}{$name} : undef;
-      return defined $script && $script =~ $SEVERAL;
-    }
-    return 0 if $dir eq $root || $dir eq File::Spec->rootdir;
-    $dir = File::Spec->catdir($dir, File::Spec->updir); $dir = Cwd::realpath($dir) // return 0;
+# The text of NAME, a script of the package.json that DIR sees, or of the package WORKSPACE.
+sub script_of {
+  my ($name, $dir, $root, $workspace) = @_;
+  my @files;
+  if (defined $workspace) { (my $folder = $workspace) =~ s{^\./|[^\w./-]|/$}{}g; $folder =~ s{.*/}{}; @files = glob "'$root'/{$folder,*/$folder}/$PACKAGE_FILE" if length $folder }
+  else { for (my $at = $dir; index("$at/", "$root/") == 0; $at =~ s{/[^/]*$}{}) { push @files, File::Spec->catfile($at, $PACKAGE_FILE) } }
+  for my $file (@files) {
+    open my $in, '<', $file or next;
+    my $package = eval { JSON::PP->new->utf8->decode(join '', <$in>) };
+    return ref $package eq 'HASH' && ref $package->{scripts} eq 'HASH' ? $package->{scripts}{$name} : undef;
   }
-}
-
-# Do these packages of `go test` come near to all of them?
-sub wide_go {
-  my (@packages) = @_;
-  return 1 if grep { $_ =~ $GO_WIDE } @packages;
-  return !$ENV{FC_CHANGED} && @packages > $NARROW_FOLDERS;
+  return;
 }
 
 # Does a command (its folder, then its words) run the one command WANT?
@@ -197,54 +188,42 @@ sub runs {
   my ($have, $want, $root) = @_;
   my ($dir, @w) = @$have;
   my ($program, @h) = plain($dir, $root, @w);
+  return 0 unless defined $program;
   my ($first, @rest) = @$want;
+  if (my ($tool, @asked) = test_tool($first, @rest)) {
+    my ($same, @given) = test_tool($program, @h);
+    return 0 unless defined $same && $same eq $tool;
+    return 1 unless test_narrow($tool, $dir, $root, 0, @given);
+    my $words = sub { join ' ', grep { !/^-/ } @_ };
+    return length $words->(@asked) && $words->(@given) eq $words->(@asked) ? 1 : 0;   # the check itself names some tests
+  }
   return 0 unless same_program($program, $first);
   $program = $first;
-  my @packages = grep { !/^-/ } @rest;
-  if ($program eq 'go' && @packages == 2 && $packages[0] eq 'test' && $packages[1] =~ $GO_ALL) {
-    my ($value, @named) = (0);
-    for my $i (0 .. $#h) {
-      return 0 if $h[$i] =~ $FILTERS{go} && ($1 // $h[$i + 1] // '') =~ /\w/;
-      push @named, $h[$i] unless $value || $h[$i] =~ /^-/;
-      $value = $h[$i] =~ /^-/ && $h[$i] !~ /=/ && $h[$i] !~ $FLAG;
-    }
-    return 0 unless @named && shift(@named) eq 'test';
-    return wide_go(@named);
-  }
   my %given = map { $_ => 1 } @h;
   if ($RUNNERS{$program}) { @rest = @rest[grep { !($_ && $rest[$_] =~ /^\d+$/ && $rest[$_ - 1] =~ /^-/) } 0 .. $#rest] }
   else { for my $option (grep { /^-/ } @rest) { return 0 unless $given{$option} } }
   @rest = grep { !/^-/ } @rest;
   my ($bare, $name) = (!@rest, $rest[0]);
-  my ($after_option, @extra) = (0);
-  for my $i (0 .. $#h) {
-    my $word = $h[$i];
-    if (@rest && $word eq $rest[0]) { shift @rest; $after_option = 0; next }
+  my ($value, @loose, @extra) = (0);
+  for my $word (@h) {
+    if (@rest && $word eq $rest[0]) { shift @rest; $value = 0; next }
     my $option = $word =~ /^-/;
-    return 0 if @rest && !$option && !$after_option && !$WHOLE{$program};   # make takes several targets
-    push @extra, [$i, $after_option];
-    $after_option = $option && $word !~ /=/ && $word !~ $FLAG;
+    return 0 if @rest && !$option && !$value && !$WHOLE{$program};   # make takes several targets
+    push @extra, $word;
+    push @loose, $word unless $value || $option;
+    $value = $option && $word !~ /=/ && $word !~ $FLAG;
   }
   return 0 if @rest;
-  if ($WHOLE{$program}) { return !($bare && grep { my ($i, $value) = @$_; !$value && $h[$i] !~ /^-|=/ } @extra) }
-  return !($program !~ m{/} && grep { $_ =~ $CHANGED_WORD } @h) unless $RUNNERS{$program} || $TEST_TOOLS{$program} || $program =~ $PYTHON;
-  return 1 if ($program eq $PACKAGE_TOOL && defined $name && several($name, $dir, $root));
-  my $filter = $FILTERS{$program} // ($program =~ $PYTHON ? $PYTHON_FILTER : undef);
-  my $folders = 0;
-  for my $extra (@extra) {
-    my ($i, $value) = @$extra;
-    my $word = $h[$i];
-    return 0 if $word =~ $CHANGED_WORD;
-    return 0 if defined $filter && $word =~ $filter && ($1 // $h[$i + 1] // '') =~ /\w/;
-    return 0 if $program eq $CARGO && !$value && $word =~ /^\w/;
-    next if $word =~ /^-/;
-    my $named = (my $path = $word) =~ s/::\w.*//s;
-    my $full = folder($path, $dir);
-    my $from = File::Spec->abs2rel($full, $dir);
-    return 0 if -f $full && ($named || $path =~ $TEST_NAME || ($from =~ $IN_TEST_FOLDER && $from !~ $SETTINGS_FILE));
-    $folders++ if !$value && -d $full && $from =~ m{/} && $from !~ m{^\.\.(?:/|$)};
-  }
-  return !($folders && ($ENV{FC_CHANGED} || $folders <= $NARROW_FOLDERS));
+  if ($WHOLE{$program}) { return !(grep { $_ =~ $EXPLAINS } @h) && !($bare && grep { !/=/ } @loose) }
+  return !($program !~ m{/} && grep { /^\{(?:files|dirs)\}$/ } @h) unless $program eq $PACKAGE_TOOL && defined $name;
+  # A package script: what follows narrows it when it is one command.
+  my $workspace;
+  for my $i (1 .. $#w) { if ($w[$i] =~ $WORKSPACE) { $workspace = $1 // $w[$i + 1]; last } last if $w[$i] eq '--' }
+  for (my $i = 0; $i < @extra; $i++) { if ($extra[$i] =~ $WORKSPACE) { splice @extra, $i, defined $1 ? 1 : 2; last } }
+  my $script = script_of($name, $dir, $root, $workspace);
+  return 1 if defined $script && $script =~ $SEVERAL;
+  my $tool = defined $script && $script =~ /\b(jest|mocha|playwright|vitest)\b/ ? $1 : 'node';
+  return !test_narrow($tool, $dir, $root, defined $workspace, @extra);
 }
 
 my ($cmd, $dir) = ($ENV{FC_CMD} // '', $ENV{FC_DIR} // Cwd::getcwd());
