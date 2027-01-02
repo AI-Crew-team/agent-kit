@@ -67,7 +67,8 @@ grant_events() {   # grant_events TRANSCRIPT
     [inputs | fromjson? | select(type == \"object\")] | $GRANT_EVENTS_JQ" -r "$1" 2>/dev/null
 }
 
-# grants_read TRANSCRIPT NAMES: fills GRANTS with one line per approved name, "kind<US>time<US>folder<US>name", GRANT_ASKED
+# grants_read TRANSCRIPT NAMES: fills GRANTS with one line per approved name,
+# "kind<US>time<US>folder<US>commits<US>about<US>name" (what merges has to be each of commits, and the one about), GRANT_ASKED
 # with what the question before a bare latest "merge" named, GRANT_SAID with the latest words about a merge that are no
 # approval, GRANT_NOTE with why the latest message's yes counts for nothing, and the rest of what asks.pl's approvals() gives.
 grants_read() {
@@ -115,41 +116,43 @@ named_since() {   # named_since AT DIR REF
 
 repo_dir() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
 
-# The names of the grants of one kind, time and folder that hold in the repository of folder DIR. A request number means
-# the repository the question (or the word) was in; a link says its own; an item id is the project's.
-grant_names() {   # grant_names KIND TIME FOLDER DIR
-  local kind at folder name here="" there=""
-  [ -z "$3" ] || there="$(repo_dir "$3")" || there=""
-  [ -z "$4" ] || [ "$4" = "$UNKNOWN" ] || here="$(repo_dir "$4")" || here=""
-  while IFS="$UNIT_SEP" read -r kind at folder name; do
-    [ "$kind$UNIT_SEP$at$UNIT_SEP$folder" = "$1$UNIT_SEP$2$UNIT_SEP$3" ] || continue
+# The names of the grants of one KEY (kind, time, folder, the commits the owner named and the item of another answer) that
+# hold in the repository of folder DIR. A request number means the repository the question (or the word) was in; a link says
+# its own; an item id is the project's.
+grant_names() {   # grant_names KEY FOLDER DIR
+  local kind at folder commits about name here="" there=""
+  [ -z "$2" ] || there="$(repo_dir "$2")" || there=""
+  [ -z "$3" ] || [ "$3" = "$UNKNOWN" ] || here="$(repo_dir "$3")" || here=""
+  while IFS="$UNIT_SEP" read -r kind at folder commits about name; do
+    [ "$kind$UNIT_SEP$at$UNIT_SEP$folder$UNIT_SEP$commits$UNIT_SEP$about" = "$1" ] || continue
     case "$name" in "$LINK_PREFIX"*) ;; *) { [ -n "$here" ] && [ "$here" = "$there" ]; } || continue ;; esac
     printf '%s\n' "$name"
   done <<<"$GRANTS"
 }
 
-grant_keys() { cut -d "$UNIT_SEP" -f1-3 <<<"$GRANTS" | grep . | sort -u; }
+grant_keys() { cut -d "$UNIT_SEP" -f1-5 <<<"$GRANTS" | grep . | sort -u; }
 
 # GRANT_SEEN: set when some grant names what this merges, whatever its commit says. GRANT_WHY: why its commit is not covered.
 merge_granted() {   # merge_granted KIND REF REPO RUNS_IN PIN
-  local dir="$4" key kind at folder named out said
+  local dir="$4" key kind at folder commits about named out said
   [ -n "$dir" ] || dir="$MW_CWD"
   [ "$2" != "$UNKNOWN" ] && ! from_long_lived "$dir" "$2" "$6" || return 1
   while IFS= read -r key; do
     [ -n "$key" ] || continue
-    IFS="$UNIT_SEP" read -r kind at folder <<<"$key"
-    named="$(grant_names "$kind" "$at" "$folder" "$dir")"
+    IFS="$UNIT_SEP" read -r kind at folder commits about <<<"$key"
+    named="$(grant_names "$key" "$folder" "$dir")"
     # A yes, and a bare word for what the question named, carry no index: they approve the agent's question, not a number.
     said="${kind#"$GRANT_WORD"}"
     [ "$said" != "$kind" ] || said=""
     [ -n "$named" ] || continue
     if [ -n "$said" ]; then typed_merge_named "$said" "$named" "$2" "$4" "$3" "$4" || continue
     else merge_named "$named" "$2" "$4" "$3" || continue; fi
+    [ -z "$about" ] || merge_named "${about// /$'\n'}" "$2" "$4" "$3" || continue
     # The project's own merge command with no request could land any recorded branch: no approval of a request covers that.
     { [ -n "$2" ] || [ "$1" != "$KIND_OWN" ]; } || continue
     ! named_since "$at" "$dir" "${2:-$(reviewed_request "$dir" "$(branch_of "$dir")")}" || continue
     GRANT_SEEN=1
-    out="$(REVIEW_GRANT=1; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; merge_review "$1" "$2" "$3" "$4" "$5" "$at")" || return 1
+    out="$(REVIEW_GRANT=1 REVIEW_COMMITS="$commits"; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; merge_review "$1" "$2" "$3" "$4" "$5" "$at")" || return 1
     [ -n "$out" ] || return 0
     GRANT_WHY="$out"
   done < <(grant_keys)
@@ -247,7 +250,7 @@ asked_in() {   # asked_in DIR
 
 # A land command lands the branch of its folder: an approval of that branch's request (or item) at its HEAD covers it.
 land_granted() {   # land_granted KIND FOLDER TARGET REWRITTEN IDS
-  local dir="$2" key kind at folder named out branch ref id own
+  local dir="$2" key kind at folder commits about named out branch ref id own
   [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || return 1
   branch="$(branch_of "$dir")" && ! is_long_lived "$branch" "$6" || return 1
   own="$(branch_item "$dir"; recorded_item "$dir")"
@@ -257,13 +260,14 @@ land_granted() {   # land_granted KIND FOLDER TARGET REWRITTEN IDS
   ref="$(reviewed_request "$dir" "$branch")"
   while IFS= read -r key; do
     [ -n "$key" ] || continue
-    IFS="$UNIT_SEP" read -r kind at folder <<<"$key"
-    named="$(grant_names "$kind" "$at" "$folder" "$dir")"
+    IFS="$UNIT_SEP" read -r kind at folder commits about <<<"$key"
+    named="$(grant_names "$key" "$folder" "$dir")"
     [ -n "$named" ] || continue
     merge_named "$named" "" "$dir" "" || { [ -n "$ref" ] && merge_named "$named" "$ref" "$dir" ""; } || continue
+    [ -z "$about" ] || merge_named "${about// /$'\n'}" "" "$dir" "" || { [ -n "$ref" ] && merge_named "${about// /$'\n'}" "$ref" "$dir" ""; } || continue
     ! named_since "$at" "$dir" "$ref" || continue
     GRANT_SEEN=1
-    out="$(REVIEW_GRANT=1; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; land_review "$1" "$2" "$3" "$4" "$at")" || return 1
+    out="$(REVIEW_GRANT=1 REVIEW_COMMITS="$commits"; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; land_review "$1" "$2" "$3" "$4" "$at")" || return 1
     [ -n "$out" ] || return 0
     GRANT_WHY="$out"
   done < <(grant_keys)

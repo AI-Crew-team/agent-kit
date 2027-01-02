@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# What an answer names beside the merge, through the whole hook: the commit in "I approve 9cb74e14, merge" has to be the one
+# that merges, and the item in "second review for KIT-20: yes, merge" the item of that request. The wordings themselves are
+# in merge-answers.test.sh.
+# The runtime inputs of merge-word (bin/hook-inputs.tsv), since every case here runs the hook whole.
+# reads: kit/hooks/merge-word kit/bin/lib.sh kit/bin/gates/reviewed kit/bin/gates/ship-plan kit/bin/gates/spec-approved
+# reads: kit/bin/landing/branch-cleanup.sh kit/bin/landing/owner-record.sh kit/bin/landing/removal-setting.sh
+# reads: kit/bin/ship/prerequisites kit/bin/ship/prerequisites.sh kit/bin/ship/related-repo kit/bin/stages/feature-docs
+# reads: kit/hooks/push-guard/alone.pl kit/hooks/push-guard/guard.sh kit/hooks/push-guard/push-options.pl
+# reads: kit/hooks/push-guard/shell-reader.pl kit/hooks/push-guard/tags.sh
+source "$(dirname "$0")/../lib/lib.sh"
+source "$(dirname "$0")/fixture.sh"
+source "$(dirname "$0")/one-request.sh"
+
+readonly AUTO_LAND=kit-bin/landing/auto-land
+readonly SHORT_SHA=7 DIGITS_COMMIT=12345678
+
+# --- The commit an answer names is the one that merges. -----------------------------------------------------------------
+names_both() {   # names_both ROW COMMIT [HEAD]: the last refusal holds the commit named and the head
+  [ "$DECISION" = deny ] || { echo "  $1: not refused"; fails=$((fails + 1)); }
+  reason_has "$1" "$2"; reason_has "$1" "${3:-${HEAD_SHA:0:SHORT_SHA}}"
+}
+for host in gitlab github; do
+  on_host "$host"
+  for other in "$OTHER_COMMIT" "$DIGITS_COMMIT"; do
+    for w in "I approve $other, merge" "I approve commit $other, second review yes, merge" "I approve $other"; do
+      asked; owner "$w"; decide "$MERGE" "$tmp/$REPO"; names_both "$REPO, another commit ($w)" "$other"
+      says ok; owner thanks; decide "$MERGE" "$tmp/$REPO"; names_both "$REPO, another commit, later ($w)" "$other"
+    done
+  done
+done
+on_host gitlab
+# An earlier approval of the same request does not stand in for it, and one of another request stays.
+for first in merge yes; do
+  setup "$ask_ab"; owner "$first"; says "Now, can I merge $LA?"; owner "I approve $OTHER_COMMIT, merge"
+  held "another commit after '$first'" "$A"; names_both "another commit after '$first'" "$OTHER_COMMIT"
+  pass "another commit after '$first', the other request" "$B"
+done
+setup "$ask_ab"; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"
+pass 'two asked, the one of the commit' "$A"; held 'two asked, the other one' "$B"
+says ok; owner thanks; pass 'two asked, the one of the commit, later' "$A"; held 'two asked, the other one, later' "$B"
+# The same where no agent message names a request.
+asked Done.; owner "I approve $OTHER_COMMIT, merge"; decide "$MERGE" "$tmp/$REPO"; names_both 'another commit, no question' "$OTHER_COMMIT"
+asked Done.; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"; expect 'the commit, no question' '' "$MERGE" "$tmp/$REPO"
+# The landing commands, which pin no commit on their line.
+for c in "$LAND" "$AUTO_LAND --now $A"; do
+  asked; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"; expect "landing the commit ($c)" '' "$c" "$tmp/$REPO"
+  asked; owner "I approve $OTHER_COMMIT, merge"; decide "$c" "$tmp/$REPO"; names_both "landing another commit ($c)" "$OTHER_COMMIT"
+done
+asked; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"
+# shellcheck disable=SC2016  # literal text for the hook
+expect 'a landing in a folder the hook cannot tell' deny 'cd "$SOMEWHERE" && '"$LAND" "$tmp/$REPO"
+
+# --- The item beside another answer narrows the merge to it, and never reaches past the question. -----------------------
+two_items() {   # two_items QUESTION: request 1 is of KIT-20 and request 2 of KIT-21
+  forget_records; record "$A" "$B"; item_record ra "$LA" "$ITEM"; item_record rb "$LB" "$OTHER_ITEM"; new_session; says "$1"
+}
+two_items "$ask_ab"; owner "second review for $ITEM: yes, merge"
+pass 'two items, the named one' "$A"; held 'two items, the other one' "$B"
+says ok; owner thanks; pass 'two items, the named one, later' "$A"; held 'two items, the other one, later' "$B"
+for lead in '' 'I approve, '; do
+  two_items "Can I merge $LA?"; owner "${lead}second review for $OTHER_ITEM: yes, merge"
+  held "the item of a request nobody asked about ($lead)" "$A" "$B"
+  says ok; owner thanks; held "the item of a request nobody asked about ($lead), later" "$A" "$B"
+done
+two_items "$ask_ab"; new_commit "$A"; record "$A"; owner "second review for $ITEM: yes, merge"
+held 'an item, and a commit after the question' "$A"; old_commit "$A"
+two_items "$ask_ab"; owner "second review for $ITEM: yes, merge"
+expect 'landing the named item' '' "$LAND" "$tmp/ra"; expect 'landing the other item' deny "$LAND" "$tmp/rb"
+says ok; owner thanks
+expect 'landing the named item, later' '' "$LAND" "$tmp/ra"; expect 'landing the other item, later' deny "$LAND" "$tmp/rb"
+
+finish merge-named-commit

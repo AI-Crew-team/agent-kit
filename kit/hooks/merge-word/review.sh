@@ -13,6 +13,7 @@
 #     cannot tell the branch it passes; a project's own command is refused there.
 
 readonly REVIEWED_REL=gates/reviewed
+readonly OTHER_COMMIT="the owner approved commit"
 readonly PIN_SHA=sha:
 readonly PIN_RECORD=record:
 readonly PIN_TOOL=tool
@@ -28,6 +29,11 @@ readonly OWN_HOW="Run it on its own from the branch's folder, as a separate call
 readonly REPO_VALUE_RE='(^|[[:space:];&|(])(GH_REPO|GITLAB_REPO)=["'\'']?([^"'\''[:space:];&|)]+)'
 readonly REPO_VALUE_GROUP=3
 
+# The commits the owner named in the approval, split by spaces: what merges has to be each of them. Set by review_reason for
+# the latest message and by grants.sh for an earlier one.
+REVIEW_COMMITS=""
+readonly COMMIT_RE='[0-9a-fA-F]{7}'
+readonly COMMITS_OPT=--commits
 # Set by grants.sh for an approval of an earlier message that holds only the commit recorded by then (reviewed --strict).
 REVIEW_STRICT=""
 # Set by grants.sh for every approval of an earlier message: what would merge is held to the commit covered then.
@@ -51,6 +57,28 @@ foreign_request() {   # foreign_request DIR REF NUMBER NAMED
   [ -n "$name" ] || name="$(repo_name "$named")" || exit 1
   [ -n "$name" ] || return 1
   other_repo "$1" "$3" "$name"
+}
+
+# Prints why commit SHA is not the one the owner named, nothing when it is or they named none. An empty SHA is a
+# commit the hook cannot tell.
+other_commit() {   # other_commit SHA
+  local named
+  [ -n "$REVIEW_COMMITS" ] || return 0
+  if [ -z "$1" ]; then printf '%s %s, and the hook cannot tell which commit this merges. Next step, you (the agent): %s' "$OTHER_COMMIT" "$REVIEW_COMMITS" "$OWN_HOW"; return 0; fi
+  for named in $REVIEW_COMMITS; do
+    [ "${1#"$named"}" = "$1" ] || continue
+    printf '%s %s, and this merges %s. %s %s' "$OTHER_COMMIT" "$named" "$1" "$NEXT_AGENT" "$ASK_ONCE"
+    return 0
+  done
+}
+
+# The commits the owner's latest message of TRANSCRIPT approves. Exit 1 when it cannot be read.
+latest_commits() {   # latest_commits TRANSCRIPT
+  local message commits
+  message="$(owner_last_message "$1")"
+  [[ "$message" =~ $COMMIT_RE ]] || return 0
+  commits="$(LP="$LINK_PERL" perl "$HERE/$WORDS_READER" "$COMMITS_OPT" <<<"$message")" || return 1
+  printf '%s' "${commits//$'\n'/ }"
 }
 
 # How to name the merged commit, per what pins nothing.
@@ -78,7 +106,7 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
   local kind="$1" ref="$2" repo="$3" dir="$4" pin="$5" word="$6" number="" branch="" sha pins out head file
   local -a select
   [ -n "$dir" ] || dir="$MW_CWD"
-  [ "$pin" != "$PIN_TOOL" ] || [ "$dir" != "$UNKNOWN" ] || return 0
+  [ "$pin" != "$PIN_TOOL" ] || [ "$dir" != "$UNKNOWN" ] || { other_commit ""; return 0; }
   [ "$dir" != "$NO_PROJECT_FOLDER" ] || { printf -- 'auto-land --project names no project folder here. Next step, you (the agent): %s' "$REPO_HOW"; return 0; }
   in_repository "$dir" || { printf 'the hook cannot tell which repository the request is in. Next step, you (the agent): %s' "$REPO_HOW"; return 0; }
   [ -z "$ref" ] || number="$(request_number "$ref")"
@@ -96,9 +124,14 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
   fi
   case "$pin" in
     "$PIN_TOOL")
-      [ "$ref" != "$UNKNOWN" ] || { [ -z "$REVIEW_GRANT" ] || printf 'the hook cannot tell which request this merges. Next step, you (the agent): write its number out and run it again'; return 0; }
+      [ "$ref" != "$UNKNOWN" ] || { [ -z "$REVIEW_GRANT" ] || printf 'the hook cannot tell which request this merges. Next step, you (the agent): write its number out and run it again'; [ -n "$REVIEW_GRANT" ] || other_commit ""; return 0; }
       sha="$(reviewed_in "$dir" show "${select[@]}" --word "$word" --head 2>/dev/null)" || {
         printf 'no reviewed commit is recorded for request %s. Next step, you (the agent): record the commit with kit-bin/gates/reviewed set --branch <branch> --cr %s and run the same command again. Do not ask the owner: their word still holds when the commit is older than it' "$ref" "$ref"; return 0; }
+      if [ -n "$REVIEW_COMMITS" ]; then
+        sha="$(REVIEW_STRICT=""; reviewed_in "$dir" show "${select[@]}" --head 2>/dev/null)" || sha=""
+        out="$(other_commit "$sha")"
+        [ -z "$out" ] || { printf '%s' "$out"; return 0; }
+      fi
       # The tool merges the newest recorded commit: an earlier approval covers it only when that is the one it was given for.
       # The tool itself compares with the latest message's time, which is later than this approval.
       if [ -n "$REVIEW_GRANT$GRANT_WORD_AT" ] && ! { sha="$(REVIEW_STRICT=""; reviewed_in "$dir" show "${select[@]}" --head 2>/dev/null)" &&
@@ -110,6 +143,8 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
       head=""
       if [ -r "$file" ]; then while IFS= read -r out; do [[ "$out" =~ $RECORD_HEAD_RE ]] && head="${BASH_REMATCH[1]}"; done <"$file"; fi
       [ -n "$head" ] || { printf 'the --record file cannot be read, or has no Head: line. Next step, you (the agent): write it first, in its own call'; return 0; }
+      out="$(other_commit "$head")"
+      [ -z "$out" ] || { printf '%s' "$out"; return 0; }
       if [ -n "$REVIEW_GRANT" ]; then
         out="$(reviewed_in "$dir" check --rev "$head" "${select[@]}" --word "$word" 2>&1)" || printf '%s' "$out"
       else out="$(REVIEW_STRICT=""; reviewed_in "$dir" made-before --rev "$head" --word "$word" 2>&1)" || printf '%s' "$out"; fi ;;
@@ -118,6 +153,8 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
       pins="${pin#"$PIN_SHA"},"
       while [ -n "$pins" ]; do
         sha="${pins%%,*}" pins="${pins#*,}"
+        out="$(other_commit "$sha")"
+        [ -z "$out" ] || { printf '%s' "$out"; return 0; }
         out="$(reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" 2>&1)" && continue
         printf '%s' "${out:-kit-bin/gates/reviewed could not check the pinned commit}"; return 0
       done ;;
@@ -139,13 +176,15 @@ land_review() {   # land_review KIND FOLDER TARGET REWRITTEN WORD
   head=""
   [ -z "$branch" ] || head="$(git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}')" || head=""
   if [ -z "$head" ]; then
-    { [ "$kind" = "$LAND_TOOL" ] && [ -z "$REVIEW_STRICT" ]; } || printf 'the hook cannot tell which branch this lands (the folder, or what an earlier command of this line leaves checked out), so it cannot compare the commit the owner was shown. Next step, you (the agent): %s' "$OWN_HOW"
+    { [ "$kind" = "$LAND_TOOL" ] && [ -z "$REVIEW_STRICT$REVIEW_COMMITS" ]; } || printf 'the hook cannot tell which branch this lands (the folder, or what an earlier command of this line leaves checked out), so it cannot compare the commit the owner was shown. Next step, you (the agent): %s' "$OWN_HOW"
     return 0
   fi
   if [ -n "$target" ] && git -C "$dir" show-ref --verify --quiet "$LIB_HEADS_PREFIX$target"; then
     ! git -C "$dir" merge-base --is-ancestor "$head" "$LIB_HEADS_PREFIX$target" || return 0   # nothing to land
     base=(--base "$target")
   fi
+  out="$(other_commit "$head")"
+  [ -z "$out" ] || { printf '%s' "$out"; return 0; }
   out="$(reviewed_in "$dir" check --rev "$head" --branch "$branch" ${base[@]+"${base[@]}"} --word "$word" 2>&1)" ||
     printf '%s' "${out:-kit-bin/gates/reviewed could not check the commit of $branch}"
 }
@@ -153,7 +192,8 @@ land_review() {   # land_review KIND FOLDER TARGET REWRITTEN WORD
 # review_reason CMD MERGES LANDINGS TRANSCRIPT: the deny for the first merge or land command that is not the reviewed
 # commit, or nothing.
 review_reason() {
-  local cmd="$1" merges="$2" landings="$3" word why="" kind ref repo runs_in pin dir target rewritten
+  local cmd="$1" merges="$2" landings="$3" word why="" kind ref repo runs_in pin dir target rewritten REVIEW_COMMITS
+  REVIEW_COMMITS="$(latest_commits "$4")" || return 1
   word="${GRANT_WORD_AT:-$(owner_last_time "$4")}"
   while IFS=$'\x1f' read -r kind ref _ repo runs_in pin; do
     [ -n "$kind" ] || continue

@@ -564,6 +564,7 @@ sub more_than_the_merge {
   holds("no merge question ($_)", '', [ setup('Shall I continue?'), o($_) ]) for 'I approve', "I approve $COMMIT", 'approve';
   # A commit named narrows what an earlier word covers to this one, which the full runs compare.
   holds('the earlier word goes, the new one stands', 'AB', [ ab(), o('merge'), a("Can I merge $LA?"), o("I approve $COMMIT, merge") ]);
+  holds('the earlier word for another request stays', 'AB', [ ab(), o('merge'), a('ok'), o("I approve $COMMIT, merge !$A") ]);
 }
 
 sub tables {

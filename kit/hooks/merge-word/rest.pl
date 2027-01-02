@@ -4,6 +4,8 @@
 #
 # The WHOLE message has to be in this short list, or it approves nothing: yes, thanks and the like; "merge", alone or with
 # it, them, all, both or requests; "don't merge 9" beside a named order; one further everyday order without a number.
+# Beside a "merge" also the answer to another question, in a fixed shape: "second review yes", "yes to the second review".
+# "I approve 9cb74e14" says yes to that commit only: merge-word compares it with what merges (named_commits).
 # Once, at the start: a report of a finished step ("merged !9, merge"); its requests are not approved by the message.
 use strict;
 use warnings;
@@ -12,6 +14,8 @@ use Encode qw(decode encode);
 my $REQUEST_NAMED = 'REQUESTNO-';
 my $LINK_NAMED = 'link:';
 my $REQUESTS_OPT = '--requests';
+my $ITEMS_OPT = '--items';
+my $COMMITS_OPT = '--commits';
 
 my $ID = qr/(?:[a-z][a-z0-9]*-)?\d+(?:\.\d+)*/i;   # 9, ENG-42, 5.2, REQUESTNO-9, LINK0-9
 my $REF = qr/(?:(?:pr|mr)\s*)?[#!]?\s*$ID(?![\w%-])/i;
@@ -31,8 +35,21 @@ my $FURTHER = qr/(?:after\s+the\s+merge\b\s*,?\s*)?$ORDER(?:[\s,]+(?:please|pls|
 my $REFS = qr/$REF(?:(?:\s*,\s*|\s+and\s+)$REF)*/i;
 my $REPORT = qr/^\s*(?:(?:i(?:\x27ve|\s+have)?|we)\s+)?(?:already\s+)?(?:merged|done|finished|deployed|released|landed)(?:\s+(?:it|them|that|($REFS)))?(?:\s*[,.]|[ \t]*\n|\s+and\b)/i;
 
+# "I approve", "approve it", "approved 9cb74e14": what ends it is a separator, so that "approve the design" stays unread.
+# Any 7 to 40 hex digits there are a commit, also without a letter: a wrong guess is compared, and refuses.
+my $COMMIT = qr/(?:commit\s+)?([0-9a-f]{7,40})(?![\w-])/i;
+my $APPROVE = qr/(?:i\s+)?approved?(?:\s+(?:it|this|that|them)\b|\s+$COMMIT)?(?=[\s,:-]*(?:$|[,:]|\b(?:and|merge)\b))[\s,:-]*/i;
+# The yes to another review, and the item or request it is for. A "no" to one is not read: beside "merge" it could be meant
+# for the merge.
+my $REVIEW = qr/(?:(?:the|a)\s+)?(?:second|third|2nd|3rd)\s+review(?:\s+(?:for|of)\s+($REF))?/i;
+my $AGREED = qr/(?:yes|yeah|yep|yup|ok|okay|sure)/i;
+my $ASIDE = qr/(?:$REVIEW\s*[:,]?\s*$AGREED|$AGREED\s+to\s+$REVIEW)(?=\s*(?:,|and\b|$))/i;
+# With such an answer these could make the merge wait for the review.
+my $IN_ORDER = qr/\b(?:then|so|after|afterwards|before|once|first|next|when|until)\b/i;
+
 # (\%read) for TEXT, or nothing when any part of it is not read. yes: it says yes; merge: it says merge; all, both: the
-# words; ids: named by a merge; loose: named on their own; no: named by a refusal; done: named by the report.
+# words; ids: named by a merge; loose: named on their own; no: named by a refusal; done: named by the report; about: what
+# the answer to another question names, where the merge names nothing; commits: the commits approved, in lower case.
 sub read_message {
   my ($t) = @_;
   my $chars = decode('UTF-8', $t);
@@ -44,12 +61,13 @@ sub read_message {
   $t = encode('UTF-8', $chars);
   $t =~ s{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>}{ }gs;
   $t =~ s{```.*?```}{ }gs;
+  $t =~ s{(?<![a-z0-9])[`"\x27][ \t]*([0-9a-f]{7,40})[ \t]*[`"\x27](?![a-z0-9])}{ $1 }gi;
   $t =~ s{(?<![a-z0-9])[`"\x27][ \t]*(#?$ID)[ \t]*[`"\x27](?![a-z0-9])}{ $1 }gi;
   return if $t =~ /\?/;
   # A picking word beside a number: which one is meant is not parsed.
   return if $t =~ /\b(?:only|just|except|alone|but\s+not)\b/i && $t =~ /\d/;
-  my %m = (yes => 0, merge => 0, all => 0, both => 0, ids => [], loose => [], no => [], done => []);
-  my $orders = 0;
+  my %m = (yes => 0, merge => 0, all => 0, both => 0, ids => [], loose => [], no => [], done => [], about => [], commits => []);
+  my ($orders, $asides) = (0, 0);
   my $ids = sub { return map { uc } $_[0] =~ /($ID)/g };
   my $reported = $t =~ s/$REPORT//;
   push @{ $m{done} }, $ids->($1) if $reported && defined $1;
@@ -61,14 +79,27 @@ sub read_message {
       push @{ $m{no} }, $ids->($1);
       next;
     }
-    my $lead = $s =~ /^($ACK*)/ ? $1 : '';
-    my $rest = substr $s, length $lead;
+    my ($lead, $rest) = ('', $s);
+    while (1) {
+      if ($rest =~ s/^$ASIDE[\s,]*//) {
+        $asides++;
+        push @{ $m{about} }, $ids->($1 // $2 // '');
+      } elsif ($rest =~ s/^$APPROVE//) {
+        $m{yes} = 1;
+        push @{ $m{commits} }, lc $1 if defined $1;
+      } elsif ($rest =~ s/^($ACK)//) { $lead .= $1 }
+      else { last }
+    }
     $m{yes} = 1 if $lead =~ /\b$YES\b/i;
     $m{all} = 1 if $lead =~ /\ball\b(?!\s+(?:green|right))/i;
     $m{both} = 1 if $lead =~ /\bboth\b/i;
     next if $rest eq '';
     if ($rest =~ s/^merge\b//i) {
       $m{merge} = 1;
+      while ($rest =~ s/(?:\s*,\s*(?:and\s+)?|\s+and\s+)$ASIDE\s*$//) {
+        $asides++;
+        push @{ $m{about} }, $ids->($1 // $2 // '');
+      }
       while ($rest =~ s/^(?:[\s,&]|\b(?:and|then|first)\b)*(?:(it|them|this|that|these|everything|all|both)\b(?:\s+of\s+them\b)?|($REF))//i) {
         my ($word, $ref) = (lc($1 // ''), $2);
         $m{$word} = 1 if $word eq 'all' || $word eq 'both';
@@ -87,10 +118,24 @@ sub read_message {
     }
   }
   return if $orders > 1;
+  if ($asides) {
+    # A yes to another question approves no merge by itself, and one that puts the two in order makes the merge wait.
+    return if !$m{merge} || $t =~ $IN_ORDER;
+    # What it names has to be what the merge names, or is what merges when the merge names nothing.
+    my %named = map { plain_number($_) => 1 } @{ $m{ids} }, @{ $m{loose} };
+    my %about = map { plain_number($_) => 1 } @{ $m{about} };
+    if (%about) {
+      return if $m{all} || $m{both} || keys %about > 1 || %named && grep { !$named{$_} } keys %about;
+      $m{about} = %named ? [] : [ $m{about}[0] ];
+    }
+  }
   # What follows a report has to be an approval by itself.
   return if $reported && !($m{yes} || $m{merge} || $m{all} || $m{both});
   return \%m;
 }
+
+# A request or an item as its number or id alone: a request and an item of one number are held against each other.
+sub plain_number { return $_[0] =~ s/^(?:REQUESTNO|LINK\d+)-//r }
 
 # The items the "merge" of TEXT names, sorted, none for a bare one; undef when TEXT is no approval. "both" needs a
 # question, which only asks.pl has.
@@ -98,15 +143,14 @@ sub ordered_items {
   my ($t) = @_;
   my $m = defined $t && read_message($t) or return undef;
   return undef unless $m->{merge} && !$m->{both};
-  my %named = map { $_ => 1 } @{ $m->{ids} } ? @{ $m->{ids} } : @{ $m->{loose} };
+  my %named = map { $_ => 1 } @{ $m->{ids} } ? @{ $m->{ids} } : @{ $m->{loose} } ? @{ $m->{loose} } : @{ $m->{about} };
   # A request reported as finished is not approved.
   my $count = keys %named;
   delete @named{ @{ $m->{done} } };
   return undef if $count && !%named;
   # A refusal stands only beside a named order, and may not take back what that order names.
-  my $number = sub { (my $n = $_[0]) =~ s/^(?:REQUESTNO|LINK\d+)-//; return $n };
-  my %refused = map { $number->($_) => 1 } @{ $m->{no} };
-  return undef if %refused && (!%named || grep { $refused{ $number->($_) } } keys %named);
+  my %refused = map { plain_number($_) => 1 } @{ $m->{no} };
+  return undef if %refused && (!%named || grep { $refused{ plain_number($_) } } keys %named);
   return [ sort keys %named ];
 }
 
@@ -124,16 +168,38 @@ sub mark_requests {
   return join '', @lines;
 }
 
+# The message as request.sh's request_words gives it to its reader, without a program.
+sub marked {
+  my ($message) = @_;
+  die "no link pattern\n" unless $ENV{LP};
+  # Bash variables hold no NUL, and a command substitution drops the trailing newlines.
+  (my $text = $message) =~ tr/\0//d;
+  (my $words = mark_requests($text, qr{$ENV{LP}})) =~ s/\n+\z//;
+  return ($text, "$words\n");
+}
+
+# The commits MESSAGE approves: what merges on its word has to be each of them. None when the message is not read.
+sub named_commits {
+  my (undef, $words) = marked($_[0]);
+  my $m = read_message($words) or return ();
+  return @{ $m->{commits} };
+}
+
+# What the answer to another question in MESSAGE names, as named_requests gives it: the merge itself named nothing, so this
+# only narrows what it covers.
+sub about_requests {
+  my (undef, $words) = marked($_[0]);
+  my $m = read_message($words) or return ();
+  return @{ $m->{about} } ? @{ named_requests($_[0]) // [] } : ();
+}
+
 # The names MESSAGE approves as the owner's latest message: undef for no approval, [] for a bare "merge". It is request.sh's
 # named_requests with owner_order_items, without starting a program. The link pattern is request.sh's LINK_PERL, in LP.
 sub named_requests {
   my ($message) = @_;
-  die "no link pattern\n" unless $ENV{LP};
+  my ($text, $words) = marked($message);
   my $link = qr{$ENV{LP}};
-  # Bash variables hold no NUL, and a command substitution drops the trailing newlines.
-  (my $text = $message) =~ tr/\0//d;
-  (my $words = mark_requests($text, $link)) =~ s/\n+\z//;
-  my $named = ordered_items("$words\n") // return undef;
+  my $named = ordered_items($words) // return undef;
   my @links;
   for (split /^/, "$text\n") { push @links, [ lc("$1/$2"), $3 ] while /$link/g }
   my @names;
@@ -151,15 +217,21 @@ sub named_requests {
 }
 
 # As a script: the message on standard input; prints the names one a line and exits 1 when it is no approval. Plain, for
-# lib.sh, these are the items ordered_items gives; with --requests, for merge-word, what named_requests gives.
+# lib.sh, these are the items ordered_items gives, and a message that names a commit is no approval, since that caller
+# compares none. For merge-word, which does: --items, the same with such a message; --requests, what named_requests gives;
+# --commits, what named_commits gives.
 sub main {
   local $/;
   my $t = <STDIN>;
   my $named;
-  if (@ARGV && $ARGV[0] eq $REQUESTS_OPT) {
+  my $want = $ARGV[0] // '';
+  if ($want eq $REQUESTS_OPT || $want eq $COMMITS_OPT) {
     ($t //= '') =~ s/\n\z//;
-    $named = named_requests($t);
-  } else { $named = ordered_items($t) }
+    $named = $want eq $REQUESTS_OPT ? named_requests($t) : [ named_commits($t) ];
+  } else {
+    $named = ordered_items($t);
+    return 1 if defined $named && $want ne $ITEMS_OPT && @{ read_message($t)->{commits} };
+  }
   return 1 unless defined $named;
   print "$_\n" for @$named;
   return 0;

@@ -66,6 +66,7 @@
 - Fix: the closing message of `/playtest` names the door, one-way or two-way, under the verdict each time. After a ready verdict it only hinted at it.
 - The README describes what the `spec-guard` hook refuses without naming one code host's commands.
 - Fix: the plan of a small item in `/build` asks for a plain `go`. The skill named no word, so some sessions asked for `go` with the task id.
+- Fix: an answer that settled more than the merge was refused, such as "I approve 9cb74e14, second review yes, merge". `merge-word` now reads "approve" and "I approve" like "approved", with or without the commit, and a yes to another review beside "merge". The commit named has to be the one that merges, or the refusal names both. An item named with the review has to be the item of that request. "second review no, merge" stays refused. (KIT-44)
 
 ## v0.0.7
 
