@@ -96,11 +96,18 @@ unset AGENT_KIT_TASK_FILES_SECONDS
 start="$(date +%s)"; run sweep; took=$(( $(date +%s) - start )); check "200 folders, one run" 0 "$rc"
 [ "$took" -le "$BIG_MAX_SECONDS" ] || { echo "  200 folders: one run took ${took}s"; fails=$((fails+1)); }
 [ "$(done_count)" -gt 0 ] || { echo "  200 folders: the first run cleaned none"; fails=$((fails+1)); }
-runs=1; prev=0   # a slow computer cleans few folders in one run, but never none
-while [ "$(done_count)" -lt "$BIG_COUNT" ] && [ "$(done_count)" -gt "$prev" ] && [ "$runs" -lt "$BIG_COUNT" ]; do
-  prev="$(done_count)"; run sweep; runs=$((runs + 1))
+# Later runs go on from there. Each folder costs the same, so they get $BIG_LEFT of the rest, and a budget too short for all of those.
+n=0
+for d in "$feat"/*/; do
+  [ ! -e "${d}cleanup.md" ] || continue
+  n=$((n + 1)); [ "$n" -le "$BIG_LEFT" ] || rm -r "$d"
 done
-same "repeated runs clean them all" "$BIG_COUNT" "$(done_count)"
+all="$(find "$feat" -mindepth 1 -maxdepth 1 -name '*-x' | wc -l | tr -d ' ')"
+[ "$(done_count)" -lt "$all" ] || { echo "  200 folders: the first run left none, so no later run is tested"; fails=$((fails+1)); }
+export AGENT_KIT_TASK_FILES_SECONDS="$SHORT_BUDGET"
+prev=0   # a slow computer cleans few folders in one run, but never none
+while [ "$(done_count)" -lt "$all" ] && [ "$(done_count)" -gt "$prev" ]; do prev="$(done_count)"; run sweep; done
+same "repeated runs clean them all" "$all" "$(done_count)"
 export AGENT_KIT_TASK_FILES_SECONDS="$ALL_BUDGET"
 
 # (e) the kept copy is in its place, the renamed folder is not held yet; (f) the move to another disk stopped half way: the
