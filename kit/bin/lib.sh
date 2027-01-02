@@ -222,6 +222,8 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_REMINDER_HOOKS=lanify-reminder LIB_REMINDER_RUN=hooks/lanify-reminder/run.sh LIB_ANTIGRAVITY_REMINDER=agent-kit-lanify
   # shellcheck disable=SC2034  # read by install
   readonly LIB_STOP_HOOKS=leftovers LIB_STOP_RUN=hooks/leftovers/run.sh LIB_ANTIGRAVITY_STOP=agent-kit-leftovers
+  # shellcheck disable=SC2034  # read by install
+  readonly LIB_LEAVE_HOOKS=thread-leave LIB_LEAVE_RUN=hooks/thread-leave/run.sh LIB_ANTIGRAVITY_LEAVE=agent-kit-thread-leave
   # Grok: its hooks file of the kit's own, the settings file that holds its permission rules and shell variables, and where
   # the kit writes in it.
   # shellcheck disable=SC2034  # read by install, update and doctor

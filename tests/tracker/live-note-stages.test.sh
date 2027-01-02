@@ -50,6 +50,8 @@ field() { jq -r "$1" "$(file "${2:-}")" 2>/dev/null || echo "-"; }
 is() { [ "$2" = "$3" ] || { echo "  $1: want '$2', got '$3'"; fails=$((fails+1)); }; }
 fresh() { chmod -R u+rwx "$notes" 2>/dev/null; rm -rf "$notes"; }
 state() { echo "$(field "$JSON_ROLE") $(field "$JSON_TASK") $(field "$JSON_END")"; }
+# note_is LABEL JSON: the whole note
+note_is() { is "$1" "$(jq -cS . <<<"$2")" "$(jq -cS . "$(file)" 2>/dev/null || echo none)"; }
 # tm_run ARGS...: tracker-moment as the session SESSION, in the project; OUT and RC hold what it printed and its exit code
 tm_run() { OUT="$(cd "$proj" && CLAUDE_CODE_SESSION_ID="${SID:-$SESSION}" "$tm" "$@" 2>&1)"; RC=$?; }
 gate_run() { OUT="$(cd "$proj" && CLAUDE_CODE_SESSION_ID="${SID:-$SESSION}" "$gate" "$@" 2>&1)"; RC=$?; }
@@ -71,6 +73,22 @@ tm_run landed "$ITEM"; is "landed: end SUCCEEDED" "Build LAN-5 SUCCEEDED" "$(sta
 fresh; tm_run planning-started "$ITEM"; tm_run spec-approved "$ITEM"; tm_run release-checked "$ITEM"; tm_run released "$ITEM"; tm_run sent-back "$ITEM"
 tm_run autoloop-stopped "$ITEM"; tm_run autoloop-resumed "$ITEM"
 is "the other moments change nothing" "Planning LAN-5 -" "$(state)"
+# An ordinary chat, with no stage, that launches a thread for an item and then lands it: the moments of the item left end nothing.
+leave() { (cd "$proj" && CLAUDE_CODE_SESSION_ID="$SESSION" "$src/kit/bin/stages/live-note" leave "$1"); }
+fresh; leave "$ITEM"
+tm_run build-finished "$ITEM"; check "build-finished after a leave" 0 "$RC"; note_is "build-finished of the item left, no stage" '{"leave": "LAN-5"}'
+tm_run landed "$ITEM"; note_is "landed of the item left, no stage" '{"leave": "LAN-5"}'
+# A launch for another item changes nothing for the old stage: its own end names its role and task, and carries no leave.
+fresh; tm_run build-started "$ITEM"; leave "$SLICE"
+tm_run build-finished "$ITEM"; note_is "build-finished after a launch for another item" '{"role": "Build", "task": "LAN-5", "end": "SUCCEEDED"}'
+# the moments of the item left are not the old stage's: they end nothing here
+launched() { fresh; tm_run "$1" "$ITEM"; leave "$NEW_ITEM"; }
+launched build-started; before="$(cat "$(file)")"
+tm_run build-finished "$NEW_ITEM"; is "build-finished of the item left ends nothing" "$before" "$(cat "$(file)")"
+tm_run landed "$NEW_ITEM"; is "landed of the item left ends nothing" "$before" "$(cat "$(file)")"
+tm_run build-started "$ITEM"; is "the old stage's build-started again writes nothing" "$before" "$(cat "$(file)")"
+launched planning-started; next_run build "$ITEM"; check "next-step after a launch" 0 "$RC"
+note_is "a pass ends the planning stage kept beside a leave" '{"role": "Planning", "task": "LAN-5", "end": "SUCCEEDED"}'
 fresh; tm_run build-started "$NUMBER"; is "a number alone takes the project key" "Build $NUMBER_ITEM -" "$(state)"
 tm_run build-finished "$NUMBER"; is "a moment with the number alone" "Build $NUMBER_ITEM SUCCEEDED" "$(state)"
 fresh; tm_run build-started "$LOCAL_SLICE"; check "a local slice" 0 "$RC"; [ ! -e "$(file)" ] || { echo "  a local slice got a note"; fails=$((fails+1)); }

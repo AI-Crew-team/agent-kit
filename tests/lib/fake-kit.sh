@@ -14,7 +14,7 @@ fake_kit() {   # fake_kit KIT BRAIN
   local k="$1" b="$2" h
   mkdir -p "$k/bin" "$k/rules" "$k/agents" "$k/docs" "$k/settings/claude" "$k/hooks" "$b/skills"
   cp -R "$src"/kit/bin/. "$k/bin/"; cp "$src/kit/tiers.json" "$src/kit/budgets.json" "$src/kit/models.json" "$k/"
-  for h in "${GUARD_HOOKS[@]}" lanify-reminder leftovers; do [ ! -d "$src/kit/hooks/$h" ] || cp -R "$src/kit/hooks/$h" "$k/hooks/"; done
+  for h in "${GUARD_HOOKS[@]}" lanify-reminder leftovers thread-leave; do [ ! -d "$src/kit/hooks/$h" ] || cp -R "$src/kit/hooks/$h" "$k/hooks/"; done
   # doctor runs every hook's test.sh; the real ones have their own suites
   for h in "$k"/hooks/*/; do [ ! -f "$h/test.sh" ] || echo 'exit 0' >"$h/test.sh"; done
   for h in grok codex antigravity; do [ ! -d "$src/kit/settings/$h" ] || cp -R "$src/kit/settings/$h" "$k/settings/"; done

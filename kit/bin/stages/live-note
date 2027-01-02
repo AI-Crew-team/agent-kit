@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # live-note: tells the Lanify connector what a stage is, in a small file the connector reads. The connector shows the session by itself
-# (running, waiting, ended, a stop from Lanify); this adds the three facts it cannot know. Works with bash 3.2.
+# (running, waiting, ended, a stop from Lanify); this adds the four facts it cannot know. Works with bash 3.2.
 # Usage: live-note role ROLE TASK [--session ID]
+#        live-note leave TASK [--session ID]
 #        live-note end SUCCEEDED|FAILED [--role ROLE[,ROLE]] [--task TASK] [--session ID]
 #        live-note stopped SESSION_ID
 #   The note is ~/.config/lanify-connect/notes/<session id>.json, such as {"role": "Build", "task": "LAN-5", "end": "SUCCEEDED"}. Each
-#   field is optional. ROLE: letters, digits and spaces, 1 to 40. TASK: an item id such as LAN-5 (lower case becomes upper case; a number
+#   field is optional. The role, task and end of a note are its stage. A `leave` for another task renames them `kept_role`, `kept_task`
+#   and `kept_end`: the connector applies every field of a changed note again and does not know these; the script reads them as the plain
+#   ones.
+#   ROLE: letters, digits and spaces, 1 to 40. TASK: an item id such as LAN-5 (lower case becomes upper case; a number
 #   alone takes the project key, `tracker.project` or AGENT_KIT_LANIFY_PROJECT; anything else, such as the local slice 8.1, is left out).
 #   The session id is the tool's own, from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID or GROK_SESSION_ID (only the one of AGENT_KIT_TOOL when that is set: claude, codex, gemini, grok); --session names one for
 #   a caller that is not inside the session.
@@ -14,7 +18,12 @@
 #          the parent. A Build for a parent that files the task being planned, or for an XL item (Size: XL in its item.md), is left out:
 #          it only moves that item on the board.
 #   end    sets `end`, which the connector uses once, at the next end of a turn, when the session closes or when its process is gone.
-#          --role and --task make it apply only to a note with that role or task.
+#          --role and --task make it apply only to a note whose stage has that role or task; neither reads `leave`. A note with a stage
+#          is written back as `role`, `task` and `end` with no `leave`, so the connector goes back to that task and ends it. A note with
+#          no stage keeps its `leave` beside the `end`.
+#   leave  adds `leave`: the session opened a thread for that task, so the connector takes it off the task. A stage on another task is
+#          kept under the `kept_` names; otherwise the note is the `leave` alone. It never writes `role`, `task` or `end`, so a stage
+#          that records its end after its own `leave` writes none. A `role` that rewrites the note drops the `leave`.
 #   stopped  exit 0 when the connector wrote <session id>.stopped (a person stopped the session from Lanify and it is over), else 1.
 # Writes only where ~/.config/lanify-connect/setup.json exists (the connector is set up; the folder alone can be the kit's, for host/lanify-folders), and only for a project whose `tracker.name` says Lanify. The note goes to a
 # temporary name in its folder and is renamed; the file is 0600, a folder made here 0700. AGENT_KIT_LIVE_NOTE=off writes nothing.
@@ -24,7 +33,7 @@ set -uo pipefail
 readonly EXIT_USAGE=2
 readonly EXIT_NO=1
 readonly OPT_WORDS=2
-readonly HELP_LINES='2,21p'
+readonly HELP_LINES='2,31p'
 readonly SWITCH_VAR=AGENT_KIT_LIVE_NOTE
 readonly SWITCH_OFF=off
 readonly KEY_VAR=AGENT_KIT_LANIFY_PROJECT
@@ -57,9 +66,11 @@ readonly KEY_TRACKER_PROJECT=.tracker.project
 readonly HANDOFFS="planning-handoff.md playtest-handoff.md"
 readonly ITEM_FILE=item.md
 readonly XL_LINE_RE='^Size:[[:space:]]*XL([^A-Za-z0-9_]|$)'
-readonly FIELD_ROLE_RE='"role"[[:space:]]*:[[:space:]]*"([A-Za-z0-9 ]*)"'
-readonly FIELD_TASK_RE='"task"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]*)"'
-readonly FIELD_END_RE='"end"[[:space:]]*:[[:space:]]*"([A-Z]*)"'
+readonly FIELD_VALUE=2 PAIR_WORDS=2
+readonly FIELD_ROLE_RE='"(kept_)?role"[[:space:]]*:[[:space:]]*"([A-Za-z0-9 ]*)"'
+readonly FIELD_TASK_RE='"(kept_)?task"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]*)"'
+readonly FIELD_END_RE='"(kept_)?end"[[:space:]]*:[[:space:]]*"([A-Z]*)"'
+readonly FIELD_LEAVE_RE='"leave"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]*)"'
 # The ids a handoff files: the `Slices:` line, and the first id of each entry of its `## Build order`. An id anywhere else is another item.
 readonly SLICES_PERL='
   my $in = 0;
@@ -71,13 +82,13 @@ readonly SLICES_PERL='
   }'
 
 here="$(cd "$(dirname "$0")" && pwd)"
-usage() { echo "usage: live-note role ROLE TASK | end SUCCEEDED|FAILED [--role R[,R]] [--task T] | stopped SESSION_ID  (--session ID for the first two)" >&2; exit "$EXIT_USAGE"; }
+usage() { echo "usage: live-note role ROLE TASK | leave TASK | end SUCCEEDED|FAILED [--role R[,R]] [--task T] | stopped SESSION_ID  (--session ID for the first three)" >&2; exit "$EXIT_USAGE"; }
 bad() { echo "live-note: $*" >&2; exit "$EXIT_USAGE"; }
 
 cmd="${1:-}"
 case "$cmd" in
   -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  role|end|stopped) shift ;;
+  role|leave|end|stopped) shift ;;
   *) usage ;;
 esac
 
@@ -102,6 +113,9 @@ if [ "$cmd" = role ]; then
   [ "${#args[@]}" -eq "$OPT_WORDS" ] || usage
   [[ ${args[0]} =~ $ROLE_RE ]] || bad "a role is letters, digits and spaces, 1 to 40 characters"
   new_role="${args[0]}"; new_task="${args[1]}"
+elif [ "$cmd" = leave ]; then
+  [ "${#args[@]}" -eq 1 ] || usage
+  new_task="${args[0]}"
 else
   [ "${#args[@]}" -eq 1 ] || usage
   case "${args[0]}" in "$END_SUCCEEDED" | "$END_FAILED") new_end="${args[0]}" ;; *) bad "an end is $END_SUCCEEDED or $END_FAILED" ;; esac
@@ -136,12 +150,13 @@ tracker="$(jq -r "$KEY_TRACKER_NAME | select(type == \"string\")" "$cfg" | tr '[
 
 notes="$connector/$NOTES_FOLDER"
 note="$notes/$sid$NOTE_SUFFIX"
-cur_role="" cur_task="" cur_end=""
+cur_role="" cur_task="" cur_end="" cur_leave=""
 if [ -f "$note" ]; then
   text="$(<"$note")" || text=""
-  if [[ $text =~ $FIELD_ROLE_RE ]]; then cur_role="${BASH_REMATCH[1]}"; fi
-  if [[ $text =~ $FIELD_TASK_RE ]]; then cur_task="${BASH_REMATCH[1]}"; fi
-  if [[ $text =~ $FIELD_END_RE ]]; then cur_end="${BASH_REMATCH[1]}"; fi
+  if [[ $text =~ $FIELD_ROLE_RE ]]; then cur_role="${BASH_REMATCH[$FIELD_VALUE]}"; fi
+  if [[ $text =~ $FIELD_TASK_RE ]]; then cur_task="${BASH_REMATCH[$FIELD_VALUE]}"; fi
+  if [[ $text =~ $FIELD_END_RE ]]; then cur_end="${BASH_REMATCH[$FIELD_VALUE]}"; fi
+  if [[ $text =~ $FIELD_LEAVE_RE ]]; then cur_leave="${BASH_REMATCH[1]}"; fi
 fi
 
 # item_id TEXT: the item id of TEXT in capitals, or nothing (a local slice such as 8.1, a number with no project key).
@@ -189,12 +204,13 @@ is_xl() {
   return 1
 }
 
-# write_note ROLE TASK END: the note, whole, through a temporary name in its folder and a rename.
+# write_note KEY VALUE...: the note, whole, of the keys that have a value, through a temporary name in its folder and a rename.
 write_note() {
   local body="" sep="" tmp
-  [ -z "$1" ] || { body="\"role\": \"$1\""; sep=", "; }
-  [ -z "$2" ] || { body="$body$sep\"task\": \"$2\""; sep=", "; }
-  [ -z "$3" ] || body="$body$sep\"end\": \"$3\""
+  while [ $# -gt 0 ]; do
+    [ -z "$2" ] || { body="$body$sep\"$1\": \"$2\""; sep=", "; }
+    shift "$PAIR_WORDS"
+  done
   [ -d "$notes" ] || ( umask "$UMASK_PRIVATE"; mkdir -m "$DIR_MODE" "$notes" ) || return 0
   tmp="$note.$$$TMP_SUFFIX"
   if ( umask "$UMASK_PRIVATE"; printf '{%s}\n' "$body" >"$tmp" ) && chmod "$FILE_MODE" "$tmp" && mv -f "$tmp" "$note"; then :
@@ -209,17 +225,25 @@ if [ "$cmd" = end ]; then
     wanted="$(item_id "$want_task")"
     [ -n "$wanted" ] && [ "$wanted" = "$cur_task" ] || exit 0
   fi
-  write_note "$cur_role" "$cur_task" "$new_end"
+  [ -z "$cur_role$cur_task" ] || cur_leave=""
+  write_note role "$cur_role" task "$cur_task" end "$new_end" leave "$cur_leave"
   exit 0
 fi
 
 item="$(item_id "$new_task")"
 [ -n "$item" ] || exit 0
+if [ "$cmd" = leave ]; then
+  # The stage on another task goes on, under names the connector does not apply again.
+  if [ -n "$cur_task" ] && [ "$cur_task" != "$item" ]; then
+    write_note kept_role "$cur_role" kept_task "$cur_task" kept_end "$cur_end" leave "$item"
+  else write_note leave "$item"; fi
+  exit 0
+fi
 if [ -n "$cur_task" ] && [ "$cur_task" != "$item" ] && is_slice "$cur_task" "$item"; then exit 0; fi
 if [ "$new_role" = "$ROLE_BUILD" ]; then
   if [ "$cur_role" = "$ROLE_PLANNING" ] && [ -n "$cur_task" ] && [ "$cur_task" != "$item" ] && is_slice "$item" "$cur_task"; then exit 0; fi
   if is_xl "$item"; then exit 0; fi
 fi
 if [ "$cur_task" = "$item" ] && [ -z "$cur_end" ]; then exit 0; fi
-write_note "$new_role" "$item" ""
+write_note role "$new_role" task "$item"
 exit 0
