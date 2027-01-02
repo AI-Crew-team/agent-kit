@@ -156,12 +156,15 @@ merge_granted() {   # merge_granted KIND REF REPO RUNS_IN PIN
   return 1
 }
 
-# The request the reviewed record of BRANCH links, when the branch has no request record.
-reviewed_request() {   # reviewed_request DIR BRANCH
+# The request the reviewed record of BRANCH links, when the branch has no request record. With a time TIME (UTC, with a Z), the
+# one it linked then: a link written after the owner's yes says nothing about what they were asked.
+reviewed_request() {   # reviewed_request DIR BRANCH [TIME]
   local file
   file="$(repo_dir "$1")/$LIB_REVIEWED_SUBDIR/$2.jsonl"
   [ -f "$file" ] || return 0
-  jq -nRr 'last(inputs | fromjson? | objects | .cr // empty) // empty' "$file"
+  jq -nRr --arg time "${3:-}" 'last(inputs | fromjson? | objects
+    | select($time == "" or (($time | endswith("Z")) and ((.at // "" | tostring) | endswith("Z") and rtrimstr("Z") <= ($time | rtrimstr("Z")))))
+    | .cr // empty) // empty' "$file"
 }
 
 # A release request comes from a long-lived branch, and a release takes the word in the latest message, as before.
@@ -247,7 +250,7 @@ asked_in() {   # asked_in DIR
 
 # A land command lands the branch of its folder: an approval of that branch's request (or item) at its HEAD covers it.
 land_granted() {   # land_granted KIND FOLDER TARGET REWRITTEN IDS
-  local dir="$2" key kind at folder named out branch ref id own
+  local dir="$2" key kind at folder named out branch ref id own held
   [ "$dir" != "$UNKNOWN" ] && in_repository "$dir" || return 1
   branch="$(branch_of "$dir")" && ! is_long_lived "$branch" "$6" || return 1
   own="$(branch_item "$dir"; recorded_item "$dir")"
@@ -260,8 +263,11 @@ land_granted() {   # land_granted KIND FOLDER TARGET REWRITTEN IDS
     IFS="$UNIT_SEP" read -r kind at folder <<<"$key"
     named="$(grant_names "$kind" "$at" "$folder" "$dir")"
     [ -n "$named" ] || continue
-    merge_named "$named" "" "$dir" "" || { [ -n "$ref" ] && merge_named "$named" "$ref" "$dir" ""; } || continue
+    held="$ref"
+    [ "$kind" != "$GRANT_STRICT" ] || held="$(reviewed_request "$dir" "$branch" "$at")"
+    merge_named "$named" "" "$dir" "" || { [ -n "$held" ] && merge_named "$named" "$held" "$dir" ""; } || continue
     ! named_since "$at" "$dir" "$ref" || continue
+    [ "$held" = "$ref" ] || ! named_since "$at" "$dir" "$held" || continue
     GRANT_SEEN=1
     out="$(REVIEW_GRANT=1; REVIEW_STRICT="$([ "$kind" = "$GRANT_STRICT" ] && echo "$GRANT_STRICT_FLAG")"; land_review "$1" "$2" "$3" "$4" "$at")" || return 1
     [ -n "$out" ] || return 0

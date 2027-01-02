@@ -112,6 +112,16 @@ denies 'git switch --create=feat/ABC-17-q; git commit -am x'
 denies 'git switch -c feat/ABC-17-q && cd src && git commit -am x'
 git reset -q --hard; git switch -q feat/ABC-17-thing
 
+# An XS or S has its plan in item.md.
+mkdir -p private/features/ABC-18-small
+printf 'Title: small\nSize: S (owner, 2027-01-02)\n' >private/features/ABC-18-small/item.md
+silent 'git switch -c feat/ABC-18-small && echo c >src/app.js && git commit -am x'
+printf '## Done when\n1. It shows.\n   Proof: test | open it | it shows\n' >>private/features/ABC-18-small/item.md
+git switch -qc feat/ABC-18-small; echo small >>src/app.js
+reason="$(run 'git commit -am x')"
+[[ "$reason" == *"ABC-18-small/item.md"*"feature-docs stage ABC-18"* ]] || { echo "  want a deny that names item.md, got '$reason'"; fails=$((fails + 1)); }
+git reset -q --hard
+
 # The T3 Code tool that pushes and opens a request by itself.
 git switch -q feat/ABC-17-thing
 got="$(jq -nc --arg c "$repo" '{tool_name: "mcp__t3-code__pull_request_create", cwd: $c, tool_input: {title: "t", body: "b"}}' | bash "$hook" | jq -r '.hookSpecificOutput.permissionDecision')"
