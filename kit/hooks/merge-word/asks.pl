@@ -1,13 +1,13 @@
 #!/usr/bin/env perl
 # merge-word's grammar for what stays approved: the agent's question, the owner's answer and what takes an approval back.
-# grants.sh runs it. It only reads text.
+# grants.sh runs it, and a test may `require` it for approvals(). It only reads text.
 #
 # Standard input: one line per event of the transcript, oldest first, fields split by \x1f, newlines inside a field as \x1e (index: the record of an owner message):
 #   kind  at  cwd  ask_at  ask_cwd  text  ask  index
 # kind "m" is an owner message (text empty: its author cannot be told), "a" an answer the owner picked in AskUserQuestion,
 # "i" an interrupt, "t" a text of the agent. ask is the agent's message directly before an owner message, or empty.
 #
-# Standard output, first Q, then newest first down to the latest message that takes approvals back:
+# The replay gives, first Q, then newest first down to the latest message that takes approvals back:
 #   Q  cwd  asked  names  refused  text  for a bare "merge": asked when an agent message named a request, the latest such
 #                                  one's names less the refused, the numbers refused since, and the text since, as for T
 #   G  ask_at  ask_cwd  name       the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
@@ -16,6 +16,8 @@
 #   T  text                        a later message, to match against the branch or item recorded for an approved request
 #   N  unclear|unnamed             the latest message answers yes, and no approval can be read from it
 # A name is REQUESTNO-<number> or link:<host/owner/repo>#<number>, the forms named_requests prints.
+# approvals() turns these rows into what stays approved. As a script, asks.pl prints that for grants_read, one value a line,
+# its tag and value split by \x1f (print_approvals). ASKS_BRANCHES holds the project's branch names; LP is rest.pl's.
 #
 # The rules, all of which fail towards asking again:
 #   - A clear stop in a later message ends every approval (takes_back). One that names a request and is neither a plain
@@ -355,115 +357,272 @@ sub naming {
 
 # --- the replay ------------------------------------------------------------------------------------------------------
 
-# The messages are read oldest first. @blocks holds the lines of each one that still counts, and is printed newest first.
-my $branches = join '|', map { quotemeta } qw(main master dev develop production prod), split(' ', $ENV{ASKS_BRANCHES} // '');
-my @events = <STDIN>;
-# $scope: what the latest naming message named (naming); %gone the refused numbers, and $since the text since the last
-# question that may name a branch. %ordered: the numbers an order to merge has named, refused without a scope too.
-my (@blocks, $scope, %gone, %ordered);
-my $since = '';
-# What the agent said after the owner's last message changes nothing of it.
-pop @events while @events && $events[-1] =~ /^t$FIELD/;
-for my $index (0 .. $#events) {
-  chomp(my $line = $events[$index]);
-  my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask, $record) = split /$FIELD/, $line, -1;
-  next unless defined $text;
-  s/$LINE/\n/g for $text, $ask //= '';
-  if ($kind eq 't') {
-    my $named_now = naming($text, $at, $cwd, $branches) or next;
-    # What the owner typed before any request was named takes nothing back.
-    $since = '' unless $scope;
-    $scope = $named_now;
-    next;
-  }
-  my $latest = $index == $#events;
-  my ($typed, $said, $said_links) = forms($text);
-  # An author that cannot be told: nothing before it counts, and it refuses what was asked.
-  if ($kind eq 'm' && $text !~ /\S/) {
-    @blocks = ();
-    $gone{$_} = 1 for $scope ? map { number($_) } @{$scope}[ 2 .. $#$scope ] : ();
-    next;
-  }
-  my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own, $whole);
-  if ($kind eq 'm') {
-    $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
-    # The owner typed after the question was there; a time that is missing proves nothing.
-    $after = $ask_at ne '' && $at ne '' && $ask_at le $at;
-    if ($q && $after && @{ $q->{all} }) {
-      $scope = [ $ask_at, $ask_cwd, @{ $q->{all} } ];
-      delete $gone{$_} for map { number($_) } @{ $q->{all} };
-      $since = '';
+# The messages are read oldest first. @blocks holds the lines of each one that still counts, and they are given newest first.
+sub replay {
+  my ($project_branches, @events) = @_;
+  my $branches = join '|', map { quotemeta } qw(main master dev develop production prod), split(' ', $project_branches);
+  # $scope: what the latest naming message named (naming); %gone the refused numbers, and $since the text since the last
+  # question that may name a branch. %ordered: the numbers an order to merge has named, refused without a scope too.
+  my (@blocks, $scope, %gone, %ordered);
+  my $since = '';
+  # What the agent said after the owner's last message changes nothing of it.
+  pop @events while @events && $events[-1] =~ /^t$FIELD/;
+  for my $index (0 .. $#events) {
+    chomp(my $line = $events[$index]);
+    my ($kind, $at, $cwd, $ask_at, $ask_cwd, $text, $ask, $record) = split /$FIELD/, $line, -1;
+    next unless defined $text;
+    s/$LINE/\n/g for $text, $ask //= '';
+    if ($kind eq 't') {
+      my $named_now = naming($text, $at, $cwd, $branches) or next;
+      # What the owner typed before any request was named takes nothing back.
+      $since = '' unless $scope;
+      $scope = $named_now;
+      next;
     }
-    ($answer, $read, $links, $whole) = answer($typed);
-    ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
-    # A numbered answer says which question its "no" is for, when it was read against one.
-    $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
-    # Further orders to merge narrow a yes to what they name; what the yes did not cover makes it count for nothing.
-    if ($read && $yes && @$yes) {
-      my @named = (@{ $read->{ids} }, @{ $read->{loose} });
-      if (@named) {
-        $own = 1 if $read->{yes} && grep { my $id = $_; !grep { same_request($id, $links, $_) } @$yes } @named;
-        $yes = [ grep { my $name = $_; grep { same_request($_, $links, $name) } @named } @$yes ];
+    my $latest = $index == $#events;
+    my ($typed, $said, $said_links) = forms($text);
+    # An author that cannot be told: nothing before it counts, and it refuses what was asked.
+    if ($kind eq 'm' && $text !~ /\S/) {
+      @blocks = ();
+      $gone{$_} = 1 for $scope ? map { number($_) } @{$scope}[ 2 .. $#$scope ] : ();
+      next;
+    }
+    my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own, $whole);
+    if ($kind eq 'm') {
+      $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
+      # The owner typed after the question was there; a time that is missing proves nothing.
+      $after = $ask_at ne '' && $at ne '' && $ask_at le $at;
+      if ($q && $after && @{ $q->{all} }) {
+        $scope = [ $ask_at, $ask_cwd, @{ $q->{all} } ];
+        delete $gone{$_} for map { number($_) } @{ $q->{all} };
+        $since = '';
       }
-      $own = 1 if @{ $read->{no} } && !@named;
-      $yes = [ grep { my $name = $_; !grep { same_request($_, $links, $name) } @{ $read->{no} }, @{ $read->{done} } } @$yes ];
+      ($answer, $read, $links, $whole) = answer($typed);
+      ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
+      # A numbered answer says which question its "no" is for, when it was read against one.
+      $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
+      # Further orders to merge narrow a yes to what they name; what the yes did not cover makes it count for nothing.
+      if ($read && $yes && @$yes) {
+        my @named = (@{ $read->{ids} }, @{ $read->{loose} });
+        if (@named) {
+          $own = 1 if $read->{yes} && grep { my $id = $_; !grep { same_request($id, $links, $_) } @$yes } @named;
+          $yes = [ grep { my $name = $_; grep { same_request($_, $links, $name) } @named } @$yes ];
+        }
+        $own = 1 if @{ $read->{no} } && !@named;
+        $yes = [ grep { my $name = $_; !grep { same_request($_, $links, $name) } @{ $read->{no} }, @{ $read->{done} } } @$yes ];
+      }
+      # A yes to a question that was not read as an approval.
+      $own = 1 if !$answer && $q && $after && $said =~ /^\W*$AGREE\b/;
     }
-    # A yes to a question that was not read as an approval.
-    $own = 1 if !$answer && $q && $after && $said =~ /^\W*$AGREE\b/;
-  }
-  my ($all, $named, $refused, @held) = holds_back($said, $said_links, $typed);
-  # A message that was read names requests to approve them; only a word that picks still counts.
-  ($all, $named, $refused, @held) = ($all eq 'pick' ? 'pick' : 0, '', []) if $read;
-  # An answer to a merge question that turns something down and is not fully read works like a pick.
-  my $half = $q && $after && @{ $q->{all} } && ($answer ? $note : !$whole);
-  if ($kind eq 'm' && $answer && $answer->[0] eq 'numbers' && !$counted) {
-    # "1) yes 2) no" that answers no question the hook can read: a list with a refusal holds everything back.
-    my @n = sort { $a <=> $b } keys %{ $answer->[1] };
-    $half ||= @n > 1 && !(grep { $n[$_] != $_ + 1 } 0 .. $#n) && grep { !$answer->[1]{$_} } @n;
-  }
-  $all = 'pick' if $half && grep { $_ =~ $TURNS_DOWN && !/\?\s*$/ } split /(?<=[.!?;])|\n+/, $said;
-  @held = @$refused = () if $counted;
-  @blocks = () if $all || $ends || (!$counted && takes_back($said));
-  # The one record of what is refused; an order that names a request takes it out again.
-  my @ordered = $read && $read->{merge} ? map { number($_) } @{ $read->{ids} }, @{ $read->{loose} } : ();
-  delete $gone{$_} for @ordered;
-  my @asked = $scope ? @{$scope}[ 2 .. $#$scope ] : ();
-  push @$refused, $all eq 'pick' ? @asked : ();
-  $gone{$_} = 1 for grep { $scope || $ordered{$_} } map { number($_) } @$refused;
-  $gone{$_} = 1 for map { number($_) } @{ $no // [] }, $read ? (@{ $read->{no} }, @{ $read->{done} }) : ();
-  $ordered{$_} = 1 for @ordered, $said =~ /\bmerge\b/ ? $said =~ /[#!](\d+)/g : ();
-  my @cover = grep { !grep { $gone{$_} } number($_) } @asked;
-  my @block;
-  # What this message holds back is printed before what it approves, so that it wins.
-  push @held, @$no if $no;
-  push @block, map { join($FIELD, 'D', $_) } @held;
-  if ($kind eq 'm') {
-    if (defined $note) {
-      push @block, join($FIELD, 'D', '*') if @$no;
-      push @block, map { join($FIELD, 'G', $ask_at, $ask_cwd, $_) } $own ? () : @$yes;
-      push @block, join($FIELD, 'N', $note) if $latest && $note;
-    } elsif ($answer && $latest && $said !~ /\bmerge\b/) {
-      push @block, join($FIELD, 'N', 'unnamed');
+    my ($all, $named, $refused, @held) = holds_back($said, $said_links, $typed);
+    # A message that was read names requests to approve them; only a word that picks still counts.
+    ($all, $named, $refused, @held) = ($all eq 'pick' ? 'pick' : 0, '', []) if $read;
+    # An answer to a merge question that turns something down and is not fully read works like a pick.
+    my $half = $q && $after && @{ $q->{all} } && ($answer ? $note : !$whole);
+    if ($kind eq 'm' && $answer && $answer->[0] eq 'numbers' && !$counted) {
+      # "1) yes 2) no" that answers no question the hook can read: a list with a refusal holds everything back.
+      my @n = sort { $a <=> $b } keys %{ $answer->[1] };
+      $half ||= @n > 1 && !(grep { $n[$_] != $_ + 1 } 0 .. $#n) && grep { !$answer->[1]{$_} } @n;
     }
-    (my $flat = $text) =~ s/\n/$LINE/g;
-    # The owner's latest words about a merge, or a yes that was not read, for a refusal to quote.
-    push @block, join($FIELD, 'S', join(' ', split /\s+/, $text)) if $latest && ($own || $said =~ /\bmerg/);
-    if ($said =~ /\b(?:merge|ship|land)/) {
-      # What the latest naming message asked about counts at its time: a commit made after it needs a new word. An order
-      # that names another request counts at its own.
-      my $old = $scope && !grep { my $n = $_; !grep { number($_) eq $n } @asked } @ordered;
-      my @names = @cover;
-      # A name no request has keeps every merge beyond the question.
-      @names = ("${REQUEST}0") if $q && $after && @{ $q->{all} } && $own;
-      push @block, join($FIELD, 'C', $old ? $scope->[0] : $at, $old ? $scope->[0] : $ask_at, $cwd, $scope ? $scope->[1] : $ask_cwd, "@names", $record, $flat);
+    $all = 'pick' if $half && grep { $_ =~ $TURNS_DOWN && !/\?\s*$/ } split /(?<=[.!?;])|\n+/, $said;
+    @held = @$refused = () if $counted;
+    @blocks = () if $all || $ends || (!$counted && takes_back($said));
+    # The one record of what is refused; an order that names a request takes it out again.
+    my @ordered = $read && $read->{merge} ? map { number($_) } @{ $read->{ids} }, @{ $read->{loose} } : ();
+    delete $gone{$_} for @ordered;
+    my @asked = $scope ? @{$scope}[ 2 .. $#$scope ] : ();
+    push @$refused, $all eq 'pick' ? @asked : ();
+    $gone{$_} = 1 for grep { $scope || $ordered{$_} } map { number($_) } @$refused;
+    $gone{$_} = 1 for map { number($_) } @{ $no // [] }, $read ? (@{ $read->{no} }, @{ $read->{done} }) : ();
+    $ordered{$_} = 1 for @ordered, $said =~ /\bmerge\b/ ? $said =~ /[#!](\d+)/g : ();
+    my @cover = grep { !grep { $gone{$_} } number($_) } @asked;
+    my @block;
+    # What this message holds back is printed before what it approves, so that it wins.
+    push @held, @$no if $no;
+    push @block, map { join($FIELD, 'D', $_) } @held;
+    if ($kind eq 'm') {
+      if (defined $note) {
+        push @block, join($FIELD, 'D', '*') if @$no;
+        push @block, map { join($FIELD, 'G', $ask_at, $ask_cwd, $_) } $own ? () : @$yes;
+        push @block, join($FIELD, 'N', $note) if $latest && $note;
+      } elsif ($answer && $latest && $said !~ /\bmerge\b/) {
+        push @block, join($FIELD, 'N', 'unnamed');
+      }
+      (my $flat = $text) =~ s/\n/$LINE/g;
+      # The owner's latest words about a merge, or a yes that was not read, for a refusal to quote.
+      push @block, join($FIELD, 'S', join(' ', split /\s+/, $text)) if $latest && ($own || $said =~ /\bmerg/);
+      if ($said =~ /\b(?:merge|ship|land)/) {
+        # What the latest naming message asked about counts at its time: a commit made after it needs a new word. An order
+        # that names another request counts at its own.
+        my $old = $scope && !grep { my $n = $_; !grep { number($_) eq $n } @asked } @ordered;
+        my @names = @cover;
+        # A name no request has keeps every merge beyond the question.
+        @names = ("${REQUEST}0") if $q && $after && @{ $q->{all} } && $own;
+        push @block, join($FIELD, 'C', $old ? $scope->[0] : $at, $old ? $scope->[0] : $ask_at, $cwd, $scope ? $scope->[1] : $ask_cwd, "@names", $record, $flat);
+      }
     }
+    if ($named =~ /\S/) {
+      push @block, join($FIELD, 'T', $named);
+      $since .= "$named ; ";
+    }
+    push @blocks, \@block;
   }
-  if ($named =~ /\S/) {
-    push @block, join($FIELD, 'T', $named);
-    $since .= "$named ; ";
-  }
-  push @blocks, \@block;
+  my @cover = $scope ? grep { !grep { $gone{$_} } number($_) } @{$scope}[ 2 .. $#$scope ] : ();
+  return (join($FIELD, 'Q', $scope ? $scope->[1] : '', $scope ? 1 : '', "@cover", join(' ', sort keys %gone), $scope ? $since : ''),
+    map { @$_ } reverse @blocks);
 }
-my @cover = $scope ? grep { !grep { $gone{$_} } number($_) } @{$scope}[ 2 .. $#$scope ] : ();
-print join($FIELD, 'Q', $scope ? $scope->[1] : '', $scope ? 1 : '', "@cover", join(' ', sort keys %gone), $scope ? $since : ''), "\n";
-print "$_\n" for map { @$_ } reverse @blocks;
+
+# --- what stays approved ---------------------------------------------------------------------------------------------
+
+my $GRANT_STRICT = 'strict';
+my $GRANT_WORD = 'word';
+my $GRANT_DENIED_ALL = '*';
+# What the replay names for a message that answered a question and holds something unread: no request has this number.
+my $GRANT_NOTHING = 0;
+# The key in `since` of what was typed since the last question, for a bare "merge".
+my $GRANT_BARE_SINCE = 'bare';
+
+# A number the owner typed ("!12", "#12") is the request the question linked under that number, when it linked only one.
+sub asked_as {
+  my ($name, $asked) = @_;
+  (my $number = $name) =~ s/\A\Q$REQUEST\E//;
+  return $name unless $number =~ /\A[0-9]+\z/;
+  my ($found, $count) = ('', 0);
+  for my $one (split ' ', $asked) {
+    next unless $one =~ /\A\Q$LINKED\E.*#\Q$number\E\z/s;
+    $count++ unless $one eq $found;
+    $found = $one;
+  }
+  return $count == 1 ? $found : $name;
+}
+
+# NAMED with each number as the request asked about, when every one of them was asked about, else nothing.
+sub asked_only {
+  my ($named, $asked) = @_;
+  my @out;
+  for my $name (@$named) {
+    my $one = asked_as($name, $asked);
+    return () unless index(" $asked ", " $one ") >= 0;
+    push @out, $one;
+  }
+  return @out;
+}
+
+# Keeps the name, unless a later message held it back (DENIED).
+sub grant_add {
+  my ($found, $denied, $later, $kind, $time, $folder, $name) = @_;
+  return unless length $time && length $name;
+  my ($number) = $name =~ /([^#-]*)\z/;
+  my $item = $name !~ /\A(?:\Q$REQUEST\E|\Q$LINKED\E)/;
+  for my $line (grep { length } @$denied) {
+    if ($line eq $GRANT_DENIED_ALL) {
+      return if $item;
+      next;
+    }
+    next unless ($line =~ /([^#-]*)\z/)[0] eq $number;
+    # A held link is that request; a held number is every request of that number.
+    next if "$line$name" =~ /\A\Q$LINKED\E.*\Q$LINKED\E/s && $line ne $name;
+    return;
+  }
+  push @{ $found->{since} }, [ $time, $later ] if length $later;
+  push @{ $found->{grants} }, [ $kind, $time, $folder, $name ];
+}
+
+# What stays approved after the events LINES (the header), in a project whose branch names BRANCHES holds: the values
+# grants.sh keeps as GRANT_*. unlinked_at is the question's folder when a name of it is a bare number, else undef.
+sub approvals {
+  my ($project_branches, @lines) = @_;
+  my %found = (grants => [], note => '', asked => [], asked_at => '', said => '', since => [], scoped => 0, bare => 0,
+    gone => [], word_at => '', unlinked_at => undef);
+  my (@denied, $bare);
+  my ($later, $latest, $latest_at) = ('', 1, '');
+  my ($where, $asked, $cover, $since) = ('', '', '', '');
+  for my $row (replay($project_branches, @lines)) {
+    my ($type, @f) = split /$FIELD/, $row, -1;
+    if ($type eq 'N') { $found{note} = $f[0] }
+    elsif ($type eq 'S') {
+      # Only words that are no approval are quoted: a read one has its own reason.
+      $found{said} = $f[0] unless defined named_requests($f[0]);
+    }
+    elsif ($type eq 'D') { push @denied, $f[0] }
+    elsif ($type eq 'T') { $later .= "$f[0] ; " }
+    elsif ($type eq 'Q') {
+      ($where, $asked, $cover) = @f[ 0 .. 2 ];
+      $found{gone} = [ split ' ', $f[3] ];
+      $since = $f[4];
+    }
+    elsif ($type eq 'G') { grant_add(\%found, \@denied, $later, $GRANT_STRICT, @f) }
+    elsif ($type eq 'C') {
+      # Time of the word and of the question, the message's folder and the question's, what the question named, the record
+      # index of the message and its text. Names the owner typed keep that index in their kind.
+      my (undef, $at, undef, $message_folder, $question_folder, $names, $record, $text) = split /$FIELD/, $row, 8;
+      if ($names eq "$REQUEST$GRANT_NOTHING") {
+        if ($latest) {
+          $found{asked} = [$names];
+          @found{qw(asked_at scoped)} = ($question_folder, 1);
+          $latest = 0;
+        }
+        next;
+      }
+      $text =~ s/$LINE/\n/g;
+      my $named = named_requests($text) // next;
+      if ($latest) {
+        $latest_at = $at;
+        if (!@$named) { $bare = 1 }
+        else {
+          # A number that was asked about means that request: the linked one, or that of the repository it was asked in.
+          $found{asked} = [ asked_only($named, $names) ];
+          $found{asked_at} = $question_folder;
+          $found{scoped} = 1 if @{ $found{asked} };
+        }
+      }
+      $latest = 0;
+      if (@$named) {
+        for my $name (grep { length } @$named) {
+          # A number that was asked about means the repository it was asked in, also once the order is an older one.
+          my $one = asked_as($name, $names);
+          my $folder = index(" $names ", " $one ") >= 0 ? $question_folder : $message_folder;
+          grant_add(\%found, \@denied, $later, "$GRANT_WORD$record", $at, $folder, $one);
+        }
+      } else {
+        grant_add(\%found, \@denied, $later, $GRANT_WORD, $at, $question_folder, $_) for split ' ', $names;
+        # A bare word also loses what was named, by branch or item, since the question.
+        push @{ $found{since} }, [ $at, $since ] if length $since;
+      }
+    }
+  }
+  $found{bare} = $bare ? 1 : 0;
+  # A number without a link, asked from outside every repository, says no request.
+  $found{unlinked_at} = $where if index(" $cover", " $REQUEST") >= 0;
+  if ($bare && length $asked) {
+    $found{asked} = [ split ' ', $cover ];
+    @found{qw(asked_at scoped)} = ($where, 1);
+  }
+  # What was asked about counts at the time of the message that named it, also under the latest word.
+  $found{word_at} = $latest_at if $found{scoped};
+  push @{ $found{since} }, [ $GRANT_BARE_SINCE, $since ] if $bare && length $since;
+  return %found;
+}
+
+# approvals() as grants_read reads it: one line a value, "tag\x1fvalue"; a flag that is off has an empty value.
+sub print_approvals {
+  my (%found) = @_;
+  my $line = sub { print join($FIELD, @_), "\n" };
+  $line->('G', @$_) for @{ $found{grants} };
+  $line->('T', @$_) for @{ $found{since} };
+  $line->('K', $_) for @{ $found{asked} };
+  $line->('N', $found{note});
+  $line->('A', $found{asked_at});
+  $line->('S', $found{said});
+  $line->('C', $found{scoped} || '');
+  $line->('B', $found{bare} || '');
+  $line->('X', "@{ $found{gone} }");
+  $line->('W', $found{word_at});
+  $line->('U', $found{unlinked_at}) if defined $found{unlinked_at};
+}
+
+unless (caller) {
+  print_approvals(approvals($ENV{ASKS_BRANCHES} // '', <STDIN>));
+  exit 0;
+}
+1;
