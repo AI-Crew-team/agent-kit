@@ -87,6 +87,9 @@ IN=$'Item\n\n'"$fake_secret"; m create-slice DEM-1 item; refused "create-slice i
 IN=$'Bug\n\n'"$fake_secret"; m file-bug Bug; refused "file-bug" "description, line 1: secret"
 IN="Sized $fake_secret"; m new M; refused "new with a size" "title, line 1: secret"
 
+IN=$'first\nthen '"$fake_secret"; m set-description DEM-1 0; refused "set-description" "description, line 2: secret"
+IN="mine is $token"; m set-description DEM-1 0; refused "set-description, the Lanify token" "description, line 1: secret"; lacks "set-description: the token is not echoed" "$token" "$err"
+
 # the scan is where every mutation passes: a text under a new name is scanned too
 cp -R "$src/kit" "$tmp/kit-new"; perl -pi -e 's/title: \$title, description/title: \$title, comment: \$d, description/' "$tmp/kit-new/templates/project/trackers/lanify.sh"
 ADAPTER="$tmp/kit-new/templates/project/trackers/lanify.sh"; IN=$'Title\n\n'"$fake_secret"; m new
@@ -108,6 +111,7 @@ IN=$'Title\n\n> the marzipan\n> > lighthouse'; m new; refused "across a line bre
 IN=$'Title\n\n'"$OTHER_PHRASE and $fake_secret"; m new; refused "both kinds are reported" "description, line 1: secret" "description, line 1: private phrase"
 IN="The $PHRASE"; m create-slice DEM-1; refused "create-slice with a phrase" "private phrase"
 IN="The $PHRASE"; m file-bug Critical; refused "file-bug with a phrase" "private phrase"
+IN="The $PHRASE"; m set-description DEM-1 0; refused "set-description with a phrase" "private phrase"
 EXTRA=("AGENT_KIT_BRAIN_DENYLISTS=$tmp/nowhere"); IN="The $PHRASE"; m new; refused "a variable does not point the lists away" "private phrase"; EXTRA=()
 printf 'R\303\251sum\303\251 Gazebo\r\n' >"$conf/phrases.txt"; IN="the R"$'\303\211'"SUM"$'\303\211'" gazebo"; m new; refused "non-ASCII case, a CRLF list" "private phrase"
 

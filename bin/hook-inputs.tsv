@@ -17,6 +17,8 @@ command-guard	runtime	kit/hooks/leftovers/session.pl
 command-guard	runtime	kit/hooks/leftovers/state.sh
 command-guard	runtime	kit/hooks/merge-word/
 command-guard	runtime	kit/hooks/push-guard/
+command-guard	runtime	kit/bin/stages/feature-docs
+command-guard	runtime	kit/hooks/spec-guard/
 command-guard	runtime	kit/hooks/temp-rm/
 command-guard	runtime	kit/settings/claude/deny.json
 command-guard	test	kit/hooks/reviewed-fixture.sh
@@ -88,6 +90,10 @@ session-sweep	runtime	kit/bin/landing/removal-setting.sh
 session-sweep	runtime	kit/bin/landing/sweep
 session-sweep	runtime	kit/bin/lib.sh
 session-sweep	runtime	kit/bin/stages/held
+spec-guard	runtime	kit/bin/lib.sh
+spec-guard	runtime	kit/bin/stages/feature-docs
+spec-guard	runtime	kit/hooks/push-guard/guard.sh
+spec-guard	runtime	kit/hooks/push-guard/shell-reader.pl
 temp-rm	runtime	kit/bin/landing/worktree-guard.sh
 temp-rm	runtime	kit/bin/stages/scratch-clean
 temp-rm	runtime	kit/hooks/push-guard/guard.sh

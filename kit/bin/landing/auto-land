@@ -267,7 +267,6 @@ readonly FLAG_PART=--part
 readonly TEXT_PART_OF='part of '
 readonly REASON_SILENT_FAIL="the code host's merge failed and said nothing"
 readonly FEATURE_DOCS_TOOL=feature-docs FEATURE_LANDING=landing OPT_OWNER_HEAD=--owner-head
-readonly KEY_FEATURE_DOCS=.feature_docs
 # The caller's check-lock variables travel to the run inside the lock in variables of another name (CALLER_PREFIX + name),
 # so no shell string is built out of their values.
 readonly CALLER_PREFIX=AUTO_LAND_CALLER_
@@ -472,7 +471,7 @@ after_wait() {
 # shared_docs_wait SNAPSHOT: exit 1 with WAIT set while the item's shared docs hold the landing. The code host's merge asks the same.
 shared_docs_wait() {
   local owner=()
-  [ -n "$(project_key "$KEY_FEATURE_DOCS")" ] || return 0
+  [ -n "$(feature_docs_mode)" ] || return 0
   [ -z "$NOW_CR" ] || owner=("$OPT_OWNER_HEAD" "$R_HEAD")
   run_split "$(kit_tool "$FEATURE_DOCS_TOOL")" "$FEATURE_LANDING" "$R_ITEM" ${owner[@]+"${owner[@]}"} <<<"$1" && return 0
   WAIT="$(failure_text)"

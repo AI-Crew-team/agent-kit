@@ -9,7 +9,7 @@ When a command is refused, the agent sees the reason and what to do instead. You
 ## In your tool
 
 - **Claude Code** has everything on this page.
-- **Antigravity, Codex and Grok** have `merge-word`, `push-guard`, `kill-guard`, `bg-job`, `temp-rm` and the blocked files and commands. One check, `command-guard`, runs them all. In Codex and Grok you have to [turn it on](tools.md#turn-the-check-on).
+- **Antigravity, Codex and Grok** have `merge-word`, `push-guard`, `kill-guard`, `bg-job`, `temp-rm`, `spec-guard` and the blocked files and commands. One check, `command-guard`, runs them all. In Codex and Grok you have to [turn it on](tools.md#turn-the-check-on).
 
 ## Merging
 
@@ -79,8 +79,9 @@ The lists are made from the kit's own files.
 | `kill-guard` | Stopping programs by name or by a search, which could also stop yours. Stopping one program by its number is allowed. | `AGENT_KIT_KILL_GUARD=off` |
 | `temp-rm` | A recursive `rm`, however its options are written. For temporary files or a finished worktree the refusal names the command that removes them. | `AGENT_KIT_TEMP_RM=off` |
 | `round-limit` | A third review of the same change without your yes, or a second one for a small change. | `AGENT_KIT_ROUND_LIMIT=off` |
-| `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job` and `temp-rm` and blocks the files and commands listed below. | - |
+| `command-guard` | In Antigravity, Codex and Grok: one check that runs `merge-word`, `push-guard`, `kill-guard`, `bg-job`, `temp-rm` and `spec-guard` and blocks the files and commands listed below. | - |
 | `bg-job` | Starting a command in the background in a way that never tells the agent when it ends. | `AGENT_KIT_BG_JOB=off` |
+| `spec-guard` | In a project with shared feature docs, a commit or a change request for a task whose spec or plan is only on your computer. Docs-only changes pass. | `AGENT_KIT_SPEC_GUARD=off` |
 
 ### Sends a reply back
 

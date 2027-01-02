@@ -456,6 +456,14 @@ for by in $BY_ALL; do
   allows "$by: web's 13, no run" "$web" "$(unrun "merge #$FIRST")" "$("$by" "$web" "$WEB_FIRST")"
 done
 
+# One check runs the tool once in the shell that reads the latest message and once in the check's own: each start costs, and
+# too many of them end the check at its deadline.
+readonly PAIR_RUNS_MOST=2
+: >"$tool_log"
+allows "13, B's pair after cd, counted" "$app" "$to_first" "cd $api && $(front_pin "$api" "$API_FIRST")"
+runs="$(grep -c . "$tool_log")"
+[ "$runs" -gt 0 ] && [ "$runs" -le "$PAIR_RUNS_MOST" ] || fail "one check ran the tool $runs times, want 1 to $PAIR_RUNS_MOST"
+
 # Several merges in one command: each must pass.
 to_thirteen="$(said "$app" "merge #$FIRST")"
 two_thirteens="$(gh_pin "$api" "$API_FIRST") && cd $web && $(gh_pin "$web" "$WEB_FIRST")"
@@ -544,6 +552,78 @@ allows "no origin: a worktree of home" "$app_wt" "$HOME_RUN" "$(front "$APP_FEAT
 allows "no origin: unknown item passes as before" "$app_wt" "$HOME_RUN" "$(front "$API_UNKNOWN")"
 allows "no origin: cd from home to its worktree" "$app" "$HOME_RUN" "cd $app_wt && $(front "$API_UNKNOWN")"
 refused "no origin: the tool cannot list the pairs" "$app" "$HOME_RUN" "$pair_merge" "origin"
+
+# --- a record file that cannot be read as one record does not count and hides no other ----------------------------------------------
+readonly REC_CR=77 REC_OTHER_CR=78
+recs="$tmp/recs"; git init -q "$recs"; mkdir -p "$recs/.git/agent-kit/requests"
+good="$recs/.git/agent-kit/requests/good.json" odd="$recs/.git/agent-kit/requests/odd.json"
+cr_record() { printf '{"cr":"%s"}' "$1"; }   # cr_record CR: no final newline
+# listed_records FIRST SECOND: what request_records prints when find gives the two files in this order.
+listed_records() {
+  (
+    source "$tmp/kit/bin/lib.sh"; source "$tmp/kit/hooks/merge-word/request.sh"
+    first="$1" second="$2"
+    find() { printf '%s\n' "$first" "$second"; }
+    request_records "$recs" "$REC_CR" 2>/dev/null
+  )
+}
+records_case() {   # records_case LABEL GOOD_END TEXT: odd.json holds TEXT; only good.json names the request
+  local label="$1" got order
+  printf '%s%s' "$(cr_record "$REC_CR")" "$2" >"$good"
+  printf '%s' "$3" >"$odd"
+  for order in "$good $odd" "$odd $good"; do
+    # shellcheck disable=SC2086  # two paths without blanks
+    got="$(listed_records $order)"
+    [ "$got" = "$good" ] || fail "records, $label (${order##*/} last): want good.json alone, got: $got"
+  done
+}
+records_case "a broken file" "$nl" "{\"cr\":\"$REC_CR\""
+records_case "a file with two documents" "$nl" "$(cr_record "$REC_CR")$nl$(cr_record "$REC_CR")$nl"
+records_case "an empty file" "$nl" ""
+records_case "no final newline" "" "$(cr_record "$REC_OTHER_CR")"
+records_case "halves that join into one document" "" "}"
+
+# A file jq reads in one way as a whole input and may read in another from a variable (a NUL or an RS byte, with jq 1.6):
+# it counts when jq reads it alone as one record that names the request.
+readonly NUL_BYTE='\000' RS_BYTE='\036'
+alone_counts() { jq -e -s --arg cr "$REC_CR" 'length == 1 and .[0].cr == $cr' "$1" >/dev/null 2>&1; }
+byte_case() {   # byte_case LABEL FORMAT: odd.json is printf FORMAT of a record that names the request
+  local label="$1" got want="$good"
+  printf '%s\n' "$(cr_record "$REC_CR")" >"$good"
+  # shellcheck disable=SC2059  # the format is the case
+  printf "$2" "$(cr_record "$REC_CR")" >"$odd"
+  ! alone_counts "$odd" || want="$good$nl$odd"
+  got="$(listed_records "$good" "$odd")"
+  [ "$got" = "$want" ] || fail "records, $label: want ${want//$nl/ }, got: ${got//$nl/ }"
+}
+byte_case "a NUL byte after the document" "%s$NUL_BYTE"
+byte_case "a NUL byte after the final newline" "%s\\n$NUL_BYTE"
+byte_case "an RS byte before the document" "$RS_BYTE%s\\n"
+
+# \u0000 in a record: a caller reads the item and the branch as if it were not there, one whole line each.
+readonly REC_ITEM=12 REC_BRANCH_ITEM=14 REC_NAME_ITEM=3
+# items_case LABEL ITEM BRANCH WANT...: request_items for one record with these JSON string bodies prints the lines WANT.
+items_case() {
+  local label="$1" got want
+  printf '{"cr":"%s","item":"%s","branch":"%s"}\n' "$REC_CR" "$2" "$3" >"$good"
+  shift; shift; shift
+  want="$(printf '<%s>' "$@")"
+  got="$(
+    source "$tmp/kit/bin/lib.sh"; source "$tmp/kit/hooks/merge-word/request.sh"
+    eval "$(sed -n "/^readonly ITEM_JQ=/,/'\$/p" "$hook"; sed -n '/^request_items() {/,/^}/p' "$hook")"
+    find() { printf '%s\n' "$good"; }
+    while IFS= read -r line; do printf '<%s>' "$line"; done < <(request_items "$recs" "$REC_CR")
+  )"
+  [ "$got" = "$want" ] || fail "items, $label: want $want, got: $got"
+}
+items_case "NUL at the end of the item" "$FOREIGN\u0000" feat/login "$FOREIGN"
+items_case "NUL in the branch" "$REC_ITEM" 'feat/1\u00004-x' "$REC_ITEM" "$REC_BRANCH_ITEM"
+items_case "NUL in the item" '1\u00004' "feat/$REC_NAME_ITEM-x" "$REC_BRANCH_ITEM" "$REC_NAME_ITEM"
+# The same through the hook: a request of home whose record names another item with a NUL after it is not the run's.
+readonly APP_NUL=57
+printf '{"cr":"%s","item":"%s\\u0000","branch":"feat/login"}\n' "$(link_of app "$APP_NUL")" "$FOREIGN" >"$app/.git/agent-kit/requests/nul.json"
+denies "a record's item with a NUL after it" "$app" "$HOME_RUN" "$(front "$APP_NUL")"
+rm "$app/.git/agent-kit/requests/nul.json"
 
 [ "$fails" -eq 0 ] && echo "merge-word-pairs: all tests pass"
 end_suite "$fails"

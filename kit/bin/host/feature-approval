@@ -31,6 +31,7 @@ GIT_FETCH = ("git", "fetch", "--quiet", "origin")
 GIT_FETCHED = ("git", "rev-parse", "FETCH_HEAD")
 GIT_HAS = ("git", "cat-file", "-e")
 GIT_SHOW = ("git", "show")
+DEV_ADAPTER = 'source "$1"; committed_dev_adapter'
 GIT_ANCESTOR = ("git", "merge-base", "--is-ancestor")
 GIT_TOP = ("git", "rev-parse", "--show-toplevel")
 GH_API = ("gh", "api", "--hostname")
@@ -132,7 +133,8 @@ def load_config():
     dev = done.stdout.strip() or DEFAULT_DEV
     base = f"refs/remotes/origin/{dev}"
     output(*GIT_FETCH, f"+refs/heads/{dev}:{base}")
-    config = run(*GIT_SHOW, f"{base}:{CONFIG}")
+    # The one read of the development branch's adapter. The checkout's own never stands in for it here.
+    config = run(*BASH_SCRIPT, DEV_ADAPTER, TOOL, LIB)
     if config.returncode:
         refuse(f"{CONFIG} is not committed on {dev}. Shared docs need the committed setup")
     return dev, base, parsed(config.stdout, CONFIG)

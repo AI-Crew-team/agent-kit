@@ -5,6 +5,10 @@
 #        feature-docs link ID REQUEST [--owner-head SHA] --approved      the owner said yes to the card write (writes: ask)
 #        feature-docs link|cleanup|sweep ID REQUEST [--owner-head SHA] --card-checked ...
 #                                                      the owner saw the link on a card that no command can read
+#        feature-docs check BRANCH SCOPE [+PATH|-PATH...]  may BRANCH take this change? No network. BRANCH is "" for the
+#                                                      current one. SCOPE: index, tracked, all, paths (the named ones alone)
+#                                                      or request (the branch's commits). +PATH is about to be added,
+#                                                      -PATH removed or moved, ^PATH unstaged. Exit 3 blocked, with one line saying what to do
 #        feature-docs private ID                        finish an item that started before the project shared its docs
 #        feature-docs gate ID                           may a stage use this item? (spec-approved, playtest-handoff)
 #        feature-docs cleanup ID REQUEST [SLICE=REQUEST ...]       stage the removal on the integration branch
@@ -19,27 +23,36 @@
 set -euo pipefail
 here="$(cd -P "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
-readonly HELP_LINES='2,21p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
+readonly HELP_LINES='2,25p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
 readonly REQUEST_PATTERN='^[1-9][0-9]*$' SHA_PATTERN='^[0-9a-f]{40}$'
 readonly REGULAR='100644 ' DELETED=D
 readonly DOCS_ROOT="$LIB_DOCS_ROOT" GLOSSARY=GLOSSARY.md NO_ITEM=-
 readonly PIN_FILE=publication.json CLEANED_FILE=cleanup.json KEEP_PRIVATE=feature-docs-private
-readonly KEY_MODE="$LIB_KEY_FEATURE_DOCS" SHARED="$LIB_FEATURE_DOCS_SHARED" PRIVATE=private
+readonly SHARED="$LIB_FEATURE_DOCS_SHARED" PRIVATE=private
 readonly OWNER_HEAD=--owner-head HISTORICAL=--historical OPEN=--open CHECK=--check APPROVED=--approved CARD_CHECKED=--card-checked
 readonly TOOL_FILES=feature-files TOOL_APPROVAL=feature-approval TOOL_LINK=feature-link TOOL_SLICES=feature-slices
 readonly TOOL_HOST=code-host TOOL_LANDED=landed-refs TOOL_SCAN=scan-text TOOL_MESSAGE=landing-message
 readonly LINE_PUBLICATION=Publication LINE_SLICES='Slice outcomes' LINE_LATE='Late checks'
 readonly ITEM_FOLDER='^"?docs/features/[^/]+/' NO_MATCH=1 LOCAL_CHILD='^.+\.[0-9]+$' SECOND_PARENT='^2'
 readonly PRIVATE_PATH='(^|[^[:alnum:]_.-])(private[/\\]|/Users/|/home/)|[[:alpha:]]:[/\\]Users[/\\]'
+readonly CHECK_ACTION=check EXIT_BLOCKED=3 NO_ID=0 DOCS_BRANCH='docs/*' DOC_FILE='^(docs/|.*\.[mM][dD]$)'
+readonly ITEM_RE='^([0-9]+|[A-Z][A-Z0-9]*-[0-9]+)(\.[0-9]+)*(-|$)' SPEC_FILES=(spec.md plan.md planning-handoff.md)
+readonly PLAN_FILES=(plan.md planning-handoff.md) SCOPE_INDEX=index SCOPE_TRACKED=tracked SCOPE_ALL=all SCOPE_REQUEST=request
+readonly SCOPE_PATHS=paths GLOB_RE='[*?[]' LITERAL_NAMES=core.quotePath=false CHECK_WORDS=2
 fail() { echo "feature-docs: $*" >&2; exit 1; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ "$#" -ge "$REQUIRED" ] || fail "expected a command and an item ID (see --help)"
-action="$1" id="${2#\#}"; shift "$REQUIRED"
-{ [ "$action" = landing ] && [ "$id" = "$NO_ITEM" ]; } || { valid_item_id "$id" && [[ "$id" != *..* ]]; } || fail "'$id' is not an item ID"
-cd "$(git rev-parse --show-toplevel)"
-mode="$(project_key "$KEY_MODE")"
+if [ "$1" = "$CHECK_ACTION" ]; then
+  [ "$#" -gt "$REQUIRED" ] || fail "expected a branch and a scope (see --help)"
+  action="$1" id="$NO_ITEM"
+else
+  action="$1" id="${2#\#}"; shift "$REQUIRED"
+  { [ "$action" = landing ] && [ "$id" = "$NO_ITEM" ]; } || { valid_item_id "$id" && [[ "$id" != *..* ]]; } || fail "'$id' is not an item ID"
+  cd "$(git rev-parse --show-toplevel)"
+fi
+mode="$(feature_docs_mode)"
 case "$mode" in "$SHARED"|"$PRIVATE"|"") ;; *) fail "feature_docs is '$mode', not $PRIVATE or $SHARED" ;; esac
-dev="$(project_key "$LIB_KEY_DEV_BRANCH")"; dev="${dev:-$LIB_DEFAULT_BRANCH}"
+dev="$(dev_branch)"
 base="$LIB_ORIGIN_REFS$dev"
 files="$(kit_tool "$TOOL_FILES")"
 
@@ -249,12 +262,119 @@ on_new_docs_branch() {
   [ "$(git rev-parse HEAD)" = "$(git rev-parse "$base")" ] || fail "start the branch at the current $dev"
 }
 
+# has_spec DIR: the handoff folder holds a spec or a plan. Trial notes, briefs and logs are neither.
+has_spec() {
+  local file
+  for file in "${SPEC_FILES[@]}"; do [ ! -f "$1/$file" ] || return 0; done
+  return 1
+}
+
+# lists_slice DIR ID: DIR's item holds the slice ID: a folder of it there, or a line of the build order or the slices.
+# A bare number there is prose as often as an ID, so it counts only as `#N` or alone on a line of the build order.
+lists_slice() {
+  local file
+  [ ! -d "$1/$2" ] || return 0
+  for file in "${PLAN_FILES[@]}"; do
+    [ -f "$1/$file" ] || continue
+    S="$2" awk '/^##[ \t]/ { in_list = /^##[ \t]+(Build order|Slices)[ \t\r]*$/; order = /Build order/; next }
+      in_list && match($0, /^[ \t]*([0-9]+\.|-)[ \t]+/) { rest = substr($0, RLENGTH + 1); marked = sub(/^#/, "", rest)
+        if (index(rest, ENVIRON["S"]) != 1) next
+        after = substr(rest, length(ENVIRON["S"]) + 1)
+        if (after ~ /^([A-Za-z0-9_-]|\.[0-9])/) next
+        if (ENVIRON["S"] ~ /^[0-9]+$/ && !marked && !(order && after ~ /^[.,;:]?[ \t\r]*(\(.*)?$/)) next
+        found = 1 }
+      END { exit !found }' "$1/$file" && return 0
+  done
+  return 1
+}
+
+# from_top PATH: PATH from the top of the worktree, also when it is not there yet; exit 1 outside a repository.
+from_top() {
+  local dir="$1" rest="" prefix
+  while [ ! -d "$dir" ]; do rest="/${dir##*/}$rest"; dir="$(dirname "$dir")"; done
+  prefix="$(git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 1
+  rest="$prefix${rest#/}"
+  printf '%s\n' "${rest%/}"
+}
+
+# changes BRANCH SCOPE [+PATH|-PATH|^PATH...]: the files the change holds, one per line, from the top of the worktree.
+changes() {
+  local branch="$1" scope="$2" entry path ref
+  local left=()
+  shift "$CHECK_WORDS"
+  if [ "$scope" = "$SCOPE_REQUEST" ]; then
+    ref="${branch:-HEAD}"
+    git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || ref="$LIB_ORIGIN_REFS$branch"
+    git -c "$LITERAL_NAMES" diff --no-renames --name-only "$base_ref...$ref" 2>/dev/null || true
+    return 0
+  fi
+  for entry in "$@"; do [ "${entry:0:1}" != '^' ] || left+=(":(exclude)${entry:1}"); done
+  [ "$scope" = "$SCOPE_PATHS" ] || git -c "$LITERAL_NAMES" diff --cached --no-renames --name-only -- ':/' ${left[@]+"${left[@]}"}
+  [ "$scope" != "$SCOPE_TRACKED" ] && [ "$scope" != "$SCOPE_ALL" ] || git -c "$LITERAL_NAMES" diff --no-renames --name-only
+  [ "$scope" != "$SCOPE_ALL" ] || git -c "$LITERAL_NAMES" ls-files --others --exclude-standard --full-name -- ':/'
+  for entry in "$@"; do
+    path="${entry:1}"
+    case "$entry" in
+      +*)
+        # A file the same command writes first shows no change yet, so its name counts.
+        if [ ! -d "$path" ] && [[ ! "$path" =~ $GLOB_RE ]]; then from_top "$path" || true; fi
+        git -c "$LITERAL_NAMES" diff --no-renames --name-only -- "$path" 2>/dev/null || true
+        git -c "$LITERAL_NAMES" ls-files --others --exclude-standard --full-name -- "$path" 2>/dev/null || true ;;
+      -*) git -c "$LITERAL_NAMES" ls-files --full-name -- "$path" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+# check BRANCH SCOPE [PATH...]: in a shared project, an item whose spec or plan is only here takes no more than docs.
+check() {
+  local branch="$1" scope="$2" item common pd features dir name files owner="" owner_dir="" found list=()
+  shift "$CHECK_WORDS"
+  [ "$mode" = "$SHARED" ] || return 0
+  case "$scope" in "$SCOPE_INDEX"|"$SCOPE_TRACKED"|"$SCOPE_ALL"|"$SCOPE_PATHS"|"$SCOPE_REQUEST") ;; *) fail "unknown scope '$scope'" ;; esac
+  [ -n "$branch" ] || branch="$(git branch --show-current)"
+  # shellcheck disable=SC2053  # a pattern
+  [[ "$branch" != $DOCS_BRANCH ]] && [ "$branch" != "$dev" ] || return 0
+  [[ "${branch#*/}" =~ $ITEM_RE ]] || return 0
+  item="${BASH_REMATCH[1]}"
+  [ "$item" != "$NO_ID" ] || return 0
+  common="$(git rev-parse --path-format=absolute --git-common-dir)"
+  pd="$(project_key "$LIB_KEY_PRIVATE_DIR")"
+  features="$(dirname "$common")/${pd:-$LIB_PRIVATE_DIR}/$LIB_FEATURES_DIR"
+  for dir in "$features/$item"-*/; do ! has_spec "${dir%/}" || list+=("${dir%/}"); done
+  # A slice with an ID of its own has no spec: the item that lists it does.
+  if [ "${#list[@]}" -eq 0 ]; then
+    for dir in "$features"/*/; do ! { has_spec "${dir%/}" && lists_slice "${dir%/}" "$item"; } || list+=("${dir%/}"); done
+  fi
+  [ "${#list[@]}" -gt 0 ] || return 0
+  # With no remote branch, the local one is what was last seen.
+  base_ref="$base"
+  git rev-parse --verify --quiet "$base_ref" >/dev/null || base_ref="$LIB_HEADS_PREFIX$dev"
+  for dir in "${list[@]}"; do
+    name="${dir##*/}"
+    [[ "$name" =~ $ITEM_RE ]] || continue
+    [ ! -e "$dir/$KEEP_PRIVATE" ] || return 0
+    # History, not the tree: a finished item's files are removed again.
+    [ -z "$(git log -1 --full-history --format=%h "$base_ref" -- "$DOCS_ROOT/${BASH_REMATCH[1]}-*" 2>/dev/null)" ] || return 0
+    owner="${BASH_REMATCH[1]}" owner_dir="$dir"
+  done
+  [ -n "$owner" ] || return 0
+  found="$(changes "$branch" "$scope" "$@" | grep -Ev "$DOC_FILE|^${pd:-$LIB_PRIVATE_DIR}/" || true)"
+  [ -n "$found" ] || return 0
+  files=""
+  for name in "${SPEC_FILES[@]}"; do
+    [ ! -f "$owner_dir/$name" ] || files="$files${files:+, }${owner_dir#"$(dirname "$common")/"}/$name"
+  done
+  echo "feature-docs: $owner has a spec or plan on this machine only ($files) and this project shares feature docs, so nothing but docs goes on for it. Publish it: on a new docs/$owner-<revision> branch from $dev write docs/features/$owner-<slug>/spec.md and plan.md, git add them, run kit-bin/stages/feature-docs stage $owner, commit, open the request with kit-bin/host/open-request --part --item $owner, get it approved and merged (kit-docs/feature-docs.md), then git fetch. Only for an item that started before the project shared its docs, and only with the owner's yes: kit-bin/stages/feature-docs private $owner" >&2
+  exit "$EXIT_BLOCKED"
+}
+
 owner_head=""
 take_owner_head() {
   [[ "${2:-}" =~ $SHA_PATTERN ]] || fail "$OWNER_HEAD needs the full commit the owner approved"
   owner_head="$2"
 }
 case "$action" in
+  "$CHECK_ACTION") shift; check "$@"; exit 0 ;;
   gate) [ "$#" -eq 0 ] || fail "unexpected arguments"; gate; exit 0 ;;
   landing)
     if [ "${1:-}" = "$OWNER_HEAD" ]; then take_owner_head "$@"; shift "$OPTION_PAIR"; fi

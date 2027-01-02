@@ -2,6 +2,14 @@
 
 ## v0.0.8
 
+- Fix: on a busy computer with jq 1.6, which Debian 12 ships, the check of a merge could run out of time and refuse it as "the machine was too slow". It now starts far fewer programs, and asks for a run's prerequisites in other repositories less often. It allows and refuses the same merges as before.
+- The `spec-guard` test no longer fails by chance in the case with the hook switched off.
+- **A spec that is only on your computer stops the work in a shared project.** With `feature_docs: shared`, an item with a spec or plan in its local folder and no publication on the development branch takes no commit beyond docs and gets no change request. The refusal says how to publish it, or how to keep it private (`feature-docs private ID`). A new hook, `spec-guard`, does this in Claude Code, and the command guard in Codex, Grok and Antigravity. `AGENT_KIT_SPEC_GUARD=off` turns it off.
+- **The development branch's `feature_docs` counts.** A branch or worktree that is behind can no longer skip the rule: the setting is read from the remote development branch as last fetched.
+- **A missing `feature_docs` is said.** In a project with a tracker and no such key, a Claude Code session says at its start that specs stay on this machine, and `kit-bin/doctor --project` warns in every tool. Setting `"feature_docs": "private"` ends both.
+- **A repo can name the Lanify server its task numbers belong to.** Put `"server": "https://api.lanify.app"` beside `project` under `tracker` in `agent-kit.json`. A computer connected to another server, such as a development one with the same project key, is then refused before its token is read, reads too. The value is only compared, never used as the address, and the message names both servers, never a password. Without the key nothing changes. A project with its own copy of the adapter copies the newer `trackers/lanify.sh` over it.
+- **Agents can edit a Lanify card's description.** `scripts/tracker.sh description N` prints the revision and the text, and `set-description N REVISION` replaces the text with stdin, only at that revision, so an edit somebody made in between is not overwritten. It needs `AGENT_KIT_LANIFY_WRITE=1`, is scanned like every write and refuses text that is not UTF-8. A project with its own copy of the adapter copies the newer `trackers/lanify.sh` over it.
+- Fix: the Lanify tracker could not put a spec link on a card: `set-spec-link` named a type that Lanify does not have and got "HTTP 422 (INVALID)", with nothing written. A project whose `scripts/tracker.sh` is the kit's `lanify-tracker.sh` gets the fix with the update; one that holds its own copy of the adapter copies the newer `trackers/lanify.sh` over it.
 - `install`, `update` and `/scaffold` on an existing project start far fewer programs, and write the same files as before. A folder whose hash cannot be taken keeps its own entry in the record of the install.
 - Fix: with jq 1.6, which Debian 12 ships, no item with a `tracker.show` command could be read, so `/approve-ship`, `/auto-ship` and the list of an item's subtasks failed there.
 - Fix: two checks could now and then miss a line that is there: whether a commit is a revert, and whether a child is in its parent's build order.
@@ -48,6 +56,9 @@
 - The tests of the `command-guard` and `temp-rm` hooks fail when a part of them is stopped or never starts. Before, that counted as a pass. The hooks work as before.
 - `doctor --staged`, the check at a commit in the kit's own repository, runs no hook tests any more. They took minutes on a commit to a guard. They run on the pull request and at the release, and `doctor` without `--staged` still runs them all.
 - The test of the Linux package's `agent-kit` command now runs for every release tag, before the packages are published. Until now it ran only in a run started by hand.
+- Fix: the closing message of `/playtest` names the door, one-way or two-way, under the verdict each time. After a ready verdict it only hinted at it.
+- The README describes what the `spec-guard` hook refuses without naming one code host's commands.
+- Fix: the plan of a small item in `/build` asks for a plain `go`. The skill named no word, so some sessions asked for `go` with the task id.
 
 ## v0.0.7
 

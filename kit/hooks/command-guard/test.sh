@@ -204,6 +204,15 @@ per_tool_cases() {
   esac
   denied "the & reason fits the tool" "$tool" "$(sc 'npm run dev &')" "$want"
 
+  # A commit of an item whose spec is only here, in a project that shares feature docs (../spec-guard).
+  local spec_repo="$tmp/spec-$tool"
+  mkrepo "$spec_repo" feat/ABC-17-thing
+  echo '{"feature_docs":"shared"}' >"$spec_repo/agent-kit.json"
+  mkdir -p "$spec_repo/private/features/ABC-17-thing"; echo x >"$spec_repo/private/features/ABC-17-thing/spec.md"
+  echo private/ >"$spec_repo/.git/info/exclude"; echo a >"$spec_repo/app.js"; git -C "$spec_repo" add app.js
+  denied "a commit with the spec only here" "$tool" "$(sc 'git commit -m x' "$spec_repo")" "feature-docs private ABC-17"
+  AGENT_KIT_SPEC_GUARD=off silent "spec-guard off" "$tool" "$(sc 'git commit -m x' "$spec_repo")"
+
   # The kit's deny list: commands, secret files, the tool's own settings folder.
   denied "git reset --hard" "$tool" "$(sc 'git reset --hard HEAD~1')" "Bash(git reset --hard"
   denied "rm -rf" "$tool" "$(sc "rm -rf $OUTSIDE_DIR")" "command-guard (temp-rm)"
@@ -537,7 +546,7 @@ no_program_cases() {
 entries_cases() {
   # The entries come from kit/settings/claude/deny.json, not from a second list.
   copy="$tmp/kit"; mkdir -p "$copy/settings/claude" "$copy/hooks"
-  cp -R "$here/../../bin" "$copy/bin"; cp -R "$here" "$here/../agy-guard" "$here/../merge-word" "$here/../push-guard" "$here/../kill-guard" "$here/../bg-job" "$copy/hooks/"
+  cp -R "$here/../../bin" "$copy/bin"; cp -R "$here" "$here/../agy-guard" "$here/../merge-word" "$here/../push-guard" "$here/../kill-guard" "$here/../bg-job" "$here/../spec-guard" "$copy/hooks/"
   echo '{"permissions": {"deny": ["Read(secret.*.pem)", "Bash(vault * --show*)", "Edit(/locked/**)"]}}' >"$copy/settings/claude/deny.json"
   GUARD="$copy/hooks/command-guard"
   for tool in $TOOLS; do

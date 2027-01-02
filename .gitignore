@@ -3,3 +3,6 @@ __pycache__/
 node_modules/
 # Notes of one machine, never committed.
 private/
+# tests/tools/scratch-clean.test.sh makes this folder in the checkout while it runs. As dirt it would make the check ledger
+# refuse every pass that tests/run.sh --record writes meanwhile.
+/tests/.scratch-outside.*
