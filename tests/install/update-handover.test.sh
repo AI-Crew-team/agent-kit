@@ -29,7 +29,7 @@ git -C "$repo" config user.email t@example.com; git -C "$repo" config user.name 
 git -C "$repo" remote add origin "$remote"
 cp -R "$kit" "$repo/kit"
 old="$repo/kit"
-rm -rf "$old/hooks/command-guard" "$old/hooks/lanify-reminder" "$old/hooks/leftovers" "$old/settings/codex" "$old/settings/grok"
+rm -rf "$old/hooks/command-guard" "$old/hooks/lanify-reminder" "$old/hooks/leftovers" "$old/hooks/thread-leave" "$old/settings/codex" "$old/settings/grok"
 mkdir -p "$old/hooks/agy-guard"; echo 'echo "{}"' >"$old/hooks/agy-guard/run.sh"
 jq -n --arg c "bash '@KIT@/hooks/agy-guard/run.sh'" \
   '{"agent-kit-guard": {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $c}]}]}}' >"$old/settings/antigravity/hooks.json"
@@ -77,7 +77,7 @@ settings_name() {   # settings_name PROFILE HOOK: does the manifest still record
 
 # --- Codex ---------------------------------------------------------------------------------------------------------
 home="$tmp/codex"; mkdir -p "$home"; hooks="$home/hooks.json"
-jq -n '{hooks: {PreToolUse: [{matcher: "^Bash$", hooks: [{type: "command", command: "true"}]}], PostToolUse: []}}' >"$hooks"
+jq -n '{hooks: {PreToolUse: [{matcher: "^Bash$", hooks: [{type: "command", command: "true"}]}], UserPromptSubmit: []}}' >"$hooks"
 cp "$hooks" "$tmp/codex.person.json"
 out="$(up "$home" --tag v1.0.0 --target codex)"; check "codex on the old release" 0 $?
 out="$(up "$home" --tag v2.0.0)"; check "codex on this release" 0 $?
