@@ -94,6 +94,7 @@ write_fixture_stubs() {   # write_fixture_stubs REPO
 echo "release-gate" >>"$FAKE_GH_DIR/calls.log"
 cat >"$FAKE_GH_DIR/gate.stdin"
 git rev-parse --show-toplevel >"$FAKE_GH_DIR/gate.top"
+echo "${AGENT_KIT_RELEASE_LINUX_WAIT:-}" >"$FAKE_GH_DIR/gate.wait"
 exit "${FAKE_GATE_RC:-0}"
 STUB
   cat >"$1/packaging/build-windows-package" <<'STUB'
