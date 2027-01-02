@@ -4,13 +4,15 @@
 #   SLICE=REQUEST names the change request a contributor opened for that slice. Its description carries the lines
 #   `Slice:`, `Reviewed head:`, `Door candidates:`, `Door:` and `Verdict: merge` (docs/feature-slices.md). The request must be
 #   merged into the integration branch at that head, with its checks passed on the host or by check-commit here.
+#   Where the pipeline is the project's check (docs/check-pipeline.md), a slice whose own result cannot be had any more waits for
+#   the pipeline of the item's request, which checks all of it on the final head: that is said, and refuses nothing here.
 #   A slice without a request was built on this machine: its last review-N.md in the item's folder must say `Verdict: merge`.
 #   For each request it writes the review file /playtest reads, unless one is there already.
 # Exit 0 all verified, 1 with one line on stderr, 2 usage.
 set -euo pipefail
 here="$(cd -P "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
-readonly TOOL=feature-slices EXIT_USAGE=2 MIN_ARGS=2 HELP_LINES='2,9p'
+readonly TOOL=feature-slices EXIT_USAGE=2 MIN_ARGS=2 HELP_LINES='2,11p'
 readonly SHA_RE='^[0-9a-f]{40}$' PAIR_RE='^([A-Za-z0-9][A-Za-z0-9._-]*)=([1-9][0-9]*)$' PAIR_REQUEST=2
 readonly REVIEW_FILE=review-1.md VERDICT_MERGE='Verdict: merge'
 readonly DOOR_RE='^(one-way|two-way)( \(.+\))?$' DOOR_REASON_RE='^two-way \(reason: .+\)$' TWO_WAY=two-way NO_CANDIDATES=none
@@ -48,13 +50,18 @@ line_of() {
   printf '%s\n' "$found"
 }
 
+# passed_here COMMIT: a recorded pass on this machine, or, where the pipeline is the check, the word that it decides later.
+passed_here() {
+  if ! check_pipeline_on; then check_pass_valid "$1"; return; fi
+  echo "$TOOL: ${1:0:$LIB_SHORT_SHA} is checked by the pipeline of the item's request, on its final head" >&2
+}
 checked() {   # checked HEAD SNAPSHOT: the host's checks passed on the head, or this machine has a recorded pass
   local count
   count="$(jq '(.checks // []) | length' <<<"$2")"
   if [ "$count" -gt 0 ]; then
     jq -e 'all(.checks[]; .bucket == "pass")' <<<"$2" >/dev/null
   else
-    check_pass_valid "$1"
+    passed_here "$1"
   fi
 }
 
@@ -101,9 +108,9 @@ while IFS= read -r slice; do
   # A squash keeps the tree of its head only while the branch was current, so other results need a check of their own. So does
   # a head the host no longer has.
   if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
-    check_pass_valid "$merged" || fail "the host no longer has the reviewed head of $slice. Run check-commit $merged"
+    passed_here "$merged" || fail "the host no longer has the reviewed head of $slice. Run check-commit $merged"
   elif ! git merge-base --is-ancestor "$head" "$merged" && ! git diff --quiet "$head" "$merged"; then
-    check_pass_valid "$merged" || fail "the merge of $slice differs from its reviewed head. Run check-commit $merged"
+    passed_here "$merged" || fail "the merge of $slice differs from its reviewed head. Run check-commit $merged"
   fi
   checked "$head" "$snap" || fail "$slice has no passed check at $head. Run kit-bin/checks/check-commit $head"
   previous="$merged"

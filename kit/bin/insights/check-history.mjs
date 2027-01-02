@@ -15,6 +15,7 @@ const Label = Object.freeze({
   HEAD_MISMATCH: 'refused/head-mismatch',
   DIRTY_TREE: 'refused/dirty-tree',
   NO_CHECK_KEY: 'refused/no-check-key',
+  PIPELINE: 'refused/pipeline',
   UNKNOWN: 'unknown',
 });
 const CHECK_COMMIT = 'check-commit';
@@ -37,20 +38,22 @@ const RESULT_HEADER = Object.freeze(['result', 'count']);
 const RESULT_ALIGN = Object.freeze([Align.LEFT, Align.RIGHT]);
 const WEEK_HEADER = Object.freeze(['week', 'monday', 'calls']);
 const WEEK_ALIGN = Object.freeze([Align.LEFT, Align.LEFT, Align.RIGHT]);
-const usage = `Usage: check-history [--profile DIR] [--since YYYY-MM-DD]
+const USAGE = `Usage: check-history [--profile DIR] [--since YYYY-MM-DD]
   Bash calls that run check-commit, classified by their output: pass-recorded ("passed before"), pass ("passed"),
   fail ("the check failed"), refused/head-mismatch ("HEAD is"), refused/dirty-tree ("not clean"),
-  refused/no-check-key (no \`check\` key), else unknown. Counts per result and per ISO week.
+  refused/no-check-key (no \`check\` key), refused/pipeline ("nothing runs here"), else unknown. Counts per result and per ISO week.
   --since DATE    skip transcript files not modified since DATE (default: the last ${DEFAULT_SINCE_DAYS} days)
   --profile DIR   profile folder; default $CLAUDE_CONFIG_DIR, else ~/.claude
   -h, --help      this text
 Read-only; prints to stdout only.`;
-const opts = parseArgs({ name: NAME, usage, flags: {} }, process.argv.slice(ARGV_START));
+const opts = parseArgs({ name: NAME, usage: USAGE, flags: {} }, process.argv.slice(ARGV_START));
 if (opts.sinceMs === undefined) opts.sinceMs = Date.now() - DEFAULT_SINCE_DAYS * MS_PER_DAY;
 
 const LABELS = Object.values(Label);
 const PASSED = 'passed';
-const classify = (t) => (t.includes('passed before') ? Label.PASS_RECORDED
+const NOTHING_RUNS = 'nothing runs here';
+const classify = (t) => (t.includes(NOTHING_RUNS) ? Label.PIPELINE
+  : t.includes('passed before') ? Label.PASS_RECORDED
   : t.includes(PASSED) ? Label.PASS
   : t.includes('the check failed') ? Label.FAIL
   : t.includes('HEAD is') ? Label.HEAD_MISMATCH

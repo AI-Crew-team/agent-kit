@@ -1,0 +1,66 @@
+# The pipeline as the check
+
+Most teams run the project's full check in a pipeline for every pull or merge request. Running the same check on a laptop for the same commit is the same work twice. A project that names its pipeline in `agent-kit.json` gets one full check per change, in the pipeline, and none on the computer where the agents work.
+
+## The setting
+
+```json
+"check_pipeline": {
+  "jobs": [
+    "check-repo",
+    {"name": "check-code", "when": ["**"]},
+    {"name": "check-web", "when": ["web/**", ".gitlab-ci.yml"]}
+  ],
+  "definition": ["scripts/ci/**"],
+  "local": ["task check"],
+  "focused": [
+    {"paths": ["web/**/*.spec.ts"], "dir": "web", "run": "pnpm exec vitest run {files}"},
+    {"paths": ["server/**/*.go"], "dir": "server", "run": "go test {dirs}"}
+  ]
+}
+```
+
+| Key | Holds |
+|---|---|
+| `jobs` | required: the pipeline's jobs that make the full check, each by its exact name on the host. A plain name is needed for every commit. With `when`, the job is needed when a changed file matches one of the globs. Copy the globs from the path rule of the job itself. `["**"]` is for a job that runs for every request but not on the development branch |
+| `definition` | globs of files that decide what the pipeline does, beside the usual ones (`.gitlab-ci.yml` in any folder, `.gitlab/`, `.github/workflows/`, `.github/actions/`) |
+| `local` | other commands that are the full check or most of it, such as a task runner's name for it. `check` and every part's `check` are known already |
+| `focused` | the narrow commands for a commit in between. `paths` picks the changed files an entry is for, `dir` is where it runs, `{files}` and `{dirs}` become those files and their folders, as words of their own |
+
+It works with the built-in GitHub and GitLab drivers. Without the key, a project works as before.
+
+**Where it is read.** From `agent-kit.json` on the development branch of origin, never from the branch at hand, so a change cannot drop or weaken it for itself. It applies once the change that adds it is merged. A value that cannot be used lets nothing pass and starts nothing.
+
+## What counts as a pass
+
+`kit-bin/checks/check-pipeline passed <commit>` asks the code host each time; nothing is stored. It passes only when all of this holds:
+
+- The pipeline is of exactly that commit, and belongs to a request or a branch of the project itself. A fork's does not count, nor one that a person, a schedule or another program started.
+- The request goes into a branch that `environments` names, and did not change its target after the pipeline began.
+- The newest pipeline of each such request and branch is green.
+- Every needed job is in it and succeeded. A job may be missing only when its own `when` says that the changed files do not need it. The changed files are those since the merge base with the development branch.
+
+Red and cancelled is exit 1. Running, skipped, missing or a host that does not answer is exit 3: no result yet. One line says which and links the pipeline. There is no override for an outage: while the host is down nothing can merge there, so a local pass would open nothing.
+
+Every gate that wants a pass asks this: `playtest-verdict` (and so `land`, `code-host merge --record` and the hourly merge), `code-host ask`, `catch-up` when it lands, and `check-commit`.
+
+## What does not run here
+
+- `check-commit` only reads the pipeline. `catch-up --no-land` makes the merge and checks nothing. `open-request` opens the request, which starts the pipeline.
+- `catch-up --check`, `static_checks` and a `focused` command are refused when they are the full check.
+- The `check-guard` hook refuses a typed `check`, a part's `check` and each `local` command. It has no switch. It does not read script files that run the check inside: name those under `local`.
+
+## Commits in between
+
+A test commit, a fix or a slice gets the focused commands for the files it changed, and no pipeline of its own:
+
+- `kit-bin/checks/check-changed HEAD --base <ref>` runs them and records the pass for those files. It names the changed files that no entry covers; the pipeline checks them later.
+- `test-first --red` runs them on the test commit, and needs at least one. `test-first --base` and `slice-run` ask for the recorded pass.
+
+Code keeps a narrow run narrow. A command must take `{files}` or `{dirs}`, so it gets only what changed. One that holds the full check is refused. All of them together are stopped after 10 minutes. Their pass never counts as a pass of the full check.
+
+The full check runs once: as the pipeline of the request into the development branch, on its final head. A new commit there needs a new pipeline. Wait for it with `kit-bin/host/cr-watch <request> --until green`.
+
+## When a change edits the pipeline
+
+A green run of an edited pipeline proves only what the edit left in. `kit-bin/checks/check-pipeline edits <commit>` lists the pipeline files a change touches, and `agent-kit.json` when a key that decides the check changes. Then `playtest-verdict` wants a line under `## Only you can check` that names each file, the question of `code-host ask` names them, and the hourly merge leaves the request to the owner.

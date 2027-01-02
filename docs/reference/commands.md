@@ -105,6 +105,7 @@ The kit refuses a push to a branch that others rely on. For a repository where t
 | Key | What it does |
 |---|---|
 | `"check": "npm test"` | The command that must pass before a change can merge |
+| `"check_pipeline": {"jobs": ["check"]}` | Your pipeline on GitHub or GitLab is the full check. Agents no longer run it on your computer: they test the files they changed, and a change merges only when the pipeline of its last commit is green. `kit/docs/check-pipeline.md` has every option. |
 | `"auto_merge": {"after_minutes": 60}` | A change that passed everything merges into the development branch by itself after an hour without activity. Without the key it waits for your "merge". The key is on for everyone who has the repository, and each computer merges only the changes its own agents opened. Your computer must be on for it to run |
 | `"autoloop": true` | After you approve a goal, build and playtest run without you, up to the merge. Claude Code and Codex only |
 | `"mcp_server": "linear"`, inside `tracker` | The name of the MCP server for your task tracker. `autoloop` needs it when your agent reaches the tracker through an MCP server, and does not start without it. Write `"none"` when no MCP server is needed |

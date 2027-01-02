@@ -9,7 +9,7 @@
 readonly REVIEW_VERDICT='Verdict: merge' LOOP_VERDICT_PREFIX='Verdict: merge (autoloop: '
 readonly CHECK_HEAD=head CHECK_PASSED=passed CHECK_MERGE=merge CHECK_REPAIR=repair CHECK_REFUSED=refused
 readonly CHECK_RC_FAILED=1
-readonly CHECK_TOOL=check-commit
+readonly CHECK_TOOL=check-commit CHANGED_TOOL=check-changed
 readonly REVERTS_PREFIX='This reverts commit ' KEY_TEST_PATHS='.test_paths[]?'
 NO_FIX=0 DEFER=0 ROUNDS=0 REFUSAL="" CHECK_SAID=""
 
@@ -148,16 +148,22 @@ review_passed() {
   [ "$LOOP" = 1 ] && [[ "$verdict" == "$LOOP_VERDICT_PREFIX"*")" ]]
 }
 
-# start_check ID SHA DIR WHAT: check-commit of SHA in DIR, in a process that outlives this call.
+# slice_pass SHA FROM: the check a slice needs passed on SHA, in the folder the caller is in. Where the pipeline is the project's
+# check, that is the focused commands for what changed since FROM: the pipeline checks the item once, on its final head.
+slice_pass() {
+  if check_pipeline_on; then "$here/../checks/$CHANGED_TOOL" "$1" --base "$2" --recorded >/dev/null 2>&1; else check_pass_valid "$1"; fi
+}
+# start_check ID SHA DIR WHAT FROM: that check of SHA in DIR, in a process that outlives this call.
 start_check() {
-  local id="$1" base
+  local id="$1" base command=("$CHECK_TOOL" "$2")
+  ! (cd "$3" && check_pipeline_on) || command=("$CHANGED_TOOL" "$2" --base "$5")
   rm -f "${STATE:?}/${id:?}.check".*
   base="$id.check$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   rec_set "$id" check_of "$4" check_run "$base"
   launch_detached "$STATE/$base.out" "$STATE/$base.err" "$STATE/$base.rc" \
-    bash -c "$EXEC_WRAP" "$TOOL-check" "$STATE/$base.pid" "$3" "$here/../checks/$CHECK_TOOL" "$2"
+    bash -c "$EXEC_WRAP" "$TOOL-check" "$STATE/$base.pid" "$3" "$here/../checks/${command[0]}" "${command[@]:1}"
 }
-# check_outcome SHA DIR: the exit code is one of these; after OUTCOME_UNRUN, CHECK_SAID says why.
+# check_outcome SHA DIR FROM: the exit code is one of these; after OUTCOME_UNRUN, CHECK_SAID says why.
 readonly OUTCOME_PASSED=0 OUTCOME_FAILED=1 OUTCOME_RUNNING=2 OUTCOME_UNRUN=3 OUTCOME_LOST=4
 check_outcome() {
   local base="$STATE/$R_check_run" rc pid="" start=""
@@ -171,9 +177,9 @@ check_outcome() {
   if [ -s "$base.pid" ]; then
     { IFS= read -r pid; IFS= read -r start; } <"$base.pid"
     if [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]; then return "$OUTCOME_RUNNING"; fi
-    if [ -s "$base.rc" ]; then check_outcome "$1" "$2"; return; fi
+    if [ -s "$base.rc" ]; then check_outcome "$1" "$2" "$3"; return; fi
   fi
-  (cd "$2" && check_pass_valid "$1") && return "$OUTCOME_PASSED"
+  (cd "$2" && slice_pass "$1" "$3") && return "$OUTCOME_PASSED"
   return "$OUTCOME_LOST"
 }
 
@@ -207,10 +213,10 @@ do_merge() {
   fi
   merge="$(branch_tip "$PARENT")"
   rec_set "$id" merge "$merge"
-  if [ "$(git rev-parse "$merge^{tree}")" = "$(git rev-parse "$R_head^{tree}")" ] || (cd "$PWT" && check_pass_valid "$merge"); then
+  if [ "$(git rev-parse "$merge^{tree}")" = "$(git rev-parse "$R_head^{tree}")" ] || (cd "$PWT" && slice_pass "$merge" "$before"); then
     merged "$id"
   else
-    start_check "$id" "$merge" "$PWT" "$CHECK_MERGE"
+    start_check "$id" "$merge" "$PWT" "$CHECK_MERGE" "$before"
   fi
 }
 
@@ -243,10 +249,10 @@ recheck() {
     require_parent_worktree
     tip="$(branch_tip "$PARENT")"
     rec_set "$id" checked "$tip"
-    if (cd "$PWT" && check_pass_valid "$tip"); then merged "$id"; else start_check "$id" "$tip" "$PWT" "$CHECK_REPAIR"; fi
+    if (cd "$PWT" && slice_pass "$tip" "$R_before"); then merged "$id"; else start_check "$id" "$tip" "$PWT" "$CHECK_REPAIR" "$R_before"; fi
     return 0
   fi
-  check_outcome "$R_checked" "$PWT"; rc=$?
+  check_outcome "$R_checked" "$PWT" "$R_before"; rc=$?
   case "$rc" in
     "$OUTCOME_PASSED") merged "$id" ;;
     "$OUTCOME_FAILED") rec_set "$id" check_of "" check_run ""; stop_slice "$id" "$(stuck_question)" ;;
@@ -274,19 +280,19 @@ advance() {
       fault="$(reviewed_head_fault "$id")"
       [ -z "$fault" ] || { refuse "$id" "$fault"; return 0; }
       wt="$(ensure_worktree "$R_branch" "$R_from")" || { stop_slice "$id" "cannot make the worktree for $R_branch"; return 0; }
-      if (cd "$wt" && check_pass_valid "$R_head"); then rec_set "$id" check_of "$CHECK_PASSED"; advance "$id"
-      else start_check "$id" "$R_head" "$wt" "$CHECK_HEAD"; fi ;;
+      if (cd "$wt" && slice_pass "$R_head" "$PARENT"); then rec_set "$id" check_of "$CHECK_PASSED"; advance "$id"
+      else start_check "$id" "$R_head" "$wt" "$CHECK_HEAD" "$PARENT"; fi ;;
     "$CHECK_HEAD")
       wt="$(worktree_of "$R_branch")"
       [ -n "$wt" ] || { rec_set "$id" check_of ""; return 0; }
-      check_outcome "$R_head" "$wt"; rc=$?
+      check_outcome "$R_head" "$wt" "$PARENT"; rc=$?
       case "$rc" in
         "$OUTCOME_PASSED") rec_set "$id" check_of "$CHECK_PASSED"; advance "$id" ;;
         "$OUTCOME_FAILED") refuse "$id" "the check failed on $R_head" ;;
         "$OUTCOME_UNRUN")
           (cd "$wt" && tree_clean) || { refuse "$id" "the worktree of $R_branch has uncommitted files"; return 0; }
           rec_set "$id" check_of ""; die "the check of slice $id could not run: $CHECK_SAID" ;;
-        "$OUTCOME_LOST") start_check "$id" "$R_head" "$wt" "$CHECK_HEAD" ;;
+        "$OUTCOME_LOST") start_check "$id" "$R_head" "$wt" "$CHECK_HEAD" "$PARENT" ;;
       esac ;;
     "$CHECK_PASSED") do_merge "$id" ;;
     "$CHECK_MERGE")

@@ -16,6 +16,9 @@
 #      `check` key in the adapter: `check-commit HEAD` (a pass counts only for that declared check and its inputs). Else with tests/run.sh: the
 #      suites `check-ledger missing` lists, each recorded on a pass. A red check prints `catch-up: check red on SHA;
 #      nothing landed` and exits 1; the merge stays on the work branch.
+#      Where the pipeline is the check (`check_pipeline`, docs/check-pipeline.md) the full check never runs here: with --no-land
+#      the merge is made and the pipeline of the request checks it; a landing needs a green pipeline of exactly HEAD, so push
+#      the merge and wait for it. A --check CMD that is the full check is refused.
 #   Before anything is merged: when it lands (not --no-land), TARGET is the dev branch (environments.dev.branch, default
 #   main), an item id is known and AGENT_KIT_CATCH_UP is not set, `may-merge <id>` is asked (the `After:` line of the item's
 #   item.md). While the item waits for another one it prints `catch-up: nothing landed; the merge waits: <line>` and exits 1;
@@ -75,7 +78,7 @@ readonly EXIT_INTERRUPTED=130
 readonly MOVE_TARGET_MOVED=5
 readonly MOVE_INDEX_LOCKED=6
 readonly MAX_ATTEMPTS=3
-readonly HELP_LINES='2,68p'
+readonly HELP_LINES='2,71p'
 readonly OPTION_WORDS=2
 readonly DEFAULT_LOCK_WAIT=1800
 readonly DEFAULT_INDEX_LOCK_WAIT=10
@@ -109,6 +112,7 @@ readonly SUITES_GLOB='tests/*.test.sh'
 readonly LIVE_SUITES=tests/live/   # suites that call real services: only the tag push runs them
 readonly TOOL_CHECK_LEDGER=check-ledger
 readonly TOOL_CHECK_COMMIT=check-commit
+readonly FULL_CHECK=full-check.pl
 readonly TOOL_STARTED=started
 readonly TOOL_SWEEP=sweep
 readonly SWEEP_BRANCHES=--branches
@@ -303,13 +307,25 @@ run_commit_check() {
 }
 
 run_check() {
-  local head out rc suites miss s
+  local head out rc suites miss s hit
+  checked_word=checked
   [ "$no_check" -eq 0 ] || return 0
   head="$(git rev-parse HEAD)"
+  if [ -n "$check_cmd" ] && check_pipeline_on; then
+    hit="$(FC_CMD="$check_cmd" FC_DIR="$PWD" FC_ROOT="$top" FC_FULL="$("$(kit_tool "$LIB_PIPELINE_TOOL")" refused)" perl "$(kit_tool "$FULL_CHECK")" match)" \
+      || { echo "catch-up: the --check command cannot be read" >&2; return 1; }
+    [ -z "$hit" ] || { echo "catch-up: --check is this project's full check, which its pipeline runs: push the branch and wait for the pipeline" >&2; return 1; }
+  fi
   if [ -n "$check_cmd" ]; then
     # an ad hoc check is its own evidence: it never reads, and never leaves, a pass of the project's full check
     sh -c "$check_cmd" || return 1
     return 0
+  fi
+  if check_pipeline_on; then
+    if [ "$noland" -eq 1 ]; then checked_word="the pipeline of its request checks it"; return 0; fi
+    check_pass_valid "$head" && return 0
+    echo "catch-up: ${CHECK_PASS_WHY#*: }" >&2
+    return 1
   fi
   if [ -n "$(project_key "$KEY_CHECK")" ]; then
     "$(kit_tool "$TOOL_CHECK_COMMIT")" "$head" || return 1
@@ -622,7 +638,7 @@ while :; do
   # 4. land (or stop: --no-land)
   if [ "$moved" -eq 0 ] && [ "$noland" -eq 1 ]; then
     release_lock
-    echo "catch-up: $branch is up to date with $target and checked; not landed"
+    echo "catch-up: $branch is up to date with $target and $checked_word; not landed"
     exit 0
   fi
   if [ "$moved" -eq 0 ]; then

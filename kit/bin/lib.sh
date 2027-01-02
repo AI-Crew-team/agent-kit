@@ -214,7 +214,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_ANTIGRAVITY_GUARD=agent-kit-guard LIB_ANTIGRAVITY_GUARD_LEGACY_RUN=hooks/agy-guard/run.sh
   # The guard Codex, Grok and Antigravity run before a tool call, the kit hooks it runs, and the time limit its header asks for.
   # shellcheck disable=SC2034  # read by install and doctor
-  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard"
+  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard check-guard bg-job temp-rm spec-guard"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
   # The kit hooks of those three tools that are no guard: their scripts, and their members in Antigravity.
@@ -329,6 +329,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_SAMPLE_THEN_RUN="( $LIB_SAMPLE_START_SH ) >>\"\$2\" 2>/dev/null; exec sh -c \"\$3\""
   readonly LIB_CHECK_POLICY=1
   readonly LIB_KEY_CHECK_INPUTS=check_inputs
+  readonly LIB_PIPELINE_TOOL=check-pipeline
   readonly LIB_PASS_STATE_DIR=agent-kit
   readonly LIB_PASS_CHECKS_DIR=checks
   readonly LIB_PASS_LEDGER_TOOL=check-ledger
@@ -1405,10 +1406,54 @@ check_own_pass_valid() {
   [ "$base" = "$tip" ] || [ "$(check_commit_identity "$base")" = "$there" ]
 }
 
-# check_pass_valid REV: exit 0 when REV has a valid recorded pass of the declared check: under the identity of this folder,
-# else under REV's own (check_own_pass_valid). No declared check, or an unreadable one: exit 1.
+# The pipeline as the check. A project whose agent-kit.json has `check_pipeline` (docs/check-pipeline.md) lets its pipeline
+# decide: a recorded pass on this computer proves nothing there, and the full check is not started here.
+
+# check_pipeline_dev_ref: the remote-tracking ref of the development branch. The adapter on origin's default branch names it
+# when it has one, so that a branch cannot point the kit at another one by its own edit.
+check_pipeline_dev_ref() {
+  local json ref
+  for ref in "${LIB_ORIGIN_REFS}HEAD" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH"; do
+    json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
+    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" <<<"$json" 2>/dev/null)"
+    return 0
+  done
+  printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(dev_branch)"
+}
+
+# check_pipeline_adapter: the adapter whose `check_pipeline` counts: the one committed on origin's development branch, as
+# last fetched, so a branch, an edit here or $AGENT_KIT_PROJECT cannot drop or change the key. Only when none is committed
+# there, the adapter in use, and then only one outside the worktree (private/agent-kit.json), which no branch holds.
+check_pipeline_adapter() {
+  local top config ref
+  ref="$(check_pipeline_dev_ref)"
+  if GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref:$LIB_ADAPTER_FILE" 2>/dev/null; then git cat-file blob "$ref:$LIB_ADAPTER_FILE"; return; fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  config="$(project_config)"
+  [ -n "$config" ] && [ "$config" != "$top/$LIB_ADAPTER_FILE" ] || return 1
+  cat "$config"
+}
+
+# check_pipeline_on: exit 0 when the project's pipeline is its check. A value that cannot be used counts as on: it never
+# passes (check-pipeline says why), and it never lets the full check start here.
+check_pipeline_on() {
+  local adapter
+  adapter="$(check_pipeline_adapter 2>/dev/null)" || return 1
+  jq -e '.check_pipeline != null' <<<"$adapter" >/dev/null 2>&1
+}
+
+# check_pass_valid REV: exit 0 when the project's full check passed on REV. Where the pipeline is the check, its state is
+# read live from the code host (check-pipeline passed) and CHECK_PASS_WHY gets its one line. Else REV needs a valid recorded
+# pass of the declared check: under the identity of this folder, else under REV's own (check_own_pass_valid). No declared
+# check, or an unreadable one: exit 1.
+# shellcheck disable=SC2034  # CHECK_PASS_WHY is read by the gates that source this file
 check_pass_valid() {
   local id
+  CHECK_PASS_WHY=""
+  if check_pipeline_on; then
+    CHECK_PASS_WHY="$("$(kit_tool "$LIB_PIPELINE_TOOL")" passed "$1" 2>&1)" || return 1
+    return 0
+  fi
   if id="$(check_identity)" && check_pass_for "$1" "$id"; then return 0; fi
   check_own_pass_valid "$1"
 }

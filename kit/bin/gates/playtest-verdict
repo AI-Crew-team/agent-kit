@@ -29,7 +29,8 @@
 #   match its state; a ⚠️ or ❌ row with no explanation; a type that differs from
 #   the plan with no `Changed:` line; missing or empty evidence (relative to FILE's folder); a `test` file (<file>#<text>) or its
 #   text absent at REF; a stale look or run row (a file the item changed at the row's commit, test_paths ignored and runtime_paths
-#   first, differs at REF); no valid pass of the declared check for REF (lib.sh check_pass_valid: a marker
+#   first, differs at REF); no valid pass of the declared check for REF (lib.sh check_pass_valid: where `check_pipeline` is set, a green
+#   pipeline of REF, and a line for the owner when REF edits that pipeline; else a marker
 #   or a ledger tree pass made for the adapter's current `check` and inputs, under a week old; skipped when the adapter has no `check`); `Open findings:` missing or not allowed. Exit 2 on a malformed row, table or plan.
 #   Only the owner can check: a playtest.md that has a `## Only you can check` section (above `Head:`) is new, and every
 #   rule below applies to it whatever its date, with a plan or without: the section is `none`, or one line per check, `- <what> |
@@ -59,7 +60,7 @@ source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
 readonly EXIT_MERGE_WAITS=3
 readonly TOOL_MAY_MERGE=may-merge
-readonly HELP_LINES='2,56p'
+readonly HELP_LINES='2,57p'
 readonly FLAG_AND_VALUE=2
 readonly OPT_REV=--rev
 readonly DEFAULT_REV=HEAD
@@ -439,6 +440,7 @@ proof_check() {
   owner_section_gate "$file"
   if [ ! -f "$plan" ] || ! grep -q '^[[:space:]]*Proof:' "$plan"; then
     echo "playtest-verdict: warning: no proof plan in $plan (no Proof: lines); not checked. Add one at planning (docs/stages.md, \"What done means\")" >&2
+    ! check_pipeline_on || pipeline_gate
     return 0
   fi
   load_plan "$plan"
@@ -498,12 +500,30 @@ proof_check() {
     esac
     i=$((i + 1))
   done
-  if project_has_check; then
+  if check_pipeline_on; then
+    pipeline_gate
+  elif project_has_check; then
     check_pass_valid "$tip" || fail "not ready: the project's check has no recorded pass on ${tip:0:$SHORT_SHA}. Run kit-bin/checks/check-commit $tip (or kit-bin/landing/catch-up <dev branch> --no-land) and try again"
   elif [[ $verdict =~ $FAST_TRACK_PATTERN ]]; then
     check_row_ok "$dir"
   fi
   return 0
+}
+# pipeline_gate: a green pipeline of exactly the tip, with or without a plan.
+pipeline_gate() {
+  check_pass_valid "$tip" || fail "not ready: ${CHECK_PASS_WHY#*: }"
+  pipeline_edits_told
+}
+# pipeline_edits_told: a change of the pipeline that checks it, or of the settings of the check, is named to the owner. A green
+# run of an edited pipeline proves only what the edit left in.
+pipeline_edits_told() {
+  local edits path told
+  edits="$("$(kit_tool "$LIB_PIPELINE_TOOL")" edits "$tip" 2>/dev/null)" || fail "not ready: what ${tip:0:$SHORT_SHA} changes in the pipeline cannot be told. Run kit-bin/checks/check-pipeline edits $tip"
+  told="$(owner_section_lines "$file")" || told=""
+  while IFS= read -r path; do
+    [ -z "$path" ] || [[ "$told" == *"$path"* ]] \
+      || fail "not ready: this change edits $path, which decides what its own pipeline proves. Add a line for the owner under '$OWNER_SECTION': - The pipeline that checks this change is edited in $path | person | <what the edit does> | read that part of the diff"
+  done <<<"$edits"
 }
 # check_row_ok DIR: the fast track of a project with no `check` key (so no recorded pass to read) proves its check with a
 # `check` row: a run row whose saved output exists and whose commit has the tip's tree.

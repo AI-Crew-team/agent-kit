@@ -6,11 +6,19 @@
 # Every hook has a row. A new `source`, `require` or started tool (`kit_tool` too) adds one here in the same commit.
 agy-guard	runtime	kit/hooks/push-guard/shell-reader.pl
 bg-job	none	-
+check-guard	runtime	kit/bin/checks/check-pipeline
+check-guard	runtime	kit/bin/checks/full-check.pl
+check-guard	runtime	kit/bin/lib.sh
+check-guard	runtime	kit/hooks/push-guard/guard.sh
+check-guard	runtime	kit/hooks/push-guard/shell-reader.pl
 cleanup-handback	runtime	kit/hooks/push-guard/shell-reader.pl
 command-guard	runtime	kit/bin/landing/owner-record.sh
 command-guard	runtime	kit/bin/lib.sh
 command-guard	runtime	kit/hooks/agy-guard/denied.pl
+command-guard	runtime	kit/bin/checks/check-pipeline
+command-guard	runtime	kit/bin/checks/full-check.pl
 command-guard	runtime	kit/hooks/bg-job/
+command-guard	runtime	kit/hooks/check-guard/
 command-guard	runtime	kit/hooks/kill-guard/
 command-guard	runtime	kit/hooks/leftovers/record.sh
 command-guard	runtime	kit/hooks/leftovers/session.pl
