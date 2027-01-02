@@ -91,13 +91,13 @@ readonly OWN_GROUP_CODE='$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV'
 readonly LOCK_JOB_SCRIPT='source "$1" && check_lock_run "$2"'
 # a suite: its own lock folder, its log, its seconds (.sec) and then its .rc file once it has finished (the .rc file marks it
 # finished, so it comes last); arguments: suite, out folder, name, lock folder, then for the limit: seconds, perl, check-lock.pl.
-# The suite sees the caller's AGENT_KIT_CHECK_LOCK_RUN_LIMIT, not its own limit.
+# The suite sees the caller's AGENT_KIT_CHECK_LOCK_RUN_LIMIT, not its own limit. The PID in the names is for a suite named twice.
 readonly SUITE_SCRIPT='began=$SECONDS; export AGENT_KIT_CHECK_LOCK_DIR="$4"
 if [ -n "${7:-}" ]; then
   callers=(env -u AGENT_KIT_CHECK_LOCK_RUN_LIMIT)
   [ -z "${AGENT_KIT_CHECK_LOCK_RUN_LIMIT+x}" ] || callers=(env "AGENT_KIT_CHECK_LOCK_RUN_LIMIT=$AGENT_KIT_CHECK_LOCK_RUN_LIMIT")
-  AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$5" "$6" "$7" "$2/$3.limit" 0 1 "$2/$3.limit-status" -- "${callers[@]}" bash "$1" >"$2/$3.log" 2>&1; rc=$?
-  ! grep -q "^stopped " "$2/$3.limit-status" 2>/dev/null || echo "run.sh: stopped at the limit of one suite, ${5}s (AGENT_KIT_SUITE_RUN_LIMIT)" >>"$2/$3.log"
+  AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$5" "$6" "$7" "$2/$3.limit.$$" 0 1 "$2/$3.limit-status.$$" -- "${callers[@]}" bash "$1" >"$2/$3.log" 2>&1; rc=$?
+  ! grep -q "^stopped " "$2/$3.limit-status.$$" 2>/dev/null || echo "run.sh: stopped at the limit of one suite, ${5}s (AGENT_KIT_SUITE_RUN_LIMIT)" >>"$2/$3.log"
 else
   bash "$1" >"$2/$3.log" 2>&1; rc=$?
 fi

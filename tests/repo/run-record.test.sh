@@ -241,7 +241,7 @@ contains "refused twice: nothing recorded" "run.sh: nothing recorded" "$out"
 contains "refused twice: says that the fail is not recorded" "1 failed suite(s) not recorded" "$out"
 
 # --- a suite whose wrapper dies writes no .rc file: it is a FAIL and is recorded as one ------------------------------------
-suite tests/dies.test.sh "[ ! -e $tmp/die ] || kill -KILL \$PPID"
+suite tests/dies.test.sh "[ ! -e $tmp/die ] || kill -KILL \$(ps -o pgid= -p \$\$)"   # the wrapper leads the group; the parent is the limit's runner
 g add -A; g commit -qm "a suite that can kill its wrapper"
 run --record tests/dies.test.sh >/dev/null
 same "the wrapper lives: a pass" "pass" "$(rows_of tests/dies.test.sh)"

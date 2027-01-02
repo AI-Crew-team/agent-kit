@@ -10,6 +10,7 @@ readonly TICK=0.1
 readonly STATE_TIMEOUT=60
 readonly LOCK_TIMEOUT_SECONDS=2
 readonly RUN_LIMIT=2 STOP_GRACE=5 HANG_SECONDS=120
+readonly TWICE_SECONDS=1 LONGER_SECONDS=3 ALL_THREE=3
 readonly FEW_SUITES=45 MANY_SUITES_LIMIT=2760   # 46 suites at 60 seconds each
 readonly LOCK_POLL_SECONDS=0.1
 readonly GATE_TICKS=600
@@ -138,6 +139,13 @@ same "one hung suite: the ledger" "tests/a.test.sh fail tests/b.test.sh pass" "$
 for p in $(cat "$tmp/alone.pids"); do
   ! kill -0 "$p" 2>/dev/null || { echo "  one hung suite: process $p of it still runs"; kill -KILL "$p"; fails=$((fails+1)); }
 done
+# a suite named twice (a folder and a file in it) runs twice at once: neither start is in the way of the other
+mkrepo twice
+printf '#!/usr/bin/env bash\nsleep %s\n' "$TWICE_SECONDS" >"$repo/tests/b.test.sh"
+printf '#!/usr/bin/env bash\nsleep %s\n' "$LONGER_SECONDS" >"$repo/tests/c.test.sh"; commit_all   # results are recorded while it runs
+out="$(cd "$repo" && AGENT_KIT_SUITE_JOBS="$ALL_THREE" tests/run.sh --record tests/b.test.sh tests/b.test.sh tests/c.test.sh 2>&1)"; rc=$?
+check "a suite named twice: exit" 0 "$rc"
+same "a suite named twice: no fail in the ledger" "" "$(cd "$repo" && kit/bin/checks/check-ledger list | awk -F'\t' '$3 != "pass"')"
 ( cd "$repo" && AGENT_KIT_SUITE_RUN_LIMIT=soon tests/run.sh tests/b.test.sh >/dev/null 2>&1 ); check "a suite limit that is no number" "$EXIT_REFUSED" "$?"
 
 # --- AGENT_KIT_CHECK_LOCK=off takes no lock ----------------------------------------------------------------------------
