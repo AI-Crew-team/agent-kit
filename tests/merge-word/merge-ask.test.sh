@@ -107,6 +107,14 @@ setup "$ask_ab"; owner yes; says ok; owner 'drop feat/rb'; says ok; owner thanks
 expect 'landing beside a branch taken back' '' "$LAND" "$tmp/ra"
 expect 'landing a branch taken back' deny "$LAND" "$tmp/rb"
 
+# --- A request linked to another branch after the yes does not let that branch land. ------------------------------------
+# The lines are written by hand, in the shape the tool gives them: the fixture's clock runs ahead of the real one.
+link_late() { record_line "$tmp/rb" feat/rb "$(head_of rb)" "$(gl_link rb "$A")"; }
+setup "Can I merge $(gl_link rb "$A")?"; owner yes; link_late
+expect 'landing a branch linked after the yes' deny "$LAND" "$tmp/rb"
+setup "Can I merge $LB?"; owner yes; link_late
+expect 'landing the branch of the yes, linked anew since' '' "$LAND" "$tmp/rb"
+
 # --- A landing whose line moves to another branch is refused. -----------------------------------------------------------
 git -C "$tmp/rb" branch -q feat/other
 setup "$ask_ab"; owner merge

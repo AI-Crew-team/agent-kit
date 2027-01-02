@@ -99,6 +99,20 @@ asked; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"
 # shellcheck disable=SC2016  # literal text for the hook
 expect 'a landing in a folder the hook cannot tell' deny 'cd "$SOMEWHERE" && '"$LAND" "$tmp/$REPO"
 
+# --- A branch linked to another request after the word: what the answer names is held against the link of then. ---------
+# The lines are written by hand, in the shape the tool gives them: the fixture's clock runs ahead of the real one.
+late() {   # late QUESTION_LINK ANSWER: the answer, then a record that links the branch of rb to number 1
+  setup "Can I merge $1?"; owner "$2"; record_line "$tmp/rb" feat/rb "$(head_of rb)" "$(gl_link rb "$A")"
+}
+rb_commit="$(head_of rb)"; rb_commit="${rb_commit:0:NAMED_SHA}"
+for w in "I approve $rb_commit" "I approve $rb_commit, second review for !$B: yes, merge"; do
+  late "$LB" "$w"; expect "the commit and the request of then ($w)" '' "$LAND" "$tmp/rb"
+done
+for w in "I approve $OTHER_COMMIT" "I approve $OTHER_COMMIT, second review for !$B: yes, merge" "I approve $rb_commit, second review for !$A: yes, merge"; do
+  late "$LB" "$w"; expect "another commit or request than then ($w)" deny "$LAND" "$tmp/rb"
+done
+late "$(gl_link rb "$A")" "I approve $rb_commit"; expect 'the commit, for a request linked later' deny "$LAND" "$tmp/rb"
+
 # --- The item beside another answer narrows the merge to it, and never reaches past the question. -----------------------
 two_items() {   # two_items QUESTION: request 1 is of KIT-20 and request 2 of KIT-21
   forget_records; record "$A" "$B"; item_record ra "$LA" "$ITEM"; item_record rb "$LB" "$OTHER_ITEM"; new_session; says "$1"
