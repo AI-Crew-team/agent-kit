@@ -1,15 +1,21 @@
 #!/usr/bin/env perl
 # Is a Bash command the project's full check? Shared by the check-guard hook, catch-up, test-first and check-changed.
 # Usage: FC_CMD=TEXT FC_DIR=FOLDER perl full-check.pl dirs        the folders the command runs programs in, one per line
-#        FC_CMD=TEXT FC_DIR=FOLDER FC_IN=ONE FC_FULL=JSON perl full-check.pl match
+#        FC_CMD=TEXT FC_DIR=FOLDER FC_ROOT=TOP FC_FULL=JSON perl full-check.pl match
 #   FC_FULL is the output of `check-pipeline refused`: one {"dir","run"} per line, each a shell text that is the
-#   full check and the folder of the repository it runs in. FC_ROOT is the top folder (default: FC_DIR).
+#   full check and the folder of the repository it runs in. FC_ROOT is the top folder (default: FC_DIR); what the command
+#   runs outside it is left out.
 #   match prints the first of them that the command runs, else nothing. A text of several commands is run when the command
-#   holds them all, in any order; a longer command line counts too, so options added to the check do not hide it. A text
-#   of one command is a narrow run, and no match, when a file that exists or a test filter (-run, -t, --grep, -k) follows.
+#   holds them all, in any order and any folder of the repository. Options added anywhere, with their values, do not hide a
+#   command; an option that the text itself has must be there. A command is a narrow run, and not that one, when one of these
+#   follows: a test filter with a value (`-t` and the like for a package script, `-run` for go, `-k` for Python, a name for
+#   cargo), a test file that exists ("test" or "spec" in its path; `::name` may follow), a folder below another one
+#   (`tests/login`, not `tests`), or {files} or {dirs}, for which check-changed puts what changed. None of them narrows make,
+#   task, just, a script by its path, or a package script that is itself several commands. `make` alone is not `make dev`.
 #   Commands are read as bash reads them (../../hooks/push-guard/shell-reader.pl): only a word in command position counts,
 #   so a mention in quotes, a heredoc or an argument is none. `pnpm run check`, `npm run check` and `pnpm -C web check`
-#   are one command, and so are `bash scripts/x.sh` and `./scripts/x.sh`. FC_IN looks only at what runs in that folder.
+#   are one command, and so are `bash scripts/x.sh` and `./scripts/x.sh`. A folder that only the running shell knows
+#   (`cd "$DIR"`) is read as the folder before it.
 # Limits: a script file that runs the check inside is not read. Name such a command under `check_pipeline.local`.
 # Runs nothing.
 use strict;
@@ -31,9 +37,23 @@ my %PACKAGE_TOOLS = map { $_ => 1 } qw(pnpm npm yarn bun);
 my $PACKAGE_TOOL = 'package-script';
 my %RUN_WORDS = map { $_ => 1 } qw(run run-script);
 my $PACKAGE_VALUES = qr/^(?:-C|--dir|--cwd|--prefix|-F|--filter|-w|--workspace)$/;
-my $FILTERS = qr/^(?:-{1,2}run|-t|--testNamePattern|-g|--grep|-k)(?:=.*)?$/;
+my $SCRIPT_FILTER = qr/^(?:-t|--testNamePattern|--test-name-pattern|-g|--grep)(?:=(.*))?$/;
+my %FILTERS = ((map { $_ => $SCRIPT_FILTER } $PACKAGE_TOOL, qw(npx bunx node vitest jest mocha playwright)), go => qr/^--?run(?:=(.*))?$/);
+my $PYTHON = qr/^(?:python[0-9.]*|pytest|py\.test|uv|poetry|tox|nox)$/;
+my $PYTHON_FILTER = qr/^-k(?:=?(.+))?$/;
+my %WHOLE = map { $_ => 1 } qw(make gmake task go-task just rake);   # a name runs the same thing whatever follows it
+my $CARGO = 'cargo';
+my $TEST_PATH = qr/test|spec/i;
+my $CHANGED_WORD = qr/^\{(?:files|dirs)\}$/;
+my $SEVERAL = qr/[;&|\n]/;
+my $PACKAGE_FILE = 'package.json';
 my $SHELL_COMMAND = qr/^-[A-Za-z]*c[A-Za-z]*$/;
+my $SHELL_VALUE = qr/^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
+my $TOP_FOLDER = qr/^\$\(git rev-parse --show-toplevel\)(?=\/|$)/;
+my $HERE = qr/^\$(?:PWD|\{PWD\}|\(pwd\))(?=\/|$)/;
 my $ASSIGNMENT = qr/^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+
+my $top_folder = $ENV{FC_ROOT};
 
 # The folder PATH names, seen from DIR; symbolic links are followed when it exists.
 sub folder {
@@ -51,7 +71,15 @@ sub commands {
     my @t = @cmd; @cmd = ();
     push @found, commands($_->{v}, $dir, $depth + 1) for grep { $_->{t} eq 'sub' } @t;
     my @bodies = map { $_->{t} eq 'hd' ? $_->{body} : $_->{v} } grep { $_->{t} eq 'hd' || $_->{t} eq 'hs' } @t;
-    my @w = map { $_->{v} } grep { $_->{t} eq 'w' } @t;
+    my %unknown;
+    my @w = map {
+      my $v = $_->{v};
+      if ($_->{x}) {
+        my $known = $v =~ s{$HERE}{$dir} || (defined $top_folder && $v =~ s{$TOP_FOLDER}{$top_folder});
+        $unknown{$v} = 1 unless $known && $v !~ /[\$`]/;
+      }
+      $v;
+    } grep { $_->{t} eq 'w' } @t;
     my $at = $dir;
     while (@w) {
       if ($w[0] =~ $ASSIGNMENT || $KEYWORDS{$w[0]}) { shift @w; next }
@@ -66,18 +94,23 @@ sub commands {
     (my $name = $w[0]) =~ s{.*/}{};
     if ($name eq 'cd' || $name eq 'pushd') {
       my ($to) = grep { !/^-/ } @w[1 .. $#w];
-      $dir = folder($to, $dir) if defined $to;
+      $dir = folder($to, $dir) if defined $to && !$unknown{$to};
       return;
     }
     if ($name eq 'eval') { push @found, commands(join(' ', @w[1 .. $#w]), $at, $depth + 1); return }
     if ($SHELLS{$name}) {
       my @args = @w[1 .. $#w];
+      my $string = 0;
       while (@args && $args[0] =~ /^[-+]/) {
         my $option = shift @args;
-        if ($option =~ $SHELL_COMMAND) { push @found, commands($args[0], $at, $depth + 1) if @args; return }
+        last if $option eq '--';
+        $string = 1 if $option =~ $SHELL_COMMAND;
+        shift @args if $option =~ $SHELL_VALUE;
       }
+      if ($string) { push @found, commands($args[0], $at, $depth + 1) if @args; return }
       if (!@args) { push @found, commands($_, $at, $depth + 1) for @bodies; return }
       @w = @args;
+      $w[0] = "./$w[0]" unless $w[0] =~ m{/};
     }
     push @found, [$at, @w];
   };
@@ -101,22 +134,68 @@ sub plain {
     shift @w if @w && $RUN_WORDS{$w[0]};
     return ($PACKAGE_TOOL, @w);
   }
-  if ($w[0] =~ m{/}) { $w[0] = File::Spec->abs2rel(folder($w[0], $dir), $root) }
+  if ($w[0] =~ m{/}) { $w[0] = $w[0] =~ /\$/ ? $w[0] : './' . File::Spec->abs2rel(folder($w[0], $dir), $root) }
   return @w;
 }
 
-# Does a command (its folder, then its words) run the one command WANT? ALONE: WANT is the whole check.
-sub runs {
-  my ($have, $want, $root, $alone) = @_;
-  my ($dir, @w) = @$have;
-  my @h = plain($dir, $root, @w);
-  return 0 if @h < @$want;
-  for my $i (0 .. $#$want) {
-    next if $h[$i] eq $want->[$i];
-    return 0;
+# Is HAVE the program WANT? A path that starts with something only the shell knows is compared by its end.
+sub same_program {
+  my ($have, $want) = @_;
+  return 1 if $have eq $want;
+  return 0 unless $have =~ m{\$} && $have =~ m{[^/]*\$.*?[)\w\}]/([\w./-]+)$};
+  my $end = $1;
+  return $want =~ m{(?:^|/)\Q$end\E$};
+}
+
+# Is NAME, a script of the package.json that DIR sees, more than one command? What follows it then narrows the last one only.
+sub several {
+  my ($name, $dir, $root) = @_;
+  while (1) {
+    my $file = File::Spec->catfile($dir, $PACKAGE_FILE);
+    if (open my $in, '<', $file) {
+      my $package = eval { JSON::PP->new->utf8->decode(join '', <$in>) };
+      my $script = ref $package eq 'HASH' && ref $package->{scripts} eq 'HASH' ? $package->{scripts}{$name} : undef;
+      return defined $script && $script =~ $SEVERAL;
+    }
+    return 0 if $dir eq $root || $dir eq File::Spec->rootdir;
+    $dir = File::Spec->catdir($dir, File::Spec->updir); $dir = Cwd::realpath($dir) // return 0;
   }
-  return 1 unless $alone;
-  for my $extra (@h[@$want .. $#h]) { return 0 if $extra =~ $FILTERS || -f File::Spec->rel2abs($extra, $dir) }
+}
+
+# Does a command (its folder, then its words) run the one command WANT?
+sub runs {
+  my ($have, $want, $root) = @_;
+  my ($dir, @w) = @$have;
+  my ($program, @h) = plain($dir, $root, @w);
+  my ($first, @rest) = @$want;
+  return 0 unless same_program($program, $first);
+  my %given = map { $_ => 1 } @h;
+  for my $option (grep { /^-/ } @rest) { return 0 unless $given{$option} }
+  @rest = grep { !/^-/ } @rest;
+  my ($bare, $name) = (!@rest, $rest[0]);
+  my ($after_option, @extra) = (0);
+  for my $i (0 .. $#h) {
+    my $word = $h[$i];
+    if (@rest && $word eq $rest[0]) { shift @rest; $after_option = 0; next }
+    my $option = $word =~ /^-/;
+    return 0 if @rest && !$option && !$after_option;
+    push @extra, [$i, $after_option];
+    $after_option = $option && $word !~ /=/;
+  }
+  return 0 if @rest;
+  if ($WHOLE{$program}) { return !($bare && grep { my ($i, $value) = @$_; !$value && $h[$i] !~ /^-|=/ } @extra) }
+  return 1 if $program =~ m{/} || ($program eq $PACKAGE_TOOL && defined $name && several($name, $dir, $root));
+  my $filter = $FILTERS{$program} // ($program =~ $PYTHON ? $PYTHON_FILTER : undef);
+  for my $extra (@extra) {
+    my ($i, $value) = @$extra;
+    my $word = $h[$i];
+    return 0 if $word =~ $CHANGED_WORD;
+    return 0 if defined $filter && $word =~ $filter && ($1 // $h[$i + 1] // '') =~ /\w/;
+    return 0 if $program eq $CARGO && !$value && $word =~ /^\w/;
+    (my $path = $word) =~ s/::.*//s;
+    return 0 if $path =~ $TEST_PATH && -f File::Spec->rel2abs($path, $dir);
+    return 0 if $word !~ /^-/ && $word !~ m{(?:^|/)\.\.(?:/|$)} && $word =~ m{[^/.][^/]*/+[^/.]} && -d File::Spec->rel2abs($word, $dir);
+  }
   return 1;
 }
 
@@ -127,16 +206,15 @@ if (($ARGV[0] // '') eq $MODE_DIRS) {
   print "$_\n" for grep { !$seen{$_}++ } map { $_->[0] } @have;
   exit 0;
 }
-my $in = $ENV{FC_IN};
-@have = grep { $_->[0] eq $in } @have if defined $in;
 my $root = $ENV{FC_ROOT} // $dir;
 $root = folder($root, $root);
+@have = grep { $_->[0] eq $root || index($_->[0], "$root/") == 0 } @have;
 my $json = JSON::PP->new->allow_nonref->utf8;
 for my $line (split /\n/, $ENV{FC_FULL} // '') {
   my $full = $json->decode($line);
   my @want = map { my ($at, @w) = @$_; [plain($at, $root, @w)] } grep { !$NOTHING{$_->[1]} } commands($full->{run}, folder($full->{dir} eq '' ? '.' : $full->{dir}, $root), 0);
   next unless @want;
-  my $missing = grep { my $want = $_; !grep { runs($_, $want, $root, @want == 1) } @have } @want;
+  my $missing = grep { my $want = $_; !grep { runs($_, $want, $root) } @have } @want;
   next if $missing;
   (my $shown = $full->{run}) =~ s/\s+/ /g;
   utf8::encode($shown);

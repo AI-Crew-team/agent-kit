@@ -18,7 +18,8 @@
 #      nothing landed` and exits 1; the merge stays on the work branch.
 #      Where the pipeline is the check (`check_pipeline`, docs/check-pipeline.md) the full check never runs here: with --no-land
 #      the merge is made and the pipeline of the request checks it; a landing needs a green pipeline of exactly HEAD, so push
-#      the merge and wait for it. A --check CMD that is the full check is refused.
+#      the merge and wait for it. --no-check and --check do not replace it, and a line names what the change edits in
+#      that pipeline. A --check CMD that is the full check is refused.
 #   Before anything is merged: when it lands (not --no-land), TARGET is the dev branch (environments.dev.branch, default
 #   main), an item id is known and AGENT_KIT_CATCH_UP is not set, `may-merge <id>` is asked (the `After:` line of the item's
 #   item.md). While the item waits for another one it prints `catch-up: nothing landed; the merge waits: <line>` and exits 1;
@@ -78,7 +79,7 @@ readonly EXIT_INTERRUPTED=130
 readonly MOVE_TARGET_MOVED=5
 readonly MOVE_INDEX_LOCKED=6
 readonly MAX_ATTEMPTS=3
-readonly HELP_LINES='2,71p'
+readonly HELP_LINES='2,72p'
 readonly OPTION_WORDS=2
 readonly DEFAULT_LOCK_WAIT=1800
 readonly DEFAULT_INDEX_LOCK_WAIT=10
@@ -307,10 +308,16 @@ run_commit_check() {
 }
 
 run_check() {
-  local head out rc suites miss s hit
+  local head out rc suites miss s hit edits
   checked_word=checked
-  [ "$no_check" -eq 0 ] || return 0
   head="$(git rev-parse HEAD)"
+  # No option stands in for the pipeline: with --no-check and --check too, what lands needs its green pipeline.
+  if [ "$noland" -eq 0 ] && check_pipeline_on; then
+    check_pass_valid "$head" || { echo "catch-up: ${CHECK_PASS_WHY#*: }" >&2; return 1; }
+    edits="$("$(kit_tool "$LIB_PIPELINE_TOOL")" edits "$head" 2>/dev/null)" || { echo "catch-up: what this change edits in the pipeline cannot be told" >&2; return 1; }
+    [ -z "$edits" ] || echo "catch-up: this change edits the pipeline that checks it ($(paste -sd' ' - <<<"$edits")), so its green run proves less. Say so to the owner"
+  fi
+  [ "$no_check" -eq 0 ] || return 0
   if [ -n "$check_cmd" ] && check_pipeline_on; then
     hit="$(FC_CMD="$check_cmd" FC_DIR="$PWD" FC_ROOT="$top" FC_FULL="$("$(kit_tool "$LIB_PIPELINE_TOOL")" refused)" perl "$(kit_tool "$FULL_CHECK")" match)" \
       || { echo "catch-up: the --check command cannot be read" >&2; return 1; }
@@ -322,10 +329,8 @@ run_check() {
     return 0
   fi
   if check_pipeline_on; then
-    if [ "$noland" -eq 1 ]; then checked_word="the pipeline of its request checks it"; return 0; fi
-    check_pass_valid "$head" && return 0
-    echo "catch-up: ${CHECK_PASS_WHY#*: }" >&2
-    return 1
+    [ "$noland" -eq 0 ] || checked_word="the pipeline of its request checks it"
+    return 0
   fi
   if [ -n "$(project_key "$KEY_CHECK")" ]; then
     "$(kit_tool "$TOOL_CHECK_COMMIT")" "$head" || return 1

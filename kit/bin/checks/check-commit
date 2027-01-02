@@ -54,7 +54,8 @@ readonly RESULT_PASS_PIPELINE=pass-pipeline
 readonly REASON_PIPELINE=pipeline
 readonly REASON_SAME_TIME=same-time
 readonly PIPELINE_RED=1
-readonly OPT_ANSWERED=--answered   # check-commit's own call, under the lock
+readonly OPT_ANSWERED=--answered OPT_RECORD=--record   # check-commit's own calls, under the lock
+readonly BY_OTHER=other BY_THIS=this                     # who left the result: another run, or this one
 readonly REASON_CHANGED=changed-during-check
 waited=0
 source "$(dirname "$0")/../lib.sh"
@@ -64,6 +65,11 @@ if [ "${1:-}" = "$OPT_ANSWERED" ]; then
   ! check_marker_valid "$2" "$3" || exit 0
   last="$(check_ledger_last "$2" "$3")" || exit 1
   [ "${last#* }" -gt "$4" ] 2>/dev/null; exit
+fi
+# --record SHA IDENTITY EXIT: keep the result before the lock goes, so that the next in line finds it.
+if [ "${1:-}" = "$OPT_RECORD" ]; then
+  if [ "$4" -eq 0 ]; then check_pass_record "$2" "$3"; else check_fail_record "$2" "$3"; fi
+  exit
 fi
 [ $# -eq 1 ] || { echo "usage: check-commit SHA" >&2; exit "$EXIT_USAGE"; }
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "check-commit: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
@@ -94,7 +100,7 @@ identity="$(check_identity)" || { log "$RESULT_REFUSED" "$REASON_NO_CHECK_KEY"; 
 record="$(check_marker_file "$head")"
 # pass RESULT [ORIGIN]: record the pass, then exit 0. ORIGIN is the epoch of the ledger pass it copies, which keeps its age.
 pass() {
-  check_pass_record "$head" "$identity" "${2:-}" || { log "$RESULT_FAIL" "$REASON_CHANGED"; echo "check-commit: the tree or the check's inputs changed while the check ran; no pass recorded for $head" >&2; exit 1; }
+  { [ "$1" = "$RESULT_PASS" ] && check_marker_valid "$head" "$identity"; } || check_pass_record "$head" "$identity" "${2:-}" || { log "$RESULT_FAIL" "$REASON_CHANGED"; echo "check-commit: the tree or the check's inputs changed while the check ran; no pass recorded for $head" >&2; exit 1; }
   log "$1"; echo "check-commit: $head passed"; exit 0
 }
 if check_marker_valid "$head" "$identity"; then log "$RESULT_PASS_RECORDED"; echo "check-commit: $head passed before ($(head -n 1 "$record"))"; exit 0; fi
@@ -103,13 +109,18 @@ if origin="$(check_ledger_pass_epoch "$head" "$identity")"; then pass "$RESULT_P
 passed="$(project_key "$KEY_CHECK_PASSED")"
 if [ -n "$passed" ] && (cd "$top" && sh -c "$passed" >/dev/null 2>&1); then pass "$RESULT_PASS_ADAPTER"; fi
 cd "$top" || exit "$EXIT_USAGE"
-# The file says that this run took the answer of another one, which ended while it waited for the lock.
+# The file says whose result is recorded: that of another run, which ended while this one waited for the lock, or of this one.
 answered="$(mktemp)" || { log "$RESULT_REFUSED"; echo "check-commit: cannot make a temp file" >&2; exit "$EXIT_USAGE"; }
 trap 'rm -f "$answered"' EXIT
 self="$(cd "$(dirname "$0")" && pwd)/check-commit"
 ask="$(printf '%q ' bash "$self" "$OPT_ANSWERED" "$head" "$identity" "${AGENT_KIT_LEDGER_NOW:-$(date +%s)}")"
-check_lock_run "if $ask 2>/dev/null; then echo 1 >'$answered'; exit 0; fi
-$cmd"; check_rc=$?
+keep="$(printf '%q ' bash "$self" "$OPT_RECORD" "$head" "$identity")"
+check_lock_run "if $ask 2>/dev/null; then echo $BY_OTHER >'$answered'; exit 0; fi
+(
+$cmd
+); rc=\$?
+$keep \$rc; echo $BY_THIS >'$answered'
+exit \$rc"; check_rc=$?
 waited="$LIB_LOCK_WAITED"
 if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then
   check_fail_record "$head" "$identity"
@@ -118,7 +129,8 @@ if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then
   exit 1
 fi
 [ "$LIB_LOCK_FAILED" -eq 0 ] || { log "$RESULT_REFUSED" "$LIB_LOCK_REASON"; exit "$EXIT_USAGE"; }
-if [ -s "$answered" ]; then
+by="$(cat "$answered")"
+if [ "$by" = "$BY_OTHER" ]; then
   if check_marker_valid "$head" "$identity"; then log "$RESULT_PASS_RECORDED"; echo "check-commit: $head passed before ($(head -n 1 "$record"))"; exit 0; fi
   if origin="$(check_ledger_pass_epoch "$head" "$identity")"; then pass "$RESULT_PASS_LEDGER" "$origin"; fi
   log "$RESULT_FAIL" "$REASON_SAME_TIME"
@@ -126,7 +138,7 @@ if [ -s "$answered" ]; then
   exit 1
 fi
 if [ "$check_rc" -eq 0 ]; then pass "$RESULT_PASS"; fi
-check_fail_record "$head" "$identity"
+[ "$by" = "$BY_THIS" ] || check_fail_record "$head" "$identity"
 log "$RESULT_FAIL"
 echo "check-commit: the check failed on $head" >&2
 exit 1

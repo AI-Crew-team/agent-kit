@@ -143,7 +143,9 @@ ask_problem() {
   fi
   git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$dir" fetch -q "$LIB_ORIGIN" 2>/dev/null || true
   git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || { echo "$cr: its head ${head:0:$LIB_SHORT_SHA} is not in $dir. Next step, you: fetch it there, then run ask again"; return 0; }
-  if (cd "$dir" && check_pipeline_on); then
+  # A request into another branch, such as an item's integration branch, is no landing: the request that takes that branch on is asked.
+  local into; into="$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+  if (cd "$dir" && check_pipeline_on && { [ -z "$into" ] || [[ " $named " == *" $into "* || "$(check_pipeline_dev_ref)" == "$LIB_ORIGIN_REFS$into" ]]; }); then
     local why; why="$(cd "$dir" && "$(kit_tool "$LIB_PIPELINE_TOOL")" passed "$head" 2>&1)" ||
       { echo "$cr: ${why#*: }"; return 0; }
   fi

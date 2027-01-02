@@ -38,11 +38,19 @@ gitlab "$(head_of)" running check-code=running
 at "catch-up --no-land merges and runs nothing" 0 "the pipeline of its request checks it" "$bin/landing/catch-up" develop --no-land
 before="$(git -C "$P" rev-parse develop)"
 at "catch-up that lands needs the pipeline of the merge" "$RED" "nothing landed" "$bin/landing/catch-up" develop --land ff
+for option in --no-check "--check true"; do
+  # shellcheck disable=SC2086  # an option and its value
+  at "catch-up $option does not replace the pipeline" "$RED" "nothing landed" "$bin/landing/catch-up" develop --land ff $option
+done
 check "nothing landed" "$before" "$(git -C "$P" rev-parse develop)"
 for c in "sh scripts/check.sh" "cd web && sh scripts/part.sh" "make all" "bash -c 'sh scripts/check.sh'"; do
   at "catch-up --check is the full check: $c" "$RED" "full check" "$bin/landing/catch-up" develop --no-land --check "$c"
 done
 at "catch-up --check with another command goes on" 0 "" "$bin/landing/catch-up" develop --no-land --check "true"
+
+put .gitlab-ci.yml "jobs: fake"; save "ci: edit"; gitlab "$(head_of)" success check-code=success check-web=success
+at "a landing names the edited pipeline" 0 "edits the pipeline that checks it (.gitlab-ci.yml)" env -u CLAUDECODE "$bin/landing/catch-up" develop --land ff
+check "it landed" "$(head_of)" "$(git -C "$P" rev-parse develop)"
 
 # --- test-first and check-changed ------------------------------------------------------------------------------------------------------
 tests_commit() { put web/b.test.sh "[ -e b.txt ]"; git -C "$P" add -A; git -C "$P" commit -q -m "test: b" -m "Stage: test"; }
@@ -62,12 +70,16 @@ put web/b.test.sh false; save "test: broken"; at "check-changed: a failing test"
 project; put docs/a.md b; save "docs: b"; at "a change no command covers" 0 "the pipeline of the request checks it" "$bin/checks/check-changed" HEAD --base origin/develop
 project '.check_pipeline.focused = []'; tests_commit; at "--red with nothing to run proves nothing" "$REFUSED" "covers" "$bin/gates/test-first" --red --base origin/develop
 project '.static_checks = "cd web; sh scripts/part.sh"'; tests_commit; at "static_checks that is the full check" "$REFUSED" "full check" "$bin/gates/test-first" --red --base origin/develop
+project '.check_pipeline.focused[0].run = "touch left.txt; sh ../scripts/some.sh {files}"'; put web/b.test.sh true; git -C "$P" add -A; git -C "$P" commit -q -m "test: b" -m "Stage: test"
+at "--red: passing tests that leave a file are not red" "$REFUSED" "proved nothing" "$bin/gates/test-first" --red --base origin/develop
 narrow() {   # narrow LABEL RUN TEXT: a focused command that is not narrow is refused
   project ".check_pipeline.focused[0] = {paths: [\"web/**\"], run: \"$2\"}"; tests_commit
   at "$1" "$REFUSED" "$3" "$bin/checks/check-changed" HEAD --base origin/develop
 }
 narrow "a command without the files" "sh scripts/some.sh" "takes no {files}"
 narrow "the files glued to a word" "sh scripts/some.sh x{files}" "takes no {files}"
+project '.check = "runner" | .check_pipeline.focused[0].run = "runner {files}"'; printf '#!/bin/sh\nfor f in "$@"; do sh "$f" || exit 1; done\n' >"$tmp/fakebin/runner"; chmod +x "$tmp/fakebin/runner"
+put 'web/a&b.test.sh' true; put "web/it's.test.sh" true; save "test: names"; at "the check's own runner on the changed files, with odd names" 0 "passed its focused commands" "$bin/checks/check-changed" HEAD --base origin/develop
 narrow "the check with the files behind it" "sh scripts/check.sh {files}" "runs the full check"
 narrow "the check in front of the files" "sh scripts/check.sh && echo {files}" "runs the full check"
 narrow "a local name of the check" "make all # {files}" "runs the full check"

@@ -296,14 +296,14 @@ advance() {
       esac ;;
     "$CHECK_PASSED") do_merge "$id" ;;
     "$CHECK_MERGE")
-      check_outcome "$R_merge" "$PWT"; rc=$?
+      check_outcome "$R_merge" "$PWT" "$R_before"; rc=$?
       case "$rc" in
         "$OUTCOME_PASSED") merged "$id" ;;
         "$OUTCOME_FAILED") undo_merge "$id" ;;
         "$OUTCOME_UNRUN")
           if [ "$(branch_tip "$PARENT")" != "$R_merge" ]; then undo_merge "$id"
           else rec_set "$id" check_run ""; die "the check of the merge of slice $id could not run: $CHECK_SAID"; fi ;;
-        "$OUTCOME_LOST") require_parent_worktree; start_check "$id" "$R_merge" "$PWT" "$CHECK_MERGE" ;;
+        "$OUTCOME_LOST") require_parent_worktree; start_check "$id" "$R_merge" "$PWT" "$CHECK_MERGE" "$R_before" ;;
       esac ;;
     "$CHECK_REPAIR") recheck "$id" ;;
   esac

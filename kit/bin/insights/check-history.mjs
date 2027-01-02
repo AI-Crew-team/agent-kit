@@ -52,7 +52,8 @@ if (opts.sinceMs === undefined) opts.sinceMs = Date.now() - DEFAULT_SINCE_DAYS *
 const LABELS = Object.values(Label);
 const PASSED = 'passed';
 const NOTHING_RUNS = 'nothing runs here';
-const classify = (t) => (t.includes(NOTHING_RUNS) ? Label.PIPELINE
+const PIPELINE_RED = 'did not pass';
+const classify = (t) => (t.includes(NOTHING_RUNS) ? (t.includes(PIPELINE_RED) ? Label.FAIL : Label.PIPELINE)
   : t.includes('passed before') ? Label.PASS_RECORDED
   : t.includes(PASSED) ? Label.PASS
   : t.includes('the check failed') ? Label.FAIL

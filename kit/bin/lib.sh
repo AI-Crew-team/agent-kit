@@ -1423,13 +1423,16 @@ check_pipeline_dev_ref() {
 
 # check_pipeline_adapter: the adapter whose `check_pipeline` counts: the one committed on origin's development branch, as
 # last fetched, so a branch, an edit here or $AGENT_KIT_PROJECT cannot drop or change the key. Only when none is committed
-# there, the adapter in use, and then only one outside the worktree (private/agent-kit.json), which no branch holds.
+# there, private/agent-kit.json of the main folder, which no branch holds; and without that one, the adapter in use when it
+# is outside the worktree.
 check_pipeline_adapter() {
-  local top config ref
+  local top config ref common
   ref="$(check_pipeline_dev_ref)"
   if GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref:$LIB_ADAPTER_FILE" 2>/dev/null; then git cat-file blob "$ref:$LIB_ADAPTER_FILE"; return; fi
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
-  config="$(project_config)"
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  config="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
+  [ -f "$config" ] || config="$(project_config)"
   [ -n "$config" ] && [ "$config" != "$top/$LIB_ADAPTER_FILE" ] || return 1
   cat "$config"
 }

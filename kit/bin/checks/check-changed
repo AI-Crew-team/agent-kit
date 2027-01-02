@@ -15,15 +15,21 @@
 #   --recorded   run nothing: exit 0 when that pass is recorded, else 1
 #   --need       exit 2 when no entry matches a changed file (test-first --red: nothing ran, so nothing is proven). Without it
 #                that is a pass, and the files that no entry covers are named.
-# Exit 0 passed, 1 a command failed, 2 nothing was proven (usage, a setting that cannot be used, the limit, no lock).
+# Exit 0 passed, 1 a command failed, 2 nothing was proven (usage, a setting that cannot be used, the limit, no lock,
+#   commands that passed and left the tree changed).
 set -uo pipefail
 # shellcheck source=../lib.sh
 source "$(dirname "$0")/../lib.sh"
-readonly TOOL=check-changed EXIT_USAGE=2 HELP_LINES='2,22p' OPTION_WORDS=2
+readonly TOOL=check-changed EXIT_USAGE=2 HELP_LINES='2,19p' OPTION_WORDS=2
 readonly FOCUSED_DIR=agent-kit/focused FOCUSED_POLICY=1 FOCUSED_LIMIT=600
 readonly FILES_WORD='{files}' DIRS_WORD='{dirs}'
 die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
-quoted() { printf " '%s'" "${1//\'/\'\\\'\'}"; }   # for sh, which has no $'...'
+# filled TEXT WORD VALUE: TEXT with VALUE for each WORD. No pattern substitution: bash 5.2 reads an & in VALUE there.
+filled() {
+  local rest="$1" done=""
+  while [[ "$rest" == *" $2 "* ]]; do done+="${rest%%" $2 "*} $3 "; rest=" ${rest#*" $2 "}"; done
+  printf '%s' "$done$rest"
+}
 
 rev="" base="" need=0 recorded=0
 while [ $# -gt 0 ]; do
@@ -65,13 +71,13 @@ for ((i = 0; i < entries; i++)); do
     covered+="$n "
     if [ -n "$dir" ]; then [[ "$file" == "$dir"/* ]] || die "$file is not in the dir $dir of its focused entry"; file="${file#"$dir"/}"; fi
     case "$file" in -*) file="./$file" ;; esac
-    names+="$(quoted "$file")"
+    names+=" $(shell_quoted "$file")"
     case "$file" in */*) folder="./${file%/*}" ;; *) folder=. ;; esac
-    [[ "$seen" == *$'\n'"$folder"$'\n'* ]] || { seen+="$folder"$'\n'; folders+="$(quoted "$folder")"; }
+    [[ "$seen" == *$'\n'"$folder"$'\n'* ]] || { seen+="$folder"$'\n'; folders+=" $(shell_quoted "$folder")"; }
   done
   [ -n "$names" ] || continue
-  run=" $run "; run="${run// $FILES_WORD / $names }"; run="${run// $DIRS_WORD / $folders }"
-  commands+=("(cd$(quoted "./$dir") && $run
+  run="$(filled " $run " "$FILES_WORD" "$names")"; run="$(filled "$run" "$DIRS_WORD" "$folders")"
+  commands+=("(cd $(shell_quoted "./$dir") && $run
 )")
 done
 for n in ${files[@]+"${!files[@]}"}; do [[ "$covered" == *" $n "* ]] || uncovered+="${uncovered:+, }${files[$n]}"; done
@@ -100,6 +106,6 @@ exit \$rc"; rc=$?
 if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then die "the focused commands were stopped after $limit seconds: they are wider than a narrow run. Nothing was proven"; fi
 [ "$LIB_LOCK_FAILED" -eq 0 ] || exit "$EXIT_USAGE"
 if [ "$rc" -ne 0 ]; then echo "$TOOL: a focused command failed on ${head:0:$LIB_SHORT_SHA}" >&2; exit 1; fi
-[ "$(git rev-parse HEAD)" = "$head" ] && tree_clean || { echo "$TOOL: the tree changed while the commands ran; no pass recorded" >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$head" ] && tree_clean || { echo "$TOOL: the tree changed while the commands ran; no pass recorded. A command that leaves files behind needs them ignored or removed" >&2; exit "$EXIT_USAGE"; }
 mkdir -p "$(dirname "$record")" && printf '%s\n' "${AGENT_KIT_LEDGER_NOW:-$(date +%s)}" >"$record.$$" && mv -f "$record.$$" "$record" || die "the pass could not be recorded"
 echo "$TOOL: ${head:0:$LIB_SHORT_SHA} passed its focused commands"

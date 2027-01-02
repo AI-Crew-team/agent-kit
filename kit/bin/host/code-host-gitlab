@@ -457,6 +457,8 @@ cmd_pipeline() {   # pipeline REF: the newest pipeline on the branch REF as {sta
 # Fields confirmed against gitlab.com (2 Jan 2027): GET /projects/:id/repository/commits/:sha/merge_requests answers the requests
 # that hold the commit, each with its head `sha`, its projects and its target; GET .../merge_requests/:iid/pipelines and
 # GET /projects/:id/pipelines?sha= answer id, sha, ref, status, source, created_at and web_url, newest first.
+# A change of the target leaves a system note: "changed target branch from ...", or "deleted the X branch. This merge request
+# now targets the Y branch" when GitLab itself moved the request (that one is from its source, not seen live).
 # A merged-results pipeline has the sha of its merge commit, so it counts for the head only as a parent of that commit.
 # shellcheck disable=SC2016  # $vars below are jq's
 readonly PIPELINE_ROW='
@@ -472,7 +474,7 @@ pipeline_jobs() {   # pipeline_jobs ID: the latest run of each job
 }
 
 cmd_commit_pipelines() {   # commit-pipelines SHA: the newest pipeline of each request and branch for that commit
-  local sha="${1:-}" requests request iid pipelines newest jobs notes moved rows="" refs ref
+  local sha="${1:-}" requests request iid pipelines newest commit jobs notes moved rows="" refs ref
   [[ "$sha" =~ $FULL_COMMIT_SHA ]] || die "usage: commit-pipelines SHA (the full commit)"
   origin
   requests="$(api "$P/repository/commits/$sha/merge_requests?per_page=$PER_PAGE")" || exit $?
@@ -483,11 +485,13 @@ cmd_commit_pipelines() {   # commit-pipelines SHA: the newest pipeline of each r
     newest="$(jq -c '[.[] | select(.source == "merge_request_event")] | max_by(.id) // empty' <<<"$pipelines")"
     [ -n "$newest" ] || continue
     if [ "$(jq -r .sha <<<"$newest")" != "$sha" ]; then
-      api "$P/repository/commits/$(jq -r .sha <<<"$newest")" | jq -e --arg s "$sha" '(.parent_ids // []) | index($s)' >/dev/null || continue
+      commit="$(api "$P/repository/commits/$(jq -r .sha <<<"$newest")")" || exit $?   # no answer is not "another commit's"
+      jq -e '.parent_ids | type == "array"' <<<"$commit" >/dev/null || die "cannot read the commit of the pipeline of !$iid" "$EXIT_FAILED"
+      jq -e --arg s "$sha" '.parent_ids | index($s)' <<<"$commit" >/dev/null || continue
     fi
     jobs="$(pipeline_jobs "$(jq -r .id <<<"$newest")")" || exit $?
     notes="$(every_page "$P/merge_requests/$iid/notes?per_page=$PER_PAGE")" || exit $?
-    moved="$(jq --argjson p "$newest" "$UTC_DEF"'any(.[]; .system and ((.body // "") | startswith("changed target branch")) and (.created_at | utc) >= ($p.created_at | utc))' <<<"$notes")"
+    moved="$(jq --argjson p "$newest" "$UTC_DEF"'any(.[]; .system and ((.body // "") | startswith("changed target branch") or contains("merge request now targets")) and (.created_at | utc) >= ($p.created_at | utc))' <<<"$notes")"
     rows+="$(jq -nc --argjson p "$newest" --argjson jobs "$jobs" --arg sha "$sha" --arg source request \
       --argjson fork "$(jq '.source_project_id != .target_project_id' <<<"$request")" --argjson targets "$(jq -c '[.target_branch]' <<<"$request")" \
       --argjson retargeted "$moved" "$PIPELINE_ROW")"$'\n' || die "cannot read the pipeline of !$iid" "$EXIT_FAILED"

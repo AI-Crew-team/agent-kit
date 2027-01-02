@@ -37,11 +37,16 @@ green; echo '[]' >"$FAKE/gl_merge_requests_${REQUEST}_pipelines"; gate "no pipel
 green; change "gl_merge_requests_${REQUEST}_pipelines" --arg o "$OTHER_SHA" '.[0].sha = $o'
 echo '{"parent_ids": []}' >"$FAKE/gl_repository_commits_$OTHER_SHA"; gate "the pipeline of another commit" "$NOT_YET"
 echo "{\"parent_ids\": [\"$sha\"]}" >"$FAKE/gl_repository_commits_$OTHER_SHA"; gate "a merged-results pipeline of the head" "$GREEN"
+change "gl_merge_requests_${REQUEST}_pipelines" '.[0].status = "failed"'; rm "$FAKE/gl_repository_commits_$OTHER_SHA"
+jq -n --arg s "$sha" --argjson id "$BRANCH_PIPELINE" --arg at "$BEGAN" '[{id: $id, sha: $s, ref: "fix/1-x", status: "success", source: "push", created_at: $at, web_url: "u"}]' >"$FAKE/gl_pipelines"
+jobs_json check-code=success check-web=success >"$FAKE/gl_pipelines_${BRANCH_PIPELINE}_jobs"; gate "a red merged-results pipeline whose commit cannot be read" "$NOT_YET" "does not answer"
 green; change "gl_repository_commits_${sha}_merge_requests" --arg o "$OTHER_SHA" '.[0].sha = $o'; gate "a request that has moved on" "$NOT_YET"
 green; change "gl_repository_commits_${sha}_merge_requests" --argjson f "$FORK_ID" '.[0].source_project_id = $f'; gate "a fork's" "$NOT_YET" "only a fork"
 green; change "gl_repository_commits_${sha}_merge_requests" '.[0].target_branch = "feat/side"'; gate "a request into another branch" "$NOT_YET" "does not go into"
 green; change "gl_merge_requests_${REQUEST}_notes" --arg at "$AFTER" '[{system: true, body: "changed target branch from `a` to `develop`", created_at: $at}]'
 gate "the target changed after the pipeline" "$NOT_YET" "another target"
+green; change "gl_merge_requests_${REQUEST}_notes" --arg at "$AFTER" '[{system: true, body: "deleted the `a` branch. This merge request now targets the `develop` branch", created_at: $at}]'
+gate "GitLab itself changed the target after the pipeline" "$NOT_YET" "another target"
 change "gl_merge_requests_${REQUEST}_notes" --arg at "$BEFORE" '.[0].created_at = $at'; gate "the target changed before the pipeline" "$GREEN"
 green; change "gl_merge_requests_${REQUEST}_pipelines" --argjson id "$BRANCH_PIPELINE" '. + [.[0] | .id = $id | .status = "running"]'
 echo '[]' >"$FAKE/gl_pipelines_${BRANCH_PIPELINE}_jobs"; gate "a newer pipeline of the same commit runs" "$NOT_YET" "not finished"
@@ -76,6 +81,13 @@ adapter '.code_host.driver = "echo []"' >"$P/agent-kit.json"; save "chore: a dri
 gitlab "$sha" success check-code=success; gate "a driver of the branch is not asked" "$NOT_YET" "check-web"
 adapter 'del(.check_pipeline)' >"$tmp/other.json"
 AGENT_KIT_PROJECT="$tmp/other.json" gate "another adapter in the environment" "$NOT_YET" "check-web"
+# an adapter that is not in the repository: the private one counts, whatever the branch or the environment says
+project; git -C "$P" checkout -q develop; git -C "$P" rm -q agent-kit.json; printf 'private/\n' >"$P/.gitignore"; save "chore: no adapter"
+git -C "$P" push -q origin develop develop:main 2>/dev/null; git -C "$P" fetch -q origin
+mkdir "$P/private"; adapter >"$P/private/agent-kit.json"; git -C "$P" checkout -q -B fix/1-x develop
+adapter 'del(.check_pipeline)' >"$P/agent-kit.json"; put web/b.txt b; save "chore: an adapter of its own"; sha="$(head_of)"
+gitlab "$sha" success check-code=success; gate "private adapter, another on the branch" "$NOT_YET" "check-web"
+AGENT_KIT_PROJECT="$tmp/other.json" gate "private adapter, another in the environment" "$NOT_YET" "check-web"
 edits() { (cd "$P" && "$cp_tool" edits HEAD); }
 project; put web/b.txt b; save "feat: b"; check "no edit of the pipeline" "" "$(edits)"
 for f in .gitlab-ci.yml web/.gitlab-ci.yml .github/workflows/x.yml scripts/ci/x.sh; do
@@ -83,7 +95,8 @@ for f in .gitlab-ci.yml web/.gitlab-ci.yml .github/workflows/x.yml scripts/ci/x.
 done
 project; adapter '.check_pipeline.jobs = ["check-code"]' >"$P/agent-kit.json"; save "chore: fewer jobs"; check "an edit of the setting is named" agent-kit.json "$(edits)"
 project; adapter '.title = "x"' >"$P/agent-kit.json"; save "chore: title"; check "another key of the adapter is not" "" "$(edits)"
-for bad in '.check_pipeline = true' '.check_pipeline.jobs = []' '.check_pipeline.jobs[1].when = []' '.check_pipeline.jbos = ["x"]'; do
+for bad in '.check_pipeline = true' '.check_pipeline.jobs = []' '.check_pipeline.jobs[1].when = []' '.check_pipeline.jbos = ["x"]' \
+  '.check_pipeline.jobs[1].when = ["web/*.{ts,txt}"]' '.check_pipeline.jobs[1].when = ["web/[ab].txt"]' '.check_pipeline.jobs[1].when = ["web/**", "!web/b.txt"]' '.check_pipeline.definition = ["{a,b}/**"]'; do
   project "$bad"; gitlab "$(head_of)" success check-code=success check-web=success; gate "a setting that cannot be used: $bad" "$NOT_YET" "cannot be used"
 done
 
@@ -110,6 +123,7 @@ ok_github; change gh_actions_runs --arg o "$OTHER_SHA" '.workflow_runs[0].head_s
 ok_github; change gh_actions_runs '.workflow_runs[0].event = "workflow_dispatch"'; gate "github: started by hand" "$NOT_YET"
 ok_github; change "gh_commits_${sha}_pulls" '.[0].base.ref = "side"'; gate "github: into another branch" "$NOT_YET"
 ok_github; change "gh_issues_${REQUEST}_events" --arg at "$AFTER" '[{event: "base_ref_changed", created_at: $at}]'; gate "github: retargeted" "$NOT_YET" "another target"
+ok_github; change "gh_issues_${REQUEST}_events" --arg at "$AFTER" '[{event: "automatic_base_change_succeeded", created_at: $at}]'; gate "github: retargeted by GitHub" "$NOT_YET" "another target"
 ok_github; : >"$FAKE/down"; gate "github: no answer" "$NOT_YET"; rm "$FAKE/down"
 [ "$fails" -eq 0 ] && echo "gate: all tests pass"
 exit "$fails"

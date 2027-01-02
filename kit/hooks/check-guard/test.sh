@@ -57,6 +57,34 @@ denies 'cd go && sh scripts/check'
 denies "sh $p/go/scripts/check -complete"
 denies "cd $p/web && pnpm check" "$tmp"
 denies "cd $p && git status && task check" "$plain"
+# --- options anywhere, a shell option with a value, a folder only the shell knows, a file or filter that narrows nothing ---
+denies 'task -s check'
+denies 'task check package.json'
+denies 'pnpm run --silent check' "$p/web"
+denies 'npm run -s check' "$p/web"
+denies 'bash -euo pipefail scripts/lint.sh . && bash -eu -o pipefail scripts/check.sh && node --test'
+denies "bash -euo pipefail -c 'task check'"
+denies 'cd "$(git rev-parse --show-toplevel)" && task check' "$p/web"
+denies 'cd "$SOMEWHERE" && task check'
+denies 'sh "$(git rev-parse --show-toplevel)/go/scripts/check"'
+denies 'sh "$PWD/go/scripts/check"'
+denies 'cd scripts && bash lint.sh . && bash check.sh && node --test'
+denies 'sh go/scripts/check web/src/a.spec.ts'
+denies 'pnpm test package.json' "$p/web"
+denies 'pnpm test -t ""' "$p/web"
+# --- a check that runs in two folders, and single commands with options ---
+make_repo "$tmp/two" '{"check_pipeline": {"jobs": ["check"], "local": ["make check", "go test ./..."]}, "check": "npm run lint && (cd web && npm test)", "environments": {"dev": {"branch": "develop"}}}'
+denies 'npm run lint && (cd web && npm test)' "$tmp/two"
+denies 'cd web && npm test; cd .. && npm run lint' "$tmp/two"
+JOBS=4
+for c in "make -j$JOBS check" "make -j $JOBS check" 'make -s check' 'make -C . check' 'make check -k' 'go test -v ./...' 'go test -race ./...' 'go test -count=1 ./...' 'go test -run "" ./...'; do denies "$c" "$tmp/two"; done
+silent 'go test -run TestOne ./...' "$tmp/two"; silent 'go test ./one' "$tmp/two"; silent 'make build' "$tmp/two"
+# what names one test, one folder or another target is narrow; a package script of several commands is not narrowed
+make_repo "$tmp/py" '{"check_pipeline": {"jobs": ["check"], "local": ["make", "task", "cargo test", "pnpm lint && pnpm test", "pnpm verify"]}, "check": "pytest", "environments": {"dev": {"branch": "develop"}}}'
+mkdir -p "$tmp/py/tests/login"; echo x >"$tmp/py/tests/test_a.py"; echo '{"scripts": {"test": "vitest run", "lint": "eslint", "verify": "pnpm lint && pnpm test"}}' >"$tmp/py/package.json"
+for c in 'pytest' 'pytest -x' 'pytest tests' 'pytest .' 'pytest -k ""' 'make' "make -j $JOBS" 'make CC=gcc' 'task -s' 'cargo test' 'cargo test --release' 'pnpm lint; pnpm test' 'pnpm verify tests/test_a.py'; do denies "$c" "$tmp/py"; done
+for c in 'pytest tests/test_a.py::test_b' 'pytest tests/login' 'pytest -k login' 'make dev' 'task dev' 'cargo test login' 'pnpm lint && pnpm test tests/test_a.py'; do silent "$c" "$tmp/py"; done
+silent 'npm run lint' "$tmp/two"; silent "cd $plain && npm run lint; cd web && npm test" "$tmp/two"
 # --- no branch and no edit turns it off ---
 git -C "$p" checkout -q -b fix/1-x; printf '{%s' "$rest" >"$p/agent-kit.json"; git -C "$p" commit -q -am "chore: drop the setting"
 denies 'task check'

@@ -21,7 +21,7 @@
 set -uo pipefail
 # shellcheck source=../lib.sh
 source "$(dirname "$0")/../lib.sh"
-readonly TOOL=check-pipeline EXIT_RED=1 EXIT_USAGE=2 EXIT_NO_RESULT=3 EXIT_OFF=1 HELP_LINES='2,23p'
+readonly TOOL=check-pipeline EXIT_RED=1 EXIT_USAGE=2 EXIT_NO_RESULT=3 EXIT_OFF=1 HELP_LINES='2,20p'
 readonly REV_ARGS=2 TIP_FIELD=1
 readonly DRIVERS=' github gitlab '
 readonly PIPELINE_FILES='[".gitlab-ci.yml", "**/.gitlab-ci.yml", ".gitlab/**", ".github/workflows/**", ".github/actions/**"]'
@@ -31,12 +31,15 @@ readonly CHECK_KEYS='["check","check_passed","check_inputs","check_pipeline","en
 readonly VALID='
   def texts: type == "array" and length > 0 and all(.[]; type == "string" and test("\\S"));
   def maybe_texts: . == null or texts;
+  # Forms that glob_to_regex reads as plain characters: such a rule would match nothing, and its job would look unneeded.
+  def globs: texts and all(.[]; test("[{}\\[\\]\\\\]|^!") | not);
+  def maybe_globs: . == null or globs;
   type == "object" and ((keys - ["jobs", "definition", "local", "focused"]) == [])
   and (.jobs | type == "array" and length > 0 and all(.[]; (type == "string" and test("\\S"))
-       or (type == "object" and ((keys - ["name", "when"]) == []) and (.name | type == "string" and test("\\S")) and (.when | texts))))
-  and (.definition | maybe_texts) and (.local | maybe_texts)
+       or (type == "object" and ((keys - ["name", "when"]) == []) and (.name | type == "string" and test("\\S")) and (.when | globs))))
+  and (.definition | maybe_globs) and (.local | maybe_texts)
   and (.focused == null or (.focused | type == "array" and all(.[]; type == "object" and ((keys - ["paths", "run", "dir"]) == [])
-       and (.paths | texts) and (.run | type == "string") and (.dir == null or (.dir | type == "string")))))'
+       and (.paths | globs) and (.run | type == "string") and (.dir == null or (.dir | type == "string")))))'
 
 usage() { echo "usage: $TOOL passed REV | edits REV | setting | refused" >&2; exit "$EXIT_USAGE"; }
 none() { echo "$TOOL: $*" >&2; exit "$EXIT_NO_RESULT"; }
@@ -66,7 +69,7 @@ live() {
   if [ -n "$LOCAL_ADAPTER" ]; then ADAPTER="$(check_pipeline_adapter)"; else ADAPTER="$(git cat-file blob "$TIP:$LIB_ADAPTER_FILE" 2>/dev/null)"; fi
   SETTING="$(jq -c '.check_pipeline // empty' <<<"$ADAPTER" 2>/dev/null)"
   [ -n "$SETTING" ] || none "$DEV on origin no longer has check_pipeline in $LIB_ADAPTER_FILE. Run git fetch, then try again"
-  jq -e "$VALID" <<<"$SETTING" >/dev/null 2>&1 || none "check_pipeline in $LIB_ADAPTER_FILE on $DEV cannot be used: compare it with kit-docs/check-pipeline.md"
+  jq -e "$VALID" <<<"$SETTING" >/dev/null 2>&1 || none "check_pipeline in $LIB_ADAPTER_FILE on $DEV cannot be used: compare it with kit-docs/check-pipeline.md (a glob takes no {a,b}, [ab], \\ or leading !)"
   BASE="$(git merge-base "$TIP" "$SHA" 2>/dev/null)" && CHANGED="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" "$SHA")" \
     || none "${SHA:0:$LIB_SHORT_SHA} cannot be compared with $DEV"
 }

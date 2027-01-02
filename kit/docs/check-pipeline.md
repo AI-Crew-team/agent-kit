@@ -22,14 +22,16 @@ Most teams run the project's full check in a pipeline for every pull or merge re
 
 | Key | Holds |
 |---|---|
-| `jobs` | required: the pipeline's jobs that make the full check, each by its exact name on the host. A plain name is needed for every commit. With `when`, the job is needed when a changed file matches one of the globs. Copy the globs from the path rule of the job itself. `["**"]` is for a job that runs for every request but not on the development branch |
+| `jobs` | required: the pipeline's jobs that make the full check, each by its exact name on the host. A plain name is needed for every commit. With `when`, the job is needed when a changed file matches one of the globs. Take the globs from the path rule of the job itself. `["**"]` is for a job that runs for every request but not on the development branch |
 | `definition` | globs of files that decide what the pipeline does, beside the usual ones (`.gitlab-ci.yml` in any folder, `.gitlab/`, `.github/workflows/`, `.github/actions/`) |
-| `local` | other commands that are the full check or most of it, such as a task runner's name for it. `check` and every part's `check` are known already |
+| `local` | other commands that are the full check or most of it, such as a task runner's name for it. They are refused in every folder of the repository. `check` and every part's `check` are known already |
 | `focused` | the narrow commands for a commit in between. `paths` picks the changed files an entry is for, `dir` is where it runs, `{files}` and `{dirs}` become those files and their folders, as words of their own |
+
+In a glob, `**` is any depth, `*` stays within one folder and `?` is one character. Write `{a,b}` as two globs, and leave out `[ab]`, a backslash and a leading `!`: with one of these the whole setting cannot be used, because a rule that matches nothing would make its job look unneeded.
 
 It works with the built-in GitHub and GitLab drivers. Without the key, a project works as before.
 
-**Where it is read.** From `agent-kit.json` on the development branch of origin, never from the branch at hand, so a change cannot drop or weaken it for itself. It applies once the change that adds it is merged. A value that cannot be used lets nothing pass and starts nothing.
+**Where it is read.** From `agent-kit.json` on the development branch of origin, never from the branch at hand, so a change cannot drop or weaken it for itself. A project that keeps its adapter out of the repository has it in `private/agent-kit.json` of the main folder, and then only that file counts. It applies once the change that adds it is merged. A value that cannot be used lets nothing pass and starts nothing.
 
 ## What counts as a pass
 
@@ -42,13 +44,13 @@ It works with the built-in GitHub and GitLab drivers. Without the key, a project
 
 Red and cancelled is exit 1. Running, skipped, missing or a host that does not answer is exit 3: no result yet. One line says which and links the pipeline. There is no override for an outage: while the host is down nothing can merge there, so a local pass would open nothing.
 
-Every gate that wants a pass asks this: `playtest-verdict` (and so `land`, `code-host merge --record` and the hourly merge), `code-host ask`, `catch-up` when it lands, and `check-commit`.
+Every gate that wants a pass asks this: `playtest-verdict` (and so `land`, `code-host merge --record` and the hourly merge), `code-host ask`, `catch-up` when it lands (also with `--no-check` or `--check`), and `check-commit`.
 
 ## What does not run here
 
 - `check-commit` only reads the pipeline. `catch-up --no-land` makes the merge and checks nothing. `open-request` opens the request, which starts the pipeline.
 - `catch-up --check`, `static_checks` and a `focused` command are refused when they are the full check.
-- The `check-guard` hook refuses a typed `check`, a part's `check` and each `local` command. It has no switch. It does not read script files that run the check inside: name those under `local`.
+- The `check-guard` hook refuses a typed `check`, a part's `check` and each `local` command. It has no switch. Added options do not hide the check. A test filter, an existing test file or a folder inside another one after a test runner or a package script makes it a narrow run. After `make`, `task`, a script file, or a package script that is several commands, it does not. The hook does not read script files that run the check inside: name those under `local`.
 
 ## Commits in between
 
@@ -59,8 +61,16 @@ A test commit, a fix or a slice gets the focused commands for the files it chang
 
 Code keeps a narrow run narrow. A command must take `{files}` or `{dirs}`, so it gets only what changed. One that holds the full check is refused. All of them together are stopped after 10 minutes. Their pass never counts as a pass of the full check.
 
+`code-host ask` wants the pass for a request into a branch that `environments` names. One into another branch, such as a slice's into the branch of its item, needs none.
+
+## A release
+
+`/release` needs the pass of the development branch's tip. That commit is often new, made by the last merge. When the project also runs its pipeline on the development branch, that one counts. When it runs only for requests, the tip has no pipeline until the release request is open: `/release` then opens the request first and waits for its pipeline before it asks for the merge. A job whose rule names only requests is missing from the branch's own pipeline, and `"when": ["**"]` allows that on the tip, so the release request's pipeline is the complete one. Before the merge, `check-commit` must pass on the same commit again.
+
+## The full check, once
+
 The full check runs once: as the pipeline of the request into the development branch, on its final head. A new commit there needs a new pipeline. Wait for it with `kit-bin/host/cr-watch <request> --until green`.
 
 ## When a change edits the pipeline
 
-A green run of an edited pipeline proves only what the edit left in. `kit-bin/checks/check-pipeline edits <commit>` lists the pipeline files a change touches, and `agent-kit.json` when a key that decides the check changes. Then `playtest-verdict` wants a line under `## Only you can check` that names each file, the question of `code-host ask` names them, and the hourly merge leaves the request to the owner.
+A green run of an edited pipeline proves only what the edit left in. `kit-bin/checks/check-pipeline edits <commit>` lists the pipeline files a change touches, and `agent-kit.json` when a key that decides the check changes. Then `playtest-verdict` wants a line under `## Only you can check` that names each file, the question of `code-host ask` names them, the hourly merge leaves the request to the owner, and `catch-up` prints them when it lands the change.

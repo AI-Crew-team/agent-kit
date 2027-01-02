@@ -6,8 +6,8 @@
 # Denied, in command position only: the adapter's `check`, a part's `check` and each command under `check_pipeline.local`, read
 # the way bash would (../../bin/checks/full-check.pl): behind env, nice, timeout and other prefixes, in bash -c, eval, a
 # subshell, after `cd` and however a package script is written (`pnpm check`, `npm run check`, `pnpm -C web check`).
-# Silent: everything in a project without the setting; a command that names an existing file or a test filter after the
-# check's words (`pnpm test src/a.spec.ts`); text that only mentions the check; the kit's own tools, which answer for
+# Silent: everything in a project without the setting; a command that names an existing test file or a test filter after the
+# check's words (`pnpm test src/a.spec.ts`, not for make, task or a script file); text that only mentions the check; the kit's own tools, which answer for
 # themselves. A script file that runs the check inside is not read: name its command under `check_pipeline.local`.
 # It has no switch. The setting is read from the development branch on origin as last fetched, so neither an edit here nor a
 # branch turns the refusal off: the project's owner does, by merging a change of agent-kit.json.
@@ -40,7 +40,7 @@ readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $
 
 # The full check of a command: prints the deny, or nothing. It ends with status 0 only with a verdict (guard.sh).
 check() {
-  local fields cmd="" cwd="" dirs dir top full hit=""
+  local fields cmd="" cwd="" dirs dir top tops=$'\n' full hit=""
   guard_rest || exit 1
   fields="$(jq -Rsr "$PAYLOAD_JQ" <<<"$GUARD_PAYLOAD")" || exit 1
   IFS="$UNIT_SEP" read -r -d '' cwd cmd <<<"$fields"
@@ -50,8 +50,10 @@ check() {
   while IFS= read -r dir; do
     [ -n "$dir" ] && [ -d "$dir" ] && cd "$dir" || continue
     top="$(git rev-parse --show-toplevel)" || continue
+    [[ "$tops" != *$'\n'"$top"$'\n'* ]] || continue   # each repository once: its check may run in several folders
+    tops+="$top"$'\n'
     full="$(bash "$PIPELINE" refused)" || continue
-    hit="$(FC_CMD="$cmd" FC_DIR="$cwd" FC_IN="$dir" FC_ROOT="$top" FC_FULL="$full" perl "$READER" match)" || exit 1
+    hit="$(FC_CMD="$cmd" FC_DIR="$cwd" FC_ROOT="$top" FC_FULL="$full" perl "$READER" match)" || exit 1
     [ -z "$hit" ] || break
   done <<<"$dirs"
   [ -n "$hit" ] || return 0

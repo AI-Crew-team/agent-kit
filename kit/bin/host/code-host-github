@@ -566,7 +566,7 @@ cmd_commit_pipelines() {   # commit-pipelines SHA: the newest run of each workfl
   while IFS= read -r number; do
     [ -n "$number" ] || continue
     moved="$(read_list . "repos/$REPO/issues/$number/events?per_page=$PAGE_SIZE")" || exit $?
-    moves="$(jq -c --argjson have "$moves" '$have + [.[] | select(.event == "base_ref_changed") | .created_at]' <<<"$moved")"
+    moves="$(jq -c --argjson have "$moves" '$have + [.[] | select(.event | IN("base_ref_changed", "automatic_base_change_succeeded")) | .created_at]' <<<"$moved")"
   done < <(jq -r '.[].number' <<<"$pulls")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
