@@ -1,9 +1,5 @@
 # Changelog
 
-## v0.0.9
-
-- **Six default tracker statuses replace the previous eight.** New projects and the file and GitHub tracker templates now default to Backlog, To do, In progress, Review, Merged and Done. In the default moments map, `planning-started`, `build-started` and `sent-back` move an item to In progress, `build-finished` moves it to Review, `landed` moves it to Merged, `released` moves it to Done, and `spec-approved` and `release-checked` move nothing. Projects with their own `statuses.txt` or labels keep working unchanged; to move to the new names, add `merged` above `done` in `statuses.txt` (on GitHub, copy the new `github.sh` and run `setup-labels`) and update `tracker.moments`.
-
 ## v0.0.8
 
 - **A chat that hands a task to a new thread leaves its card in Lanify.** When a session opens a T3 Code thread whose first line is `/planning`, `/build` or `/playtest` for a task, a new hook, `thread-leave`, tells the Lanify connector to take that session off the task when its turn ends. It needs a connector that knows the note field `leave`; an older one ignores it. A stage on another task is kept beside the leave as `kept_role`, `kept_task` and `kept_end`, so the connector does not apply it again and its own end still applies. A leave writes no end, and an end for the task left does not reach the session; a call with no session id, or a blank one, writes nothing. In Codex, trust the new hook with `/hooks`.
@@ -76,6 +72,7 @@
 - The README describes what the `spec-guard` hook refuses without naming one code host's commands.
 - Fix: the plan of a small item in `/build` asks for a plain `go`. The skill named no word, so some sessions asked for `go` with the task id.
 - Fix: an answer that settled more than the merge was refused, such as "I approve 9cb74e14, second review yes, merge". `merge-word` now reads "approve" and "I approve" like "approved", with or without the commit, and a yes to another review beside "merge". The commit named has to be the one that merges, or the refusal names both. Naming a commit also ends a running `/auto-ship`, and any other message with a commit and a word such as "yes" or "merge" approves nothing and ends earlier approvals, also when the commit is in a link, a code block or pasted text. An item named with the review has to be the item of that request. "second review no, merge" stays refused. (KIT-44)
+- **Six default tracker statuses replace the previous eight.** New projects and the file and GitHub tracker templates now default to Backlog, To do, In progress, Review, Merged and Done. In the default moments map, `planning-started`, `build-started` and `sent-back` move an item to In progress, `build-finished` moves it to Review, `landed` moves it to Merged, `released` moves it to Done, and `spec-approved` and `release-checked` move nothing. Projects with their own `statuses.txt` or labels keep working unchanged; to move to the new names, add `merged` above `done` in `statuses.txt` (on GitHub, copy the new `github.sh` and run `setup-labels`) and update `tracker.moments`.
 
 ## v0.0.7
 
