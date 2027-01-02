@@ -124,6 +124,8 @@ Owners notice an unneeded button or a wrong flow when they click through it. So 
 
 For an M or L item with two or more slices, line 2 of Run next is replaced by the lines of `kit-bin/slices/parent-command <N>` (step 8).
 
+Waiting variant: before the stop block, run `kit-bin/gates/spec-approved <N>`. When it exits 3 (a project with `feature_docs: shared` whose publication is not verified yet), this check comes before the thread handoff, `parent-command`, a ship command and the autoloop start: do none of them. In place of **Run next** write **Waiting for**, with what the gate's line says is missing, in words. No stage command, no thread, no loop.
+
 ```markdown
 ## planning done: #<N> <title>
 

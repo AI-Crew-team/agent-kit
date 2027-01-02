@@ -5,7 +5,8 @@
 #   scope and, where the tool has a one-slice build, the line for the first slice. --loop says the autoloop runs N.
 #   --tool defaults to claude; --in-t3 gives Codex its slice line.
 #   An XL (its size read as kit/bin/ship/item-size does, a `Size estimate:` aside) walks its build order: the
-#   first child that has not landed gets its ship or build command, or /planning when its spec is not approved. --loop
+#   first child that has not landed gets its ship or build command, or /planning when its spec is not approved, or a line
+#   that says it waits when its publication is not verified (spec-approved exit 3). --loop
 #   changes nothing for an XL.
 #   --after C, for an XL: its child C is ready but not merged yet, so C counts as landed and the first line says so.
 #   While a prerequisite of N in another repository is open (kit/bin/ship/prerequisites), the first line is
@@ -18,7 +19,7 @@ source "$(dirname "$0")/../lib.sh"
 source "$(dirname "$0")/../stages/tracker-lib.sh"
 source "$(dirname "$0")/../ship/prerequisites.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,15p'
+readonly HELP_LINES='2,16p'
 readonly TOOL=parent-command
 readonly USAGE="usage: parent-command N [--loop] [--tool claude|codex|grok|antigravity] [--in-t3] [--after C]"
 readonly OPT_LOOP=--loop OPT_TOOL=--tool OPT_IN_T3=--in-t3 OPT_AFTER=--after
@@ -26,6 +27,7 @@ readonly TOOL_CLAUDE=claude TOOL_CODEX=codex TOOL_GROK=grok TOOL_ANTIGRAVITY=ant
 readonly SIGIL_SLASH=/ SIGIL_DOLLAR='$'
 readonly BUILD_ORDER=build-order LANDED_REFS=landed-refs SPEC_APPROVED=spec-approved
 readonly ORDER_NONE=3
+readonly EXIT_UNVERIFIED=3   # of spec-approved
 readonly PREREQUISITES=prerequisites
 readonly PREREQUISITES_NONE=3
 readonly STATE_OPEN=open
@@ -52,6 +54,8 @@ readonly TEXT_CHILD_BUILD='`%sbuild %s` builds the full scope of #%s, %s.\n'
 readonly TEXT_CHILD_PLAN='`%splanning %s` plans the next child of #%s, %s.\n'
 # prerequisite, name, id
 readonly TEXT_FIRST='First `%s` in %s, then #%s: the same command does both.\n'
+# child, title, id, reason
+readonly TEXT_CHILD_WAIT='#%s, %s, the next child of #%s, waits: %s\n'
 # id
 readonly TEXT_ALL_LANDED='Every child of #%s has landed.\n'
 # child
@@ -133,18 +137,20 @@ full_scope() {
 
 # next_child ID: the lines for the first child of the XL, in ORDER, that has not landed.
 next_child() {
-  local id="$1" child after title approved children="$ORDER"
+  local id="$1" child after title approved why rc children="$ORDER"
   while IFS=$'\t' read -r child _ after title; do
     [ "$child" != "$ready" ] || continue
     "$(kit_tool "$LANDED_REFS")" "$child" >/dev/null 2>&1 </dev/null && continue
     approved=0
-    if "$(kit_tool "$SPEC_APPROVED")" "$child" >/dev/null 2>&1 </dev/null; then
+    why="$("$(kit_tool "$SPEC_APPROVED")" "$child" 2>&1 </dev/null)"; rc=$?
+    if [ "$rc" -eq 0 ]; then
       approved=1
       order "$child"
     fi
     # After order, so that a broken build order of the child prints nothing.
     [ -z "$ready" ] || printf "$TEXT_AFTER" "$ready"
-    if [ "$approved" -eq 0 ]; then printf "$TEXT_CHILD_PLAN" "$sigil" "$child" "$id" "$title"
+    if [ "$rc" -eq "$EXIT_UNVERIFIED" ]; then printf "$TEXT_CHILD_WAIT" "$child" "$title" "$id" "$why"
+    elif [ "$approved" -eq 0 ]; then printf "$TEXT_CHILD_PLAN" "$sigil" "$child" "$id" "$title"
     elif [ -n "$ORDER" ] && [ "$(slice_count)" -ge "$MIN_SLICES" ]; then full_scope "$child" 0
     else printf "$TEXT_CHILD_BUILD" "$sigil" "$child" "$child" "$title"; fi
     return 0
