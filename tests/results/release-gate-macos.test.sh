@@ -87,6 +87,14 @@ is "a full doctor counts for the smaller one" "0|" "$rc|$doctor"
 # --- what refuses the push
 passes macos "$LIVE" "$GUARD" "$NOTE"; push
 refused "a suite without a pass" "$OWN"
+(cd "$repo" && kit/bin/checks/check-ledger record "$OWN" "$DESK" "$PACKAGE"); push_again
+is "a pass in the ledger does not stand in for the one on GitHub: refused" 1 "$rc"
+contains "a pass in the ledger: the suite is named" "  $OWN" "$out"
+is "a pass in the ledger: no record" "" "$record"
+green; push_again
+is "with the pass on GitHub too: goes on" 0 "$rc"
+is "with both: GitHub is the place" "GitHub, macOS|${LINK}macos" "$(place_of "$OWN")"
+is "a suite of the laptop may count from the ledger" "this computer, before|" "$(place_of "$DESK")"
 passes macos "$OWN" "$LIVE" "$GUARD"; push
 refused "a hook without a pass" "$NOTE"
 passes macos "$OWN" "$GUARD" "$NOTE"; push

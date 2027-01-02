@@ -17,7 +17,8 @@
 # Where a suite has to pass, when the tag's commit has bin/github-passes:
 #   bin/linux-suites.tsv lists it (its result cannot be different on a Mac): GitHub's Linux systems, or else here.
 #   bin/laptop-suites.tsv lists it, or it is a tests/linux-* suite: here.
-#   every other suite, and the tests of every hook: GitHub's Mac computers. Without that pass the push is refused, not run here.
+#   every other suite, and the tests of every hook: GitHub's Mac computers. Without that pass the push is refused, not run here;
+#   a pass in the ledger does not stand in for it.
 # bin/github-passes says what passed there on exactly this commit. AGENT_KIT_RELEASE_ALL_HERE=1 runs every suite and hook test
 # here. AGENT_KIT_RELEASE_WAIT=1 (bin/release check sets it) waits for runs that still go on, after the suites that have to run
 # here anyway. Where each suite passed is written to <git common dir>/agent-kit/releases/<tag>-<short commit>.tsv: suite,
@@ -177,8 +178,6 @@ run_suites() {
     fi
     run_list="$(lines "$always" "$miss")"
   fi
-  : >"$hold/$PLACES_OUT"
-  place "$PLACE_LEDGER" "" "$(comm "$COMM_ONLY_FIRST" <(lines "$suites") <(lines "$run_list"))"
   # Only the newer runner says for each suite that it passed, so only its tags count passes from elsewhere.
   if [ "$checked" -eq 1 ] && [ "${AGENT_KIT_RELEASE_ALL_HERE:-}" != "$SWITCH_ON" ] && [ -x "$wt/$GITHUB_PASSES" ]; then
     from_github=1
@@ -186,16 +185,20 @@ run_suites() {
     if [ -f "$wt/$MAC_SUITES" ]; then
       hooks_from_github=1
       hooks="$(git -C "$wt" ls-files "$HOOK_SUITES")" || { echo "release-gate: cannot list the hooks of $tag" >&2; return 1; }
-      on_mac="$(lines "$run_list" "$hooks" | command -p grep -v "$LINUX_PATTERN" |
+      # every one of them, also with a pass in the ledger: that one is from this computer, which says nothing about a plain Mac
+      on_mac="$(lines "$suites" "$hooks" | command -p grep -v "$LINUX_PATTERN" |
         comm "$COMM_ONLY_FIRST" - <(lines "$(linux_listed)" "$(listed "$LAPTOP_LIST")"))"
     fi
   fi
+  run_list="$(comm "$COMM_ONLY_FIRST" <(lines "$run_list") <(lines "$on_mac"))"
+  : >"$hold/$PLACES_OUT"
+  place "$PLACE_LEDGER" "" "$(comm "$COMM_ONLY_FIRST" <(lines "$suites") <(lines "$run_list" "$on_mac"))"
   if [ -z "$run_list" ] && [ -z "$on_mac" ]; then
     echo "release-gate: every suite has a pass in the ledger for $tag ($short); nothing to run"
     write_record "$suites"
     return
   fi
-  here="$(comm "$COMM_ONLY_FIRST" <(lines "$run_list") <(lines "$on_linux" "$on_mac"))"
+  here="$(comm "$COMM_ONLY_FIRST" <(lines "$run_list") <(lines "$on_linux"))"
   if [ "$use_ledger" -eq 1 ]; then echo "release-gate: proving the suites with no pass in the ledger on $tag ($short)"
   else echo "release-gate: proving every suite on $tag ($short)"; fi
   [ -z "$here" ] || run_here "$here" || return 1

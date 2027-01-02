@@ -192,6 +192,21 @@ release check "$VERSION"
 is "other event, commit, result or title: exit code" "$RC_DONE" "$rc"
 is "other event, commit, result or title: all four dispatched" "$WORKFLOWS" "$(calls "$DISPATCH")"
 
+# --- every suite on this computer: GitHub's Mac run is not started, and a red one stops nothing
+new_case all-here; head="$(g rev-parse HEAD)"
+seed_run macos.yml workflow_dispatch "$head" macos completed failure
+AGENT_KIT_RELEASE_ALL_HERE=1 release check "$VERSION"
+is "all suites here: exit code" "$RC_DONE" "$rc"
+is "all suites here: no Mac run is started" 0 "$(calls '^dispatched macos.yml$')"
+is "all suites here: linux is" 1 "$(calls '^dispatched linux.yml$')"
+readonly RED_PART="suites macos last"
+new_case red-mac
+state '.dispatch["macos.yml"] = {seq: [["completed", "failure"]], jobs: [{name: $part, conclusion: "cancelled"}]}' --arg part "$RED_PART"
+release check "$VERSION"
+is "a red Mac run: exit code" "$RC_STOP" "$rc"
+says "a red Mac run: names the part" "$RED_PART"
+is "a red Mac run: no tag" "" "$(local_tag "$VERSION")"
+
 # --- what leaves no tag
 new_case failed-run
 state '.dispatch["linux.yml"] = {seq: [["completed", "failure"]], jobs: [{name: "install alpine", conclusion: "failure"},

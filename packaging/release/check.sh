@@ -6,7 +6,7 @@ readonly VERSION_PARTS=3
 readonly PACKAGES_VARIABLE=LINUX_PACKAGES PACKAGES_ON=on
 readonly VARIABLE_NOT_THERE='variable .* was not found'
 readonly VARIABLE_FORBIDDEN='Resource not accessible'
-readonly GATE=bin/release-gate
+readonly GATE=bin/release-gate ALL_HERE=1
 # where the suites of the code checks look for oxlint and vue
 readonly OXLINT_PATH=.bin/oxlint VUE_PATH=vue
 readonly FORMULA_CHECK=bin/check-formula
@@ -133,7 +133,7 @@ check_formula() {
 }
 
 run_check() {
-  local newest linux macos windows published id
+  local newest linux macos="" windows published id
   check_machine
   check_checkout
   check_unused
@@ -148,7 +148,8 @@ run_check() {
   newest="$GH_OUT"
   [[ "$newest" =~ $RELEASE_TAG_RE ]] || fail "cannot read the newest public release: $newest"
   ensure_run "$LINUX_WORKFLOW" "" "$HEAD_SHA"; linux="$RUN_ID"
-  ensure_run "$MACOS_WORKFLOW" "" "$HEAD_SHA"; macos="$RUN_ID"
+  # when every suite runs on this computer, the gate asks nothing of GitHub's Macs, so their run must not stop the release
+  if [ "${AGENT_KIT_RELEASE_ALL_HERE:-}" != "$ALL_HERE" ]; then ensure_run "$MACOS_WORKFLOW" "" "$HEAD_SHA"; macos="$RUN_ID"; fi
   ensure_run "$WINDOWS_WORKFLOW" "" "$HEAD_SHA"; windows="$RUN_ID"
   ensure_run "$PUBLISHED_WORKFLOW" "$(published_title "$newest" "$FROM_RELEASE")" "$HEAD_SHA" \
     "version=$newest" "from=$FROM_RELEASE"
@@ -165,7 +166,7 @@ run_check() {
   step_done
 
   step "waiting for the runs"
-  for id in "$linux" "$macos" "$windows" "$published"; do
+  for id in "$linux" $macos "$windows" "$published"; do
     wait_run "$id"
     [ "$RUN_SHA" = "$HEAD_SHA" ] || fail "the run $RUN_URL is of $RUN_SHA, not of $HEAD_SHA"
     run_succeeded
