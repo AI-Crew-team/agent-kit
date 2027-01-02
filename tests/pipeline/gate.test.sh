@@ -88,6 +88,14 @@ mkdir "$P/private"; adapter >"$P/private/agent-kit.json"; git -C "$P" checkout -
 adapter 'del(.check_pipeline)' >"$P/agent-kit.json"; put web/b.txt b; save "chore: an adapter of its own"; sha="$(head_of)"
 gitlab "$sha" success check-code=success; gate "private adapter, another on the branch" "$NOT_YET" "check-web"
 AGENT_KIT_PROJECT="$tmp/other.json" gate "private adapter, another in the environment" "$NOT_YET" "check-web"
+adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; save "chore: this branch as the development branch"; sha="$(head_of)"
+git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
+gitlab "$sha" success check-code=success; gate "private adapter, the pushed branch names itself" "$NOT_YET" "check-web"
+# an adapter that only the development branch has so far
+project; git -C "$P" push -q origin "$(git -C "$P" commit-tree "$(git -C "$P" mktree </dev/null)" -m empty):refs/heads/main" --force 2>/dev/null
+adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; put web/b.txt b; save "chore: names itself"; sha="$(head_of)"
+git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
+gitlab "$sha" success check-code=success; gate "no adapter on main, the pushed branch names itself" "$NOT_YET" "check-web"
 edits() { (cd "$P" && "$cp_tool" edits HEAD); }
 project; put web/b.txt b; save "feat: b"; check "no edit of the pipeline" "" "$(edits)"
 for f in .gitlab-ci.yml web/.gitlab-ci.yml .github/workflows/x.yml scripts/ci/x.sh; do
@@ -96,7 +104,8 @@ done
 project; adapter '.check_pipeline.jobs = ["check-code"]' >"$P/agent-kit.json"; save "chore: fewer jobs"; check "an edit of the setting is named" agent-kit.json "$(edits)"
 project; adapter '.title = "x"' >"$P/agent-kit.json"; save "chore: title"; check "another key of the adapter is not" "" "$(edits)"
 for bad in '.check_pipeline = true' '.check_pipeline.jobs = []' '.check_pipeline.jobs[1].when = []' '.check_pipeline.jbos = ["x"]' \
-  '.check_pipeline.jobs[1].when = ["web/*.{ts,txt}"]' '.check_pipeline.jobs[1].when = ["web/[ab].txt"]' '.check_pipeline.jobs[1].when = ["web/**", "!web/b.txt"]' '.check_pipeline.definition = ["{a,b}/**"]'; do
+  '.check_pipeline.jobs[1].when = ["web/*.{ts,txt}"]' '.check_pipeline.jobs[1].when = ["web/[ab].txt"]' '.check_pipeline.jobs[1].when = ["web/**", "!web/b.txt"]' '.check_pipeline.definition = ["{a,b}/**"]' \
+  '.check_pipeline.jobs[1].when = ["web/**/*.tsx?"]' '.check_pipeline.jobs[1].when = ["web/a+"]'; do
   project "$bad"; gitlab "$(head_of)" success check-code=success check-web=success; gate "a setting that cannot be used: $bad" "$NOT_YET" "cannot be used"
 done
 

@@ -7,10 +7,11 @@
 #   runs outside it is left out.
 #   match prints the first of them that the command runs, else nothing. A text of several commands is run when the command
 #   holds them all, in any order and any folder of the repository. Options added anywhere, with their values, do not hide a
-#   command; an option that the text itself has must be there. A command is a narrow run, and not that one, when one of these
+#   command. An option of the text itself must be there, except for a runner (make, a package script, go, pytest and such),
+#   where it only changes how the same thing runs. A command is a narrow run, and not that one, when one of these
 #   follows: a test filter with a value (`-t` and the like for a package script, `-run` for go, `-k` for Python, a name for
-#   cargo), a test file that exists ("test" or "spec" in its path; `::name` may follow), a folder below another one
-#   (`tests/login`, not `tests`), or {files} or {dirs}, for which check-changed puts what changed. None of them narrows make,
+#   cargo), a test file that exists (`a.spec.ts`, `test_a.py`, or a source file in a test folder), FILE::NAME, a folder
+#   below another one seen from where it runs (`tests/login`, not `tests`), or {files} or {dirs}, for which check-changed puts what changed. None of them narrows make,
 #   task, just, a script by its path, or a package script that is itself several commands. `make` alone is not `make dev`.
 #   Commands are read as bash reads them (../../hooks/push-guard/shell-reader.pl): only a word in command position counts,
 #   so a mention in quotes, a heredoc or an argument is none. `pnpm run check`, `npm run check` and `pnpm -C web check`
@@ -40,10 +41,17 @@ my $PACKAGE_VALUES = qr/^(?:-C|--dir|--cwd|--prefix|-F|--filter|-w|--workspace)$
 my $SCRIPT_FILTER = qr/^(?:-t|--testNamePattern|--test-name-pattern|-g|--grep)(?:=(.*))?$/;
 my %FILTERS = ((map { $_ => $SCRIPT_FILTER } $PACKAGE_TOOL, qw(npx bunx node vitest jest mocha playwright)), go => qr/^--?run(?:=(.*))?$/);
 my $PYTHON = qr/^(?:python[0-9.]*|pytest|py\.test|uv|poetry|tox|nox)$/;
+my %RUNNERS = map { $_ => 1 } $PACKAGE_TOOL, qw(make gmake task go-task just rake go cargo pytest py.test tox nox vitest jest mocha playwright npx bunx);
 my $PYTHON_FILTER = qr/^-k(?:=?(.+))?$/;
 my %WHOLE = map { $_ => 1 } qw(make gmake task go-task just rake);   # a name runs the same thing whatever follows it
 my $CARGO = 'cargo';
-my $TEST_PATH = qr/test|spec/i;
+my $TEST_NAME = qr{(?:^|/)(?:test_[^/]*|[^/]*[._-](?:test|spec)\.[^/]*)$}i;
+my $IN_TEST_FOLDER = qr{(?:^|/)(?:tests?|specs?|__tests__|e2e)/}i;
+my $SETTINGS_FILE = qr{config|\.(?:ini|cfg|toml|json|ya?ml|lock)$}i;
+# Options that take no value, so that the word after them stands for itself.
+my $FLAG = qr/^(?:--|-[xvqsl]+|-[A-Za-z]\d+|-race|-short|--(?:verbose|quiet|silent|release|run|no-color|watchAll|coverage))$/;
+my %FOLDER_OPTION = ((map { $_ => qr/^(?:-C|--dir|--cwd|--prefix)(?:=(.*))?$/ } qw(pnpm npm yarn bun)), (map { $_ => qr/^(?:-C|--directory)(?:=(.*))?$/ } qw(make gmake)),
+  (map { $_ => qr/^(?:-d|--dir)(?:=(.*))?$/ } qw(task go-task)), just => qr/^(?:-d|--working-directory)(?:=(.*))?$/, go => qr/^-C(?:=(.*))?$/);
 my $CHANGED_WORD = qr/^\{(?:files|dirs)\}$/;
 my $SEVERAL = qr/[;&|\n]/;
 my $PACKAGE_FILE = 'package.json';
@@ -112,6 +120,13 @@ sub commands {
       @w = @args;
       $w[0] = "./$w[0]" unless $w[0] =~ m{/};
     }
+    if (my $option = $FOLDER_OPTION{$name}) {
+      for my $i (1 .. $#w) {
+        my $to = $w[$i] =~ $option ? $1 // $w[$i + 1] : $w[$i] =~ /^-C(.+)$/ ? $1 : next;
+        $at = folder($to, $at) if defined $to && !$unknown{$to};
+        last;
+      }
+    }
     push @found, [$at, @w];
   };
   for my $t (tokens($text)) {
@@ -170,7 +185,8 @@ sub runs {
   my ($first, @rest) = @$want;
   return 0 unless same_program($program, $first);
   my %given = map { $_ => 1 } @h;
-  for my $option (grep { /^-/ } @rest) { return 0 unless $given{$option} }
+  if ($RUNNERS{$program}) { @rest = @rest[grep { !($_ && $rest[$_] =~ /^\d+$/ && $rest[$_ - 1] =~ /^-/) } 0 .. $#rest] }
+  else { for my $option (grep { /^-/ } @rest) { return 0 unless $given{$option} } }
   @rest = grep { !/^-/ } @rest;
   my ($bare, $name) = (!@rest, $rest[0]);
   my ($after_option, @extra) = (0);
@@ -178,9 +194,9 @@ sub runs {
     my $word = $h[$i];
     if (@rest && $word eq $rest[0]) { shift @rest; $after_option = 0; next }
     my $option = $word =~ /^-/;
-    return 0 if @rest && !$option && !$after_option;
+    return 0 if @rest && !$option && !$after_option && !$WHOLE{$program};   # make takes several targets
     push @extra, [$i, $after_option];
-    $after_option = $option && $word !~ /=/;
+    $after_option = $option && $word !~ /=/ && $word !~ $FLAG;
   }
   return 0 if @rest;
   if ($WHOLE{$program}) { return !($bare && grep { my ($i, $value) = @$_; !$value && $h[$i] !~ /^-|=/ } @extra) }
@@ -192,9 +208,12 @@ sub runs {
     return 0 if $word =~ $CHANGED_WORD;
     return 0 if defined $filter && $word =~ $filter && ($1 // $h[$i + 1] // '') =~ /\w/;
     return 0 if $program eq $CARGO && !$value && $word =~ /^\w/;
-    (my $path = $word) =~ s/::.*//s;
-    return 0 if $path =~ $TEST_PATH && -f File::Spec->rel2abs($path, $dir);
-    return 0 if $word !~ /^-/ && $word !~ m{(?:^|/)\.\.(?:/|$)} && $word =~ m{[^/.][^/]*/+[^/.]} && -d File::Spec->rel2abs($word, $dir);
+    next if $word =~ /^-/;
+    my $named = (my $path = $word) =~ s/::\w.*//s;
+    my $full = folder($path, $dir);
+    my $from = File::Spec->abs2rel($full, $dir);
+    return 0 if -f $full && ($named || $path =~ $TEST_NAME || ($from =~ $IN_TEST_FOLDER && $from !~ $SETTINGS_FILE));
+    return 0 if !$value && -d $full && $from =~ m{/} && $from !~ m{^\.\.(?:/|$)};
   }
   return 1;
 }

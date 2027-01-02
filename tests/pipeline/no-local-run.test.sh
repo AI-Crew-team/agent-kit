@@ -80,6 +80,8 @@ narrow "a command without the files" "sh scripts/some.sh" "takes no {files}"
 narrow "the files glued to a word" "sh scripts/some.sh x{files}" "takes no {files}"
 project '.check = "runner" | .check_pipeline.focused[0].run = "runner {files}"'; printf '#!/bin/sh\nfor f in "$@"; do sh "$f" || exit 1; done\n' >"$tmp/fakebin/runner"; chmod +x "$tmp/fakebin/runner"
 put 'web/a&b.test.sh' true; put "web/it's.test.sh" true; save "test: names"; at "the check's own runner on the changed files, with odd names" 0 "passed its focused commands" "$bin/checks/check-changed" HEAD --base origin/develop
+project '.check = "pytest" | .check_pipeline.focused[0] = {paths: ["**/*.test.sh"], run: "pytest {dirs}"}'; cp "$tmp/fakebin/runner" "$tmp/fakebin/pytest"
+put top.test.sh true; save "test: top"; at "the folder of all tests is no narrow run" "$REFUSED" "runs the full check" "$bin/checks/check-changed" HEAD --base origin/develop
 narrow "the check with the files behind it" "sh scripts/check.sh {files}" "runs the full check"
 narrow "the check in front of the files" "sh scripts/check.sh && echo {files}" "runs the full check"
 narrow "a local name of the check" "make all # {files}" "runs the full check"

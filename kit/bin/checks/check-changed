@@ -76,7 +76,10 @@ for ((i = 0; i < entries; i++)); do
     [[ "$seen" == *$'\n'"$folder"$'\n'* ]] || { seen+="$folder"$'\n'; folders+=" $(shell_quoted "$folder")"; }
   done
   [ -n "$names" ] || continue
-  run="$(filled " $run " "$FILES_WORD" "$names")"; run="$(filled "$run" "$DIRS_WORD" "$folders")"
+  run="$(filled " $run " "$DIRS_WORD" "$folders")"
+  hit="$(FC_CMD="$run" FC_DIR="$top/$dir" FC_ROOT="$top" FC_FULL="$refused" perl "$(kit_tool full-check.pl)" match)" || die "the focused command \`$run\` cannot be read"
+  [ -z "$hit" ] || die "with the folders of these files the focused command runs the full check \`$hit\`:$run. Let it take $FILES_WORD"
+  run="$(filled "$run" "$FILES_WORD" "$names")"
   commands+=("(cd $(shell_quoted "./$dir") && $run
 )")
 done

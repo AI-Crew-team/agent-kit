@@ -27,7 +27,7 @@ Most teams run the project's full check in a pipeline for every pull or merge re
 | `local` | other commands that are the full check or most of it, such as a task runner's name for it. They are refused in every folder of the repository. `check` and every part's `check` are known already |
 | `focused` | the narrow commands for a commit in between. `paths` picks the changed files an entry is for, `dir` is where it runs, `{files}` and `{dirs}` become those files and their folders, as words of their own |
 
-In a glob, `**` is any depth, `*` stays within one folder and `?` is one character. Write `{a,b}` as two globs, and leave out `[ab]`, a backslash and a leading `!`: with one of these the whole setting cannot be used, because a rule that matches nothing would make its job look unneeded.
+In a glob, `**` is any depth and `*` stays within one folder. Write `{a,b}` as two globs, and leave out `[ab]`, `?`, `+`, a backslash and a leading `!`, which the code hosts read in different ways: with one of these the whole setting cannot be used, because a rule that matches nothing would make its job look unneeded.
 
 It works with the built-in GitHub and GitLab drivers. Without the key, a project works as before.
 
@@ -59,7 +59,7 @@ A test commit, a fix or a slice gets the focused commands for the files it chang
 - `kit-bin/checks/check-changed HEAD --base <ref>` runs them and records the pass for those files. It names the changed files that no entry covers; the pipeline checks them later.
 - `test-first --red` runs them on the test commit, and needs at least one. `test-first --base` and `slice-run` ask for the recorded pass.
 
-Code keeps a narrow run narrow. A command must take `{files}` or `{dirs}`, so it gets only what changed. One that holds the full check is refused. All of them together are stopped after 10 minutes. Their pass never counts as a pass of the full check.
+Code keeps a narrow run narrow. A command must take `{files}` or `{dirs}`, so it gets only what changed. One that holds the full check is refused, also when `{dirs}` comes out as the folder of all tests. All of them together are stopped after 10 minutes. Their pass never counts as a pass of the full check.
 
 `code-host ask` wants the pass for a request into a branch that `environments` names. One into another branch, such as a slice's into the branch of its item, needs none.
 

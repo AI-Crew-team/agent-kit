@@ -80,10 +80,15 @@ JOBS=4
 for c in "make -j$JOBS check" "make -j $JOBS check" 'make -s check' 'make -C . check' 'make check -k' 'go test -v ./...' 'go test -race ./...' 'go test -count=1 ./...' 'go test -run "" ./...'; do denies "$c" "$tmp/two"; done
 silent 'go test -run TestOne ./...' "$tmp/two"; silent 'go test ./one' "$tmp/two"; silent 'make build' "$tmp/two"
 # what names one test, one folder or another target is narrow; a package script of several commands is not narrowed
-make_repo "$tmp/py" '{"check_pipeline": {"jobs": ["check"], "local": ["make", "task", "cargo test", "pnpm lint && pnpm test", "pnpm verify"]}, "check": "pytest", "environments": {"dev": {"branch": "develop"}}}'
-mkdir -p "$tmp/py/tests/login"; echo x >"$tmp/py/tests/test_a.py"; echo '{"scripts": {"test": "vitest run", "lint": "eslint", "verify": "pnpm lint && pnpm test"}}' >"$tmp/py/package.json"
-for c in 'pytest' 'pytest -x' 'pytest tests' 'pytest .' 'pytest -k ""' 'make' "make -j $JOBS" 'make CC=gcc' 'task -s' 'cargo test' 'cargo test --release' 'pnpm lint; pnpm test' 'pnpm verify tests/test_a.py'; do denies "$c" "$tmp/py"; done
-for c in 'pytest tests/test_a.py::test_b' 'pytest tests/login' 'pytest -k login' 'make dev' 'task dev' 'cargo test login' 'pnpm lint && pnpm test tests/test_a.py'; do silent "$c" "$tmp/py"; done
+make_repo "$tmp/py" '{"check_pipeline": {"jobs": ["check"], "local": ["make", "make check", "task", "task check", "cargo test", "pnpm lint && pnpm test", "pnpm verify"]}, "check": "pytest", "environments": {"dev": {"branch": "develop"}}}'
+mkdir -p "$tmp/py/tests/login"; mkdir "$tmp/py/sub"; echo x >"$tmp/py/tests/test_a.py"; for f in a.py pytest.ini tests/setup.cfg sub/a.spec.ts; do echo x >"$tmp/py/$f"; done; echo '{"scripts": {"test": "vitest run", "lint": "eslint", "verify": "pnpm lint && pnpm test"}}' >"$tmp/py/package.json"
+for c in 'pytest' 'pytest -x' 'pytest tests' 'pytest .' 'pytest -k ""' 'make' "make -j $JOBS" 'make CC=gcc' 'task -s' 'cargo test' 'cargo test --release' 'pnpm lint; pnpm test' 'pnpm verify tests/test_a.py' \
+  'pytest -c pytest.ini' 'pytest -c tests/setup.cfg' "pytest $tmp/py" "pytest $tmp/py/tests" 'pytest --rootdir tests/login' 'make clean check' 'make CI=1 check' 'task lint check' 'cargo test --release'; do denies "$c" "$tmp/py"; done
+for c in 'pytest a.py::test_b' 'pytest -x tests/login' "pytest $tmp/py/tests/login" 'make -s dev' 'cargo test --release login' 'pnpm -C sub lint && pnpm -C sub test a.spec.ts' 'pytest tests/test_a.py::test_b' 'pytest tests/login' 'pytest -k login' 'make dev' 'task dev' 'cargo test login' 'pnpm lint && pnpm test tests/test_a.py'; do silent "$c" "$tmp/py"; done
+denies "make -C $tmp/py check" "$tmp"; denies "pnpm -C $tmp/two/web test && npm --prefix $tmp/two run lint" "$tmp"
+# the check's own options may be left out
+make_repo "$tmp/own" '{"check_pipeline": {"jobs": ["check"], "local": ["make -j'"$JOBS"' lint", "make -j '"$JOBS"' unit", "pnpm test --run", "node --test"]}, "check": "pytest -q", "environments": {"dev": {"branch": "develop"}}}'
+for c in 'make lint' 'make unit' 'pytest' 'pnpm test' 'node --test'; do denies "$c" "$tmp/own"; done; silent 'node build.js' "$tmp/own"
 silent 'npm run lint' "$tmp/two"; silent "cd $plain && npm run lint; cd web && npm test" "$tmp/two"
 # --- no branch and no edit turns it off ---
 git -C "$p" checkout -q -b fix/1-x; printf '{%s' "$rest" >"$p/agent-kit.json"; git -C "$p" commit -q -am "chore: drop the setting"

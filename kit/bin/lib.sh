@@ -329,7 +329,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_SAMPLE_THEN_RUN="( $LIB_SAMPLE_START_SH ) >>\"\$2\" 2>/dev/null; exec sh -c \"\$3\""
   readonly LIB_CHECK_POLICY=1
   readonly LIB_KEY_CHECK_INPUTS=check_inputs
-  readonly LIB_PIPELINE_TOOL=check-pipeline
+  readonly LIB_PIPELINE_TOOL=check-pipeline LIB_USUAL_DEV_BRANCHES="develop dev"
   readonly LIB_PASS_STATE_DIR=agent-kit
   readonly LIB_PASS_CHECKS_DIR=checks
   readonly LIB_PASS_LEDGER_TOOL=check-ledger
@@ -1410,14 +1410,25 @@ check_own_pass_valid() {
 # decide: a recorded pass on this computer proves nothing there, and the full check is not started here.
 
 # check_pipeline_dev_ref: the remote-tracking ref of the development branch. The adapter on origin's default branch names it
-# when it has one, so that a branch cannot point the kit at another one by its own edit.
+# when it has one, else the one on origin's develop or dev that names that branch itself, else private/agent-kit.json of the
+# main folder, so that a branch cannot point the kit at another one by its own edit. Only then the adapter in use names it.
 check_pipeline_dev_ref() {
-  local json ref
+  local json ref name common
   for ref in "${LIB_ORIGIN_REFS}HEAD" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH"; do
     json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
     printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" <<<"$json" 2>/dev/null)"
     return 0
   done
+  for name in $LIB_USUAL_DEV_BRANCHES; do
+    json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$LIB_ORIGIN_REFS$name:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
+    [ "$(jq -r "$LIB_KEY_DEV_BRANCH // empty" <<<"$json" 2>/dev/null)" = "$name" ] || continue
+    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$name"; return 0
+  done
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  json="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
+  if [ -n "$common" ] && [ -f "$json" ]; then
+    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" "$json" 2>/dev/null)"; return 0
+  fi
   printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(dev_branch)"
 }
 
