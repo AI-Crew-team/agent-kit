@@ -1,0 +1,3 @@
+{"hooks": {
+  "PostToolUse": [{"matcher": "mcp__.*__(t3_thread_launch|create_threads)", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/thread-leave/run.sh claude", "timeout": 15}]}]
+}}

@@ -329,10 +329,10 @@ check "a lock wait that is no number: exit" "$EXIT_USAGE" "$rc"; contains "a loc
 
 
 # --- the run inside the lock gets the caller's check-lock settings back -----------------------------------------------------------------
-readonly V_POLL=2 V_POLL_B=3 V_POLL_C=4 V_TIMEOUT=45 V_TIMEOUT_B=9
-LOCK_VARS=(AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL)
+readonly V_POLL=2 V_POLL_B=3 V_POLL_C=4 V_TIMEOUT=45 V_TIMEOUT_B=9 V_RUN_LIMIT=1
+LOCK_VARS=(AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL AGENT_KIT_CHECK_LOCK_RUN_LIMIT)
 SPACED="a b 'c\"d"
-# envcase NAME VAR=VAL... : a dry run with exactly those of the four variables set; the driver saw the same four, set or unset.
+# envcase NAME VAR=VAL... : a dry run with exactly those of the variables set; the driver saw the same ones, set or unset.
 envcase() {
   local name="$1" expected="" v w val found; shift
   local unsets=(); for v in "${LOCK_VARS[@]}"; do unsets+=(-u "$v"); done
@@ -357,7 +357,8 @@ envcase "caller: empty value set" AGENT_KIT_CHECK_LOCK_POLL=
 envcase "caller: set then unset mix" AGENT_KIT_CHECK_LOCK=off AGENT_KIT_CHECK_LOCK_TIMEOUT=$V_TIMEOUT
 envcase "caller: unset between set" AGENT_KIT_CHECK_LOCK_DIR="$tmp/d" AGENT_KIT_CHECK_LOCK_POLL=$V_POLL_B
 envcase "caller: space and quotes" "AGENT_KIT_CHECK_LOCK_DIR=$SPACED" "AGENT_KIT_CHECK_LOCK_POLL=$SPACED"
-envcase "caller: all four" AGENT_KIT_CHECK_LOCK=off AGENT_KIT_CHECK_LOCK_DIR="$tmp/d" AGENT_KIT_CHECK_LOCK_TIMEOUT=$V_TIMEOUT_B AGENT_KIT_CHECK_LOCK_POLL=$V_POLL_C
+envcase "caller: run limit set" AGENT_KIT_CHECK_LOCK_RUN_LIMIT=$V_RUN_LIMIT
+envcase "caller: all" AGENT_KIT_CHECK_LOCK_RUN_LIMIT=$V_RUN_LIMIT AGENT_KIT_CHECK_LOCK=off AGENT_KIT_CHECK_LOCK_DIR="$tmp/d" AGENT_KIT_CHECK_LOCK_TIMEOUT=$V_TIMEOUT_B AGENT_KIT_CHECK_LOCK_POLL=$V_POLL_C
 
 # --- production is never touched: a dev branch that is the production branch skips the project ----------------------------------------
 readonly PROD_MAIN=main

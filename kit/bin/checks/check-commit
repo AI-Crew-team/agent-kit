@@ -22,7 +22,8 @@
 #   It prints `check lock: waiting for PID <n>` on stderr when the first attempt fails and `check lock: waited <N>s` (at
 #   least 1) when it gets the lock; exit 2 when the wait passes the timeout, or when Perl
 #   is missing or the lock file cannot be opened (the check never runs unlocked).
-#   Exit 1 when `check` fails.
+#   Exit 1 when `check` fails, or when it runs longer than AGENT_KIT_CHECK_LOCK_RUN_LIMIT seconds (default 2700) and is
+#   stopped with all it started (reason run-limit).
 #   Every run that gets past argument and commit checks appends one JSON line {ts, repo, sha, result, reason, waited_s,
 #   ran_s, load_start, load_end, cpus} to $AGENT_KIT_CHECK_LOG, else ~/.local/state/agent-kit/checks.jsonl; a write failure
 #   changes nothing else. The last four hold how long `check` ran (lock wait left out), the 1-minute load average right
@@ -30,7 +31,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,30p'
+readonly HELP_LINES='2,31p'
 readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
 readonly KEY_CHECK=.check
 readonly KEY_CHECK_PASSED=.check_passed
@@ -80,6 +81,12 @@ if [ -n "$passed" ] && (cd "$top" && sh -c "$passed" >/dev/null 2>&1); then pass
 cd "$top" || exit "$EXIT_USAGE"
 check_lock_run "$cmd"; check_rc=$?
 waited="$LIB_LOCK_WAITED"
+if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then
+  check_fail_record "$head" "$identity"
+  log "$RESULT_FAIL" "$LIB_LOCK_REASON"
+  echo "check-commit: the check failed on $head: it ran past its limit and was stopped" >&2
+  exit 1
+fi
 [ "$LIB_LOCK_FAILED" -eq 0 ] || { log "$RESULT_REFUSED" "$LIB_LOCK_REASON"; exit "$EXIT_USAGE"; }
 if [ "$check_rc" -eq 0 ]; then pass "$RESULT_PASS"; fi
 check_fail_record "$head" "$identity"

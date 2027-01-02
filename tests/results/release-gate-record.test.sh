@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME" "$tmp/t"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW AGENT_KIT_SUITE_JOBS
+unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW AGENT_KIT_SUITE_JOBS AGENT_KIT_SUITE_RUN_LIMIT AGENT_KIT_CHECK_LOCK_RUN_LIMIT AGENT_KIT_RELEASE_ALL_HERE
 export AGENT_KIT_CHECK_LOCK_DIR="$tmp/lock"
 same() { [ "$2" = "$3" ] || { echo "  $1: want [$2], got [$3]"; fails=$((fails+1)); }; }
 
@@ -63,6 +63,33 @@ out="$(cd "$repo" && TMPDIR="$tmp/t" bin/release-gate <"$tmp/stdin" 2>&1)"; rc=$
 check "the next push" 0 "$rc"
 contains "the next push runs the second suite" "pass $TWO " "$out"; lacks "and not the first again" "pass $ONE " "$out"
 same "the next push: one row per suite" "$ONE pass $TWO pass" "$(rows)"
+
+# --- the limits of the real runner at a release ------------------------------------------------------------------------------
+# one suite more than the limit of a single check covers, but GitHub passed one of them: only those that run here count
+new_repo limits
+cp "$src/tests/run.sh" "$repo/tests/"; cp "$src/kit/bin/lib.sh" "$repo/kit/bin/"; cp "$src/kit/bin/checks/check-lock.pl" "$repo/kit/bin/checks/"
+few="$(sed -n 's/^readonly FEW_SUITES=\([0-9]*\) .*/\1/p' "$src/tests/run.sh")"
+[ -n "$few" ] || { echo "  limits: no FEW_SUITES in tests/run.sh"; fails=$((fails+1)); few=1; }
+printf '#!/usr/bin/env bash\necho "${AGENT_KIT_CHECK_LOCK_RUN_LIMIT:-default}" >%s/limit\n' "$tmp" >"$repo/$ONE"
+n=0; while [ "$n" -lt "$few" ]; do printf '#!/usr/bin/env bash\n' >"$repo/tests/more$n.test.sh"; n=$((n+1)); done
+printf 'tests/more0.test.sh\ttext\n' >"$repo/bin/linux-suites.tsv"
+printf '#!/usr/bin/env bash\nprintf "tests/more0.test.sh\\tlink\\n"\n' >"$repo/bin/linux-passes"; chmod +x "$repo/bin/linux-passes"
+commit_tag v1
+out="$(cd "$repo" && line_of v1 | TMPDIR="$tmp/t" bin/release-gate 2>&1)"; rc=$?
+check "limits: the push" 0 "$rc"
+same "limits: the whole run's limit counts only the suites that run here" default "$(cat "$tmp/limit" 2>/dev/null)"
+# a suite stopped at its limit refuses the push: a fail in the ledger, and no record of the release
+new_repo hung
+cp "$src/tests/run.sh" "$repo/tests/"; cp "$src/kit/bin/lib.sh" "$repo/kit/bin/"; cp "$src/kit/bin/checks/check-lock.pl" "$repo/kit/bin/checks/"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/$ONE"
+# it ends with 0 when it is told to stop, which is no pass either
+printf '#!/usr/bin/env bash\ntrap "exit 0" TERM\nn=0; while [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' "$GATE_TICKS" "$TICK" >"$repo/$TWO"
+commit_tag v1
+out="$(cd "$repo" && line_of v1 | AGENT_KIT_SUITE_RUN_LIMIT=1 TMPDIR="$tmp/t" bin/release-gate 2>&1)"; rc=$?
+check "a stopped suite: the push is refused" 1 "$rc"
+contains "a stopped suite: it is a FAIL" "FAIL $TWO " "$out"; contains "a stopped suite: the reason" "stopped at the limit of one suite" "$out"
+same "a stopped suite: the ledger" "$ONE pass $TWO fail" "$(rows)"
+[ -z "$(/bin/ls "$repo/.git/agent-kit/releases" 2>/dev/null)" ] || { echo "  a stopped suite: the release has a record"; fails=$((fails+1)); }
 
 # --- which runner gets --record: stubs that print passes and record nothing ------------------------------------------------
 # stub_case DIR LINE WANT_ARGS WANT_ROWS
