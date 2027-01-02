@@ -4,8 +4,8 @@
 #
 # What it does
 #   Run it with `bash` from inside your project's git repository. `gh` acts on that repository.
-#   It reads and writes issues through labels: `size:XS size:S size:M size:L size:XL`, `status:backlog status:to-do status:planning
-#   status:in-progress status:review status:dev-testing status:ready-for-release status:done`,
+#   It reads and writes issues through labels: `size:XS size:S size:M size:L size:XL`, `status:backlog status:to-do
+#   status:in-progress status:review status:merged status:done`,
 #   `severity:bug severity:critical`, and `slice` on every slice it opens.
 #
 # Commands (N is the issue number: GitHub numbers its issues, so this adapter takes digits only)
@@ -37,15 +37,15 @@
 #                     issue's last `Part of #P` line names N (a slice or a child item); move those first. It reads up to
 #                     1000 open issues.
 #   statuses          print the `status:*` labels that exist in the repository, one per line, without the prefix. It reads up
-#                     to 1000 labels. `setup-labels` creates the default eight (backlog, to-do, planning, in-progress,
-#                     review, dev-testing, ready-for-release, done); a project may add its own.
+#                     to 1000 labels. `setup-labels` creates the default six (backlog, to-do, in-progress, review,
+#                     merged, done); a project may add its own.
 #   check [LAST]      find where statuses and GitHub disagree: an open issue labelled `status:LAST`; an issue closed as
 #                     completed with another status label (closed as not planned is fine); an open issue whose parent
 #                     (its last `Part of #P` line) is closed; a `slice` whose status differs from its open parent's once
 #                     the parent is in review or later. LAST is the status that ends an item and defaults to `done`. One
 #                     line each; exit 1 when there is any, 0 and nothing when there is none. Reads up to 1000 issues. A
 #                     child item of an XL keeps its own status. Point the optional `tracker.check` key at it.
-#   setup-labels      create the sixteen labels above in the repository. Safe to run again. Run it once before the
+#   setup-labels      create the fourteen labels above in the repository. Safe to run again. Run it once before the
 #                     first `new`, `create-slice`, `move` or `file-bug`.
 #
 # Exit codes
@@ -181,7 +181,7 @@ list_children() {   # list_children N: every page of the sub-issues and of the i
   [ -z "$view" ] || printf '%s\n' "$view"
 }
 
-readonly STATUSES="backlog to-do planning in-progress review dev-testing ready-for-release done"   # the defaults setup-labels creates
+readonly STATUSES="backlog to-do in-progress review merged done"   # the defaults setup-labels creates
 readonly SIZES="XS S M L XL"
 readonly SEVERITIES="bug critical"
 
@@ -380,7 +380,7 @@ EOF_BODY
         (if .state == "OPEN" and $up != null and $up.state == "CLOSED"
          then "#\(.number) is open but its parent #\($p) is closed"
          elif any(.labels[]; .name == "slice") and $up != null and $up.state == "OPEN"
-           and ($up.s == "review" or $up.s == "dev-testing" or $up.s == "ready-for-release" or $up.s == $last) and $s != $up.s
+           and ($up.s == "review" or $up.s == "merged" or $up.s == $last) and $s != $up.s
          then "#\(.number) is a slice of #\($p) with status \($s), its parent has \($up.s)" else empty end)'
     found="$(gh issue list --state "$STATE_ALL" --limit "$LIST_LIMIT" --json number,state,stateReason,body,labels --jq "$drift")" || exit "$EXIT_FAILED"
     [ -z "$found" ] || { printf '%s\n' "$found"; exit "$EXIT_FAILED"; }
