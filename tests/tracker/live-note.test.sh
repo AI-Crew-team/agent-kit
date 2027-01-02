@@ -181,21 +181,47 @@ note_is "leave with no note before it" '{"leave": "LAN-5"}'
 is "leave: the file is 0600" "$MODE_FILE" "$(stat -c %a "$(file)" 2>/dev/null || stat -f %Lp "$(file)" 2>/dev/null)"
 fresh; nt role Build "$ITEM"; nt leave "$ITEM"; note_is "leave drops the role and the task" '{"leave": "LAN-5"}'
 fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"
-note_is "leave of another item keeps the old stage and its end" '{"role": "Build", "task": "LAN-5", "end": "FAILED", "leave": "LAN-6"}'
+note_is "leave of another item moves the old stage and its end aside" \
+  '{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-6"}'
 fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$ITEM"; note_is "leave of the note's task keeps the end" '{"leave": "LAN-5", "end": "FAILED"}'
 fresh; nt role Build "$NUMBER_ITEM"; nt leave "#$NUMBER"; note_is "leave of the note's task, by number" '{"leave": "DEM-107"}'
-# a launch for another item changes nothing for the old stage: its ends still apply
-fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; quiet "leave of another item"
-note_is "leave of another item" '{"role": "Build", "task": "LAN-5", "leave": "LAN-6"}'
-nt leave "$THIRD_ITEM"; note_is "a later leave keeps the old stage too" '{"role": "Build", "task": "LAN-5", "leave": "LAN-9"}'
-nt leave "$ITEM"; note_is "the note never names one item as task and leave" '{"leave": "LAN-5"}'
-fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --task "$ITEM" --role Build
-note_is "the old stage's end after a leave" '{"role": "Build", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
-fresh; nt role Planning "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --role Planning
-note_is "the old stage's role end after a leave" '{"role": "Planning", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
-fresh; nt role Planning "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --role Build --task "$OTHER_ITEM"
-note_is "another role's end does not end the old stage" '{"role": "Planning", "task": "LAN-5", "leave": "LAN-6"}'
-nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of the item left, beside an old stage" '{"role": "Planning", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
+# A leave of another item keeps the old stage under kept_ keys: the connector applies every field of a changed note again, and does not
+# know those keys. The stage's own ends still apply, and no end of the item left reaches it.
+readonly KEPT='{"kept_role": "Build", "kept_task": "LAN-5", "leave": "LAN-6"}'
+readonly KEPT_ENDED='{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-6"}'
+readonly KEPT_THEN_END='{"kept_role": "Build", "kept_task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
+kept() { fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; }   # a Build on the item, then a launch for the other one
+kept_ended() { fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"; }
+kept; quiet "leave of another item"; note_is "leave of another item" "$KEPT"
+nt leave "$THIRD_ITEM"; note_is "a later leave keeps the old stage too" '{"kept_role": "Build", "kept_task": "LAN-5", "leave": "LAN-9"}'
+kept_ended; nt leave "$THIRD_ITEM"
+note_is "a later leave keeps the old stage and its end" '{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-9"}'
+kept; nt leave "$ITEM"; note_is "leave of the kept stage's own item keeps no stage" '{"leave": "LAN-5"}'
+kept_ended; nt leave "$ITEM"; note_is "leave of the kept stage's item keeps its end" '{"leave": "LAN-5", "end": "FAILED"}'
+kept; nt end SUCCEEDED --role Build --task "$ITEM"; quiet "the old stage's end after a leave"
+note_is "the old stage's end after a leave" "$KEPT_THEN_END"
+kept; nt end SUCCEEDED --task "$ITEM"; note_is "the old stage's task end after a leave" "$KEPT_THEN_END"
+kept; nt end SUCCEEDED --role Build; note_is "the old stage's role end after a leave" "$KEPT_THEN_END"
+kept; nt end SUCCEEDED; note_is "an end with no filter after a leave" "$KEPT_THEN_END"
+kept_ended; nt end SUCCEEDED; note_is "a later end replaces the kept one" "$KEPT_THEN_END"
+kept; nt end SUCCEEDED --task "$OTHER_ITEM"; quiet "end --task of the item left, beside a kept stage"
+note_is "end --task of the item left does not end the old stage" "$KEPT"
+nt end SUCCEEDED --role Build,Playtest --task "$OTHER_ITEM"; note_is "the landing of the item left does not end the old stage" "$KEPT"
+nt end SUCCEEDED --role Build --task "$OTHER_ITEM"; note_is "the build end of the item left does not end the old stage" "$KEPT"
+nt end SUCCEEDED --role Planning; note_is "another role's end does not end the old stage" "$KEPT"
+nt end SUCCEEDED --role Build --task "$THIRD_ITEM"; note_is "another task's end does not end the old stage" "$KEPT"
+kept_ended; nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of the item left keeps the kept end" "$KEPT_ENDED"
+# a note that names the old stage as plain fields beside a leave
+fresh; mkdir -p "$notes"; printf '{"role": "Build", "task": "%s", "leave": "%s"}\n' "$ITEM" "$OTHER_ITEM" >"$(file)"; before="$(cat "$(file)")"
+nt end SUCCEEDED --task "$OTHER_ITEM"; quiet "end --task of the item left, beside a plain task"
+is "a note with a task is not matched by its leave" "$before" "$(cat "$(file)")"
+# the kept stage is read as the plain one was: the same item with no end goes on
+kept; before="$(cat "$(file)")"; nt role Build "$ITEM"; quiet "role of the kept stage"
+is "the kept stage goes on: nothing is written" "$before" "$(cat "$(file)")"
+nt role Playtest "$ITEM"; is "a hand-over of the kept stage writes nothing" "$before" "$(cat "$(file)")"
+kept; nt role Build "$THIRD_ITEM"; note_is "a role for a new task starts fresh" '{"role": "Build", "task": "LAN-9"}'
+kept_ended; nt role Build "$ITEM"; note_is "the kept stage that ended starts again" '{"role": "Build", "task": "LAN-5"}'
+kept; nt end SUCCEEDED; nt role Build "$ITEM"; note_is "the kept stage that ended after the leave starts again" '{"role": "Build", "task": "LAN-5"}'
 fresh; nt leave "$ITEM"; nt leave "$OTHER_ITEM"; note_is "a later leave replaces it" '{"leave": "LAN-6"}'
 fresh; nt leave lan-5; note_is "leave: a lower-case id" '{"leave": "LAN-5"}'
 fresh; nt leave "#$NUMBER"; note_is "leave: a number takes the project key" '{"leave": "DEM-107"}'
