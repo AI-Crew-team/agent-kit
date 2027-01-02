@@ -55,6 +55,7 @@
 - `doctor --staged`, the check at a commit in the kit's own repository, runs no hook tests any more. They took minutes on a commit to a guard. They run on the pull request and at the release, and `doctor` without `--staged` still runs them all.
 - The test of the Linux package's `agent-kit` command now runs for every release tag, before the packages are published. Until now it ran only in a run started by hand.
 - Fix: the closing message of `/playtest` names the door, one-way or two-way, under the verdict each time. After a ready verdict it only hinted at it.
+- The README describes what the `spec-guard` hook refuses without naming one code host's commands.
 
 ## v0.0.7
 
