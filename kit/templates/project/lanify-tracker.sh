@@ -3,7 +3,7 @@
 # token and runs the kit's own adapter. This script never sees the token, and a kit update needs no new copy of it.
 # Copy it into your project as scripts/tracker.sh, set `tracker.project` in agent-kit.json to the Lanify project key, and
 # start each command that writes with AGENT_KIT_LANIFY_WRITE=1, for example
-#   "landed": "AGENT_KIT_LANIFY_WRITE=1 scripts/tracker.sh move <N> 'Dev Testing'"
+#   "landed": "AGENT_KIT_LANIFY_WRITE=1 scripts/tracker.sh move <N> 'Merged'"
 #
 # Commands: new [SIZE] | show N | size N | create-slice N [item] | file-bug Bug|Critical | move N STATUS [--close] | statuses |
 #   search TEXT | set-spec-link N URL | check-spec-link N URL | description N | set-description N REVISION. The kit's templates/project/trackers/lanify.sh describes them and their exit codes. Exit 2 when no kit is found.

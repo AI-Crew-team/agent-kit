@@ -8,7 +8,7 @@
 #   items/<id>.md: the title on the first line, then header lines (`Size: M`, `Slice of: 12`, `Child of: 12`,
 #   `Severity: Bug`), a blank line, and the body. status.md: one line `<id> <status>` per change; the last line that starts
 #   with an id is its status. statuses.txt: the statuses a project allows, one per line. The first `statuses` or `move`
-#   creates it with the eight defaults; edit it to fit your project. Its last line is the status that ends an item.
+#   creates it with the six defaults; edit it to fit your project. Its last line is the status that ends an item.
 #
 # Commands (an id is any string of letters, digits, `.`, `_` and `-`, not starting with `.`)
 #   new [SIZE]        for the owner: stdin is the title on the first line, then the body. Files an item with the next
@@ -65,7 +65,7 @@ readonly ITEMS_DIR="items"
 readonly ITEM_EXT=".md"
 readonly STATUS_LOG="status.md"
 readonly STATUSES_FILE="statuses.txt"
-readonly OLD_STATUSES="backlog to-do planning in-progress review dev-testing ready-for-release done"
+readonly DEFAULT_STATUSES="backlog to-do in-progress review merged done"
 readonly STATUS_NEW="backlog"
 readonly HEADER_SIZE="Size"
 readonly SLICE_KIND_ITEM="item"
@@ -191,11 +191,11 @@ write_item() {   # write_item ID HEADER-LINES...: stdin is the title, then the b
 
 add_status() { printf '%s %s\n' "$1" "$2" >>"$dir/$STATUS_LOG"; }
 
-statuses_file() {   # the project's statuses, made with the eight defaults on first use
+statuses_file() {   # the project's statuses, made with the six defaults on first use
   local f="$dir/$STATUSES_FILE" s
   if [ ! -f "$f" ]; then
     mkdir -p "$dir"
-    for s in $OLD_STATUSES; do printf '%s\n' "$s"; done >"$f"
+    for s in $DEFAULT_STATUSES; do printf '%s\n' "$s"; done >"$f"
   fi
   printf '%s\n' "$f"
 }
