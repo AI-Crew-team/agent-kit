@@ -4,7 +4,8 @@
 #   reviewed set [--branch B] [--rev REV] [--item N] [--cr LINK] [--base REF]
 #       Records that the owner was shown REV (default: the tip of B; B defaults to the current branch). Item, link and base
 #       default to what is known here. The same head again adds nothing, but fills in a link that was missing
-#       and records a --cr that names another request (one closed and opened again from the same commit).
+#       and records a --cr that names another request (one closed and opened again from the same commit), with the item and
+#       the base of this call. Either way the new line has its own time, so --strict tells a link that came after the word.
 #   reviewed show [--branch B | --item N | --cr REF] [--word TIME [--strict]] [--head]
 #       The entry in force; --head prints only its full commit. Exit 1 with none.
 #   reviewed check --rev SHA (--branch B | --item N | --cr REF | --any) [--base REF] [--word TIME [--strict]]
@@ -17,9 +18,9 @@
 # branch, item, cr, base, head, at (UTC). Append-only until `forget`.
 # In force, for the time TIME the owner typed the word: the last entry recorded no later than TIME; with none, the first one
 # after it whose commit was made no later than TIME (so a late record needs no second word, and a late commit does).
-# Without a time: the last entry.
+# Without a time: the last entry. With --cr, an entry that links another request does not count once one links this one.
 # --strict: only an entry recorded no later than TIME is in force, never a later record. merge-word asks so for a "yes" to a
-# question: the commit was on record before the question was sent.
+# question: the commit was on record before the question was sent. With --cr, so was the link of that request.
 # Covered: the recorded commit itself, or clean merges of the base on top of it: each commit on the first-parent path down to
 # it has two parents, the second is in the base (local or origin's), and its tree is what git itself merges. A branch is no
 # base of its own: where the base would be the branch itself, only the recorded commit is covered.
@@ -107,10 +108,26 @@ entries() {   # entries BRANCH: its record lines that name a commit, as a JSON a
   [ -f "$f" ] || { echo '[]'; return 0; }
   jq -cnR '[inputs | fromjson? | select(type == "object" and (.head | type) == "string")]' "$f" 2>/dev/null || echo '[]'
 }
+# entries_asked BRANCH: the entries that can speak for the request --cr names: when one of them links it, those that link
+# another request are left out, since that one may have another base. Every entry for any other selector.
+entries_asked() {
+  local all link others=()
+  all="$(entries "$1")"
+  if [ "$selector" = "$SELECT_CR" ]; then
+    local mine=""
+    while IFS= read -r link; do
+      if cr_matches "$link" "$cr"; then mine=1; else others+=("$link"); fi
+    done < <(jq -r 'map(.cr // empty) | unique | .[]' <<<"$all")
+    if [ -n "$mine" ] && [ "${#others[@]}" -gt 0 ]; then
+      jq -c 'map(select(.cr as $c | $ARGS.positional | index([$c]) == null))' --args "${others[@]}" <<<"$all"; return
+    fi
+  fi
+  printf '%s\n' "$all"
+}
 # in_force BRANCH: the entry in force for $word as one JSON line, or nothing.
 in_force() {
   local found line head when w
-  found="$(entries "$1" | utc_jq -r --arg word "$word" --arg after "$AFTER_WORD" --arg strict "$strict" "$JQ_EPOCH"'
+  found="$(entries_asked "$1" | utc_jq -r --arg word "$word" --arg after "$AFTER_WORD" --arg strict "$strict" "$JQ_EPOCH"'
     . as $e | ($word | epoch) as $w
     | if $w == null then (if $strict == "" then $e[-1] // empty | ["", tojson] | join("\t") else empty end)
       else ([$e[] | select((.at // "" | epoch) as $a | $a != null and $a <= $w)] | last) as $before
@@ -156,7 +173,8 @@ candidates() {
     "$SELECT_CR")
       { recorded_branches; request_branches; } | sort -u | while IFS= read -r b; do
         if cr_matches "$(request_of "$b" cr)" "$cr"; then printf '%s\n' "$b"; continue; fi
-        entries "$b" | jq -r '.[] | .cr // empty' 2>/dev/null | while IFS= read -r link; do
+        entries "$b" | utc_jq -r --arg word "$word" --arg strict "$strict" "$JQ_EPOCH"'($word | epoch) as $w
+          | .[] | select($strict == "" or ((.at // "" | epoch) as $a | $w != null and $a != null and $a <= $w)) | .cr // empty' 2>/dev/null | while IFS= read -r link; do
           ! cr_matches "$link" "$cr" || { printf '%s\n' "$b"; break; }
         done
       done ;;
@@ -214,7 +232,7 @@ covers() {
 }
 
 set_record() {
-  local head origin last at link given="$cr" known
+  local head origin last at link given="$cr" known fill=""
   [ -n "$branch" ] || branch="$(current_branch)" || usage "HEAD is detached: name the branch with --branch"
   valid_branch "$branch" || usage "$branch is no branch name"
   if [ -n "$rev" ]; then head="$(full_sha "$rev")" || usage "$rev is no commit here"
@@ -231,10 +249,12 @@ set_record() {
     if [ -z "$cr" ] || { [ -n "$known" ] && { [ -z "$given" ] || cr_matches "$known" "$given"; }; }; then
       printf 'reviewed: %s at %s\n' "$branch" "$(short "$head")"; return 0
     fi
-    link="$(jq -c --arg cr "$cr" '.cr = $cr' <<<"$last")"
+    [ -n "$known" ] || fill="$last"
+  fi
+  at="$(MS_PER_S="$MS_PER_SECOND" perl -MPOSIX=strftime -MTime::HiRes=time -e 'my $t = time; my $s = int $t; printf "%s.%03dZ\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $s), ($t - $s) * $ENV{MS_PER_S}' 2>/dev/null)"
+  [ -n "$at" ] || at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ -n "$fill" ]; then link="$(jq -c --arg cr "$cr" --arg at "$at" '.cr = $cr | .at = $at' <<<"$fill")" || return 1
   else
-    at="$(MS_PER_S="$MS_PER_SECOND" perl -MPOSIX=strftime -MTime::HiRes=time -e 'my $t = time; my $s = int $t; printf "%s.%03dZ\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $s), ($t - $s) * $ENV{MS_PER_S}' 2>/dev/null)"
-    [ -n "$at" ] || at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     link="$(jq -cn --arg repo "$origin" --arg branch "$branch" --arg item "$item" --arg cr "$cr" --arg base "$base" --arg head "$head" --arg at "$at" \
       'def opt: if . == "" then null else . end;
        {repo: ($repo | opt), branch: $branch, item: ($item | opt), cr: ($cr | opt), base: ($base | opt), head: $head, at: $at}')" || return 1
