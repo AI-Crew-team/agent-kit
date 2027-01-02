@@ -15,6 +15,7 @@ kit/hooks/bg-job/run.sh|bg-job command-guard leftovers
 kit/hooks/bg-job/scan.pl|bg-job command-guard leftovers
 kit/hooks/cleanup-handback/handback.pl|cleanup-handback
 kit/hooks/command-guard/run.sh|command-guard leftovers
+kit/hooks/check-guard/run.sh|check-guard command-guard leftovers
 kit/hooks/command-guard/maps/common.jq|command-guard leftovers
 kit/hooks/empty-search/run.sh|empty-search
 kit/hooks/kill-guard/kills.pl|command-guard kill-guard leftovers
@@ -30,10 +31,10 @@ kit/hooks/merge-word/request.sh|$GUARDS
 kit/hooks/merge-word/rest.pl|command-guard leftovers merge-word
 kit/hooks/merge-word/review.sh|command-guard leftovers merge-word
 kit/hooks/push-guard/alone.pl|$GUARDS
-kit/hooks/push-guard/guard.sh|command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
+kit/hooks/push-guard/guard.sh|check-guard command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
 kit/hooks/push-guard/push-options.pl|$GUARDS
 kit/hooks/push-guard/pushes.pl|command-guard leftovers push-guard
-kit/hooks/push-guard/shell-reader.pl|agy-guard cleanup-handback command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
+kit/hooks/push-guard/shell-reader.pl|agy-guard check-guard cleanup-handback command-guard kill-guard leftovers merge-word push-guard spec-guard temp-rm
 kit/hooks/push-guard/tags.sh|$GUARDS
 kit/hooks/reviewed-fixture.sh|command-guard merge-word push-guard
 kit/hooks/spec-guard/commits.pl|command-guard leftovers spec-guard
@@ -44,6 +45,9 @@ kit/hooks/thread-leave/run.sh|thread-leave
 kit/hooks/watch/run.sh|watch
 kit/settings/claude/deny.json|command-guard leftovers
 kit/bin/cleanup/leftovers|leftovers
+kit/bin/checks/check-pipeline|check-guard command-guard leftovers
+kit/bin/checks/full-check.pl|check-guard command-guard leftovers
+kit/bin/checks/test-run.pl|check-guard command-guard leftovers
 kit/bin/checks/commit-hooks|update-check
 kit/bin/checks/project-checks|update-check
 kit/bin/gates/build-ended|next-step
@@ -63,7 +67,7 @@ kit/bin/landing/removal-setting.sh|command-guard leftovers merge-word next-step 
 kit/bin/landing/sweep|session-sweep
 kit/bin/landing/task-files-lib.sh|leftovers next-step
 kit/bin/landing/worktree-guard.sh|command-guard leftovers temp-rm
-kit/bin/lib.sh|command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep spec-guard thread-leave update-check
+kit/bin/lib.sh|check-guard command-guard lanify-reminder leftovers merge-word next-step push-guard round-limit session-sweep spec-guard thread-leave update-check
 kit/bin/machine-settings.sh|update-check
 kit/bin/models/model|round-limit
 kit/bin/models/resolve-models|update-check

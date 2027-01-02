@@ -15,6 +15,11 @@
 #   exit 1, "false pass". T is the last commit of the leading run of `Stage: test` commits and must be HEAD. When every file
 #   of that run (at least one) is under .claude/skills/verify-*/features/, `check` does not run them: red-skipped, recorded,
 #   exit 0. An empty test commit is not that case: the check runs.
+#   A second --red on the same commit runs nothing: the red record of the same check is the answer (`recorded before`).
+#   Where the pipeline is the check (`check_pipeline`, docs/check-pipeline.md) the full check never runs here: --red and the form
+#   after the build use the focused commands for the files changed since REF (check-changed). --red needs one that covers a
+#   changed file, else exit 2, and the other form needs the pass check-changed recorded for HEAD. A `static_checks` that is
+#   the full check is refused.
 #   A red run also records the failure of that tree and check in `check-ledger` (lib.sh check_fail_record), so no earlier pass of
 #   the same tree counts.
 #   Without --red it runs nothing: it needs the record for T and a valid pass of the declared check for HEAD, the evidence
@@ -36,7 +41,7 @@
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_REFUSED=2
-readonly HELP_LINES='2,35p'
+readonly HELP_LINES='2,40p'
 readonly FLAG_AND_VALUE=2
 readonly OPT_RED=--red
 readonly OPT_BASE=--base
@@ -54,6 +59,7 @@ readonly KEY_CHECK=.check
 readonly KEY_STATIC_CHECKS=.static_checks
 readonly FEATURE_GLOB='.claude/skills/verify-*/features/**'
 readonly STAGE_TEST_TRAILER='^stage:[[:space:]]*test[[:space:]]*$'
+readonly CHANGED_TOOL=check-changed FULL_CHECK=full-check.pl RED_WORDS=3
 readonly RESULT_REFUSED=refused
 readonly RESULT_ORDER_BROKEN=order-broken
 readonly RESULT_ORDER_OK=order-ok
@@ -100,7 +106,16 @@ log() {
 }
 refuse() { log "$RESULT_REFUSED" "$1"; echo "test-first: $1" >&2; exit "$EXIT_REFUSED"; }
 NO_PASS_REASON="no valid pass of the declared check for $head (a pass is for this check, its check_inputs and this platform, under a week old, with no later failure): run check-commit first"
-record() { mkdir -p "$common/$RED_DIR" && printf '%s %s\n' "$1" "$(date -u "$UTC_STAMP")" >"$common/$RED_DIR/$2"; }
+# record RESULT SHA [IDENTITY]: IDENTITY is the check that was red, so that a later --red can take the result.
+record() { mkdir -p "$common/$RED_DIR" && printf '%s %s%s\n' "$1" "$(date -u "$UTC_STAMP")" "${3:+ $3}" >"$common/$RED_DIR/$2"; }
+pipeline=0
+! check_pipeline_on || pipeline=1
+# need_pass: HEAD has the pass this project asks for before a merge, else it refuses.
+need_pass() {
+  if [ "$pipeline" -eq 0 ]; then check_pass_valid "$head" || refuse "$NO_PASS_REASON"; return 0; fi
+  "$(kit_tool "$CHANGED_TOOL")" "$head" --base "$base" --recorded 2>/dev/null \
+    || refuse "the focused commands have no recorded pass on $head: run kit-bin/checks/check-changed HEAD --base $base first"
+}
 
 [ "$red" -eq 0 ] || [ "$notests" -eq 0 ] || refuse "--no-tests applies only after the build: a Tests: none slice has no test author and no red run; run test-first --base REF --no-tests REASON after check-commit"
 tree_clean || refuse "the tree is not clean, or git status failed (untracked files count); commit or remove the changes first"
@@ -148,7 +163,7 @@ if [ -n "$broken" ]; then
 fi
 
 if [ "$notests" -eq 1 ]; then
-  check_pass_valid "$head" || refuse "$NO_PASS_REASON"
+  need_pass
   log "$RESULT_NO_TESTS" "$reason"
   echo "test-first: no tests for this slice: $reason"
   exit 0
@@ -157,7 +172,7 @@ fi
 if [ "$red" -eq 1 ]; then
   [ "$head" = "$last_test" ] || refuse "HEAD is not the last test commit: run test-first --red before the builder commits"
   cmd="$(project_key "$KEY_CHECK")"
-  [ -n "$cmd" ] || refuse "no \`check\` key: put the project's full check command under \"check\" in agent-kit.json (docs/project-adapter.md)"
+  [ -n "$cmd" ] || [ "$pipeline" -eq 1 ] || refuse "no \`check\` key: put the project's full check command under \"check\" in agent-kit.json (docs/project-adapter.md)"
   if [ "$only_features" -eq 1 ] && [ "$run_files" -gt 0 ]; then
     record "$RESULT_RED_SKIPPED" "$head"
     log "$RESULT_RED_SKIPPED"
@@ -165,28 +180,46 @@ if [ "$red" -eq 1 ]; then
     exit 0
   fi
   cd "$top" || exit "$EXIT_REFUSED"
+  if [ "$pipeline" -eq 1 ]; then
+    red_identity="$("$(kit_tool "$LIB_PIPELINE_TOOL")" setting | shasum -a "$LIB_SHA_BITS" | cut -d' ' -f1)"
+  else red_identity="$(check_identity)" || red_identity=""; fi
+  read -r -a before < <(cat "$common/$RED_DIR/$head" 2>/dev/null) || true
+  if [ "${#before[@]}" -eq "$RED_WORDS" ] && [ "${before[0]}" = "$RESULT_RED" ] && [ "${before[RED_WORDS - 1]}" = "$red_identity" ]; then
+    echo "test-first: $head is red; recorded before (${before[1]}), so nothing ran"
+    exit 0
+  fi
   static="$(project_key "$KEY_STATIC_CHECKS")"
+  if [ -n "$static" ] && [ "$pipeline" -eq 1 ]; then
+    hit="$(FC_CMD="$static" FC_DIR="$top" FC_FULL="$("$(kit_tool "$LIB_PIPELINE_TOOL")" refused)" perl "$(kit_tool "$FULL_CHECK")" match)" \
+      || refuse "the \`static_checks\` command cannot be read"
+    [ -z "$hit" ] || refuse "\`static_checks\` runs the full check, and the pipeline is this project's check: name only the static part of it"
+  fi
   if [ -n "$static" ] && ! sh -c "$static"; then
     log "$RESULT_STATIC_FAILED"
     echo "test-first: the \`static_checks\` command of agent-kit.json failed on the test commit: fix the tests (types, lint, unused exports, format) before the builder starts. No red record was written." >&2
     exit 1
   fi
-  check_lock_run "$cmd"; check_rc=$?
-  waited_s="$LIB_LOCK_WAITED"
-  [ "$LIB_LOCK_FAILED" -eq 0 ] || refuse "$LIB_LOCK_REASON"
+  if [ "$pipeline" -eq 1 ]; then
+    "$(kit_tool "$CHANGED_TOOL")" "$head" --base "$base" --need; check_rc=$?
+    [ "$check_rc" -ne "$EXIT_REFUSED" ] || refuse "the focused commands proved nothing (see above)"
+  else
+    check_lock_run "$cmd"; check_rc=$?
+    waited_s="$LIB_LOCK_WAITED"
+    [ "$LIB_LOCK_FAILED" -eq 0 ] || refuse "$LIB_LOCK_REASON"
+  fi
   if [ "$check_rc" -eq 0 ]; then
     log "$RESULT_FALSE_PASS"
     echo "test-first: false pass: the check passes on the tests alone, before any code. Rewrite the tests so one fails for the missing behaviour." >&2
     exit 1
   fi
-  identity="$(check_identity)" && check_fail_record "$head" "$identity"
-  record "$RESULT_RED" "$head"
+  [ "$pipeline" -eq 1 ] || [ -z "$red_identity" ] || check_fail_record "$head" "$red_identity"
+  record "$RESULT_RED" "$head" "$red_identity"
   log "$RESULT_RED"
   echo "test-first: $head is red; recorded"
   exit 0
 fi
 
 [ -s "$common/$RED_DIR/$last_test" ] || refuse "no red record for $last_test: run test-first --red after the test author, before the builder"
-check_pass_valid "$head" || refuse "$NO_PASS_REASON"
+need_pass
 log "$RESULT_ORDER_OK"
 echo "test-first: $head went test first (red at $last_test, then green)"

@@ -145,6 +145,27 @@ scene_crash_in_check() {
   [ "$(checked "$(rec ${SL_A} merge)")" -ge "$CHECKS_AFTER_CRASH" ] || say "no check of the merge"
 }
 
+# the process that checked the merge is gone and left no result: the recorded pass is read, and the run goes on
+scene_lost_check() {
+  scene lostcheck
+  act ${SL_A} hold
+  printf "if git rev-parse -q --verify HEAD^${SECOND_PARENT} >/dev/null && [ ! -e \"%s/killed\" ]; then : >\"%s/killed\"; kill ${KILL_FLAG} \"\$(cat \"%s/driver.pid\")\"; fi\\n" "$S" "$S" "$S" >>"$pwt/check.sh"
+  git -C "$pwt" commit -qam 'check kills'
+  BASE="$(git -C "$pwt" rev-parse HEAD)"
+  run_claude --timeout "$QUICK_WAIT"
+  echo more >"$pwt/more.txt"; git -C "$pwt" add more.txt; git -C "$pwt" commit -qm 'other work on the parent'
+  release
+  local i=0 left
+  while [ ! -e "$S/killed" ] && [ "$i" -lt "$MAX_CALLS" ]; do run_claude; i=$((i + 1)); done
+  left="$H/slice-run/$(rec ${SL_A} check_run)"
+  settle test -s "$left.rc" || { say "the check of the merge left no result to lose"; return; }
+  rm -f "$left.rc" "$left.pid"
+  finish claude
+  want_rc "$EXIT_OK"; merged_really ${SL_A}; parent_kept
+  case "$err$out" in *'unbound variable'*) say "a lost check breaks the run" ;; esac
+  [ "$(checked "$(rec ${SL_A} merge)")" = 1 ] || say "the merge had a recorded pass and was checked again"
+}
+
 # --- the parent worktree -----------------------------------------------------------------------------------------------------
 scene_dirty_parent() {
   scene dirty
@@ -215,7 +236,7 @@ scene_sessions() {
 }
 
 scenes same_tree other_tree wrong_head no_review fix_first last_review broken_head loop_verdict fix_t3 false_merged reset_merge \
-  conflict failed_check failed_check_t3 crash_in_check dirty_parent sessions
+  conflict failed_check failed_check_t3 crash_in_check lost_check dirty_parent sessions
 
 [ "$fails" = 0 ] && echo "slice-run-merge: all tests pass"
 [ "$fails" -eq 0 ] || exit 1

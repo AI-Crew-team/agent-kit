@@ -11,6 +11,7 @@
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # `merged BASE SINCE` prints the merge requests of this project merged into BASE and updated after SINCE, every page; a
 # page that fails or cannot be read fails the whole list.
+# `commit-pipelines SHA` prints the newest pipeline of each request and branch for exactly that commit, with its jobs.
 # `guards` prints the branches with an open merge request and the protected ones, for the whole project in two lists.
 # A call that only reads waits out a rate limit (api/rate-limit.sh); a call that writes is sent once.
 # `open` asks GitLab to remove the source branch when a new request into `environments.dev.branch` merges (into any other
@@ -453,9 +454,62 @@ cmd_pipeline() {   # pipeline REF: the newest pipeline on the branch REF as {sta
             url: ($r.web_url // ""), sha: ($r.sha // "")} end' <<<"$pipelines"
 }
 
-[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged|guards ..."
+# Fields confirmed against gitlab.com (2 Jan 2027): GET /projects/:id/repository/commits/:sha/merge_requests answers the requests
+# that hold the commit, each with its head `sha`, its projects and its target; GET .../merge_requests/:iid/pipelines and
+# GET /projects/:id/pipelines?sha= answer id, sha, ref, status, source, created_at and web_url, newest first.
+# A change of the target leaves a system note: "changed target branch from ...", or "deleted the X branch. This merge request
+# now targets the Y branch" when GitLab itself moved the request (that one is from its source, not seen live).
+# A merged-results pipeline has the sha of its merge commit, so it counts for the head only as a parent of that commit.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly PIPELINE_ROW='
+  def state: if . == "success" then "success" elif IN("failed", "canceled", "canceling") then "failed"
+    elif IN("skipped", "manual") then . else "running" end;
+  {id: ($p.id | tostring), url: ($p.web_url // ""), source: $source, sha: $sha, ref: $p.ref, state: ($p.status | state), whole: true,
+   fork: $fork, targets: $targets, retargeted: $retargeted, jobs: [$jobs[] | {name, state: (.status | state)}]}'
+
+pipeline_jobs() {   # pipeline_jobs ID: the latest run of each job
+  local all
+  all="$(every_page "$P/pipelines/$1/jobs?per_page=$PER_PAGE")" || exit $?
+  jq -c '[.[] | {name, status}]' <<<"$all"   # short: it goes on as an argument
+}
+
+cmd_commit_pipelines() {   # commit-pipelines SHA: the newest pipeline of each request and branch for that commit
+  local sha="${1:-}" requests request iid pipelines newest commit jobs notes moved rows="" refs ref
+  [[ "$sha" =~ $FULL_COMMIT_SHA ]] || die "usage: commit-pipelines SHA (the full commit)"
+  origin
+  requests="$(api "$P/repository/commits/$sha/merge_requests?per_page=$PER_PAGE")" || exit $?
+  while IFS= read -r request; do
+    [ -n "$request" ] || continue
+    iid="$(jq -r .iid <<<"$request")"
+    pipelines="$(every_page "$P/merge_requests/$iid/pipelines?per_page=$PER_PAGE")" || exit $?
+    newest="$(jq -c '[.[] | select(.source == "merge_request_event")] | max_by(.id) // empty' <<<"$pipelines")"
+    [ -n "$newest" ] || continue
+    if [ "$(jq -r .sha <<<"$newest")" != "$sha" ]; then
+      commit="$(api "$P/repository/commits/$(jq -r .sha <<<"$newest")")" || exit $?   # no answer is not "another commit's"
+      jq -e '.parent_ids | type == "array"' <<<"$commit" >/dev/null || die "cannot read the commit of the pipeline of !$iid" "$EXIT_FAILED"
+      jq -e --arg s "$sha" '.parent_ids | index($s)' <<<"$commit" >/dev/null || continue
+    fi
+    jobs="$(pipeline_jobs "$(jq -r .id <<<"$newest")")" || exit $?
+    notes="$(every_page "$P/merge_requests/$iid/notes?per_page=$PER_PAGE")" || exit $?
+    moved="$(jq --argjson p "$newest" "$UTC_DEF"'any(.[]; .system and ((.body // "") | startswith("changed target branch") or contains("merge request now targets")) and (.created_at | utc) >= ($p.created_at | utc))' <<<"$notes")"
+    rows+="$(jq -nc --argjson p "$newest" --argjson jobs "$jobs" --arg sha "$sha" --arg source request \
+      --argjson fork "$(jq '.source_project_id != .target_project_id' <<<"$request")" --argjson targets "$(jq -c '[.target_branch]' <<<"$request")" \
+      --argjson retargeted "$moved" "$PIPELINE_ROW")"$'\n' || die "cannot read the pipeline of !$iid" "$EXIT_FAILED"
+  done < <(jq -c --arg s "$sha" '.[] | select(.sha == $s)' <<<"$requests")
+  refs="$(every_page "$P/pipelines?sha=$sha&source=push&per_page=$PER_PAGE")" || exit $?
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    jobs="$(pipeline_jobs "$(jq -r .id <<<"$ref")")" || exit $?
+    rows+="$(jq -nc --argjson p "$ref" --argjson jobs "$jobs" --arg sha "$sha" --arg source branch --argjson fork false --argjson targets '[]' \
+      --argjson retargeted false "$PIPELINE_ROW")"$'\n' || die "cannot read the pipeline of a branch" "$EXIT_FAILED"
+  done < <(jq -c --arg s "$sha" '[.[] | select(.sha == $s and .source == "push")] | group_by(.ref) | .[] | max_by(.id)' <<<"$refs")
+  jq -cs . <<<"$rows"
+}
+
+[ $# -ge 1 ] || die "usage: code-host-gitlab info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|commit-pipelines|branch|merged|guards ..."
 c="$1"; shift
 case "$c" in
   info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged|guards) "cmd_$c" "$@" ;;
+  commit-pipelines) cmd_commit_pipelines "$@" ;;
   *) die "unknown command '$c'" ;;
 esac

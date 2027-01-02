@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by the guard hooks: merge-word, push-guard, kill-guard and command-guard. Source it when the hook starts, before
+# Shared by the guard hooks: merge-word, push-guard, kill-guard, check-guard and command-guard. Source it when the hook starts, before
 # anything else runs: the deadline counts from here. Sourcing it runs and starts nothing.
 #   - guard_read, guard_command, guard_says: the payload and its command, read with bash builtins only, for the cheap test
 #     a hook starts with. A command that cannot concern the hook ends there, with no program started.
