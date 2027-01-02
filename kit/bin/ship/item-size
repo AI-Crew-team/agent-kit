@@ -7,7 +7,8 @@
 #   `Size estimate:` in item.md. Prints `<SIZE><tab><item|tracker|estimate>`. A tracker that fails, times out or prints
 #   no size counts as none. An `agent:` tracker.size is not run: it prints `agent<tab><instruction>`, and the session
 #   passes what it read with --tracker-size, which replaces the call.
-#   --route    for the ship commands: XS and S build; M, L and XL need planning. Prints one line.
+#   --route    for the ship commands: XS and S build; M, L and XL need planning. Prints one line. A `wait:` line, exit 1,
+#              is an M or L with slices whose publication is not verified.
 #   --has-subtasks  with --route: the tracker lists open subtasks, which count as slices, so M and L build.
 #   --estimate writes `Size estimate: <SIZE> (<reason>, <date>)` to item.md and never `Size:`.
 #   --parent   N is a subtask of P: its folder is <P's handoff folder>/N. --estimate writes there and makes it. A read
@@ -22,7 +23,8 @@ source "$here/../lib.sh"
 source "$here/../stages/tracker-lib.sh"
 source "$here/../landing/task-files-lib.sh"
 readonly EXIT_REFUSED=1 EXIT_USAGE=2 EXIT_NO_SIZE=3 EXIT_AGENT=4
-readonly HELP_LINES='2,18p'
+readonly EXIT_UNVERIFIED=3   # of spec-approved
+readonly HELP_LINES='2,19p'
 readonly TOOL=item-size
 readonly ITEM_FILE=item.md PLAN_FILE=planning-handoff.md
 readonly ESTIMATE_LABEL='Size estimate:'
@@ -161,9 +163,16 @@ case "$size" in
       echo "build: #$n is $size ($from) with subtasks in the tracker"
       exit 0
     fi
-    if has_slices && "$(kit_tool "$SPEC_APPROVED")" "$n" >/dev/null 2>&1; then
-      echo "build: #$n is $size ($from) with an approved plan"
-      exit 0
+    if has_slices; then
+      why="$("$(kit_tool "$SPEC_APPROVED")" "$n" 2>&1)"; rc=$?
+      if [ "$rc" -eq 0 ]; then
+        echo "build: #$n is $size ($from) with an approved plan"
+        exit 0
+      fi
+      if [ "$rc" -eq "$EXIT_UNVERIFIED" ]; then
+        echo "wait: #$n is $size ($from): $why"
+        exit "$EXIT_REFUSED"
+      fi
     fi
     echo "plan: #$n is $size ($from) and has no slices. Run /planning $n first."
     exit "$EXIT_REFUSED" ;;

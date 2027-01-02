@@ -9,7 +9,9 @@
 #   build    a folder that task-files cleaned passes, since /build restores it first. Else, when the item has a planning-handoff.md, its first line is `Spec: approved`. Without one, it reads the
 #               size from the `Size:` line of the item's item.md, else asks `tracker.size` (a shell command; an
 #               `agent:` value is skipped), and refuses M, L and XL: they need /planning N first. XS, S, no size,
-#               or a tracker that fails or takes over 10 s: it passes, and /build asks the owner itself.
+#               or a tracker that fails or takes over 10 s: it passes, and /build asks the owner itself. A spec-approved
+#               exit 3 (publication not verified) is a refusal with that reason and no /planning, also where the size
+#               alone would send an item without a handoff there.
 #   planning, release: nothing to check, exit 0.
 #   Exit 0 when the stage would start. Exit 1 with one line: why, and what to run first. Exit 2 on a usage error, an
 #   unknown stage, a missing jq, or outside a git worktree.
@@ -21,7 +23,7 @@ source "$here/../lib.sh"
 source "$here/../stages/tracker-lib.sh"
 source "$here/../landing/task-files-lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,17p'
+readonly HELP_LINES='2,19p'
 readonly ARG_COUNT=2
 readonly TRACKER_TIMEOUT_S=10
 readonly FOLDER_FOUND=0
@@ -47,6 +49,7 @@ readonly NOTE_END=SUCCEEDED
 readonly NOTE_ROLE=Planning
 readonly NOTE_SWITCH=AGENT_KIT_LIVE_NOTE=off
 readonly EXIT_REFUSED=1
+readonly EXIT_UNVERIFIED=3   # of spec-approved
 readonly ITEM_PLACEHOLDER='<N>'
 readonly SIZE_M=M
 readonly SIZE_L=L
@@ -70,6 +73,14 @@ folder() {
   esac
   case "$err" in *"more than one folder"*) fail "$(short "${err#"$TOOL": }"). Keep one folder per item." ;; esac
   echo "$err" >&2; exit "$EXIT_USAGE"
+}
+# approval: runs spec-approved; sets out to its reason, and refuses here when the publication is not verified.
+approval() {
+  local rc
+  out="$("$here/$SPEC_APPROVED" "$n" 2>&1)"; rc=$?
+  out="$(short "${out#"$SPEC_APPROVED": }")"
+  [ "$rc" -ne "$EXIT_UNVERIFIED" ] || fail "$out"
+  return "$rc"
 }
 # note_pass: a pass ends the planning stage of the session, for the Lanify connector; it prints nothing and never fails.
 note_pass() { "$(kit_tool "$TOOL_LIVE_NOTE")" end "$NOTE_END" --role "$NOTE_ROLE" >/dev/null 2>&1 </dev/null || true; }
@@ -107,7 +118,7 @@ case "$stage" in
       [ "$TF_STATE" != "$TF_LANDED" ] || exit 0
     fi
     if [ -n "${dir:-}" ] && handoff_file "$dir" "$PLAN_FILE" >/dev/null; then
-      out="$("$here/$SPEC_APPROVED" "$n" 2>&1)" || fail "$(short "${out#"$SPEC_APPROVED": }"). Run /planning $n first."
+      approval || fail "$out. Run /planning $n first."
       exit 0
     fi
     size=""
@@ -122,7 +133,10 @@ case "$stage" in
       size="$(printf '%s' "$size" | tr -d '[:space:]')"
     fi
     case "$size" in
-      "$SIZE_M" | "$SIZE_L" | "$SIZE_XL") fail "the item is $size and has no approved spec. Run /planning $n first." ;;
+      "$SIZE_M" | "$SIZE_L" | "$SIZE_XL")
+        # A shared item planned elsewhere has no handoff here, and may still be published or waiting for its docs request.
+        [ -z "$(feature_docs_mode)" ] || approval || true
+        fail "the item is $size and has no approved spec. Run /planning $n first." ;;
     esac
     exit 0 ;;
   *) echo "next-step: unknown stage '$stage' (playtest, build, planning, release)" >&2; exit "$EXIT_USAGE" ;;

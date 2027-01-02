@@ -47,6 +47,8 @@
 # ends the check silently, with or without a Run next section, except when Run next names a /planning (an XL's first child,
 # for which no loop starts). With no Run next section, `not ready` counts only on a
 # `Verdict:` line (bold or not).
+# Whether next-step passes is asked first: a stage that may not start (a planning that waits for its docs request) is asked
+# for nothing.
 # The parent's command (kit/bin/slices/parent-command) adds two rules. Under Run next, a `/build <N> slice:X` line, and a
 # `/planning <N>` beside a ship command of the same item, ask for no thread. A planning done heading with no Run next, whose
 # parent-command lines ship that item, is sent back to print those lines instead of opening a thread; when parent-command
@@ -218,6 +220,12 @@ handoff_problem() {
     [ $((SECONDS - started)) -lt "$budget" ] || return 0
     (cd "$cwd" && "$bin/$AUTOLOOP_ON" "$hid" >/dev/null 2>&1) && return 0
   fi
+  case "$passed" in
+    *"$stage $n"$'\n'*) ;;
+    *)
+      [ $((SECONDS - started)) -lt "$budget" ] || return 0
+      (cd "$cwd" && CLAUDE_CODE_SESSION_ID="" "$bin/$NEXT_STEP" "$stage" "$n" >/dev/null 2>&1) || return 0 ;;
+  esac
   if [ "$hstage" = planning ] && [ "$runnext" = false ] && [ -x "$bin/$PARENT_COMMAND" ]; then
     [ $((SECONDS - started)) -lt "$budget" ] || return 0
     local lines
@@ -230,12 +238,6 @@ handoff_problem() {
         return 0 ;;
     esac
   fi
-  case "$passed" in
-    *"$stage $n"$'\n'*) ;;
-    *)
-      [ $((SECONDS - started)) -lt "$budget" ] || return 0
-      (cd "$cwd" && CLAUDE_CODE_SESSION_ID="" "$bin/$NEXT_STEP" "$stage" "$n" >/dev/null 2>&1) || return 0 ;;
-  esac
   local xl=""
   [ "$hstage" != planning ] || [ "$runnext" = true ] || xl=" For an XL, open its first child's thread instead, with /planning and the child's id."
   printf '%s. The thread handoff is on: open the next thread now with t3_thread_launch, with /%s %s on the first line of its message.%s An open question is no reason to wait: put it in that message. Rules: kit-docs/t3-handoff.md. If the launch fails or the code the next stage needs is missing from its base, keep the Run next block and name that under Review before continuing.' \
