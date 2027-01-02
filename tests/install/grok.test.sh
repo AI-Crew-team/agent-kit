@@ -126,7 +126,7 @@ same "the Lanify hook file after uninstall" "$lanify_hooks" "$(cat "$home/hooks/
 
 # Another writer reformats config.toml between install and uninstall: the kit's entries still go, the person's stay.
 out="$(gk --brain "$brain")"; check "install again" 0 $?
-python3 -I - "$config" <<'PY'
+"$TOML_PYTHON" -I - "$config" <<'PY'
 import sys, tomllib
 path = sys.argv[1]
 data = tomllib.load(open(path, "rb"))

@@ -38,9 +38,14 @@ same() {   # same LABEL EXPECTED ACTUAL
   [ "$2" = "$3" ] && return 0
   echo "  $1:"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | sed 's/^/    /'; fails=$((fails+1))
 }
+# The first Python that has a TOML parser of its own (3.11 and later); the python3 of macOS has none.
+TOML_PYTHON=python3
+for name in python3 python3.11 python3.12 python3.13 python3.14 python3.15; do
+  if "$name" -I -c 'import tomllib' 2>/dev/null; then TOML_PYTHON="$name"; break; fi
+done
 # toml FILE JQ-FILTER: the file as TOML read by Python's own parser, then asked through jq
 toml() {
-  python3 -I -c 'import json, sys, tomllib; json.dump(tomllib.load(open(sys.argv[1], "rb")), sys.stdout)' "$1" | jq -c "$2"
+  "$TOML_PYTHON" -I -c 'import json, sys, tomllib; json.dump(tomllib.load(open(sys.argv[1], "rb")), sys.stdout)' "$1" | jq -c "$2"
 }
 # holds LABEL FILE JQ-FILTER: the filter is true for that TOML file
 holds() {

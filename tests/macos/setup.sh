@@ -4,8 +4,10 @@
 # are the ones every Mac has, never Homebrew's. TOOLS/node_modules holds what the code checks look for.
 # Usage: tests/macos/setup.sh TOOLS
 set -euo pipefail
-readonly GO=1.27.4 NODE=24 PNPM=12.18 OXLINT=1.98.0 VUE=3.5.47
-readonly FROM_BREW="mise lefthook gitleaks golangci-lint" LINKED_FROM_BREW="mise lefthook gitleaks golangci-lint gh jq git"
+readonly GO=1.27.4 NODE=24 PNPM=12.18 OXLINT=1.98.0 VUE=3.5.47 PYYAML=6.0.3
+readonly FROM_BREW="mise lefthook gitleaks golangci-lint coreutils"
+# the suites put a limit on a command with coreutils' timeout, and macOS has none; the rest of coreutils is not linked
+readonly LINKED_FROM_BREW="mise lefthook gitleaks golangci-lint gh jq git timeout"
 tools="$1"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$tools/bin"
@@ -18,6 +20,8 @@ mise install --quiet
 mise install --quiet "go@$GO" "node@$NODE" "pnpm@$PNPM"
 brew_bin="$(brew --prefix)/bin"
 for tool in $LINKED_FROM_BREW; do [ ! -x "$brew_bin/$tool" ] || ln -sf "$brew_bin/$tool" "$tools/bin/$tool"; done
+# A suite reads TOML with a newer Python under its own name; python3 stays the one of macOS.
+for tool in "$brew_bin"/python3.[0-9]*[0-9]; do [ ! -x "$tool" ] || ln -sf "$tool" "$tools/bin/${tool##*/}"; done
 # link TOOL@VERSION NAME...: the programs of a tool that mise installed
 link() {
   local tool="$1" name; shift
@@ -26,5 +30,7 @@ link() {
 link "go@$GO" go gofmt
 link "node@$NODE" node npm npx
 link "pnpm@$PNPM" pnpm
+# two suites read a YAML file; the python3 of macOS has no parser for it
+PYTHONUSERBASE="$tools/python" /usr/bin/python3 -m pip install --quiet --user --disable-pip-version-check "pyyaml==$PYYAML"
 export PATH="$tools/bin:$PATH"
 npm install --silent --no-save --no-audit --no-fund --prefix "$tools" "oxlint@$OXLINT" "vue@$VUE"

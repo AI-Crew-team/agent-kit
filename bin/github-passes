@@ -3,6 +3,7 @@
 # printed only when one finished run of that system's own workflow in this repository, on exactly that commit, shows its
 # `pass` line in a job that succeeded: for linux in every image the release requires (SUITE_IMAGES in the commit's own
 # tests/linux/common.sh), for macos in one of the PARTS of the commit's own tests/macos/suites.sh.
+# It names on stderr each job that does not count, with what became of it: one that GitHub never gave a computer is "not run".
 # A job that failed, was skipped or cancelled, is missing, or has a log that cannot be read, counts for none of its suites.
 # Only the newest run that has suite jobs is read, so an older green run never hides a newer red one.
 #
@@ -20,6 +21,7 @@ readonly POLL_SECONDS="${AGENT_KIT_RELEASE_POLL:-30}" WAIT_LIMIT_SECONDS=10800
 readonly READ_TRIES=3 LOGS_AT_ONCE=6 RUNS_PER_PAGE=100
 readonly COMPLETED=completed SUCCESS=success SKIPPED=skipped
 readonly EXIT_NONE=1 EXIT_USAGE=2
+readonly NO_COMPUTER=no-computer
 readonly STATE_NONE=none STATE_GOES_ON=goes-on STATE_READY=ready
 
 none() { echo "github-passes: $*" >&2; exit "$EXIT_NONE"; }
@@ -56,7 +58,8 @@ read_gh() {
 # setting NAME: the value of `NAME=value` or `NAME="value"` in the commit's SETTINGS_FILE.
 setting() { perl -ne 'if (/\b'"$1"'=(?:"([^"]*)"|(\S+))/) { print defined $1 ? $1 : $2; exit }' "$tmp/settings"; }
 
-# newest_run: RUN_STATE, and the link of the newest run with suite jobs. Its jobs are in $tmp/jobs: conclusion, id, name.
+# newest_run: RUN_STATE, and the link of the newest run with suite jobs. Its jobs are in $tmp/jobs: conclusion, id, name,
+# and NO_COMPUTER when GitHub ended the job without giving it one.
 RUN_STATE="$STATE_NONE" RUN_LINK=""
 newest_run() {
   local id status link
@@ -73,7 +76,8 @@ newest_run() {
     read_gh "$tmp/jobs.json" api --paginate "repos/$REPOSITORY/actions/runs/$id/jobs?per_page=$RUNS_PER_PAGE" ||
       none "GitHub did not answer about the jobs of $link"
     jq -r --arg sha "$commit" --arg job "$SUITES_JOB " '.jobs[] | select(.head_sha == $sha and (.name | startswith($job)))
-      | [(if .status == "'"$COMPLETED"'" then .conclusion else .status end), .id, .name] | @tsv' "$tmp/jobs.json" >"$tmp/jobs" 2>/dev/null ||
+      | [(if .status == "'"$COMPLETED"'" then .conclusion else .status end), .id, .name,
+        (if .status == "'"$COMPLETED"'" and (.runner_id // 0) == 0 then "'"$NO_COMPUTER"'" else "" end)] | @tsv' "$tmp/jobs.json" >"$tmp/jobs" 2>/dev/null ||
       none "the jobs of $link cannot be read"
     if [ -s "$tmp/jobs" ]; then
       # A run of a pushed tag or branch leaves its suite jobs out: it says nothing about the suites.
@@ -105,14 +109,22 @@ case "$RUN_STATE" in
 esac
 
 # The logs of the jobs that count: exactly one job of that name, and it succeeded. IMAGE<TAB>PART<TAB>JOB ID, a file each.
-systems=0 fetched=0
+# job_end NAME: what became of the job that does not count
+job_end() {
+  awk -F '\t' -v name="$1" -v none="$NO_COMPUTER" '$3 == name { n++; end = ($NF == none) ? "not run: GitHub never gave it a computer" : "ended with " $1 }
+    END { print (n == 1) ? end : (n ? "there are " n " of that name" : "not in the run") }' "$tmp/jobs"
+}
+systems=0 fetched=0 missing=0
 mkdir "$tmp/logs"
 for image in $images; do
   systems=$((systems + 1))
   for ((part = 1; part <= parts; part++)); do
     id="$(awk -F '\t' -v name="$SUITES_JOB $image $part" -v good="$SUCCESS" '
       $3 == name { n++; if ($1 == good) id = $2 } END { if (n == 1) print id }' "$tmp/jobs")"
-    [ -n "$id" ] || { echo "github-passes: no successful job \"$SUITES_JOB $image $part\" in $RUN_LINK" >&2; continue; }
+    [ -n "$id" ] || {
+      echo "github-passes: no pass from \"$SUITES_JOB $image $part\": $(job_end "$SUITES_JOB $image $part")" >&2
+      missing=1; continue
+    }
     log="$tmp/logs/$systems-$part"
     # A log that came only in part must not count: the file gets its name when gh ended well.
     { ! read_gh "$log.part" run view -R "$REPOSITORY" --job "$id" --log || mv "$log.part" "$log.log"; } &
@@ -121,6 +133,8 @@ for image in $images; do
   done
 done
 wait
+[ "$missing" -eq 0 ] ||
+  echo "github-passes: to start only those jobs again: gh run rerun ${RUN_LINK##*/} --failed -R $REPOSITORY   ($RUN_LINK)" >&2
 # A line is JOB<TAB>STEP<TAB>TIME TEXT; the text of a result is `pass SUITE Ns`. A suite counts once per system.
 for log in "$tmp/logs"/*.log; do
   [ -s "$log" ] || continue

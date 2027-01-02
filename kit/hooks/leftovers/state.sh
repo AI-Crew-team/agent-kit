@@ -10,7 +10,7 @@ readonly STATE_UMASK=077
 readonly RECORD_END=.facts
 
 # valid_session ID: the id is safe in a file name.
-valid_session() { case "$1" in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
+valid_session() { local LC_ALL=C; case "$1" in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
 
 # record_file TOOL SESSION: the path of the session's record; fails for a tool that keeps none.
 record_file() {

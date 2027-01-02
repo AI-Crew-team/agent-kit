@@ -251,7 +251,10 @@ check() {
   [ -n "$request" ] || return 0
   local cmd cwd session_cwd session transcript subagent edit truncated bytes
   local nul
-  fields="$(jq -r '[.session_id, .transcript, .subagent, .edit, .truncated, (.command | utf8bytelength), (.command | explode | index(0) != null), .session_cwd, .cwd, .command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
+  # A command over the limit is not handed on: bash 3.2 alone can need the whole deadline to read a megabyte, and the
+  # answer would say "too slow" where it means "too long".
+  fields="$(jq -r --argjson max "$MAX_COMMAND_BYTES" '(.command | utf8bytelength) as $bytes | (if $bytes > $max then "" else .command end) as $command
+    | [.session_id, .transcript, .subagent, .edit, .truncated, $bytes, ($command | explode | index(0) != null), .session_cwd, .cwd, $command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
   IFS="$UNIT_SEP" read -r -d '' session transcript subagent edit truncated bytes nul session_cwd cwd cmd <<<"$fields"
   cmd="${cmd%$'\n'}"
   if [ "$truncated" = true ] || [ "$bytes" -gt "$MAX_COMMAND_BYTES" ]; then

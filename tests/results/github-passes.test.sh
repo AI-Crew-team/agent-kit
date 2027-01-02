@@ -148,7 +148,7 @@ for name in SUITE_IMAGES SUITE_PARTS; do
 done
 
 # --- macos: the jobs are `suites macos PART`, each suite is in one part, and hooks' tests count too
-readonly MAC_WORKFLOW=.github/workflows/macos.yml HOOK=kit/hooks/guard/test.sh M1=1 M2=2
+readonly MAC_WORKFLOW=.github/workflows/macos.yml HOOK=kit/hooks/guard/test.sh M1=1 M2=2 MAC_LAST="suites macos $PARTS"
 system=macos
 mac_run() { run "$NEW_RUN" ".path = \"$MAC_WORKFLOW\" | ${1:-.}"; }
 # mac_jobs [FILTER]: the two jobs of the run
@@ -167,6 +167,20 @@ for end in failure cancelled timed_out skipped; do
 done
 mac_fresh; mac_jobs "map(select(.id != ${NEW_RUN}$M2))"; ask
 is "macos: a missing part" "$HOOK $A" "$suites"
+contains "macos: a missing part is named" "\"$MAC_LAST\": not in the run" "$(cat "$tmp/err")"
+# GitHub had no Mac free and gave up: the part is cancelled, with no computer and no steps.
+for end in cancelled failure success; do
+  mac_fresh; mac_jobs "map(if .id == ${NEW_RUN}$M2 then .conclusion = \"$end\" | .runner_id = 0 | .steps = [] else .runner_id = 7 end)"
+  rm "$FAKE/log-$NEW_RUN$M2"; ask
+  is "macos: a part GitHub never started ($end) passes nothing" "$HOOK $A" "$suites"
+done
+mac_fresh; mac_jobs "map(if .id == ${NEW_RUN}$M2 then .conclusion = \"cancelled\" | .runner_id = 0 else .runner_id = 7 end)"; ask
+contains "macos: it reads as not run" "\"$MAC_LAST\": not run: GitHub never gave it a computer" "$(cat "$tmp/err")"
+contains "macos: the command for only those parts" "gh run rerun $NEW_RUN --failed" "$(cat "$tmp/err")"
+mac_fresh; mac_jobs "map(if .id == ${NEW_RUN}$M2 then .conclusion = \"failure\" else . end | .runner_id = 7)"; ask
+contains "macos: a part that ran and failed says so" "\"$MAC_LAST\": ended with failure" "$(cat "$tmp/err")"
+mac_fresh; mac_jobs "map(.runner_id = 7)"; ask
+lacks "macos: nothing to start again when all passed" "rerun" "$(cat "$tmp/err")"
 for line in "FAIL $B 1s" "SKIP $B 1s" "PENDING $B 1s"; do
   mac_fresh; log "$NEW_RUN$M2" "$line"; ask
   is "macos: '$line' is no pass" "$HOOK $A" "$suites"

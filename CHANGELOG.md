@@ -72,6 +72,8 @@
 - The README describes what the `spec-guard` hook refuses without naming one code host's commands.
 - Fix: the plan of a small item in `/build` asks for a plain `go`. The skill named no word, so some sessions asked for `go` with the task id.
 - Fix: an answer that settled more than the merge was refused, such as "I approve 9cb74e14, second review yes, merge". `merge-word` now reads "approve" and "I approve" like "approved", with or without the commit, and a yes to another review beside "merge". The commit named has to be the one that merges, or the refusal names both. Naming a commit also ends a running `/auto-ship`, and any other message with a commit and a word such as "yes" or "merge" approves nothing and ends earlier approvals, also when the commit is in a link, a code block or pasted text. An item named with the review has to be the item of that request. "second review no, merge" stays refused. (KIT-44)
+- Fix: on a Mac without a newer bash, autoloop could call a finished playtest missing, or not see saved build progress, when its file was written in the same second as the session started. It now compares file times below a second.
+- Fix: a Mac without a newer bash took an item id, tag or project name with an accented letter, and answered a tool call over the size limit with "too slow" instead of "too long". The call was refused both times.
 
 ## v0.0.7
 

@@ -216,7 +216,8 @@ while [ $# -gt 0 ]; do
     --brain) [ $# -ge "$OPT_AND_VALUE" ] || usage; brain="$2"; brain_flag="$FLAG_GIVEN"; shift "$OPT_AND_VALUE" ;;
     --no-brain) brain=""; brain_flag="$FLAG_CLEARED"; shift ;;
     --project) [ $# -ge "$OPT_AND_VALUE" ] || usage
-      case "$2" in *[!A-Za-z0-9._-]*|"") echo "install: bad project name: $2" >&2; exit "$EXIT_USAGE" ;; esac
+      # C: the bash 3.2 of macOS counts an accented letter as A-Z in a UTF-8 locale
+      (LC_ALL=C; case "$2" in *[!A-Za-z0-9._-]*|"") exit 1 ;; esac) || { echo "install: bad project name: $2" >&2; exit "$EXIT_USAGE"; }
       projects="$projects $2"; projects_flag="$FLAG_GIVEN"; shift "$OPT_AND_VALUE" ;;
     --no-projects) projects=""; projects_flag="$FLAG_CLEARED"; shift ;;
     -h|--help) usage ;;

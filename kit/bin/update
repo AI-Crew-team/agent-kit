@@ -64,7 +64,7 @@ fi
 [ -z "$tag" ] || [ "$rollback" -eq 0 ] || die "give --tag or --rollback, not both"
 case "$tag" in
   "") ;;
-  v[0-9]*) case "$tag" in *[!A-Za-z0-9._-]*) die "bad tag name: $tag" ;; esac ;;
+  v[0-9]*) (LC_ALL=C; case "$tag" in *[!A-Za-z0-9._-]*) exit 1 ;; esac) || die "bad tag name: $tag" ;;   # C: bash 3.2 counts an accented letter as A-Z
   *) die "bad tag name: $tag (tags look like v1.2.3 or v1.2.3-rc1)" ;;
 esac
 command -v jq >/dev/null || die "needs jq"

@@ -618,7 +618,7 @@ release_check() {   # release_check RELEASE-DIR
 # with this before it becomes part of a path.
 tag_name() {   # tag_name TEXT
   case "$1" in v[0-9]*) ;; *) return 1 ;; esac
-  case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  plain_name "$1"
 }
 
 # Compares two tags like v1.10.0 and v1.9.0-rc1 by version: prints -1, 0 or 1 (A older, same, newer).
@@ -1544,8 +1544,11 @@ main_worktree() {
   dirname "$common"
 }
 
+# plain_name TEXT: only letters, digits, `.`, `_` and `-`, or nothing. In a UTF-8 locale the bash 3.2 of macOS counts an
+# accented letter as A-Z, so the letters are read as C has them.
+plain_name() { local LC_ALL=C; case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac; }
 # valid_item_id ID: letters, digits, `.`, `_` and `-`, not starting with a dot.
-valid_item_id() { case "$1" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac; }
+valid_item_id() { case "$1" in '' | .*) return 1 ;; esac; plain_name "$1"; }
 
 # outcome_record PROJECT ITEM EVENT DATE COMMIT VIA [EXTRA-JSON]: appends one JSON line to the outcome log, in one write.
 outcome_record() {

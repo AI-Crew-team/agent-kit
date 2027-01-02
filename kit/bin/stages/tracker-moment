@@ -77,7 +77,7 @@ die() { echo "tracker-moment: $*" >&2; exit "$EXIT_USAGE"; }
 case " $MOMENTS $OPTIONAL_MOMENTS " in *" $moment "*) ;; *) die "unknown moment '$moment' (use one of: $MOMENTS $OPTIONAL_MOMENTS)" ;; esac
 for id in "$@"; do
   id="${id#\#}"
-  case "$id" in '' | .* | *[!A-Za-z0-9._-]*) die "'$id' is not an item id (letters, digits, '.', '_' and '-')" ;; esac
+  valid_item_id "$id" || die "'$id' is not an item id (letters, digits, '.', '_' and '-')"
 done
 command -v jq >/dev/null 2>&1 || die "jq is required (the adapter is JSON)"
 cfg="$(project_config)"

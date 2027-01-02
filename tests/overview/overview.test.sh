@@ -388,7 +388,7 @@ cp_="$tmp/cap"; mkdir -p "$cp_"
 git -C "$cp_" init -q -b main; git -C "$cp_" config user.email t@example.com; git -C "$cp_" config user.name t
 lines many "$MANY_LINES" >"$cp_/many.js"; git -C "$cp_" add -A; git -C "$cp_" commit -q -m "Create many"
 for k in $(seq 1 "$REGION_HUNKS"); do
-  n=$((k * "$REGION_STEP")); perl -pi -e 's/^(export const many'"$n"' = )(\d+);/${1}1$2;/' "$cp_/many.js"
+  n=$((k * REGION_STEP)); perl -pi -e 's/^(export const many'"$n"' = )(\d+);/${1}1$2;/' "$cp_/many.js"
   git -C "$cp_" add -A; git -C "$cp_" commit -q -m "$(printf 'Region %02d edit' "$k")"
 done
 git -C "$cp_" branch feat

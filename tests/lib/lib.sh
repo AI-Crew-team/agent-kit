@@ -41,7 +41,6 @@ export AGENT_KIT_MACHINE_HOOKS=off
 fails=0
 if [ -z "${TESTLIB_DEFINED:-}" ]; then
   readonly TESTLIB_DEFINED=1
-  readonly TESTLIB_BASH_MIN_MAJOR=4
   readonly TESTLIB_DEAD_PORT=9
   readonly TESTLIB_FLAG_GAP_MIN=2
   readonly TESTLIB_ARG_SEP=$'\037'
@@ -198,30 +197,29 @@ FAKE_GH_EOF
 # Offline: gh validates flags and --json fields before any request, a dummy token and a dead proxy keep anything from
 # leaving, and GH_CONFIG_DIR keeps the real account out of reach. A missing gh is a failure.
 real_gh_check() {
-  [ "${BASH_VERSINFO[0]}" -ge "$TESTLIB_BASH_MIN_MAJOR" ] || { echo "  real gh check: needs bash $TESTLIB_BASH_MIN_MAJOR or later (associative arrays), got $BASH_VERSION"; fails=$((fails+1)); return; }
   local file="$1" line g v key help usage tok name next i fields f flagre bad=0
   command -v gh >/dev/null 2>&1 || { echo "  real gh check: needs gh on PATH"; fails=$((fails+1)); return; }
   [ -s "$file" ] || { echo "  real gh check: no gh calls were recorded in $file"; fails=$((fails+1)); return; }
   local cfg; cfg="$(mktemp -d)"
   rgh() { GH_CONFIG_DIR="$cfg" GH_TOKEN=dummy-token GH_HOST=github.com HTTPS_PROXY="http://127.0.0.1:$TESTLIB_DEAD_PORT" HTTP_PROXY="http://127.0.0.1:$TESTLIB_DEAD_PORT" \
           NO_PROXY='' GH_PROMPT_DISABLED=1 command gh "$@" 2>&1 </dev/null; }
-  declare -A helps=() jsonf=() seen=()
+  # what gh said about a command is kept in $cfg/known, a file each: bash 3.2 has no associative arrays
+  local known="$cfg/known"; mkdir "$known"
   flagre='^[[:space:]]+(-([a-zA-Z]), )?--([a-z0-9-]+)(\[=[^]]*\])?( ([a-zA-Z]+))?[[:space:]]{'"$TESTLIB_FLAG_GAP_MIN"',}'
   while IFS= read -r line; do
-    [ -n "${seen[$line]:-}" ] && continue; seen[$line]=1
     local -a gh_args=(); IFS=$TESTLIB_ARG_SEP read -r -a gh_args <<<"$line"
     [ "${#gh_args[@]}" -ge "$TESTLIB_ARGS_MIN" ] || continue
     g="${gh_args[0]}"; v="${gh_args[1]}"; key="$g $v"
     [ "$g" = api ] && continue   # `gh api` takes an endpoint, not flags to check here
-    if [ -z "${helps[$key]+x}" ]; then
+    if [ ! -e "$known/help $key" ]; then
       help="$(rgh "$g" "$v" --help)"
       usage="$(awk 'f { print; exit } /^USAGE/ { f = 1 }' <<<"$help")"
-      case "$usage" in *"gh $g $v"*) ;; *) echo "  real gh: 'gh $key' is not a gh command"; bad=1; helps[$key]=""; continue ;; esac
-      helps[$key]="$(while IFS= read -r h; do
+      case "$usage" in *"gh $g $v"*) ;; *) echo "  real gh: 'gh $key' is not a gh command"; bad=1; : >"$known/help $key"; continue ;; esac
+      while IFS= read -r h; do
         [[ "$h" =~ $flagre ]] && printf '%s %s %s\n' "${BASH_REMATCH[TESTLIB_RE_LONG]}" "${BASH_REMATCH[TESTLIB_RE_SHORT]:--}" "${BASH_REMATCH[TESTLIB_RE_VALUE]:+value}"
-      done <<<"$help")"
+      done <<<"$help" >"$known/help $key"
     fi
-    help="${helps[$key]}"; [ -n "$help" ] || continue
+    help="$(cat "$known/help $key")"; [ -n "$help" ] || continue
     for ((i = TESTLIB_ARGS_MIN; i < ${#gh_args[@]}; i++)); do
       tok="${gh_args[$i]}"; next=""
       [ "$tok" = -- ] && break
@@ -238,16 +236,16 @@ real_gh_check() {
         *) continue ;;
       esac
       [ "$name" = json ] || continue
-      if [ -z "${jsonf[$key]+x}" ]; then
+      if [ ! -e "$known/json $key" ]; then
         fields="$(rgh "$g" "$v" --json zz-no-such-field)"
         case "$fields" in *"Available fields"*) ;; *) fields="$(rgh "$g" "$v" 1 --json zz-no-such-field)" ;; esac
-        jsonf[$key]="$(sed -n '/^Available fields:/,$p' <<<"$fields" | sed '1d;s/^[[:space:]]*//')"
+        sed -n '/^Available fields:/,$p' <<<"$fields" | sed '1d;s/^[[:space:]]*//' >"$known/json $key"
       fi
-      [ -n "${jsonf[$key]}" ] || { echo "  real gh: could not read the --json fields of 'gh $key'"; bad=1; continue; }
+      [ -s "$known/json $key" ] || { echo "  real gh: could not read the --json fields of 'gh $key'"; bad=1; continue; }
       IFS=, read -r -a fl <<<"$next"
-      for f in "${fl[@]}"; do grep -qxF -- "$f" <<<"${jsonf[$key]}" || { echo "  real gh: 'gh $key' has no --json field '$f'"; bad=1; }; done
+      for f in "${fl[@]}"; do grep -qxF -- "$f" "$known/json $key" || { echo "  real gh: 'gh $key' has no --json field '$f'"; bad=1; }; done
     done
-  done <"$file"
+  done < <(awk '!seen[$0]++' "$file")
   rm -rf "$cfg"
   [ "$bad" -eq 0 ] || fails=$((fails+1))
 }

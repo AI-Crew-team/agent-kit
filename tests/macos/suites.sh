@@ -7,6 +7,7 @@
 # Usage: tests/macos/suites.sh list PART          prints the suites of the part
 #        tests/macos/suites.sh run TOOLS PART     runs them with the tools of setup.sh, as on a Mac of a person
 set -euo pipefail
+# SUITE_JOBS is the cores of the computer: with more, the guards refuse calls as "the machine was too slow".
 readonly PARTS=5 NEW_SECONDS=10 SUITE_JOBS=3 EXIT_USAGE=2
 readonly SECONDS_FILE=tests/macos/seconds.tsv LINUX_LIST=bin/linux-suites.tsv LAPTOP_LIST=bin/laptop-suites.tsv
 readonly SUITE_FIELD=2   # in a line of SECONDS_FILE
@@ -35,7 +36,7 @@ run)
   [ -n "$suites" ] || { echo "part $part of $PARTS has no suite to run" >&2; exit 1; }
   # A person's Mac has none of these, and some tools behave in another way with them.
   for name in $(env | sed -nE 's/=.*//;/^(CI$|GITHUB_|RUNNER_|HOMEBREW_|ACTIONS_)/p'); do unset "$name"; done
-  export PATH="$tools/bin:$SYSTEM_PATH" AGENT_KIT_TEST_NODE_MODULES="$tools/node_modules" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS"
+  export PATH="$tools/bin:$SYSTEM_PATH" PYTHONUSERBASE="$tools/python" AGENT_KIT_TEST_NODE_MODULES="$tools/node_modules" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS"
   echo "macOS $(sw_vers -productVersion), $(bash --version | head -n 1), $(python3 --version), $(perl -e 'print "perl $^V"'), $(git --version), $(jq --version), node $(node --version)"
   # shellcheck disable=SC2086  # one word per suite
   bash tests/run.sh $suites

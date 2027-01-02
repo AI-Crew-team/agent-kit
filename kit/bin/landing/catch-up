@@ -176,7 +176,7 @@ case "$landmode" in '' | "$LAND_PROJECT" | "$LAND_SQUASH" | "$LAND_FF") ;; *) di
 [ -z "$msgfile" ] || [ "$landmode" = "$LAND_SQUASH" ] || die "$EXIT_USAGE" "--message-file belongs to --land squash"
 [ -z "$check_cmd" ] || [ "$no_check" -eq 0 ] || die "$EXIT_USAGE" "--check and --no-check exclude each other"
 [ "$noland" -eq 1 ] || require_owner_landing catch-up ${given[@]+"${given[@]}"}
-case "$item" in *[!A-Za-z0-9._-]*) die "$EXIT_USAGE" "an item id is letters, digits, '.', '_' and '-'" ;; esac
+plain_name "$item" || die "$EXIT_USAGE" "an item id is letters, digits, '.', '_' and '-'"
 
 git rev-parse --git-dir >/dev/null 2>&1 || die "$EXIT_USAGE" "not in a git worktree"
 top="$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
