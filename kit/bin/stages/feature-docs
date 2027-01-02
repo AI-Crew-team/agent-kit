@@ -11,6 +11,7 @@
 #                                                      -PATH removed or moved, ^PATH unstaged. Exit 3 blocked, with one line saying what to do
 #        feature-docs private ID                        finish an item that started before the project shared its docs
 #        feature-docs gate ID                           may a stage use this item? (spec-approved, playtest-handoff)
+#                                                      Exit 4 when nothing is published and no docs request is open
 #        feature-docs cleanup ID REQUEST [SLICE=REQUEST ...]       stage the removal on the integration branch
 #        feature-docs sweep ID REQUEST                  stage a removal that was missed, on a new docs branch
 #        feature-docs landing ID <SNAPSHOT_JSON         may this change request land? (auto-land, code-host merge)
@@ -24,6 +25,7 @@ set -euo pipefail
 here="$(cd -P "$(dirname "$0")" && pwd)"
 source "$here/../lib.sh"
 readonly HELP_LINES='2,25p' REQUIRED=2 OPTION_PAIR=2 LINK_UNREADABLE=3
+readonly EXIT_NOTHING_PUBLISHED=4 DOCS_REQUEST_ROOT=docs/ CMD_FIND=find
 readonly REQUEST_PATTERN='^[1-9][0-9]*$' SHA_PATTERN='^[0-9a-f]{40}$'
 readonly REGULAR='100644 ' DELETED=D
 readonly DOCS_ROOT="$LIB_DOCS_ROOT" GLOSSARY=GLOSSARY.md NO_ITEM=-
@@ -66,6 +68,27 @@ item_dir() {
 }
 published() { grep -Fq -- "$DOCS_ROOT/$id-" < <(git ls-tree --name-only "$base" -- "$DOCS_ROOT/" 2>/dev/null); }
 
+# open_docs_request: the link of an open docs request of this item, or nothing. A host that cannot be asked shows none.
+open_docs_request() {
+  local ref link
+  while IFS= read -r ref; do
+    ref="${ref#"$LIB_HEADS_PREFIX"}"; ref="${ref#"$LIB_ORIGIN_REFS"}"
+    [[ "$ref" == "$DOCS_REQUEST_ROOT$id-"* ]] || continue
+    link="$("$(kit_tool "$TOOL_HOST")" "$CMD_FIND" "$ref" </dev/null 2>/dev/null)" || continue
+    [ -z "$link" ] || { printf '%s\n' "${link%%$'\n'*}"; return 0; }
+  done < <(git for-each-ref --format='%(refname)' "$LIB_HEADS_PREFIX$DOCS_REQUEST_ROOT" "$LIB_ORIGIN_REFS$DOCS_REQUEST_ROOT")
+}
+
+# unverified: a shared item with no pin on this machine; says which step is next and ends the script.
+unverified() {
+  local link missing="no verified publication of $id here"
+  ! published || fail "$missing. It is published on $dev. Run feature-docs start $id REQUEST"
+  link="$(open_docs_request)"
+  [ -z "$link" ] || fail "$missing. Its docs request is open: merge $link, then run feature-docs start $id REQUEST"
+  echo "feature-docs: $missing and no open docs request. Publish it as kit-docs/feature-docs.md says, or run feature-docs start $id REQUEST for a request that is already done" >&2
+  exit "$nothing_exit"
+}
+
 # approve REQUEST [FLAGS...]: sets PROOF, SHA, URL and PLAN once the host confirms the publication. The head the owner
 # approved on this machine is read from the pin, and only for the same request.
 approve() {
@@ -100,7 +123,7 @@ gate() {
       ! published || fail "$id is published, so it cannot stay private. Run feature-docs start"
       return 0
     fi
-    fail "no verified publication of $id here. Run feature-docs start $id REQUEST"
+    unverified
   fi
   [ ! -L "$dir/$PIN_FILE" ] || fail "$dir/$PIN_FILE is a link"
   PIN_REQUEST="$(jq -ers 'select(length == 1) | .[0].request' "$dir/$PIN_FILE")" && pinned_sha="$(jq -ers 'select(length == 1) | .[0].sha' "$dir/$PIN_FILE")" || fail "cannot read $dir/$PIN_FILE"
@@ -377,13 +400,14 @@ check() {
 }
 
 owner_head=""
+nothing_exit=1   # only `gate` tells "nothing published" apart, for spec-approved
 take_owner_head() {
   [[ "${2:-}" =~ $SHA_PATTERN ]] || fail "$OWNER_HEAD needs the full commit the owner approved"
   owner_head="$2"
 }
 case "$action" in
   "$CHECK_ACTION") shift; check "$@"; exit 0 ;;
-  gate) [ "$#" -eq 0 ] || fail "unexpected arguments"; gate; exit 0 ;;
+  gate) [ "$#" -eq 0 ] || fail "unexpected arguments"; nothing_exit="$EXIT_NOTHING_PUBLISHED"; gate; exit 0 ;;
   landing)
     if [ "${1:-}" = "$OWNER_HEAD" ]; then take_owner_head "$@"; shift "$OPTION_PAIR"; fi
     [ "$#" -eq 0 ] || fail "unexpected arguments"; landing; exit 0 ;;

@@ -37,7 +37,7 @@ Variants, with the setting on in T3 Code:
 
 Do them in this order.
 
-1. Run `kit-bin/gates/next-step <stage> <N>` for the next command. If it refuses, open nothing. Fix the cause, or name what is missing under "Review before continuing" and print the normal Run next with the stage that comes first.
+1. When a planning is finished (the `planning done` block), run `kit-bin/gates/spec-approved <N>` first. Exit 3 (the publication is not verified): open nothing and print the waiting stop block, with no Run next. A resume stop, also the L and XL checkpoint at planning step 5 (spec approved, nothing published yet), skips this check and hands over `/planning <N>` as usual. Then run `kit-bin/gates/next-step <stage> <N>` for the next command. If it refuses, open nothing. Fix the cause, or name what is missing under "Review before continuing" and print the normal Run next with the stage that comes first.
 2. Check the base. The next stage starts from the project's main folder. It finds the item's own code by itself, through the handoff folder and the item's branch, so that code not being in the main folder is no reason to hold back. The one reason is another item's work that the next stage needs and that has not landed, such as a predecessor in the build order, or a file the stage reads that exists nowhere it can reach. In that case print the normal stop block and name the missing thing under "Review before continuing". Nothing else holds the handoff back:
    - Uncommitted files of your own stage are no reason. Commit them first.
    - An open question is no reason, also when its answer may change the code. It goes in the new thread's message (step 3).

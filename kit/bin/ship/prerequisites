@@ -17,6 +17,7 @@ readonly TOOL=prerequisites
 readonly EXIT_MISSING=1
 readonly EXIT_USAGE=2
 readonly EXIT_NO_SECTION=3
+readonly EXIT_UNVERIFIED=3   # of spec-approved
 readonly HELP_LINES='2,10p'
 readonly HANDOFF_FILE=planning-handoff.md
 readonly ITEM_FILE=item.md
@@ -42,7 +43,9 @@ dir="$(handoff_dir "$TOOL" "$n" 2>&1)" || refuse "no single handoff folder for $
 file="$(handoff_file "$dir" "$HANDOFF_FILE")" || exit "$EXIT_NO_SECTION"
 entries="$(prereq_entries "$file")" || refuse "$file: $entries"
 [ -n "$entries" ] || exit "$EXIT_NO_SECTION"
-why="$("$(kit_tool spec-approved)" "$n" 2>&1 </dev/null)" || refuse "the plan of $n is not approved: $why"
+why="$("$(kit_tool spec-approved)" "$n" 2>&1 </dev/null)"; rc=$?
+[ "$rc" -ne "$EXIT_UNVERIFIED" ] || refuse "the plan of $n is not verified: $why"
+[ "$rc" -eq 0 ] || refuse "the plan of $n is not approved: $why"
 
 # The host/path of this repository's origin, the host in lower case.
 # shellcheck disable=SC2015  # either failure refuses

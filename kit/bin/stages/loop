@@ -160,6 +160,7 @@ readonly TOOL_TRACKER_MOMENT=tracker-moment
 readonly TOOL_PLAYTEST_VERDICT=playtest-verdict
 readonly TOOL_MAY_MERGE=may-merge
 readonly EXIT_MERGE_WAITS=3
+readonly EXIT_UNVERIFIED=3   # of spec-approved
 readonly TOOL_NEXT_STEP=next-step
 readonly TOOL_STARTED=started
 readonly STARTED_STOP=stop
@@ -249,7 +250,10 @@ fi
 "$here/$TOOL_AUTOLOOP_ON" "$n" >/dev/null 2>&1 || die "autoloop is off for #$n (Autoloop: on in item.md, or the autoloop key in agent-kit.json)"
 [ -n "$H" ] || die "no handoff folder for #$n (features/$n-* in the main folder)"
 if [[ "$sz" =~ $SPEC_SIZES_RE ]]; then
-  out="$("$(kit_tool "$TOOL_SPEC_APPROVED")" "$n" 2>&1)" || die "#$n is size $sz and its spec is not approved: ${out#"$TOOL_SPEC_APPROVED": }"
+  out="$("$(kit_tool "$TOOL_SPEC_APPROVED")" "$n" 2>&1)"; rc=$?
+  out="${out#"$TOOL_SPEC_APPROVED": }"
+  [ "$rc" -ne "$EXIT_UNVERIFIED" ] || die "#$n is size $sz and its publication is not verified: $out"
+  [ "$rc" -eq 0 ] || die "#$n is size $sz and its spec is not approved: $out"
 fi
 
 # Model and effort: the strong tier for the provider (the build stage: the standard tier), unless an AGENT_KIT_LOOP_*MODEL variable names a model (then no effort).

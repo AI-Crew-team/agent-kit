@@ -2,24 +2,41 @@
 # Gate for /build: is the spec of item N approved?
 # Usage: kit/bin/gates/spec-approved N
 #   Reads <private_dir>/features/N-*/planning-handoff.md in the main worktree (private_dir from the adapter, default
-#   private). Exit 0 when its first line is exactly `Spec: approved`. Exit 1, with one line why, when the first line is
-#   anything else, the file is missing, or no folder matches. Exit 2 on a usage error, a missing jq, outside a git
-#   worktree, or when several folders match N-*.
+#   private). Exit 0 when its first line is exactly `Spec: approved`. Exit 1, with one line why, when the spec is not
+#   approved: the first line is anything else, the file is missing, or no folder matches. With a `feature_docs` key, exit 3
+#   with the reason of `feature-docs gate` when the publication is not verified on this machine; a first line that is not
+#   `Spec: approved` is still exit 1, and so is a missing file with nothing published and no open docs request. Exit 2 on
+#   a usage error, a missing jq, outside a git worktree, or when several folders match N-*.
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,8p'
+readonly EXIT_NOT_APPROVED=1 EXIT_UNVERIFIED=3
+readonly EXIT_NOTHING_PUBLISHED=4   # of `feature-docs gate`
+readonly HELP_LINES='2,10p'
 readonly TOOL=spec-approved
 readonly HANDOFF_FILE=planning-handoff.md
 readonly APPROVED_LINE="Spec: approved"
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: spec-approved N" >&2; exit "$EXIT_USAGE"; }
 readonly FEATURE_TOOL=feature-docs
-if [ -n "$(feature_docs_mode)" ]; then "$(kit_tool "$FEATURE_TOOL")" gate "$1" || exit 1; fi
-dir="$(handoff_dir "$TOOL" "$1")"; rc=$?
-[ "$rc" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
-[ "$rc" -eq 0 ] || { echo "spec-approved: no folder matches $1-* under features/"; exit 1; }
-file="$(handoff_file "$dir" "$HANDOFF_FILE")" || { echo "spec-approved: $dir has no planning-handoff.md"; exit 1; }
-IFS= read -r first <"$file" || true
-[ "$first" = "$APPROVED_LINE" ] || { echo "spec-approved: first line of $file is '$first', not 'Spec: approved'"; exit 1; }
+dir="$(handoff_dir "$TOOL" "$1")"; found=$?
+[ "$found" -ne "$EXIT_USAGE" ] || exit "$EXIT_USAGE"
+file="" first=""
+if [ "$found" -eq 0 ] && file="$(handoff_file "$dir" "$HANDOFF_FILE")"; then IFS= read -r first <"$file" || true
+else file=""; fi
+# unapproved: a handoff whose first line says so ends here, before any publication check.
+unapproved() {
+  [ -z "$file" ] || [ "$first" = "$APPROVED_LINE" ] || { echo "spec-approved: first line of $file is '$first', not 'Spec: approved'"; exit "$EXIT_NOT_APPROVED"; }
+}
+unapproved
+if [ -n "$(feature_docs_mode)" ]; then
+  rc=0; "$(kit_tool "$FEATURE_TOOL")" gate "$1" || rc=$?
+  case "$rc" in
+    0) ;;
+    "$EXIT_NOTHING_PUBLISHED") [ -n "$file" ] || exit "$EXIT_NOT_APPROVED"; exit "$EXIT_UNVERIFIED" ;;
+    *) exit "$EXIT_UNVERIFIED" ;;
+  esac
+fi
+[ "$found" -eq 0 ] || { echo "spec-approved: no folder matches $1-* under features/"; exit "$EXIT_NOT_APPROVED"; }
+[ -n "$file" ] || { echo "spec-approved: $dir has no planning-handoff.md"; exit "$EXIT_NOT_APPROVED"; }
