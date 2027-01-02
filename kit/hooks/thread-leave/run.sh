@@ -37,7 +37,8 @@ readonly PAYLOAD_JQ='
       | strings | split("\n")[0] // "" | rtrimstr("\r")
       | capture("^[/$](?:" + $commands + ")[ \t]+(?<item>#?(?:[A-Za-z][A-Za-z0-9]*-)?[0-9]+)(?:[ \t]|$)").item ] as $items
   | select($items != [])
-  | (.session_id // .sessionId // .rootConversationId // .conversationId), .cwd, $items[]'
+  | ((.session_id // .sessionId // .rootConversationId // .conversationId) | strings) as $session
+  | $session, .cwd, $items[]'
 
 here="$(cd -P "$(dirname "$0")" && pwd)"
 kit="$(cd -P "$here/../.." && pwd)"

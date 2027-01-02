@@ -15,7 +15,7 @@
 #          the parent. A Build for a parent that files the task being planned, or for an XL item (Size: XL in its item.md), is left out:
 #          it only moves that item on the board.
 #   end    sets `end`, which the connector uses once, at the next end of a turn, when the session closes or when its process is gone.
-#          --role and --task make it apply only to a note with that role or task (--task also with that `leave`).
+#          --role and --task make it apply only to a note with that role or task (--task also with that `leave`; --role passes one).
 #   leave  {"leave": TASK}: the session opened a thread for that task, so the connector takes it off the task. The note keeps only
 #          the `end` it has; a later `end` keeps the `leave`, and a later `role` replaces the note.
 #   stopped  exit 0 when the connector wrote <session id>.stopped (a person stopped the session from Lanify and it is over), else 1.
@@ -211,7 +211,7 @@ write_note() {
 }
 
 if [ "$cmd" = end ]; then
-  if [ -n "$want_roles" ]; then
+  if [ -n "$want_roles" ] && { [ -n "$cur_role" ] || [ -z "$cur_leave" ]; }; then
     case ",$want_roles," in *",$cur_role,"*) ;; *) exit 0 ;; esac
   fi
   if [ -n "$want_task" ]; then
