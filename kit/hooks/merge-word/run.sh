@@ -82,6 +82,7 @@ readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
 readonly WORDS_READER=rest.pl
 readonly REQUESTS_OPT=--requests
+readonly ITEMS_OPT=--items
 readonly GRANTS_LIB=grants.sh
 readonly BEYOND_QUESTION="the owner's word does not cover this: your last message that names requests did not name it, or they took it back since."
 readonly ASK_WITH_LINK="A number alone counts only in the repository it was asked from, and this one was asked from outside any: ask again with the request's link."
@@ -220,12 +221,17 @@ read_adapter() {
   AD_NAMES="${AD_NAMES%$'\n'}"
 }
 
+# owner_order_items (lib.sh) for a caller that compares the commit the message names: here such a message is an approval too.
+ordered_items() {   # ordered_items TRANSCRIPT
+  [ -r "$1" ] || return 1
+  owner_last_message "$1" | perl "$HERE/$WORDS_READER" "$ITEMS_OPT"
+}
+
 # land_reason CMD TRANSCRIPT NAMES: prints why the land command CMD is refused, nothing when the owner's word allows it.
 land_reason() {   # land_reason CMD TRANSCRIPT NAMES
   local cmd="$1" transcript="$2" names="$3"
   local named why="" landing calls told="$NEXT_AGENT $ASK_ONCE"
-  # shellcheck disable=SC2086  # the branch names are separate arguments
-  if named="$(owner_order_items "$transcript" $names)"; then
+  if named="$(ordered_items "$transcript")"; then
     [ -n "$named" ] || return 0
     why="The owner's latest message names item $(paste -sd ' ' - <<<"$named")"
     if calls="$(MW_TARGETS="$LONG_LIVED $names" lands "$MODE_ALONE")"; then
@@ -655,7 +661,7 @@ granted_reason() {   # granted_reason CMD REASON
   if [ -n "$GRANT_SEEN" ]; then
     case "$GRANT_WHY" in
       "$UNPINNED_START"*"<sha>"*) ;;
-      "$UNPINNED_START"*) printf '%s %s.' "$head" "${GRANT_WHY%.}"; return 0 ;;
+      "$UNPINNED_START"*|"$OTHER_COMMIT"*) printf '%s %s.' "$head" "${GRANT_WHY%.}"; return 0 ;;
     esac
     printf '%s %s %s %s' "$head" "$GRANT_CHANGED" "$NEXT_AGENT" "$ASK_ONCE"
   elif [ "$GRANT_NOTE" = unclear ]; then printf '%s %s %s %s' "$head" "$ASK_UNCLEAR" "$NEXT_AGENT" "$ASK_ONCE"
@@ -743,8 +749,7 @@ check() {
   fi
   # Where the hook holds no command and the owner approved nothing, it stays silent; a running /auto-ship merges its own
   # request as before, since the run commits after the word by design.
-  # shellcheck disable=SC2086  # the branch names are separate arguments
-  if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_order_items "$transcript" $names >/dev/null; } &&
+  if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || ordered_items "$transcript" >/dev/null; } &&
     ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
     # The commits took a while to compare: what the owner typed meanwhile counts, so the grants are read again.

@@ -151,6 +151,8 @@ The word to type names the item: "merge #6". An item that is not ready and appea
 | "merge" | the requests your agent named last; when it has named none, what lands now |
 | "merged !8, go ahead, merge", "done, merge" | what the words after the report cover, never a request the report names. The report ("merged", "done", "finished", "deployed", "released" or "landed", after "I" or "we" if you like) stands once, at the start |
 | "merge #6", "merge !12" | that one only |
+| "I approve 9cb74e14, merge" | what "merge" covers, and only when its commit starts with the one named. The refusal names both. Any other message with a commit and a word of approval ("yes", "ok", "merge") covers nothing, ends earlier approvals and ends a running `/auto-ship`, also when the commit is in a link, a code block or pasted text |
+| "second review yes, merge", "second review for KIT-20: yes, merge" | what "merge" covers, and only the named item or request of it. "second review no, merge" and "second review yes, then merge" approve nothing |
 | "Merge and run a new thread", "merge them, then remove the mute" | the merge: an order at the start of a longer message counts when an everyday order follows (run, open, start, remove, update, continue, release, deploy, report) |
 | a question, a negation, a condition ("merge when CI is green"), a quotation, pasted text, a description | nothing |
 
@@ -517,6 +519,8 @@ Each check run writes one JSON line, so a failure on a busy machine can be told 
 | `cpus` | yes | yes | CPUs online |
 
 `ran_s`, `load_start`, `load_end` and `cpus` are null in every row where `check` did not run (refused, lock timeout, a pass taken from a record or from `check_passed`, `static-failed`, `red-skipped`, `order-ok`, `order-broken`, `no-tests`), and a load or CPU number that cannot be read is null. Rows written by an older kit do not have these four keys.
+
+A `check` that holds the machine's check lock for more than 45 minutes is stopped with every process it started, so a check that hangs does not block the others; the wait for the lock does not count. `check-commit` then exits 1 and logs `fail` with the reason `run-limit`, and `ran_s` says how long it ran. `test-first --red` exits 2 and logs `refused` with the same reason: a hung check is no red run. `AGENT_KIT_CHECK_LOCK_RUN_LIMIT` sets the limit in seconds, 0 for none, and `AGENT_KIT_CHECK_LOCK_STOP_GRACE` (30) the seconds between asking the processes to end and killing them. A wait for the lock that is given up has the reason `lock-timeout`.
 
 Failed runs with their load per CPU, taken at the end of the run because that covers the time the failure happened:
 

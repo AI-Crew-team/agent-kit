@@ -15,7 +15,7 @@ When a command is refused, the agent sees the reason and what to do instead. You
 
 An agent can't merge a pull or merge request, or push to the development branch, before you say so. The one exception for pushes is a repository you [opened yourself](commands.md#let-agents-push-in-one-repository). This covers the kit's own merge command, `gh pr merge`, `glab mr merge` and the same request sent to GitHub or GitLab another way.
 
-Type "merge". "merge #6" or "merge PR 12" allows only that one. The whole message has to be an approval: yes or "merge", with thanks, "all green" and at most one short everyday order ("Merge and run the tests"). Anything else in it, such as a condition ("merge when CI is green") or a second remark ("yes. Also close 9"), and it approves nothing.
+Type "merge". "merge #6" or "merge PR 12" allows only that one. The whole message has to be an approval: yes or "merge", with thanks, "all green" and at most one short everyday order ("Merge and run the tests"). Beside "merge" it may also hold the commit you approve ("I approve 9cb74e14, merge") and a yes to another review ("second review yes, merge"). With another commit than the one named, the merge is refused. Anything else in it, such as a condition ("merge when CI is green") or a second remark ("yes. Also close 9"), and it approves nothing.
 
 In Claude Code, also inside T3 Code, you approve once. When the agent asks "Can I merge these?" with links, "yes" or numbered answers approve those requests at the commits shown. The approval stays until the requests are merged, and a new commit needs a new one. Four rules:
 

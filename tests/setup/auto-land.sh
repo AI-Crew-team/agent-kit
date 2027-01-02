@@ -80,7 +80,7 @@ cat >"$tmp/driver.sh" <<'DRIVER_EOF'
 #!/usr/bin/env bash
 fix="$(git rev-parse --path-format=absolute --git-common-dir)/fix"
 { printf '%s\t' "$@" | tr '\n' '|'; echo; } >>"$fix/calls.log"
-{ for v in AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL; do
+{ for v in AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL AGENT_KIT_CHECK_LOCK_RUN_LIMIT; do
     if [ -n "${!v+x}" ]; then echo "$v=<${!v}>"; else echo "$v unset"; fi; done; } >"$fix/env.out"
 cmd="$1"; shift
 case "$cmd" in

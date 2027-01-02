@@ -149,11 +149,15 @@ named_requests() {
 }
 
 # keeps_run TEXT: exit 0 when a message the owner types during a run leaves it going: nothing in it stops, holds off, reverses
-# or doubts a merge, as owner_merge_items reads them. A message about merging must itself approve. SHIP_NAMED then holds what
+# or doubts a merge, as owner_merge_items reads them, and it names no commit it approves. A message about merging must itself approve. SHIP_NAMED then holds what
 # it narrows the run to (named_requests), nothing after a bare "merge", and is left alone by a message about something else.
 keeps_run() {   # keeps_run TEXT
   local text="$1" named
   [ -n "$text" ] || return 1
+  # The run compares no commit, so an approval of one, read or not, ends it: the merge is then judged by that approval.
+  if [[ "$text" =~ $COMMIT_RE ]]; then
+    named="$(LP="$LINK_PERL" perl "$HERE/$WORDS_READER" "$COMMITS_OPT" <<<"$text")" && [ -z "$named" ] || return 1
+  fi
   approves "$APPROVAL_PROBE$(request_words <<<"$text")" >/dev/null || return 1
   grep -Eqi "$MENTION_WORDS" <<<"$text" || return 0
   named="$(named_requests "$text")" || return 1
