@@ -189,13 +189,15 @@ sub runs {
   my ($dir, @w) = @$have;
   my ($program, @h) = plain($dir, $root, @w);
   return 0 unless defined $program;
-  my ($first, @rest) = @$want;
+  my ($at, $first, @rest) = @$want;
   if (my ($tool, @asked) = test_tool($first, @rest)) {
     my ($same, @given) = test_tool($program, @h);
     return 0 unless defined $same && $same eq $tool;
     return 1 unless test_narrow($tool, $dir, $root, 0, @given);
-    my $words = sub { join ' ', grep { !/^-/ } @_ };
-    return length $words->(@asked) && $words->(@given) eq $words->(@asked) ? 1 : 0;   # the check itself names some tests
+    # The check itself names some tests: only the same words in the same folder are the check, and a filter is one of them.
+    return 0 unless $dir eq $at;
+    my $words = sub { my @all = @_; join ' ', map { $all[$_] } grep { $all[$_] !~ /^-/ || test_filter($tool, @all[$_, $_ + 1]) } 0 .. $#all };
+    return length $words->(@asked) && $words->(@given) eq $words->(@asked) ? 1 : 0;
   }
   return 0 unless same_program($program, $first);
   $program = $first;
@@ -239,7 +241,7 @@ $root = folder($root, $root);
 my $json = JSON::PP->new->allow_nonref->utf8;
 for my $line (split /\n/, $ENV{FC_FULL} // '') {
   my $full = $json->decode($line);
-  my @want = map { my ($at, @w) = @$_; [plain($at, $root, @w)] } grep { !$NOTHING{$_->[1]} } commands($full->{run}, folder($full->{dir} eq '' ? '.' : $full->{dir}, $root), 0);
+  my @want = map { my ($at, @w) = @$_; [$at, plain($at, $root, @w)] } grep { !$NOTHING{$_->[1]} } commands($full->{run}, folder($full->{dir} eq '' ? '.' : $full->{dir}, $root), 0);
   next unless @want;
   my $missing = grep { my $want = $_; !grep { runs($_, $want, $root) } @have } @want;
   next if $missing;

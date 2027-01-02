@@ -112,6 +112,12 @@ of js 'pnpm exec vitest run'; mkdir -p "$where/web/src"; echo x >"$where/web/src
 all 'pnpm vitest run' 'npx vitest run --coverage' 'vitest run web' 'vitest run --config vitest.config.ts'; some 'pnpm vitest run login' 'npx vitest run web/src/a.spec.ts' 'pnpm vitest --version'
 of ws 'pnpm test'; mkdir -p "$where/web/src"; echo '{"scripts": {"test": "vitest run"}}' >"$where/web/package.json"
 all 'pnpm --filter web test' 'npm test -w web' 'pnpm -C web test'; some 'pnpm --filter web test src/a.spec.ts' 'npm test -w web -- src/a.spec.ts' 'pnpm --filter web build'
+# a check that names its tests: the same words are the check, a filter in any spelling or another folder is not
+of named1 'go test ./...'; mkdir -p "$where/internal/session"; all 'go test ./...' 'go test -count=1 ./...' 'go test -run= ./...'
+some 'go test -run=TestOne ./...' "go test ./... -run='^TestOne\$'" 'go test -run TestOne ./...' 'cd internal/session && go test ./...'
+of named2 'pytest tests/unit'; mkdir -p "$where/tests/unit"; all 'pytest tests/unit' 'pytest -x tests/unit'; some 'pytest tests/unit -kfoo' 'pytest tests/unit --lf' 'pytest tests/unit --collect-only'
+of named3 'vitest run src'; mkdir -p "$where/src"; all 'npx vitest run src'; some 'vitest run src --testNamePattern=login' 'vitest run src -t login'
+of named4 'node --test tests/*.test.js'; mkdir -p "$where/tests"; touch "$where/tests/a.test.js"; all 'node --test tests/*.test.js'; some 'node --test --test-name-pattern=foo tests/*.test.js'
 of rust 'cargo test'; all 'cargo test --all' 'cargo test --release'; some 'cargo test -p api' 'cargo test --test login' 'cargo test --lib' 'cargo build'
 LINE=7
 for c in "npx playwright test|e2e/login.spec.ts:$LINE" "rspec|spec/a_spec.rb:$LINE" 'rspec|-e login' "mix test|tests/a_test.exs:$LINE" 'phpunit|--filter testLogin' 'dotnet test|--filter Name~Login'; do

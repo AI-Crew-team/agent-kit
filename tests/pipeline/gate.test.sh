@@ -99,6 +99,12 @@ project; git -C "$P" push -q origin "$(git -C "$P" commit-tree "$(git -C "$P" mk
 adapter 'del(.check_pipeline) | .environments.dev.branch = "fix/1-x"' >"$P/agent-kit.json"; put web/b.txt b; save "chore: names itself"; sha="$(head_of)"
 git -C "$P" push -q origin fix/1-x 2>/dev/null; git -C "$P" fetch -q origin
 gitlab "$sha" success check-code=success; gate "no adapter on main, the pushed branch names itself" "$NOT_YET" "check-web"
+# a file that only this computer has does not switch the setting off
+mkdir -p "$P/private"
+for own in '{}' "$(adapter 'del(.check_pipeline) | .environments.dev.branch = "main"')"; do
+  printf '%s\n' "$own" >"$P/private/agent-kit.json"
+  gitlab "$sha" success check-code=success; gate "a private file without the setting" "$NOT_YET" "check-web"
+done
 # the same with a development branch of another name
 project '.environments.dev.branch = "staging"'; git -C "$P" push -q origin develop:staging 2>/dev/null
 git -C "$P" push -q origin "$(git -C "$P" commit-tree "$(git -C "$P" mktree </dev/null)" -m empty):refs/heads/main" --force 2>/dev/null

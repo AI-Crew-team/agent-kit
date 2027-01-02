@@ -105,6 +105,13 @@ sub narrow_go {
   return $ENV{FC_CHANGED} || $count <= $NARROW_FOLDERS;
 }
 
+# test_filter(TOOL, WORD, NEXT): does this word leave tests out by itself, or with the word after it as its value?
+sub test_filter {
+  my ($tool, $word, $next) = @_;
+  return 1 if $word =~ $CHANGED_WORD || $word =~ $EXPLAINS || $word =~ $ALONE;
+  return $word =~ $FILTER{$tool} && ($1 // $next // '') =~ /\w/;
+}
+
 # test_narrow(TOOL, DIR, ROOT, SEEN, WORD...): does this run only some of the tests? SEEN: a package manager picks the folder
 # (`--filter web`), so a file of that name counts without a look.
 sub test_narrow {
@@ -112,8 +119,7 @@ sub test_narrow {
   my ($value, $folders, $wide, @named) = (0, 0, 0);
   for my $i (0 .. $#w) {
     my $word = $w[$i];
-    return 1 if $word =~ $CHANGED_WORD || $word =~ $EXPLAINS || $word =~ $ALONE;
-    if ($word =~ $FILTER{$tool}) { return 1 if ($1 // $w[$i + 1] // '') =~ /\w/ }
+    return 1 if test_filter($tool, $word, $w[$i + 1]);
     last if $word eq '-args';
     if ($word =~ /^-/) { $value = $word !~ /=/ && $word !~ $FLAG; next }
     push @named, [$word, $value];

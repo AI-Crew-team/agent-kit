@@ -31,7 +31,7 @@ In a glob, `**` is any depth and `*` stays within one folder. Write `{a,b}` as t
 
 It works with the built-in GitHub and GitLab drivers. Without the key, a project works as before.
 
-**Where it is read.** From `agent-kit.json` on the development branch of origin, never from the branch at hand, so a change cannot drop or weaken it for itself. A project that keeps its adapter out of the repository has it in `private/agent-kit.json` of the main folder, and then only that file counts. When the default branch has no adapter and there is no private one, each branch on origin whose own adapter names it as the development branch is looked at. If several with the setting do, nothing passes until `agent-kit.json` is on the default branch. It applies once the change that adds it is merged. A value that cannot be used lets nothing pass and starts nothing.
+**Where it is read.** From `agent-kit.json` on the development branch of origin, never from the branch at hand, so a change cannot drop or weaken it for itself. A project that keeps its adapter out of the repository has it in `private/agent-kit.json` of the main folder, and then only that file counts. A private file without the setting switches nothing off. When the default branch has no adapter and no private one has the setting, each branch on origin whose own adapter names it as the development branch is looked at. If several with the setting do, nothing passes until `agent-kit.json` is on the default branch. It applies once the change that adds it is merged. A value that cannot be used lets nothing pass and starts nothing.
 
 ## What counts as a pass
 

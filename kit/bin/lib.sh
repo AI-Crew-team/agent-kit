@@ -1410,7 +1410,7 @@ check_own_pass_valid() {
 # decide: a recorded pass on this computer proves nothing there, and the full check is not started here.
 
 # check_pipeline_dev_refs: the remote-tracking ref of the development branch. The adapter on origin's default branch names it when
-# it has one, else private/agent-kit.json of the main folder, so that a branch cannot point the kit at another one by its own
+# it has one, else private/agent-kit.json of the main folder when it or the branch it names has `check_pipeline`, so that a branch cannot point the kit at another one by its own
 # edit. With neither, every branch of origin whose own adapter names that branch counts, those with `check_pipeline` first and
 # alone: a pushed branch can add itself, never take the real one away. More than one line: nobody can tell which it is.
 check_pipeline_dev_refs() {
@@ -1423,7 +1423,11 @@ check_pipeline_dev_refs() {
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   json="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
   if [ -n "$common" ] && [ -f "$json" ]; then
-    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" "$json" 2>/dev/null)"; return 0
+    ref="$LIB_ORIGIN_REFS$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" "$json" 2>/dev/null)"
+    # A file that only this computer has may switch the setting on, never off.
+    for blob in "$(cat "$json")" "$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)"; do
+      if jq -e '.check_pipeline != null' <<<"$blob" >/dev/null 2>&1; then printf '%s\n' "$ref"; return 0; fi
+    done
   fi
   # Each different adapter on origin once, with the branches that hold it.
   branches="$(git for-each-ref --format="%(refname):$LIB_ADAPTER_FILE" "$LIB_ORIGIN_REFS" 2>/dev/null | while IFS= read -r ref; do printf '%s %s\n' "$ref" "$ref"; done \
