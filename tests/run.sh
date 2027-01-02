@@ -34,6 +34,10 @@
 # FALLBACK_JOBS): starting every suite at once overloaded the machine and made load-sensitive suites fail. A value that is
 # not a positive whole number (an empty one included) exits 2 before any suite runs. Output order, the pass/FAIL lines,
 # the exit code and --record do not depend on the cap.
+# One suite may run AGENT_KIT_SUITE_RUN_LIMIT seconds (default SUITE_RUN_LIMIT_SECONDS, 0 for none; a value that is no whole
+# number exits 2). Each suite runs under check-lock.pl on a lock file of its own, only for the limit of that runner: a suite
+# that hangs is stopped alone, with all it started, its log says so, it is a FAIL, and the others go on. Without perl there is
+# no such limit.
 # An interrupted run stops its own suites before it gives up the lock. Each suite runs in a process group of its own (perl
 # setpgrp, no job control), so a suite's child processes are reached with it. On INT, HUP or TERM the run that holds the lock
 # starts no more suites, sends TERM to every suite group it started that has not finished (no .rc file yet), waits up to STOP_WAIT_SECONDS for them to end, then
@@ -55,6 +59,8 @@ readonly LIVE_DIR=tests/live/
 readonly LIB=kit/bin/lib.sh
 readonly LOCKED_VAR=AGENT_KIT_SUITES_LOCKED   # set for the second run of this script, the one that holds the lock
 readonly PRIVATE_LOCK_SUBDIR=lock
+readonly SUITE_RUN_LIMIT_VAR=AGENT_KIT_SUITE_RUN_LIMIT
+readonly SUITE_RUN_LIMIT_SECONDS=1800   # the slowest suite takes about 12 minutes on a slow computer
 readonly FEW_SUITES=45 SUITE_LIMIT_SECONDS=60   # up to FEW_SUITES the limit of the check lock holds, 45 minutes
 readonly EXIT_NO_LIB=2
 readonly EXIT_USAGE=2
@@ -84,8 +90,18 @@ readonly SECONDS_SUFFIX=s   # a result line ends with the suite's wall time: pas
 readonly OWN_GROUP_CODE='$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV'
 readonly LOCK_JOB_SCRIPT='source "$1" && check_lock_run "$2"'
 # a suite: its own lock folder, its log, its seconds (.sec) and then its .rc file once it has finished (the .rc file marks it
-# finished, so it comes last); arguments: suite, out folder, name, lock folder
-readonly SUITE_SCRIPT='began=$SECONDS; AGENT_KIT_CHECK_LOCK_DIR="$4" bash "$1" >"$2/$3.log" 2>&1; rc=$?; echo $((SECONDS - began)) >"$2/$3.sec"; echo $rc >"$2/$3.rc"'
+# finished, so it comes last); arguments: suite, out folder, name, lock folder, then for the limit: seconds, perl, check-lock.pl.
+# The suite sees the caller's AGENT_KIT_CHECK_LOCK_RUN_LIMIT, not its own limit.
+readonly SUITE_SCRIPT='began=$SECONDS; export AGENT_KIT_CHECK_LOCK_DIR="$4"
+if [ -n "${7:-}" ]; then
+  callers=(env -u AGENT_KIT_CHECK_LOCK_RUN_LIMIT)
+  [ -z "${AGENT_KIT_CHECK_LOCK_RUN_LIMIT+x}" ] || callers=(env "AGENT_KIT_CHECK_LOCK_RUN_LIMIT=$AGENT_KIT_CHECK_LOCK_RUN_LIMIT")
+  AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$5" "$6" "$7" "$2/$3.limit" 0 1 "$2/$3.limit-status" -- "${callers[@]}" bash "$1" >"$2/$3.log" 2>&1; rc=$?
+  ! grep -q "^stopped " "$2/$3.limit-status" 2>/dev/null || echo "run.sh: stopped at the limit of one suite, ${5}s (AGENT_KIT_SUITE_RUN_LIMIT)" >>"$2/$3.log"
+else
+  bash "$1" >"$2/$3.log" 2>&1; rc=$?
+fi
+echo $((SECONDS - began)) >"$2/$3.sec"; echo $rc >"$2/$3.rc"'
 # A git hook sets GIT_DIR, GIT_INDEX_FILE and friends; fixture repos must never see them (see tests/lib/lib.sh).
 for v in $(env | sed -n 's/=.*//;/^GIT_/p'); do unset "$v"; done
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" || exit 1
@@ -121,6 +137,8 @@ else
   jobs_cap="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
   case "$jobs_cap" in ''|*[!0-9]*|0*) jobs_cap="$FALLBACK_JOBS" ;; esac
 fi
+suite_limit="${!SUITE_RUN_LIMIT_VAR:-$SUITE_RUN_LIMIT_SECONDS}"
+case "$suite_limit" in *[!0-9]*) echo "run.sh: $SUITE_RUN_LIMIT_VAR must be a whole number of seconds, got '$suite_limit'" >&2; exit "$EXIT_USAGE" ;; esac
 if [ -z "${!LOCKED_VAR:-}" ]; then
   [ "${#list[@]}" -le "$FEW_SUITES" ] || export AGENT_KIT_CHECK_LOCK_RUN_LIMIT="${AGENT_KIT_CHECK_LOCK_RUN_LIMIT:-$(( ${#list[@]} * SUITE_LIMIT_SECONDS ))}"
   # shellcheck source=../kit/bin/lib.sh
@@ -164,6 +182,7 @@ out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
 # shellcheck source=../kit/bin/lib.sh
 source "$LIB" || { echo "run.sh: cannot read $LIB" >&2; exit "$EXIT_NO_LIB"; }
 group_perl="$(lock_perl)"; { [ -n "$group_perl" ] && [ -x "$group_perl" ]; } || group_perl=""
+limit_runner="$(kit_tool "$LIB_LOCK_RUNNER")"; [ -f "$limit_runner" ] || limit_runner=""
 pids=()   # the process (and group) id of every suite started
 pid_names=()   # the name of each, in the same order: its .rc file in $out marks it finished
 # suite_alive PID: the suite's group still has a process (a suite's child counts), or its PID when there are no groups
@@ -365,7 +384,7 @@ for t in "${list[@]}"; do
   done
   started+=("$n")
   if [ -n "$group_perl" ]; then
-    "$group_perl" -e "$OWN_GROUP_CODE" bash -c "$SUITE_SCRIPT" _ "$t" "$out" "$n" "$out/$PRIVATE_LOCK_SUBDIR/$n" &
+    "$group_perl" -e "$OWN_GROUP_CODE" bash -c "$SUITE_SCRIPT" _ "$t" "$out" "$n" "$out/$PRIVATE_LOCK_SUBDIR/$n" "$suite_limit" "$group_perl" "$limit_runner" &
   else
     bash -c "$SUITE_SCRIPT" _ "$t" "$out" "$n" "$out/$PRIVATE_LOCK_SUBDIR/$n" &
   fi

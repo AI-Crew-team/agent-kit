@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW AGENT_KIT_CHECK_LOCK_RUN_LIMIT
+unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW AGENT_KIT_CHECK_LOCK_RUN_LIMIT AGENT_KIT_SUITE_RUN_LIMIT
 export AGENT_KIT_CHECK_LOCK_DIR="$tmp/lock"
 export AGENT_KIT_CHECK_LOCK_TIMEOUT="$LOCK_TIMEOUT_SECONDS" AGENT_KIT_CHECK_LOCK_POLL="$LOCK_POLL_SECONDS"
 export AGENT_KIT_CHECK_LOG="$tmp/state/checks.jsonl"
@@ -125,6 +125,20 @@ check "a hung suite: exit" "$EXIT_REFUSED" "$rc"; contains "a hung suite: says w
 lacks "a hung suite: no pass" "pass tests/" "$out"
 ! kill -0 "$(cat "$tmp/hung.pid")" 2>/dev/null || { echo "  a hung suite still runs after its run was stopped"; fails=$((fails+1)); }
 same "a hung suite: no row in the ledger" "" "$(cd "$repo" && kit/bin/checks/check-ledger list)"
+
+# --- one suite that hangs is stopped alone, with what it started: a fail with its reason, and the others go on ----------------
+mkrepo alone
+printf '#!/usr/bin/env bash\nsleep %s & echo $! >%s/alone.pids\necho $$ >>%s/alone.pids\nwait\n' "$HANG_SECONDS" "$tmp" "$tmp" >"$repo/tests/a.test.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/tests/b.test.sh"; commit_all
+out="$(cd "$repo" && AGENT_KIT_SUITE_JOBS=1 AGENT_KIT_SUITE_RUN_LIMIT="$RUN_LIMIT" AGENT_KIT_CHECK_LOCK_STOP_GRACE="$STOP_GRACE" tests/run.sh --record 2>&1)"; rc=$?
+check "one hung suite: exit" 1 "$rc"
+contains "one hung suite: it fails" "FAIL tests/a.test.sh" "$out"; contains "one hung suite: the next one runs" "pass tests/b.test.sh" "$out"
+contains "one hung suite: the reason" "stopped at the limit of one suite, ${RUN_LIMIT}s (AGENT_KIT_SUITE_RUN_LIMIT)" "$out"
+same "one hung suite: the ledger" "tests/a.test.sh fail tests/b.test.sh pass" "$(cd "$repo" && kit/bin/checks/check-ledger list | awk -F'\t' '{ print $1 " " $3 }' | sort | xargs)"
+for p in $(cat "$tmp/alone.pids"); do
+  ! kill -0 "$p" 2>/dev/null || { echo "  one hung suite: process $p of it still runs"; kill -KILL "$p"; fails=$((fails+1)); }
+done
+( cd "$repo" && AGENT_KIT_SUITE_RUN_LIMIT=soon tests/run.sh tests/b.test.sh >/dev/null 2>&1 ); check "a suite limit that is no number" "$EXIT_REFUSED" "$?"
 
 # --- AGENT_KIT_CHECK_LOCK=off takes no lock ----------------------------------------------------------------------------
 mkrepo off; printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/tests/ok.test.sh"; commit_all
