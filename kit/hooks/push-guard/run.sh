@@ -19,7 +19,8 @@
 # cannot work out (no tracking ref) are a deny, and so is a line that holds anything but literal `cd`s and that one push
 # (alone.pl says why). A bare "merge" opens the push whatever it holds.
 # A push that creates a tag on the remote waits for the owner's word, on the tip of the production branch and holding the
-# reviewed dev commit (tags.sh, which merge-word asks too). --tags, --follow-tags with an annotated tag to take along,
+# reviewed dev commit (tags.sh, which merge-word asks too). A bare "release" opens one version
+# tag and nothing else. --tags, --follow-tags with an annotated tag to take along,
 # a wildcard that can reach a tag, a moved or deleted tag, a tag made in the same line and a line that holds more than the
 # push are refused. `tags/v1` and `heads/main` are read as git reads them: refs/tags/v1 and refs/heads/main.
 # The owner can open the guard for a repository: push_guard_off_in in the machine settings file ($AGENT_KIT_SETTINGS,
@@ -78,7 +79,7 @@ from_agent() {
 
 # Prints why the first tag of RESULTS may not be published, nothing when every one may; exit 1 when it cannot be checked.
 tag_verdict() {   # tag_verdict RESULTS TRANSCRIPT LIB
-  local rows tag sha dir remote transcript="$2" why
+  local rows tag sha dir remote transcript="$2" why alone=""
   rows="$(jq -r --arg t "$VERDICT_TAG" 'select(.verdict == $t) | [.tag, .sha, .dir, .remote] | join("\u001f")' <<<"$1")" || return 1
   [ -n "$rows" ] || return 0
   # shellcheck source=../../bin/lib.sh
@@ -88,8 +89,9 @@ tag_verdict() {   # tag_verdict RESULTS TRANSCRIPT LIB
   # shellcheck source=tags.sh
   source "$HERE/$TAGS_LIB" || return 1
   ! from_agent "$transcript" || transcript=""
+  [[ "$rows" == *$'\n'* ]] || alone="$TAG_ALONE"
   while IFS="$UNIT_SEP" read -r tag sha dir remote; do
-    why="$(tag_refusal "$dir" "$tag" "$sha" "$transcript" "$remote")" || return 1
+    why="$(tag_refusal "$dir" "$tag" "$sha" "$transcript" "$remote" "$alone")" || return 1
     [ -z "$why" ] || { printf 'push-guard: %s.' "$why"; return 0; }
   done <<<"$rows"
 }

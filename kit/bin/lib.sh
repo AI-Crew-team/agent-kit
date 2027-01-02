@@ -338,6 +338,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_INPUT_MISSING=missing
   readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
+  readonly LIB_OSM_MERGE=merge
+  readonly LIB_OSM_RELEASE=release
+  readonly LIB_OSM_FIXED_ARGS=2   # owner_verb_items' VERB and FILE, before the branches
   # A request from one of these branches (or release/*) is a release: only a typed "merge" in the latest message covers it.
   # shellcheck disable=SC2034  # grants.sh and code-host read it
   readonly LIB_RELEASE_SOURCES="main master develop dev staging prod production release"
@@ -981,15 +984,34 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
 }
 
 # owner_merge_items reads the strict shapes above: push-guard, the tag rules and /auto-ship ask it.
-owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
-  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
-  local f="$1"; shift
-  owner_last_message "$f" | OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
+owner_merge_items() { owner_verb_items "$LIB_OSM_MERGE" "$@"; }   # owner_merge_items FILE [BRANCH...]
+
+# owner_said_release FILE: exit 0 when the owner's latest message is only the word "release", with the lead-in and the tail
+# that a bare "merge" may have ("yes, release", "release it please"). The whole message counts: an id, a version, a branch,
+# a question, a quotation, pasted text, a command such as /release or any other sentence makes it no approval, and so does
+# praise of a release ("good release"). Only push-guard's tag rule asks it (hooks/push-guard/tags.sh), for one version tag:
+# it approves no merge and no push of a branch.
+owner_said_release() {   # owner_said_release FILE
+  owner_verb_items "$LIB_OSM_RELEASE" "${1:-}" >/dev/null
+}
+
+# owner_verb_items VERB FILE [BRANCH...]: the reader behind the two above. VERB is the word that approves.
+owner_verb_items() {
+  [ -n "${2:-}" ] && [ -f "$2" ] && [ -r "$2" ] || return 1
+  local verb="$1" f="$2"; shift "$LIB_OSM_FIXED_ARGS"
+  owner_last_message "$f" | OSM_VERB="$verb" OSM_RELEASE="$LIB_OSM_RELEASE" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
     my @n = (qw(develop dev main master production prod), grep { length } split(" ", $ENV{OSM_BRANCHES} // ""));
     my $names = join "|", map { quotemeta } sort { length($b) <=> length($a) } @n;
     my $apos = "(?:\x27|\xe2\x80\x99)";
     my $PAIR = () = qw(text terminator);   # split keeps each terminator beside its text
     local $/; my $t = <STDIN>; exit 1 unless defined $t && length $t;
+    my $verb = quotemeta $ENV{OSM_VERB};
+    my $whole = $ENV{OSM_VERB} eq $ENV{OSM_RELEASE};   # the message has to be the word and nothing else
+    # Letters, blanks and plain punctuation (a curly apostrophe, a dash and an ellipsis too): no digit, "?", "/", mark of a
+    # quotation, tag of pasted text, emoji or letter of another alphabet.
+    exit 1 if $whole && $t !~ /\A(?:[A-Za-z\s.,:;!\x27-]|\xe2\x80[\x93\x94\x99\xa6])+\z/;
+    exit 1 if $whole && $t =~ /[A-Za-z]-|-[A-Za-z]/;   # "release-please" is a tool and "--release" a flag
+    exit 1 if $whole && $t =~ /(?<!\blook\s)(?<!\blooks\s)\b(?:good|great|fine|perfect)\s+$verb\b/i;
     $t =~ s{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>}{ }gs;
     $t =~ s{```.*?```}{ }gs;
     $t =~ s{^[ \t]*>.*$}{ }gm;
@@ -1019,7 +1041,7 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     exit 1 if $open;
     $t = $kept;
     $t =~ s{`[^`]*\b(?:merge|deliver|ship|land|push|release|bring|take)\w*\b[^`]*`}{ QUOTED_TEXT }gi;
-    $t =~ s{\b(?:don$apos?t|do not|no need to|without)\s+(?:wait|hesitat|worr|ask|forget)\w*}{ }gi;
+    $t =~ s{\b(?:don$apos?t|do not|no need to|without)\s+(?:wait|hesitat|worr|ask|forget)\w*}{ }gi unless $whole;
     # A line that stops in the middle of a refusal, a hedge or a condition is one sentence with the next one.
     my $unfinished = qr/(?:\b\w+n${apos}t|\b(?:dont|not|never|no|nor|cannot|if|unless|until|before|after|once|when|while|whether|without|maybe|perhaps|only|to|yet|should\s+(?:i|we)|(?:can|could|would|will)\s+you))/i;
     # A line that is a whole answer ("no", "12. no", "#12 nope") is finished, so the next line is not part of it.
@@ -1037,7 +1059,8 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my $tail = qr/$item(?:\W+(?:it|this|that|them|these|all|everything|now|please|pls|then|too|thanks|thank\s+you)\b)*(?:\W+(?:and|then)\W+(?:push|ship|land|release|deploy|deliver)\w*(?:\W+(?:it|this|them)\b)*)?\W*/i;
     my $MIDDLE_WORDS = $ENV{OSM_MIDDLE_WORDS};   # most words between a delivery verb and "to <branch>"
     my $DENIED_WORDS = $ENV{OSM_DENIED_WORDS};   # most words between "no" and the merge it denies
-    my $merge = qr/^\W*$lead\bmerge\b$tail$/i;
+    my $merge = qr/^\W*$lead\b$verb\b$tail$/i;
+    my $only_lead = qr/^\W*$lead$/i;   # "Yes." before the word, "Thanks!" after it
     my $deliver = qr/^\W*$lead(?:deliver|ship|land|push|release|bring|take)\w*\b(?:\s+[^\s.]+){0,$MIDDLE_WORDS}?\s+(?:up\s+to|into|onto|to|on)\s+(?:the\s+)?[`"\x27]?(?:$names)(?![\w\/-])/i;
     my $said = qr/\b(?:said|says|say|saying|told|wrote|typed?|quot\w+|called|means?|meant|word|asked?|asking)\b/i;
     my $neg = qr/(?:\b\w+n${apos}t\b|\b(?:not|never|without|cannot|dont|nor)\b)/i;
@@ -1075,6 +1098,7 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my @p = split /((?:[!?;]|(?<!\d)\.|\.(?!\d))+|\n+)/, $t;   # a dot inside 5.2 ends no sentence
     for (my $i = 0; $i < @p; $i += $PAIR) {
       my ($s, $term) = ($p[$i], $p[$i + 1] // "");
+      exit 1 if $whole && $s !~ $merge && $s !~ $only_lead;
       if ($s =~ $reverse) { $blocked = 1; next }
       my $hit = ($s =~ $merge || $s =~ $deliver) ? 1 : 0;
       if (!$hit) {
