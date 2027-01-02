@@ -89,6 +89,12 @@ denies "make -C $tmp/py check" "$tmp"; denies "pnpm -C $tmp/two/web test && npm 
 # the check's own options may be left out
 make_repo "$tmp/own" '{"check_pipeline": {"jobs": ["check"], "local": ["make -j'"$JOBS"' lint", "make -j '"$JOBS"' unit", "pnpm test --run", "node --test"]}, "check": "pytest -q", "environments": {"dev": {"branch": "develop"}}}'
 for c in 'make lint' 'make unit' 'pytest' 'pnpm test' 'node --test'; do denies "$c" "$tmp/own"; done; silent 'node build.js' "$tmp/own"
+# most of `go test ./...` by its packages, and a wrapper the kit does not know
+make_repo "$tmp/go" '{"check_pipeline": {"jobs": ["check"], "local": ["go test ./...", "wrap-check go", "pnpm exec vitest run"]}, "check": "sh scripts/check", "environments": {"dev": {"branch": "develop"}}}'
+many='./internal/session ./tests/session ./tests/claude/... ./tests/one ./tests/two ./tests/three ./tests/links'; mkdir -p "$tmp/go/internal/session"
+for c in "go test -count=1 -timeout 9m $many" "PROGRAMS=\"\$d\" go test -count=1 -timeout 20m $many" 'go test ./tests/...' 'go test ./internal/... ./cmd/...' 'go test all' 'go test example.com/app/...' "cd internal; go test -v $many" \
+  'wrap-check go' 'wrap-check go ./internal/session' "$tmp/bin/wrap-check go" 'pnpm exec vitest run' './node_modules/.bin/go test ./...'; do denies "$c" "$tmp/go"; done
+for c in 'go test ./tests/session' 'go test -failfast ./internal/session ./tests/session' 'go test ./tests/claude/...' 'go test' "go test -run TestOne $many" 'go test -run=TestOne ./tests/...' 'go vet ./...' 'go build ./...' 'wrap-check other'; do silent "$c" "$tmp/go"; done
 silent 'npm run lint' "$tmp/two"; silent "cd $plain && npm run lint; cd web && npm test" "$tmp/two"
 # --- no branch and no edit turns it off ---
 git -C "$p" checkout -q -b fix/1-x; printf '{%s' "$rest" >"$p/agent-kit.json"; git -C "$p" commit -q -am "chore: drop the setting"

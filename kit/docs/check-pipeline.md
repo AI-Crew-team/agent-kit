@@ -50,7 +50,7 @@ Every gate that wants a pass asks this: `playtest-verdict` (and so `land`, `code
 
 - `check-commit` only reads the pipeline. `catch-up --no-land` makes the merge and checks nothing. `open-request` opens the request, which starts the pipeline.
 - `catch-up --check`, `static_checks` and a `focused` command are refused when they are the full check.
-- The `check-guard` hook refuses a typed `check`, a part's `check` and each `local` command. It has no switch. Added options do not hide the check. A test filter, an existing test file or a folder inside another one after a test runner or a package script makes it a narrow run. After `make`, `task`, a script file, or a package script that is several commands, it does not. The hook does not read script files that run the check inside: name those under `local`.
+- The `check-guard` hook refuses a typed `check`, a part's `check` and each `local` command. It has no switch. Added options do not hide the check. A test filter, an existing test file or a folder inside another one after a test runner or a package script makes it a narrow run. More than three folders do not. Nor does any of it after `make`, `task`, a script file, a program the kit does not know, or a package script that is several commands. Where `go test ./...` is the full check, `go test` is refused with more than three packages, and with `...` at the top or one folder below it: `./tests/...` is refused, `./tests/login/...` is not. The hook does not read script files that run the check inside: name those under `local`. It reads typed text, so it stops the forms an agent would type, and not a command that somebody disguises on purpose. A disguised run gains nothing: no gate takes its result.
 
 ## Commits in between
 
