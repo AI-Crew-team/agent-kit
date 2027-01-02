@@ -3,7 +3,8 @@
 # entry is in force and what it covers. The merge-word and push-guard hooks, catch-up, code-host and auto-land all ask here.
 #   reviewed set [--branch B] [--rev REV] [--item N] [--cr LINK] [--base REF]
 #       Records that the owner was shown REV (default: the tip of B; B defaults to the current branch). Item, link and base
-#       default to what is known here. The same head again adds nothing, but fills in a link that was missing.
+#       default to what is known here. The same head again adds nothing, but fills in a link that was missing
+#       and records a --cr that names another request (one closed and opened again from the same commit).
 #   reviewed show [--branch B | --item N | --cr REF] [--word TIME [--strict]] [--head]
 #       The entry in force; --head prints only its full commit. Exit 1 with none.
 #   reviewed check --rev SHA (--branch B | --item N | --cr REF | --any) [--base REF] [--word TIME [--strict]]
@@ -213,7 +214,7 @@ covers() {
 }
 
 set_record() {
-  local head origin last at link
+  local head origin last at link given="$cr" known
   [ -n "$branch" ] || branch="$(current_branch)" || usage "HEAD is detached: name the branch with --branch"
   valid_branch "$branch" || usage "$branch is no branch name"
   if [ -n "$rev" ]; then head="$(full_sha "$rev")" || usage "$rev is no commit here"
@@ -225,7 +226,9 @@ set_record() {
   origin="$(git remote get-url "$LIB_ORIGIN" 2>/dev/null | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#')"
   last="$(entries "$branch" | jq -c '.[-1] // empty')"
   if [ -n "$last" ] && [ "$(jq -r .head <<<"$last")" = "$head" ]; then
-    if [ -z "$cr" ] || [ -n "$(jq -r '.cr // empty' <<<"$last")" ]; then
+    known="$(jq -r '.cr // empty' <<<"$last")"
+    # Only a link that was given replaces a known one: the one from the request record may be the older.
+    if [ -z "$cr" ] || { [ -n "$known" ] && { [ -z "$given" ] || cr_matches "$known" "$given"; }; }; then
       printf 'reviewed: %s at %s\n' "$branch" "$(short "$head")"; return 0
     fi
     link="$(jq -c --arg cr "$cr" '.cr = $cr' <<<"$last")"

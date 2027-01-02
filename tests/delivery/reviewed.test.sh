@@ -18,7 +18,7 @@ readonly R="$src/kit/bin/gates/reviewed"
 readonly DONE=0 REFUSED=1 USAGE=2 ITEM=7 SHORT=7 OTHER_ITEM=9 NO_SUCH_EXIT=129 TWO_HEADS=2
 readonly BR=feat/7-x DEV=develop
 readonly UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$'
-readonly LINK=https://example.invalid/o/r/pull/31
+readonly LINK=https://example.invalid/o/r/pull/31 LINK_NUMBER=31 NEW_LINK=https://example.invalid/o/r/pull/32
 bad() { echo "  $*"; fails=$((fails + 1)); }
 eq() { [ "$2" = "$3" ] || bad "$1: expected '$2', got '$3'"; }
 
@@ -65,7 +65,16 @@ rv set; eq "set again: exit" "$DONE" "$rc"; eq "set again: the same head adds no
 rv set --cr "$LINK"; eq "set --cr on a recorded head: exit" "$DONE" "$rc"
 rv show --branch "$BR"; contains "set --cr: fills in the missing link" "$LINK" "$out"
 eq "set --cr: one head in the record" 1 "$(jq -r .head "$(file "$BR")" 2>/dev/null | sort -u | grep -c .)"
+# The request was closed and opened again from the same commit.
+had="$(lines)"
+rv set --cr "$LINK"; rv set --cr "$LINK_NUMBER"; rv set; eq "set --cr: the known request adds nothing" "$had" "$(lines)"
+rv check --rev "$HEAD1" --cr "$NEW_LINK"; eq "another request: not covered before it is recorded" "$REFUSED" "$rc"
+rv set --cr "$NEW_LINK"; eq "set --cr of another request: exit" "$DONE" "$rc"
+rv show --branch "$BR"; contains "set --cr of another request: the new link" "$NEW_LINK" "$out"
+rv check --rev "$HEAD1" --cr "$NEW_LINK"; eq "another request: covered by its link" "$DONE" "$rc"
+rv set; rv show --branch "$BR"; contains "set without --cr: the new link stays" "$NEW_LINK" "$out"
 commit b; HEAD2="$(g rev-parse HEAD)"
+rv check --rev "$HEAD2" --cr "$NEW_LINK"; eq "another request: a later commit is not covered" "$REFUSED" "$rc"
 rv set; eq "set of a new head: exit" "$DONE" "$rc"
 eq "set of a new head: the old one stays" "$TWO_HEADS" "$(jq -r .head "$(file "$BR")" 2>/dev/null | sort -u | grep -c .)"
 # --branch, --rev, --item, --base
