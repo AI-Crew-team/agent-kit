@@ -49,22 +49,23 @@ my $IN_ORDER = qr/\b(?:then|so|after|afterwards|before|once|first|next|when|unti
 
 # A block the reader leaves out: pasted content or a code block.
 my $BLOCK = qr{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>|```.*?```}s;
-my $BLOCK_MARK = "\x02";
-my $SHA = qr/(?<![a-z0-9])[0-9a-f]{7,40}(?![a-z0-9])/i;
+my $UNREAD_COMMIT = 'unread';
+# What looks like a commit. Digits alone after "#", "!" or "-" are the number of a request or an item.
+my $SHA = qr/(?<![a-z0-9])(?!(?<=[#!-])\d+(?![a-z0-9]))[0-9a-f]{7,40}(?![a-z0-9])/i;
+# A yes or a merge right before a commit, whatever marks stand between them. Digits alone may be an item there.
+my $YES_TO = qr/\b(?:merge|$YES)\b[^a-z0-9]*(?:(?:it|this|that|them|the|for|to|of|at|on|commit)\b[^a-z0-9]*)*(?!\d+(?![a-z0-9]))$SHA/i;
 
-# Whether a block of TEXT holds the commit the owner approves: nothing but a commit, or one right after "approve". It is left
-# out of what is read, so the message may not count as an approval of any commit.
-sub hides_commit {
-  my ($t) = @_;
-  my @blocks;
-  $t =~ s/\x02/ /g;
-  $t =~ s/($BLOCK)/push @blocks, $1; $BLOCK_MARK/ge;
-  my $beside = $t =~ /\bapproved?[\s,:.]*(?:(?:it|this|that|them|commit)\b[\s,:.]*)*$BLOCK_MARK/i;
-  for (@blocks) {
-    s/^<[^>]*>|<[^>]*>$|```//g;
-    return 1 if /^\W*(?:commit\s+)?$SHA\W*$/i || $beside && /$SHA/;
-  }
-  return 0;
+# Whether TEXT approves something and holds a commit that is not one of READ, in a block too. Such a message may be about that
+# commit in words the reader does not know, so it approves nothing, and callers end what was approved before it.
+sub stray_commit {
+  my ($t, @read) = @_;
+  my %read = map { $_ => 1 } @read;
+  my $outside = $t;
+  # A block that holds a commit and nothing else is the commit. Any other counts only beside "approve".
+  $outside =~ s{($BLOCK)}{ (my $in = $1) =~ s/^<[^>]*>|<[^>]*>$|```//g; $in =~ /^\W*(?:commit\s+)?($SHA)\W*$/i ? " commit $1 " : ' ' }ge;
+  my $approves = $outside =~ /\bapprov/i;
+  return 0 unless $approves || $outside =~ $YES_TO || $outside ne $t && $outside =~ /\bcommit $SHA /;
+  return scalar grep { !$read{ lc $_ } } ($approves ? $t : $outside) =~ /($SHA)/g;
 }
 
 # (\%read) for TEXT, or nothing when any part of it is not read. yes: it says yes; merge: it says merge; all, both: the
@@ -72,7 +73,7 @@ sub hides_commit {
 # the answer to another question names, where the merge names nothing; commits: the commits approved, in lower case.
 sub read_message {
   my ($t) = @_;
-  return if hides_commit($t);
+  my $typed = $t;
   my $chars = decode('UTF-8', $t);
   return if $chars =~ /(?=\p{L})\P{Latin}/;
   $chars =~ s/\x{2019}/\x27/g;
@@ -150,6 +151,7 @@ sub read_message {
       $m{about} = %named ? [] : [ $m{about}[0] ];
     }
   }
+  return if stray_commit($typed, @{ $m{commits} });
   # What follows a report has to be an approval by itself.
   return if $reported && !($m{yes} || $m{merge} || $m{all} || $m{both});
   return \%m;
@@ -200,13 +202,14 @@ sub marked {
 }
 
 # The commits MESSAGE approves: what merges on its word has to be each of them. None when the message is not read, and
-# BLOCK_MARK, which no commit starts with, for one in a block.
+# UNREAD_COMMIT, which no commit starts with, when it approves something and holds a commit that was not read.
 sub named_commits {
-  return ($BLOCK_MARK) if hides_commit($_[0]);
   my (undef, $words) = marked($_[0]);
-  my $m = read_message($words) or return ();
+  my $m = read_message($words) or return stray_commit($words) ? ($UNREAD_COMMIT) : ();
   return @{ $m->{commits} };
 }
+
+sub unread_commit { return grep { $_ eq $UNREAD_COMMIT } named_commits($_[0]) }
 
 # What the answer to another question in MESSAGE names, as named_requests gives it: the merge itself named nothing, so this
 # only narrows what it covers.

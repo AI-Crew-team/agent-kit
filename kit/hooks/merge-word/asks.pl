@@ -391,6 +391,7 @@ sub replay {
       next;
     }
     my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own, $whole);
+    my $stray = unread_commit($text);
     if ($kind eq 'm') {
       $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
       # The owner typed after the question was there; a time that is missing proves nothing.
@@ -400,7 +401,7 @@ sub replay {
         delete $gone{$_} for map { number($_) } @{ $q->{all} };
         $since = '';
       }
-      ($answer, $read, $links, $whole) = hides_commit($text) ? () : answer($typed);
+      ($answer, $read, $links, $whole) = $stray ? () : answer($typed);
       ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
       # A numbered answer says which question its "no" is for, when it was read against one.
       $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
@@ -470,13 +471,13 @@ sub replay {
       push @block, join($FIELD, 'T', $named);
       $since .= "$named ; ";
     }
-    # An approval of one commit replaces the earlier ones of the same requests, which may be for another commit: those it
-    # names, else those asked about. An item may be any request, so it ends them all. These lines come last in the block, so
-    # that they end only what is older than this message.
-    if (@commits) {
-      my $item = grep { !/^(?:\Q$REQUEST\E|\Q$LINKED\E)/ } @{ named_requests($text) // [] };
-      if ($item || !@asked) { @blocks = () }
-      else { push @block, map { join($FIELD, 'D', $_) } @ordered ? (map { "$REQUEST$_" } @ordered) : @asked, $GRANT_DENIED_ALL }
+    # An approval of one commit replaces the earlier ones of the same requests, which may be for another commit. Where it names
+    # nothing else, those are the requests asked about, and the lines come last in the block, so that they end only what is
+    # older than this message. In every other case, and for a commit that was not read, all of them end.
+    if ($stray || @commits) {
+      my $names = $read && grep { @{ $read->{$_} } } qw(ids loose about no done);
+      if ($stray || $names || !@asked) { @blocks = () }
+      else { push @block, map { join($FIELD, 'D', $_) } @asked, $GRANT_DENIED_ALL }
     }
     push @blocks, \@block;
   }

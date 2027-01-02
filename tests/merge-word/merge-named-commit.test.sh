@@ -66,6 +66,27 @@ for w in "I approve $OTHER_COMMIT" "I approve ${fence}$OTHER_COMMIT$fence"; do
 done
 asked Done.; owner "$SHIP"; says "Can I merge $LINK?"; owner "I approve ${HEAD_SHA:0:NAMED_SHA}"
 expect 'a run, and its commit' '' "$FRONT" "$tmp/$REPO"
+# So does one that names the request by its number or link, beside the merge or beside another answer.
+for w in "second review for !$A: yes, merge" "second review for $LA: yes, merge" "merge !$A" "!$A"; do
+  setup "Can I merge $LA?"; owner merge; says "Can I merge $LB?"; owner "I approve $OTHER_COMMIT. $w"
+  held "another commit for a request ($w)" "$A"
+  says ok; owner thanks; held "another commit for a request ($w), later" "$A"
+  expect "another commit for a request ($w): landing" deny "$LAND" "$tmp/ra"
+done
+# A commit the reader does not take in approves nothing, whatever stands around it, and ends the older word and a run.
+logged="$fence${nl}$OTHER_COMMIT fix the login${nl}$fence"
+for w in "I approve - $logged, merge" "I approve \xe2\x80\x94 $logged${nl}merge" "I approve! $logged${nl}merge" "I approve, merge${nl}$logged" \
+  "I approve \xf0\x9f\x91\x8d <pasted_content id=\"1\">$OTHER_COMMIT fix the login</pasted_content id=\"1\">, merge" \
+  "I approve $fence$OTHER_COMMIT$fence, merge" "Approved: $OTHER_COMMIT" "I approve: $OTHER_COMMIT" "I approve **$OTHER_COMMIT**, merge" \
+  "I approve ($OTHER_COMMIT)" "I approve $OTHER_COMMIT please" "I approve $OTHER_COMMIT for $ITEM, merge" "I approve the commit $OTHER_COMMIT" \
+  "merge $OTHER_COMMIT" "yes, $OTHER_COMMIT" "ok for $OTHER_COMMIT"; do
+  w="$(printf '%b' "$w")"
+  asked; owner merge; says "Can I merge $LINK?"; owner "$w"; expect "an unread commit ($w)" deny "$MERGE" "$tmp/$REPO"
+  says ok; owner thanks; expect "an unread commit ($w), later" deny "$MERGE" "$tmp/$REPO"
+  asked Done.; owner "$SHIP"; says "Can I merge $LINK?"; owner "$w"; expect "a run, and an unread commit ($w)" deny "$FRONT" "$tmp/$REPO"
+done
+# A commit in a message that approves nothing keeps the word.
+asked; owner merge; says ok; owner "what changed in $OTHER_COMMIT?"; expect 'a question about a commit' '' "$MERGE" "$tmp/$REPO"
 # The same where no agent message names a request.
 asked Done.; owner "I approve $OTHER_COMMIT, merge"; decide "$MERGE" "$tmp/$REPO"; names_both 'another commit, no question' "$OTHER_COMMIT"
 asked Done.; owner "I approve ${HEAD_SHA:0:NAMED_SHA}, merge"; expect 'the commit, no question' '' "$MERGE" "$tmp/$REPO"

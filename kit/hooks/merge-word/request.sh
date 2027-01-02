@@ -154,7 +154,7 @@ named_requests() {
 keeps_run() {   # keeps_run TEXT
   local text="$1" named
   [ -n "$text" ] || return 1
-  # The run compares no commit, so an approval of one ends it: the merge is then judged by that approval.
+  # The run compares no commit, so an approval of one, read or not, ends it: the merge is then judged by that approval.
   if [[ "$text" =~ $COMMIT_RE ]]; then
     named="$(LP="$LINK_PERL" perl "$HERE/$WORDS_READER" "$COMMITS_OPT" <<<"$text")" && [ -z "$named" ] || return 1
   fi
