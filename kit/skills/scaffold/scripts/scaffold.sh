@@ -1416,7 +1416,8 @@ render_pipeline() {
 own_cmd() { printf 'bash %sscripts/%s.sh %s' "$lp" "$1" "$2"; }
 
 # writable PATH...: what `cp` took from the kit keeps its mode, and `agent-kit update` makes its release copy read-only.
-writable() { chmod -R u+w "$@"; }
+# chmod runs only where something is read-only.
+writable() { find "$@" ! -type l ! -perm -u=w -exec chmod u+w {} +; }
 
 copy_scripts() {
   local n
@@ -1938,7 +1939,7 @@ web_analytics_files() {
   [ -d "$t" ] || die "I cannot find the analytics template at $t" "$EXIT_FAILED"
   cp -R "$t/." .
   # only what came from the template: the project's other files keep their modes
-  (cd "$t" && find . ! -name .) | while IFS= read -r n; do chmod u+w "$n"; done
+  (cd "$t" && find . ! -name .) | while IFS= read -r n; do [ -w "$n" ] || chmod u+w "$n"; done
   apply_analytics_features
   wire_edit "$SRC_MAIN_TS" 's/(import App from [^\n]*\n)/$1import { startAnalytics } from \x27.\/analytics\/posthog\x27\n/; s/(app\.mount)/startAnalytics()\n\n$1/' "startAnalytics()"
   wire_edit "$SRC_APP_VUE" 's/<script setup lang="ts"><\/script>/<script setup lang="ts">\nimport ConsentBanner from \x27.\/components\/ui\/ConsentBanner.vue\x27\n<\/script>/; s/<\/template>/  <ConsentBanner \/>\n<\/template>/' "<ConsentBanner />"
@@ -2455,8 +2456,10 @@ adapt_bless() {
 # adapt_write SOURCE DEST
 adapt_write() {
   mkdir -p "$(dirname "$2")"
-  cp "$1" "$2" && writable "$2" || adapt_stop "I could not write ${2#"$target"/}."
+  cp "$1" "$2" || adapt_stop "I could not write ${2#"$target"/}."
   adapt_note "$2"
+  # after the note: a run cut here has recorded the file
+  writable "$2" || adapt_stop "I could not make ${2#"$target"/} writable."
 }
 adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }
 adapt_written() { jq -r '.written // {} | keys[]' "$STATE"; }
