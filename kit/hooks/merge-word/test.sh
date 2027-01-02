@@ -1705,6 +1705,20 @@ denies "$past" "$word" "$pub --latest --verify-tag"
 for t in "$plain" "$word"; do allows "$past" "$t" "$pub --tag v1.2.3 --latest --verify-tag"; done
 
 
+# The tag rules judge the owner's latest message when they run, not when the check began: a "stop" written while the merge
+# of the same line is judged refuses the tag. The stub writes it when git is asked for the merge's pinned commit.
+mk_shown late_stop; show_it; late="$(word_at "$SHOWN_WORD")"
+line="glab mr merge $SHOWN_REQ --sha $H1; cd $rel && glab release create v1.2.3"
+allows "$shown" "$late" "$line"
+mkdir -p "$tmp/late-git"
+printf '#!/usr/bin/env bash\ncase "$*" in *"%s^{commit}"*) [ -e "%s" ] || { : >"%s"; cat "%s" >>"%s"; } ;; esac\nexec "%s" "$@"\n' \
+  "$H1" "$tmp/late-git/written" "$tmp/late-git/written" "$tmp/late-git/stop" "$late" "$(command -v git)" >"$tmp/late-git/git"
+chmod +x "$tmp/late-git/git"
+said_at "$LATER_WORD" stop >"$tmp/late-git/stop"
+PATH="$tmp/late-git:$PATH" denies "$shown" "$late" "$line"
+[ -e "$tmp/late-git/written" ] || { echo "  the stub never wrote the stop"; fails=$((fails + 1)); }
+
+
 # --- the dev branch is no base of its own. A feature merged into it after the review is new work. ---
 mk_dev() {   # mk_dev NAME: develop (checked out, recorded as request 9) with a feature branch one commit ahead
   dv="$tmp/$1"; git init -q -b main "$dv"; git -C "$dv" commit -q --allow-empty -m init

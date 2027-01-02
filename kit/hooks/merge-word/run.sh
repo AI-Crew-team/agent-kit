@@ -741,7 +741,8 @@ check() {
   if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_order_items "$transcript" $names >/dev/null; } &&
     ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
-    [ -z "$reason" ] || worded=1
+    # The commits took a while to compare: what the owner typed meanwhile counts, so the grants are read again.
+    [ -z "$reason" ] || worded=1 grants_known=""
   fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.
   if [ -n "$reason" ] && [ -n "$merges$landings" ]; then
@@ -753,7 +754,11 @@ check() {
     [ -z "$reason" ] || [ -z "$GRANT_UNBOUND" ] || reason="$reason $ASK_WITH_LINK"
     [ -z "$reason" ] || [ -z "$BARE_HELD" ] || [[ "$reason" == *"$BARE_NOTE"* ]] || reason="$reason $BARE_NOTE"
   fi
-  if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
+  if [ -z "$reason" ] && [ -n "$tagging" ]; then
+    # A tag is judged by what the owner's latest message says now, after the rest of the line was judged.
+    owner_forget
+    reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1
+  fi
   [ -n "$reason" ] || return 0
   local log="${AGENT_KIT_MERGE_WORD_LOG:-$HOME/$LOG_DEFAULT_REL}"
   if mkdir -p "$(dirname "$log")" 2>/dev/null; then

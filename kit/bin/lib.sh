@@ -719,6 +719,7 @@ readonly LIB_SEEN_NONE=none   # the transcript holds no message of the owner's
 readonly LIB_SEEN_ONE=one
 readonly LIB_SEEN_END=x   # behind the message, so that a command substitution keeps its trailing newlines
 owner_seen() { [ -n "$LIB_SEEN_FILE" ] && [ "${1:-}" = "$LIB_SEEN_FILE" ]; }   # owner_seen FILE
+owner_forget() { LIB_SEEN_FILE=""; }   # the readers read their file again
 # owner_remember FILE: from now on t3_authors, owner_last_message and owner_last_time answer for FILE, an absolute path, from
 # memory. Call it in the shell whose subshells will ask, not in a substitution. It keeps nothing, and they read as before,
 # when FILE cannot be read or the message holds what a shell variable cannot.
