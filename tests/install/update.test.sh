@@ -4,64 +4,10 @@
 # @KIT@ settings value and the rules text), all under mktemp. Never touches a real profile or the
 # real ~/.local/share/agent-kit (HOME and AGENT_KIT_RELEASES point into the temp dir).
 # shellcheck disable=SC2034  # out="$(upd ...)" keeps output out of the log, read or not
-source "$(dirname "$0")/../lib/release-lib.sh"
-source "$(dirname "$0")/../lib/dead-run.sh"
-dead_run_tools "$tmp/tools"
-readonly EXIT_USAGE=2
-readonly SHA_BITS=256
-readonly RC_REFUSED="1 2"
-readonly KIT_V2=2
-readonly SHIFT_REFUSE_ARGS=3
-readonly KIT_REV_MIN_LENGTH=7
-readonly KIT_REV_MAX_LENGTH=12
-readonly LISTED_ENTRIES=3
-readonly PERM_OWNER_WRITE="-200"
-readonly PERM_GROUP_WRITE="-020"
-readonly PERM_OTHER_WRITE="-002"
-
-fx() {   # fx NAME: checkout + origin + tags, and a profile installed from the checkout at v1
-  d="$tmp/$1"; mkdir -p "$d"
-  repo="$d/checkout"; origin="$d/origin.git"; brain="$d/brain"
-  export AGENT_KIT_RELEASES="$d/releases"; rel="$AGENT_KIT_RELEASES"
-  git init -q --bare -b main "$origin"; git init -q -b main "$repo"
-  git -C "$repo" config user.email t@example.com; git -C "$repo" config user.name t
-  git -C "$repo" config commit.gpgsign false; git -C "$repo" config tag.gpgsign false
-  git -C "$repo" config core.hooksPath /dev/null
-  git -C "$repo" remote add origin "$origin"
-  write_kit "$repo" 1
-  mkdir -p "$repo/brain"; echo private >"$repo/brain/private.md"; echo '# fixture' >"$repo/README.md"
-  git -C "$repo" add -A; git -C "$repo" commit -q -m v1; git -C "$repo" tag v1
-  git -C "$repo" push -q origin main v1 >/dev/null 2>&1
-  mkdir -p "$brain/settings/claude"; echo '# index' >"$brain/index.md"; echo '- local rule' >"$brain/rules.local.md"
-  echo '{"env": {"BRAIN_NOTE": "@BRAIN@/note"}}' >"$brain/settings/claude/mine.json"
-  new_profile "$1/profile"
-  "$repo/kit/bin/install" --profile "$prof" --brain "$brain" >/dev/null 2>&1 || fail "fixture: first install from the checkout failed"
-  write_kit "$repo" "$KIT_V2"
-  git -C "$repo" add -A; git -C "$repo" commit -q -m v2; git -C "$repo" tag -a v2 -m v2
-  git -C "$repo" push -q origin main v2 >/dev/null 2>&1
-}
-# Run from outside the checkout: the script must find its checkout from its own path.
-upd() { local o r; o="$(cd "$tmp" && "$repo/kit/bin/update" --profile "$prof" "$@" 2>&1)"; r=$?; { echo "\$ update $*  ($(basename "$d"), exit $r)"; echo "$o"; } >>"$tmp/upd.log"; echo "$o"; return "$r"; }
-man() { echo "$prof/.agent-kit/manifest.json"; }
-writable_entries() { find "$1" \( -perm "$PERM_OWNER_WRITE" -o -perm "$PERM_GROUP_WRITE" -o -perm "$PERM_OTHER_WRITE" \); }
-state() {   # the kit's footprint in the profile, as the owner sees it
-  local l
-  for l in "$prof"/skills/*; do if [ -L "$l" ]; then echo "link $(basename "$l") -> $(readlink "$l")"; fi; done
-  echo "settings: $(jq -S -c . "$prof/settings.json")"
-  echo "AGENTS.md: $(cat "$prof/AGENTS.md" 2>&1)"; echo "CLAUDE.md: $(cat "$prof/CLAUDE.md" 2>&1)"
-  echo "finder: $(cat "$prof/agents/finder.md" 2>&1)"
-}
-sha_of() { git -C "$repo" rev-parse "$1^{commit}"; }
-refuse() {   # refuse LABEL REGEX1 REGEX2 ARGS...: exit 1 or 2, a message, and nothing changed
-  local label="$1" r1="$2" r2="$3" out rc bp br; shift "$SHIFT_REFUSE_ARGS"
-  bp="$(snap "$prof")"; br="$(snap "$rel")"
-  out="$(upd "$@")"; rc=$?
-  rc_in "$label" "$RC_REFUSED" "$rc"; matches "$label (message)" "$r1" "$out"; matches "$label (message)" "$r2" "$out"
-  same_snap "$label: profile" "$bp" "$(snap "$prof")"; same_snap "$label: releases" "$br" "$(snap "$rel")"
-}
-tamper() {   # tamper TAG FILE-IN-COPY: change one file of a release copy and keep it read-only
-  chmod -R u+w "$rel/$1"; echo tampered >>"$rel/$1/kit/$2"; chmod -R a-w "$rel/$1"
-}
+# What is refused, and the bad calls, are in tests/update/update-refusals.test.sh.
+# reads: kit/tiers.json kit/budgets.json kit/models.json
+# shellcheck source=../setup/update.sh
+source "$(dirname "$0")/../setup/update.sh"
 
 # --- 1. update --tag v2 -------------------------------------------------------------
 fx t1
@@ -161,106 +107,6 @@ out="$(upd --rollback)"; rc=$?; check "rollback after the dead update to v3" 0 "
 jq_ok "previous_release is not v3" '(.previous_release // "") != "v3"' "$(man)"
 jq_ok "rollback went to v1; v2 is the last finished release" '.release == "v1" and .previous_release == "v2" and .kit == $k' "$(man)" --arg k "$rel/v1/kit"
 [ ! -e "$prof/.agent-kit/manifest.pending" ] || fail "t13: pending manifest kept after the rollback"
-
-# --- 5. refusals leave the profile and <releases> as they were ----------------------
-fx t5a
-refuse "unknown tag" 'v9' 'unknown|not found|no such|not exist|no tag|missing|unpushed' --tag v9
-# an unknown tag: one `git fetch --tags` in the source repo, then go on or say the tag does not exist
-real_git="$(command -v git)"; mkdir -p "$tmp/gitspy"
-printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = fetch ] && echo "$*" >>"$GIT_SPY_LOG"; done\nexec "%s" "$@"\n' "$real_git" >"$tmp/gitspy/git"; chmod +x "$tmp/gitspy/git"
-export GIT_SPY_LOG="$tmp/git-fetches"
-spy_fetches() { [ -f "$GIT_SPY_LOG" ] && wc -l <"$GIT_SPY_LOG" | tr -d ' ' || echo 0; }
-fx t5u1   # a tag that another clone pushed to origin and this checkout has not fetched
-other="$d/other"; git clone -q "$origin" "$other" >/dev/null 2>&1; git -C "$other" tag v5 v2; git -C "$other" push -q origin v5 >/dev/null 2>&1
-rm -f "$GIT_SPY_LOG"; out="$(PATH="$tmp/gitspy:$PATH" upd --tag v5)"; rc=$?; check "unknown tag that origin has: fetched, then installed" 0 "$rc"
-check "unknown tag that origin has: one fetch" 1 "$(spy_fetches)"
-contains "unknown tag that origin has: fetched the tags" "--tags" "$(cat "$GIT_SPY_LOG")"
-jq_ok "unknown tag that origin has: the profile is on it" '.release == "v5"' "$(man)"
-rm -f "$GIT_SPY_LOG"; out="$(PATH="$tmp/gitspy:$PATH" upd --tag v2)"; check "known tag: no fetch" 0 $?
-check "known tag: no fetch ran" 0 "$(spy_fetches)"
-fx t5moved   # another tag moved on origin: git's fetch fails, but the wanted tag came along
-git -C "$repo" tag old v1; git -C "$repo" push -q origin old >/dev/null 2>&1
-other="$d/other"; git clone -q "$origin" "$other" >/dev/null 2>&1; git -C "$other" tag -f old v2 >/dev/null; git -C "$other" tag v5 v2; git -C "$other" push -q -f origin old v5 >/dev/null 2>&1
-! git -C "$repo" fetch -q --tags --dry-run origin >/dev/null 2>&1 || { echo "  fixture: the fetch does not fail"; fails=$((fails+1)); }
-out="$(upd --tag v5)"; check "another tag moved: installed" 0 $?
-jq_ok "another tag moved: the profile is on it" '.release == "v5"' "$(man)"
-# git 2.51 and 2.52 bring no tag at all when one of them moved; this stand-in does the same for `fetch --tags`
-mkdir -p "$tmp/git252"
-printf '#!/bin/bash\nfor a in "$@"; do [ "$a" != --tags ] || { echo "would clobber existing tag" >&2; exit 1; }; done\nexec "%s" "$@"\n' "$real_git" >"$tmp/git252/git"; chmod +x "$tmp/git252/git"
-fx t5moved252
-other="$d/other"; git clone -q "$origin" "$other" >/dev/null 2>&1; git -C "$other" tag v5 v2; git -C "$other" push -q origin v5 >/dev/null 2>&1
-out="$(PATH="$tmp/git252:$PATH" upd --tag v5)"; check "another tag moved, git 2.52: installed" 0 $?
-jq_ok "another tag moved, git 2.52: the profile is on it" '.release == "v5"' "$(man)"
-fx t5u2   # a tag nobody has
-rm -f "$GIT_SPY_LOG"; bp="$(snap "$prof")"; br="$(snap "$rel")"
-out="$(PATH="$tmp/gitspy:$PATH" upd --tag v9)"; rc=$?; check "tag nobody has: exit" "$EXIT_USAGE" "$rc"
-matches "tag nobody has: says it does not exist" 'v9.*does not exist' "$out"
-check "tag nobody has: one fetch" 1 "$(spy_fetches)"
-same_snap "tag nobody has: profile" "$bp" "$(snap "$prof")"; same_snap "tag nobody has: releases" "$br" "$(snap "$rel")"
-fx t5u3   # origin cannot be reached
-git -C "$repo" remote set-url origin "$d/gone.git"
-rm -f "$GIT_SPY_LOG"; bp="$(snap "$prof")"; br="$(snap "$rel")"
-out="$(PATH="$tmp/gitspy:$PATH" upd --tag v9)"; rc=$?; check "offline: exit" "$EXIT_USAGE" "$rc"
-matches "offline: a clear message" 'cannot reach origin|offline|could not fetch' "$out"
-matches "offline: nothing changed, said so" 'nothing changed' "$out"
-check "offline: one fetch" 1 "$(spy_fetches)"
-same_snap "offline: profile" "$bp" "$(snap "$prof")"; same_snap "offline: releases" "$br" "$(snap "$rel")"
-fx t5b
-git -C "$repo" tag v3
-refuse "unpushed tag" 'v3' 'origin|remote|push' --tag v3
-fx t5c   # same name, different commit on origin
-git -C "$repo" tag v4 "$(git -C "$repo" rev-parse v1)"
-git -C "$repo" push -q origin "$(sha_of v2):refs/tags/v4" >/dev/null 2>&1
-refuse "tag on another commit than origin's" 'v4' 'origin|remote|differ|mismatch|commit|same' --tag v4
-fx t5d   # an existing copy with a changed file
-out="$(upd --tag v2)"; check "t5d: first build" 0 $?
-tamper v2 skills/alpha/SKILL.md
-refuse "copy with a changed file" 'changed|hash|differs|modified|mismatch|tamper' 'v2' --tag v2
-fx t5e   # an existing copy whose RELEASE names another commit
-out="$(upd --tag v2)"; check "t5e: first build" 0 $?
-chmod -R u+w "$rel/v2"; jq '.sha = "0000000000000000000000000000000000000000"' "$rel/v2/RELEASE" >"$rel/v2/RELEASE.new"; mv "$rel/v2/RELEASE.new" "$rel/v2/RELEASE"; chmod -R a-w "$rel/v2"
-refuse "copy whose RELEASE sha is not the tag's" 'sha|commit|differs|mismatch|changed|tag' 'v2' --tag v2
-fx t5f   # an existing copy whose RELEASE hash is wrong
-out="$(upd --tag v2)"; check "t5f: first build" 0 $?
-chmod -R u+w "$rel/v2"; jq '.hash = "deadbeef"' "$rel/v2/RELEASE" >"$rel/v2/RELEASE.new"; mv "$rel/v2/RELEASE.new" "$rel/v2/RELEASE"; chmod -R a-w "$rel/v2"
-refuse "copy whose RELEASE hash is wrong" 'changed|hash|differs|modified|mismatch|tamper' 'v2' --tag v2
-fx t5g   # rollback from a checkout install: nothing before
-refuse "rollback, installed from the checkout" 'no previous release; reinstall from the checkout with kit/bin/install' '.' --rollback
-fx t5h   # rollback after one release: still nothing before
-out="$(upd --tag v1)"; check "t5h: v1" 0 $?
-refuse "rollback, only one release" 'no previous release; reinstall from the checkout with kit/bin/install' '.' --rollback
-fx t5i   # rollback to a copy that is gone
-out="$(upd --tag v1)"; check "t5i: v1" 0 $?; out="$(upd --tag v2)"; check "t5i: v2" 0 $?
-chmod -R u+w "$rel/v1"; rm -rf "$rel/v1"
-refuse "rollback, previous copy missing" 'missing|not found|no such|gone|not exist' 'v1' --rollback
-fx t5j   # rollback to a copy that fails its hash
-out="$(upd --tag v1)"; check "t5j: v1" 0 $?; out="$(upd --tag v2)"; check "t5j: v2" 0 $?
-tamper v1 skills/alpha/SKILL.md
-refuse "rollback, previous copy changed" 'changed|hash|differs|modified|mismatch|tamper' 'v1' --rollback
-
-# --- 5b. bad arguments: exit 2, nothing changed -----------------------------------------------------
-fx t5k
-bp="$(snap "$prof")"; br="$(snap "$rel")"
-(cd "$tmp" && "$repo/kit/bin/update" --tag v2 >/dev/null 2>&1); check "no --profile" "$EXIT_USAGE" $?
-(cd "$tmp" && "$repo/kit/bin/update" --profile "$prof" >/dev/null 2>&1); check "neither --tag nor --rollback" "$EXIT_USAGE" $?
-(cd "$tmp" && "$repo/kit/bin/update" --profile "$prof" --tag v2 --rollback >/dev/null 2>&1); check "--tag and --rollback" "$EXIT_USAGE" $?
-(cd "$tmp" && "$repo/kit/bin/update" --profile "$d/no-such-profile" --tag v2 >/dev/null 2>&1); check "profile folder missing" "$EXIT_USAGE" $?
-(cd "$tmp" && "$repo/kit/bin/update" --profile "$prof" --tag v2 --frobnicate >/dev/null 2>&1); check "unknown flag" "$EXIT_USAGE" $?
-(cd "$tmp" && "$repo/kit/bin/update" --profile "$prof" --tag >/dev/null 2>&1); check "--tag without a value" "$EXIT_USAGE" $?
-same_snap "bad arguments: profile" "$bp" "$(snap "$prof")"; same_snap "bad arguments: releases" "$br" "$(snap "$rel")"
-
-# --- 5c. runs only from a git working checkout ---------------------------------------------------------
-fx t5l
-mkdir -p "$d/nogit"; cp -R "$repo/kit" "$d/nogit/kit"
-bp="$(snap "$prof")"; br="$(snap "$rel")"
-out="$(cd "$tmp" && "$d/nogit/kit/bin/update" --profile "$prof" --tag v2 2>&1)"; rc=$?
-rc_in "update from a copy without git" "$RC_REFUSED" "$rc"; matches "no checkout (message)" 'checkout|working|git' "$out"
-same_snap "no checkout: profile" "$bp" "$(snap "$prof")"; same_snap "no checkout: releases" "$br" "$(snap "$rel")"
-out="$(upd --tag v1)"; check "t5l: v1" 0 $?
-bp="$(snap "$prof")"; br="$(snap "$rel")"
-out="$(cd "$tmp" && "$rel/v1/kit/bin/update" --profile "$prof" --tag v2 2>&1)"; rc=$?
-rc_in "update from a release copy" "$RC_REFUSED" "$rc"; matches "release copy (message)" 'checkout|working|git' "$out"
-same_snap "from a release copy: profile" "$bp" "$(snap "$prof")"; same_snap "from a release copy: releases" "$br" "$(snap "$rel")"
 
 # --- 6. --dry-run writes nothing, not even under <releases> -------------------------------
 fx t6
