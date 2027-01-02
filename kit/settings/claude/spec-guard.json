@@ -1,0 +1,4 @@
+{"hooks": {
+  "PreToolUse": [{"matcher": "Bash|mcp__t3-code__pull_request_create", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/spec-guard/run.sh", "timeout": 30}]}],
+  "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "bash @KIT@/hooks/spec-guard/run.sh session", "timeout": 5}]}]
+}}

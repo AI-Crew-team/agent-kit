@@ -9,6 +9,8 @@ In private mode the spec goes where it always went: on the card, or in the file 
 
 Two kinds of plan exist. The published spec and plan are for the team. A builder brief, transcript, review log or ship plan is for one session, stays on the machine in both modes, and is never committed.
 
+The mode and the approvers are the development branch's, as last fetched, so a branch that is behind follows them too. Only when the development branch has no committed `agent-kit.json` does the checkout's count.
+
 The choice applies to new work. Changing it publishes nothing and removes nothing. An item that started in private mode finishes there: with the owner's yes, run `kit-bin/stages/feature-docs private ID` once. An item that was published finishes as a shared one, whatever the setting says later.
 
 Shared mode needs `python3`, `gitleaks` and the command line tool of the code host.
@@ -23,6 +25,17 @@ Shared mode needs `python3`, `gitleaks` and the command line tool of the code ho
 6. Run `kit-bin/stages/feature-docs link ID REQUEST`. It checks the merged request and puts a link to the spec at the full merge commit on the card. That link keeps working after a squash, a deleted branch and the cleanup. Only a `Spec:` line that holds nothing but such a link is replaced. A `Spec:` line somebody wrote stays, and the link gets a line of its own. With `tracker.writes: ask`, ask the owner first and add `--approved` after a yes. When the write is refused or uncertain, the publication is pending. Read the card before you run it again. When no command here can read the card (a tracker without one, or a file tracker whose records are on another machine), the owner puts the link on the card and looks at it. Then add `--card-checked` here, and to `cleanup` or `sweep` later.
 
 A correction, or a restore for a reopened item, starts at step 1 with a new branch and a new approval. Look for newer work on the development branch first. Slices that landed before a correction still count, so check them against the new plan in the last review.
+
+## A spec that is only on your machine
+
+A draft in the local handoff folder is fine: planning writes one before your yes. It cannot go on to implementation. In a shared project, an item that has a `spec.md`, `plan.md` or `planning-handoff.md` there, no publication on the development branch and no `feature-docs private` mark takes nothing but docs (`docs/` and `*.md`):
+
+- no commit on a branch named for the item (`<type>/<id>-<slug>`), or for one of its slices (`12.1`, or an ID in its build order);
+- no change request from such a branch.
+
+Both name the local files, the steps to publish, and the `feature-docs private ID` way for an item that started earlier. Notes, briefs, logs and trial reports in the folder do not count. Docs branches, and branches without an item or with id 0, pass. The check fetches nothing: after the publication merges, run `git fetch`.
+
+`kit-bin/stages/feature-docs check BRANCH SCOPE` is the rule. The [spec-guard hook](../README.md) asks it before an agent's commit or request, and `open-request` before it pushes.
 
 ## Work on it in any clone
 
