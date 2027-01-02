@@ -80,7 +80,8 @@
 #       confirm deletes nothing. catch-up, auto-land, /auto-ship and /build pass it.
 #     the code host says a request from NAME into the dev branch merged at exactly the branch's commit
 #       (`code-host branch NAME`), after the first run of this pass in the repository (<git common dir>/agent-kit/
-#       branch-cleanup.since records when that was).
+#       branch-cleanup.since records when that was). While branch deletion is off, a run that removes worktrees records
+#       its own first run in worktree-cleanup.since, so that the branches' first run is still to come.
 #   The host calls do not grow with the local branches: one list of the requests merged into the dev branch
 #   (`code-host merged`, all pages) says which branches to ask `branch NAME` about. A driver with `code-host guards` (the
 #   open and protected branches of the project) is asked that once and `branch NAME` not at all. A list the host cannot give whole (a
@@ -155,7 +156,10 @@ readonly EXIT_PARTIAL=3
 readonly FACTS_DIR=facts
 # A branch name as one file name in that folder: its percent signs and its slashes, escaped.
 readonly PERCENT_ESCAPED='%25' SLASH_ESCAPED='%2F'
+readonly FLAG_UNUSED=--unused
 readonly SINCE_FILE=branch-cleanup.since
+# Where worktree removal records its first run while branch deletion is off: that is not the branches' first cleanup.
+readonly SINCE_WORKTREE_FILE=worktree-cleanup.since
 readonly EPOCH_PATTERN='^[0-9]+$'
 readonly WHY_NO_ANSWER="the code host did not answer"
 readonly WHY_PROTECTED="protected on the code host"
@@ -591,6 +595,7 @@ host_facts() {
 read_baseline() {
   local f="$common/$STATE_DIR/$SINCE_FILE" now
   now="$(date +%s)"; since=""
+  [ "$allowed" -eq 1 ] || [ -f "$f" ] || f="$common/$STATE_DIR/$SINCE_WORKTREE_FILE"
   if [ -f "$f" ]; then IFS= read -r since <"$f"
   elif [ "$dry" -eq 0 ]; then mkdir -p "$common/$STATE_DIR" && echo "$now" >"$f"
   fi
@@ -712,8 +717,9 @@ flush() {
   local label="${branch#"$HEADS_PREFIX"}"; [ -n "$branch" ] || label="$DETACHED_LABEL"
   if [ "$remove" -eq 0 ]; then echo "finished worktree $path ($label)"; nlisted=$((nlisted + 1)); return 0; fi
   if [ "$dry" -eq 1 ]; then echo "would remove worktree $path ($label)"; echo "$rp" >>"$tmp/freed"; return 0; fi
-  local rc=0
-  out="$("$(kit_tool "$TOOL_RETIRE")" "$path" 2>/dev/null)" || rc=$?
+  # The host calls above may have waited out a rate limit, so retire-worktree looks again for a process that uses it.
+  local rc=0 unused=""; [ -n "$into" ] || unused="$FLAG_UNUSED"
+  out="$("$(kit_tool "$TOOL_RETIRE")" ${unused:+"$unused"} "$path" 2>/dev/null)" || rc=$?
   case "$rc" in
     0) echo "$out"; nwt=$((nwt + 1)) ;;
     # Half removed: nothing finds the rest later, so this is said in every run.

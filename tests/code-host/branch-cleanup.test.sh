@@ -651,6 +651,16 @@ reset; limit "$FOREVER" "$GL_LIMIT_BARE"; out="$(branch_info feat/x)"; rc=$?; re
 same "gitlab: a limit on the total wait" "$MAX_UNNAMED_TRIES" "$(lines "$STATE/limited")"; same "gitlab: waits a minute each" "$UNNAMED_WAIT $UNNAMED_WAIT " "$(slept)"
 reset; limit "$FOREVER" "$GL_LIMIT_LONG"; out="$(branch_info feat/x)"; rc=$?; refused "gitlab: a wait longer than the limit"
 same "gitlab: one try, no wait" "1:" "$(lines "$STATE/limited"):$(slept)"
+# a wait as glab writes one: hours, minutes and seconds
+readonly MINUTE_NAMED="glab: rate limited by some_plan, retry after 1m0s" LONG_NAMED="glab: rate limited by some_plan, retry after 1m30s"
+readonly SHORT_NAMED="glab: rate limited by some_plan, retry after 1.5s" ZERO_LED="glab: 429 Too Many Requests, Retry-After: 08" FRACTION_WAIT=2 ZERO_LED_WAIT=8
+readonly LONG_WAIT=90 ONE_TRY_MORE=2
+reset; echo feat/x >"$STATE/branches"; limit "$TWICE" "$MINUTE_NAMED"; out="$(branch_info feat/x)"; check "gitlab: a wait of 1m0s" 0 "$?"
+same "gitlab: 1m0s is a minute" "$UNNAMED_WAIT $UNNAMED_WAIT " "$(slept)"
+reset; limit "$FOREVER" "$LONG_NAMED"; out="$(branch_info feat/x)"; rc=$?; refused "gitlab: a wait of 1m30s"
+same "gitlab: 1m30s is not one second" "$ONE_TRY_MORE:$LONG_WAIT " "$(lines "$STATE/limited"):$(slept)"
+reset; limit 1 "$SHORT_NAMED"; out="$(branch_info feat/x)"; check "gitlab: a wait with a fraction" 0 "$?"; same "gitlab: a fraction rounds up" "$FRACTION_WAIT " "$(slept)"
+reset; limit 1 "$ZERO_LED"; out="$(branch_info feat/x)"; check "gitlab: a wait with a leading zero" 0 "$?"; same "gitlab: 08 is eight" "$ZERO_LED_WAIT " "$(slept)"
 # writes
 readonly FIRST_MR=1
 gl_run() { out="$(cd "$R" && "$gl_drv" "$@" 2>"$tmp/err" <<<"text")"; rc=$?; }

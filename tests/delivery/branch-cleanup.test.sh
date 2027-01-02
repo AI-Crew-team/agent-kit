@@ -869,6 +869,16 @@ for broken in "$HOST_FAILED" garbage; do
   echo "$broken" >"$HOST_DIR/guards"; out="$(run --landed)"; wt_gone x "guards [$broken]: fallback"; wt_stays p "guards [$broken]: protected"
 done
 
+# a session that starts to use the worktree while the host is asked, which may take a rate limit's wait: it stays
+for guards in ok ""; do
+  hosted "wtsqlate$guards"; [ -z "$guards" ] || echo "$guards" >"$HOST_DIR/guards"; baseline "$BASELINE_ANCIENT"; proven_wt x
+  printf '#!/bin/sh\n[ -f "%s" ] && exit 0\ncd "%s" || exit 0\nsleep %s >/dev/null 2>&1 </dev/null &\necho $! >"%s"\n' \
+    "$HOST_DIR/late" "$(wt x)" "$SLEEP_SECONDS" "$HOST_DIR/late" >"$HOST_DIR/hook"; chmod +x "$HOST_DIR/hook"
+  out="$(run --landed)"; wt_stays x "used during the host call [$guards]"
+  holder="$(cat "$HOST_DIR/late")"; stop_holder
+  out="$(run --landed)"; wt_gone x "control: no longer used [$guards]"
+done
+
 # a merge from before the first cleanup: only --old-branches takes the worktree
 hosted wtsqold; baseline "$T_BASE"; squashed o; answer feat/0-o false false "$(sha_of feat/0-o)" develop "$ISO_OLD"
 out="$(run --landed --dry-run)"; wt_named o "$SAY_OLD" "an old merge"; lacks "an old merge would stay" "would remove worktree" "$out"
@@ -896,6 +906,11 @@ exists "a detached HEAD" "$(wt det)"; exists "a branch brought back" "$(wt back)
 hosted wtsqnone; baseline "$BASELINE_ANCIENT"; proven_wt x; echo "$SET_WORKTREES_NONE" >"$settings"
 out="$(run --landed)"; contains "worktrees none: listed" "finished worktree $(wt x) (feat/0-x)" "$out"; exists "worktrees none" "$(wt x)"; branch_kept feat/0-x "worktrees none"
 echo "$SET_NONE" >"$settings"; out="$(run --landed)"; absent "branches none: the worktree goes" "$(wt x)"; branch_kept feat/0-x "branches none"
+rm "$settings"
+# a run with "none" for branches is not their first cleanup: what merged meanwhile stays when the setting goes
+hosted wtsqfirst; echo "$SET_NONE" >"$settings"; squashed x; answer feat/0-x false false "$(sha_of feat/0-x)" develop "$ISO_FUTURE"
+out="$(run --landed)"; absent "branches none, no cleanup yet: the worktree goes" "$(wt x)"
+absent "branches none: their first cleanup is not recorded" "$(since_file)"
 rm "$settings"
 # with no dev branch in the adapter the host's word removes nothing
 readonly ADAPTER_NO_DEV='{"environments": {"prod": {"branch": "main"}}, "code_host": {"driver": "bash \"$HOST_STUB\""}}'

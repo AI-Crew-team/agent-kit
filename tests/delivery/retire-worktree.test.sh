@@ -220,6 +220,10 @@ outside_mode="$(mode_of "$tmp/ro-outside")"; HELD_N_BEFORE="$(held_count)"
 out="$(retire "$w")"; rc=$?; gone ro "$out" "$rc"
 same "ro: a folder a link points to keeps its mode" "$outside_mode" "$(mode_of "$tmp/ro-outside")"; same "ro: and its file" o "$(cat "$tmp/ro-outside/f")"
 chmod u+w "$tmp/ro-outside"
+# an ignored file in a read-only folder is held as any other
+mkwt roheld; w="$(wt roheld)"; mkdir -p "$w/conf"; echo c >"$w/conf/c"; git -C "$w" add -A; git -C "$w" commit -q -m c
+echo KEY=ro >"$w/conf/.env"; chmod "$READ_ONLY" "$w/conf"; HELD_N_BEFORE="$(held_count)"
+out="$(retire "$w")"; rc=$?; gone roheld "$out" "$rc"; held_has "roheld: its ignored file is held" "$w/conf/.env" KEY=ro
 # a worktree that stays keeps its folders as they are
 mkwt rokept; w="$(wt rokept)"; mkdir -p "$w/scripts"; echo c >"$w/scripts/c"; git -C "$w" add -A; git -C "$w" commit -q -m c; chmod "$READ_ONLY" "$w/scripts"; echo more >>"$w/item.txt"
 before_mode="$(mode_of "$w/scripts")"; HELD_N_BEFORE="$(held_count)"
