@@ -7,6 +7,7 @@
 # `list BASE` prints the open pull requests into BASE, oldest first, drafts included.
 # `label CR add|remove NAME` adds or removes a label; it creates the label in the repository first when it is not defined.
 # `pipeline REF` prints {state, url, sha} for the newest workflow run on the branch REF.
+# `commit-pipelines SHA` prints the newest run of each workflow for exactly that commit, with its jobs.
 # `branch NAME` prints what the host knows about that branch, for branch cleanup (the contract has the shape).
 # `merged BASE SINCE` prints the pull requests of this repository merged into BASE, from the closed ones newest update
 # first, page by page until one was last updated before SINCE. A page it cannot read, or too many, fails the whole list.
@@ -535,9 +536,53 @@ cmd_pipeline() {   # pipeline REF: the newest workflow run on the branch REF as 
             url: ($r.url // ""), sha: ($r.headSha // "")} end' <<<"$runs"
 }
 
-[ $# -ge 1 ] || die "usage: code-host-github info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged ..."
+# Fields confirmed against github.com (2 Jan 2027): GET /repos/:r/actions/runs?head_sha= answers workflow_runs with id, event,
+# status, conclusion, workflow_id, head_branch, head_sha, created_at and head_repository; its pull_requests list is empty for a
+# merged request, so the requests come from GET /repos/:r/commits/:sha/pulls. Jobs are those of the last attempt.
+# shellcheck disable=SC2016  # $vars below are jq's
+readonly RUN_ROW='
+  def state: if .status != "completed" then "running" elif .conclusion == "success" then "success"
+    elif (.conclusion | IN("skipped", "neutral")) then "skipped" else "failed" end;
+  ($r.event == "push") as $push
+  | [$pulls[] | select(.head.ref == $r.head_branch and .head.repo.full_name == $r.head_repository.full_name)] as $of
+  | {id: ($r.id | tostring), url: $r.html_url, source: (if $push then "branch" else "request" end), sha: $r.head_sha, ref: $r.head_branch,
+     state: ($r | state), whole: false, fork: ($r.head_repository.full_name != $repo),
+     targets: (if $push then [] else [$of[].base.ref] end),
+     retargeted: (($push | not) and any($moves[]; . >= $r.created_at)), jobs: [$jobs[] | {name, state: state}]}'
+
+read_list() {   # read_list FILTER PATH: every page of a list, FILTER naming the list in one page
+  local pages
+  pages="$(rl_read gh api --hostname "$HOST" --paginate "$2")" || die "gh api failed for $2" "$EXIT_FAILED"
+  jq -ces "select(length > 0) | map($1) | select(all(.[]; type == \"array\")) | add" <<<"$pages" || die "gh gave no list for $2" "$EXIT_FAILED"
+}
+
+cmd_commit_pipelines() {   # commit-pipelines SHA: the newest run of each workflow for that commit, per event and branch
+  local sha="${1:-}" runs pulls run jobs number moved moves="[]" rows=""
+  [[ "$sha" =~ $FULL_COMMIT_SHA ]] || die "usage: commit-pipelines SHA (the full commit)"
+  origin
+  runs="$(read_list .workflow_runs "repos/$REPO/actions/runs?head_sha=$sha&per_page=$PAGE_SIZE")" || exit $?
+  pulls="$(read_list . "repos/$REPO/commits/$sha/pulls?per_page=$PAGE_SIZE")" || exit $?
+  pulls="$(jq -c --arg s "$sha" '[.[] | select(.head.sha == $s) | {number, head: {ref: .head.ref, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}]' <<<"$pulls")"
+  while IFS= read -r number; do
+    [ -n "$number" ] || continue
+    moved="$(read_list . "repos/$REPO/issues/$number/events?per_page=$PAGE_SIZE")" || exit $?
+    moves="$(jq -c --argjson have "$moves" '$have + [.[] | select(.event | IN("base_ref_changed", "automatic_base_change_succeeded")) | .created_at]' <<<"$moved")"
+  done < <(jq -r '.[].number' <<<"$pulls")
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    jobs="$(read_list .jobs "repos/$REPO/actions/runs/$(jq -r .id <<<"$run")/jobs?filter=latest&per_page=$PAGE_SIZE")" || exit $?
+    jobs="$(jq -c '[.[] | {name, status, conclusion}]' <<<"$jobs")"   # short: it goes on as an argument
+    rows+="$(jq -nc --argjson r "$run" --argjson jobs "$jobs" --argjson pulls "$pulls" --argjson moves "$moves" --arg repo "$REPO" "$RUN_ROW")"$'\n' \
+      || die "cannot read a workflow run" "$EXIT_FAILED"
+  done < <(jq -c --arg s "$sha" '[.[] | select(.head_sha == $s and (.event | IN("push", "pull_request")))]
+    | group_by([.workflow_id, .event, .head_branch, .head_repository.full_name]) | .[] | max_by(.id)' <<<"$runs")
+  jq -cs . <<<"$rows"
+}
+
+[ $# -ge 1 ] || die "usage: code-host-github info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|commit-pipelines|branch|merged ..."
 c="$1"; shift
 case "$c" in
   info|item|find|list|open|snapshot|merge|hold|draft|reply|resolve|log|rerun|label|pipeline|branch|merged) "cmd_$c" "$@" ;;
+  commit-pipelines) cmd_commit_pipelines "$@" ;;
   *) die "unknown command '$c'" ;;
 esac

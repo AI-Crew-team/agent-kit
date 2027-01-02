@@ -51,6 +51,7 @@ People start at the [README](https://github.com/AI-Crew-team/agent-kit#readme) a
 |---|---|
 | [project-adapter.md](project-adapter.md) | You write or read `agent-kit.json`, or a kit command says a key is missing |
 | [structure.md](structure.md) | A project holds its folders to the structure check, or `check-structure` reports a finding |
+| [check-pipeline.md](check-pipeline.md) | The project's pipeline is its full check, or should become it |
 | [code-host-driver.md](code-host-driver.md) | The project's code host has no driver yet, or a `code-host` command fails |
 | [digests/README.md](digests/README.md) | `/scaffold` or `/planning` reaches a step that names a digest: the table says which and when |
 | [digests/architecture.md](digests/architecture.md) | The layout step, or a plan that adds a service or module |

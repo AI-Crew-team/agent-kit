@@ -31,7 +31,7 @@ printf -- '---\nname: btagged\ndescription: B.\nmetadata:\n  tools: [antigravity
 printf -- '---\nname: bplain\ndescription: B.\n---\nB.\n' >"$brain/skills/bplain/SKILL.md"
 echo mine >"$cfg/skills/mine/SKILL.md"; echo '{}' >"$cfg/config.json"
 cp -R "$src/kit/settings/antigravity" "$kit/settings/"; mkdir -p "$kit/hooks"
-for h in command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
+for h in command-guard agy-guard merge-word push-guard kill-guard check-guard bg-job temp-rm spec-guard; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
 # doctor runs every hook's test.sh; the real ones have their own suite
 for t in "$kit"/hooks/*/test.sh; do echo 'exit 0' >"$t"; done
 # the person's own hook, and the Lanify connector's member and MCP server

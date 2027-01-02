@@ -546,7 +546,7 @@ no_program_cases() {
 entries_cases() {
   # The entries come from kit/settings/claude/deny.json, not from a second list.
   copy="$tmp/kit"; mkdir -p "$copy/settings/claude" "$copy/hooks"
-  cp -R "$here/../../bin" "$copy/bin"; cp -R "$here" "$here/../agy-guard" "$here/../merge-word" "$here/../push-guard" "$here/../kill-guard" "$here/../bg-job" "$here/../spec-guard" "$copy/hooks/"
+  cp -R "$here/../../bin" "$copy/bin"; cp -R "$here" "$here/../agy-guard" "$here/../merge-word" "$here/../push-guard" "$here/../kill-guard" "$here/../check-guard" "$here/../bg-job" "$here/../spec-guard" "$copy/hooks/"
   echo '{"permissions": {"deny": ["Read(secret.*.pem)", "Bash(vault * --show*)", "Edit(/locked/**)"]}}' >"$copy/settings/claude/deny.json"
   GUARD="$copy/hooks/command-guard"
   for tool in $TOOLS; do

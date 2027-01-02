@@ -23,7 +23,7 @@ cp -R "$src"/kit/bin/. "$kit/bin/"; cp "$src/kit/tiers.json" "$src/kit/budgets.j
 echo '# global rules' >"$kit/rules/AGENTS.global.md"; echo doc >"$kit/docs/note.txt"
 printf -- "---\nname: reviewer\ndescription: Reviews.\ntier: light\nmetadata:\n  origin: own\n  licence: own\n  share: yes\n---\nReview.\n" >"$kit/agents/reviewer.md"
 cp "$src/kit/settings/claude/deny.json" "$kit/settings/claude/"; cp -R "$src/kit/settings/antigravity" "$kit/settings/"
-for h in command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
+for h in command-guard agy-guard merge-word push-guard kill-guard check-guard bg-job temp-rm spec-guard; do cp -R "$src/kit/hooks/$h" "$kit/hooks/"; done
 # doctor runs every hook's test.sh; the real ones have their own suite
 for t in "$kit"/hooks/*/test.sh; do echo 'exit 0' >"$t"; done
 

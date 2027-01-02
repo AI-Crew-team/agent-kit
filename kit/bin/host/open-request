@@ -17,7 +17,8 @@
 #   3a. In a project with shared feature docs, `feature-docs check BRANCH request` must pass (else its line and exit 1).
 #   4. Unless --no-check, `check-commit` runs on HEAD with its output on stderr; when it fails the run exits with its code
 #      and nothing is opened. An adapter with no `check` key gets one line on stderr and the run goes on. --no-check is for
-#      /playtest, which opens the request while its checks run.
+#      /playtest, which opens the request while its checks run. Where the pipeline is the check (`check_pipeline`) nothing runs
+#      here: the request is what starts it, and one line on stderr says so.
 #   5. The adapter's `code_host.open_item` runs with `sh -c` in the worktree's top folder, the text on stdin; its stdout is
 #      passed through, and a non-zero exit is exit 1. When no line of the output is a link (`http://` or `https://` first),
 #      as with `none (<reason>)`, the output is printed and the run ends with exit 0 and no record. A link without the line
@@ -44,7 +45,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 source "$here/../lib.sh"
 readonly EXIT_FAILED=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,41p'
+readonly HELP_LINES='2,42p'
 readonly OPTION_WORDS=2
 readonly ORIGIN_WORKFLOW=workflow
 readonly ORIGIN_OTHER=other
@@ -134,7 +135,9 @@ fi
 
 # The check.
 if [ "$run_check" -eq 1 ]; then
-  if [ -z "$(project_key "$KEY_CHECK")" ]; then
+  if check_pipeline_on; then
+    echo "open-request: the pipeline of this request is the check, so nothing ran here. Wait for it with kit-bin/host/cr-watch" >&2
+  elif [ -z "$(project_key "$KEY_CHECK")" ]; then
     echo "open-request: the adapter has no check key: nothing was checked" >&2
   else
     "$(kit_tool "$TOOL_CHECK_COMMIT")" "$(git rev-parse HEAD)" >&2; rc=$?

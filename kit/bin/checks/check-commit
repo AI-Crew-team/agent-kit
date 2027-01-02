@@ -24,6 +24,11 @@
 #   is missing or the lock file cannot be opened (the check never runs unlocked).
 #   Exit 1 when `check` fails, or when it runs longer than AGENT_KIT_CHECK_LOCK_RUN_LIMIT seconds (default 2700) and is
 #   stopped with all it started (reason run-limit).
+#   Two runs at once on one commit cost one check: after the wait for the lock the records are read again, and a pass or a
+#   failure that the other run left in the meantime is the answer of this one (pass-recorded, or fail with reason same-time).
+#   Where the pipeline is the check (`check_pipeline`, docs/check-pipeline.md) nothing runs here and no record is read: exit 0
+#   when the pipeline of the project's request or branch passed SHA, 1 when it is red, 2 with no result yet, each with one
+#   line that links it (check-pipeline passed). Such a run logs pass-pipeline, or fail or refused with reason pipeline.
 #   Every run that gets past argument and commit checks appends one JSON line {ts, repo, sha, result, reason, waited_s,
 #   ran_s, load_start, load_end, cpus} to $AGENT_KIT_CHECK_LOG, else ~/.local/state/agent-kit/checks.jsonl; a write failure
 #   changes nothing else. The last four hold how long `check` ran (lock wait left out), the 1-minute load average right
@@ -31,7 +36,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,31p'
+readonly HELP_LINES='2,36p'
 readonly DEFAULT_CHECK_LOG="$HOME/.local/state/agent-kit/checks.jsonl"
 readonly KEY_CHECK=.check
 readonly KEY_CHECK_PASSED=.check_passed
@@ -45,10 +50,27 @@ readonly RESULT_PASS_RECORDED=pass-recorded
 readonly REASON_HEAD_MISMATCH=head-mismatch
 readonly REASON_DIRTY_TREE=dirty-tree
 readonly REASON_NO_CHECK_KEY=no-check-key
+readonly RESULT_PASS_PIPELINE=pass-pipeline
+readonly REASON_PIPELINE=pipeline
+readonly REASON_SAME_TIME=same-time
+readonly PIPELINE_RED=1
+readonly OPT_ANSWERED=--answered OPT_RECORD=--record   # check-commit's own calls, under the lock
+readonly BY_OTHER=other BY_THIS=this                     # who left the result: another run, or this one
 readonly REASON_CHANGED=changed-during-check
 waited=0
 source "$(dirname "$0")/../lib.sh"
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+# --answered SHA IDENTITY SINCE: exit 0 when another run left an answer for SHA from SINCE on.
+if [ "${1:-}" = "$OPT_ANSWERED" ]; then
+  ! check_marker_valid "$2" "$3" || exit 0
+  last="$(check_ledger_last "$2" "$3")" || exit 1
+  [ "${last#* }" -gt "$4" ] 2>/dev/null; exit
+fi
+# --record SHA IDENTITY EXIT: keep the result before the lock goes, so that the next in line finds it.
+if [ "${1:-}" = "$OPT_RECORD" ]; then
+  if [ "$4" -eq 0 ]; then check_pass_record "$2" "$3"; else check_fail_record "$2" "$3"; fi
+  exit
+fi
 [ $# -eq 1 ] || { echo "usage: check-commit SHA" >&2; exit "$EXIT_USAGE"; }
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "check-commit: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
 want="$(git rev-parse --verify --quiet "$1^{commit}")" || { echo "check-commit: $1 is not a commit here" >&2; exit "$EXIT_USAGE"; }
@@ -61,6 +83,14 @@ log() {
       --arg sha "$want" --arg result "$1" --arg reason "${2:-}" --argjson waited "$waited" --argjson load "$(load_fields)" \
       '{ts: $ts, repo: $repo, sha: $sha, result: $result, reason: (if $reason == "" then null else $reason end), waited_s: $waited} + $load' >>"$checklog"; } 2>/dev/null || true
 }
+if check_pipeline_on; then
+  said="$("$(kit_tool "$LIB_PIPELINE_TOOL")" passed "$want" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then log "$RESULT_PASS_PIPELINE"; echo "check-commit: $want passed. ${said#*: }"; exit 0; fi
+  if [ "$rc" -eq "$PIPELINE_RED" ]; then log "$RESULT_FAIL" "$REASON_PIPELINE"; else log "$RESULT_REFUSED" "$REASON_PIPELINE"; fi
+  echo "check-commit: the pipeline is this project's check, so nothing runs here. ${said#*: }" >&2
+  [ "$rc" -ne "$PIPELINE_RED" ] || exit 1
+  exit "$EXIT_USAGE"
+fi
 [ "$head" = "$want" ] || { log "$RESULT_REFUSED" "$REASON_HEAD_MISMATCH"; echo "check-commit: HEAD is $head, not $want; check out that commit first" >&2; exit "$EXIT_USAGE"; }
 tree_clean || { log "$RESULT_REFUSED" "$REASON_DIRTY_TREE"; echo "check-commit: the tree is not clean, or git status failed (untracked files count); commit or remove the changes first" >&2; exit "$EXIT_USAGE"; }
 
@@ -70,7 +100,7 @@ identity="$(check_identity)" || { log "$RESULT_REFUSED" "$REASON_NO_CHECK_KEY"; 
 record="$(check_marker_file "$head")"
 # pass RESULT [ORIGIN]: record the pass, then exit 0. ORIGIN is the epoch of the ledger pass it copies, which keeps its age.
 pass() {
-  check_pass_record "$head" "$identity" "${2:-}" || { log "$RESULT_FAIL" "$REASON_CHANGED"; echo "check-commit: the tree or the check's inputs changed while the check ran; no pass recorded for $head" >&2; exit 1; }
+  { [ "$1" = "$RESULT_PASS" ] && check_marker_valid "$head" "$identity"; } || check_pass_record "$head" "$identity" "${2:-}" || { log "$RESULT_FAIL" "$REASON_CHANGED"; echo "check-commit: the tree or the check's inputs changed while the check ran; no pass recorded for $head" >&2; exit 1; }
   log "$1"; echo "check-commit: $head passed"; exit 0
 }
 if check_marker_valid "$head" "$identity"; then log "$RESULT_PASS_RECORDED"; echo "check-commit: $head passed before ($(head -n 1 "$record"))"; exit 0; fi
@@ -79,7 +109,18 @@ if origin="$(check_ledger_pass_epoch "$head" "$identity")"; then pass "$RESULT_P
 passed="$(project_key "$KEY_CHECK_PASSED")"
 if [ -n "$passed" ] && (cd "$top" && sh -c "$passed" >/dev/null 2>&1); then pass "$RESULT_PASS_ADAPTER"; fi
 cd "$top" || exit "$EXIT_USAGE"
-check_lock_run "$cmd"; check_rc=$?
+# The file says whose result is recorded: that of another run, which ended while this one waited for the lock, or of this one.
+answered="$(mktemp)" || { log "$RESULT_REFUSED"; echo "check-commit: cannot make a temp file" >&2; exit "$EXIT_USAGE"; }
+trap 'rm -f "$answered"' EXIT
+self="$(cd "$(dirname "$0")" && pwd)/check-commit"
+ask="$(printf '%q ' bash "$self" "$OPT_ANSWERED" "$head" "$identity" "${AGENT_KIT_LEDGER_NOW:-$(date +%s)}")"
+keep="$(printf '%q ' bash "$self" "$OPT_RECORD" "$head" "$identity")"
+check_lock_run "if $ask 2>/dev/null; then echo $BY_OTHER >'$answered'; exit 0; fi
+(
+$cmd
+); rc=\$?
+$keep \$rc; echo $BY_THIS >'$answered'
+exit \$rc"; check_rc=$?
 waited="$LIB_LOCK_WAITED"
 if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then
   check_fail_record "$head" "$identity"
@@ -88,8 +129,16 @@ if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then
   exit 1
 fi
 [ "$LIB_LOCK_FAILED" -eq 0 ] || { log "$RESULT_REFUSED" "$LIB_LOCK_REASON"; exit "$EXIT_USAGE"; }
+by="$(cat "$answered")"
+if [ "$by" = "$BY_OTHER" ]; then
+  if check_marker_valid "$head" "$identity"; then log "$RESULT_PASS_RECORDED"; echo "check-commit: $head passed before ($(head -n 1 "$record"))"; exit 0; fi
+  if origin="$(check_ledger_pass_epoch "$head" "$identity")"; then pass "$RESULT_PASS_LEDGER" "$origin"; fi
+  log "$RESULT_FAIL" "$REASON_SAME_TIME"
+  echo "check-commit: the check failed on $head in a run that ended while this one waited" >&2
+  exit 1
+fi
 if [ "$check_rc" -eq 0 ]; then pass "$RESULT_PASS"; fi
-check_fail_record "$head" "$identity"
+[ "$by" = "$BY_THIS" ] || check_fail_record "$head" "$identity"
 log "$RESULT_FAIL"
 echo "check-commit: the check failed on $head" >&2
 exit 1

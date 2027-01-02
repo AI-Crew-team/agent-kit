@@ -74,6 +74,17 @@ if out="$(ask_all)"; then echo "  ask passed an unpushed branch"; fails=$((fails
 contains 'ask unpushed' 'push them' "$out"
 git -C "$tmp/rb" reset -q --hard HEAD^
 
+# Where the pipeline is the check, a request into a branch of `environments` needs its pass; one into an item's branch does not.
+FILE_MODE=100644
+adapter_tree="$(printf '{"check": "x", "check_pipeline": {"jobs": ["check"]}, "environments": {"dev": {"branch": "main"}}}' | git -C "$tmp/ra" hash-object -w --stdin)"
+adapter_tree="$(printf "%s blob %s\tagent-kit.json\n" "$FILE_MODE" "$adapter_tree" | git -C "$tmp/ra" mktree)"
+git -C "$tmp/ra" update-ref refs/remotes/origin/main "$(git -C "$tmp/ra" commit-tree "$adapter_tree" -m adapter)"
+ask_one() { (cd "$tmp/ra" && "$CODE_HOST" ask "$A" 2>&1); }
+if out="$(ask_one)"; then echo "  ask passed a request with no pipeline result: $out"; fails=$((fails + 1)); fi
+jq '.target_branch = "feat/5-item"' "$FAKE_HOST/ra-$A.json" >"$FAKE_HOST/into" && mv "$FAKE_HOST/into" "$FAKE_HOST/ra-$A.json"
+out="$(ask_one)" || { echo "  ask wants a pipeline for a request into an item's branch: $out"; fails=$((fails + 1)); }
+git -C "$tmp/ra" update-ref -d refs/remotes/origin/main; gl_open ra "$A"
+
 # --- GitHub, in a project with an agent-kit.json: the merge, the front door and the land commands. ---------------------
 mk_repo gh "$GH_HOST_URL"; gh="$tmp/gh"
 echo '{"land": "just ship --to dev"}' >"$gh/agent-kit.json"
