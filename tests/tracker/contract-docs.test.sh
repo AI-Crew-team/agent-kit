@@ -233,7 +233,7 @@ for d in Backlog 'To do' 'In progress' Review Merged Done; do
 done
 # The entry may sit under any version heading. It is a default-status line that names all six as whole words, so an older entry that
 # only mentions default statuses neither satisfies this nor stands in for it.
-cl_lines="$(grep -iE 'default[^.\n]*status|status[^.\n]*default' "$src/CHANGELOG.md" || true)"
+cl_lines="$(grep -iE 'default[^.]*status|status[^.]*default' "$src/CHANGELOG.md" || true)"
 for d in backlog 'to[- ]do' 'in[- ]progress' review merged 'done'; do
   cl_lines="$(grep -iwE -- "$d" <<<"$cl_lines" || true)"
   [ -n "$cl_lines" ] || { echo "  CHANGELOG.md: no entry naming the default statuses names all six (none left at $d)"; fails=$((fails+1)); break; }
