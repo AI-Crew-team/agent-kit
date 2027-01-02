@@ -6,8 +6,9 @@
 #        live-note end SUCCEEDED|FAILED [--role ROLE[,ROLE]] [--task TASK] [--session ID]
 #        live-note stopped SESSION_ID
 #   The note is ~/.config/lanify-connect/notes/<session id>.json, such as {"role": "Build", "task": "LAN-5", "end": "SUCCEEDED"}. Each
-#   field is optional. A `leave` for another task renames `role`, `task` and `end` to `kept_role`, `kept_task` and `kept_end`: the
-#   connector applies every field of a changed note again and does not know these; the script reads them as the plain ones.
+#   field is optional. The role, task and end of a note are its stage. A `leave` for another task renames them `kept_role`, `kept_task`
+#   and `kept_end`: the connector applies every field of a changed note again and does not know these; the script reads them as the plain
+#   ones.
 #   ROLE: letters, digits and spaces, 1 to 40. TASK: an item id such as LAN-5 (lower case becomes upper case; a number
 #   alone takes the project key, `tracker.project` or AGENT_KIT_LANIFY_PROJECT; anything else, such as the local slice 8.1, is left out).
 #   The session id is the tool's own, from CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID or GROK_SESSION_ID (only the one of AGENT_KIT_TOOL when that is set: claude, codex, gemini, grok); --session names one for
@@ -17,11 +18,12 @@
 #          the parent. A Build for a parent that files the task being planned, or for an XL item (Size: XL in its item.md), is left out:
 #          it only moves that item on the board.
 #   end    sets `end`, which the connector uses once, at the next end of a turn, when the session closes or when its process is gone.
-#          --role and --task make it apply only to a note with that role or task (--task also with that `leave`, on a note with no
-#          task). On a note with a `leave` and no role, --role applies only together with a --task that matches the `leave`.
-#   leave  adds `leave`: the session opened a thread for that task, so the connector takes it off the task. A note for that task drops
-#          its role and task and keeps its `end`; one for another task keeps all three under the `kept_` names. A later `end` is
-#          written as `end` and keeps the `leave`; a `role` that rewrites the note drops it.
+#          --role and --task make it apply only to a note whose stage has that role or task; neither reads `leave`. A note with a stage
+#          is written back as `role`, `task` and `end` with no `leave`, so the connector goes back to that task and ends it. A note with
+#          no stage keeps its `leave` beside the `end`.
+#   leave  adds `leave`: the session opened a thread for that task, so the connector takes it off the task. A stage on another task is
+#          kept under the `kept_` names; otherwise the note is the `leave` alone. It never writes `role`, `task` or `end`, so a stage
+#          that records its end after its own `leave` writes none. A `role` that rewrites the note drops the `leave`.
 #   stopped  exit 0 when the connector wrote <session id>.stopped (a person stopped the session from Lanify and it is over), else 1.
 # Writes only where ~/.config/lanify-connect/setup.json exists (the connector is set up; the folder alone can be the kit's, for host/lanify-folders), and only for a project whose `tracker.name` says Lanify. The note goes to a
 # temporary name in its folder and is renamed; the file is 0600, a folder made here 0700. AGENT_KIT_LIVE_NOTE=off writes nothing.
@@ -31,7 +33,7 @@ set -uo pipefail
 readonly EXIT_USAGE=2
 readonly EXIT_NO=1
 readonly OPT_WORDS=2
-readonly HELP_LINES='2,29p'
+readonly HELP_LINES='2,31p'
 readonly SWITCH_VAR=AGENT_KIT_LIVE_NOTE
 readonly SWITCH_OFF=off
 readonly KEY_VAR=AGENT_KIT_LANIFY_PROJECT
@@ -64,7 +66,7 @@ readonly KEY_TRACKER_PROJECT=.tracker.project
 readonly HANDOFFS="planning-handoff.md playtest-handoff.md"
 readonly ITEM_FILE=item.md
 readonly XL_LINE_RE='^Size:[[:space:]]*XL([^A-Za-z0-9_]|$)'
-readonly KEPT_PREFIX=kept_ FIELD_VALUE=2 PAIR_WORDS=2
+readonly FIELD_VALUE=2 PAIR_WORDS=2
 readonly FIELD_ROLE_RE='"(kept_)?role"[[:space:]]*:[[:space:]]*"([A-Za-z0-9 ]*)"'
 readonly FIELD_TASK_RE='"(kept_)?task"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]*)"'
 readonly FIELD_END_RE='"(kept_)?end"[[:space:]]*:[[:space:]]*"([A-Z]*)"'
@@ -148,11 +150,11 @@ tracker="$(jq -r "$KEY_TRACKER_NAME | select(type == \"string\")" "$cfg" | tr '[
 
 notes="$connector/$NOTES_FOLDER"
 note="$notes/$sid$NOTE_SUFFIX"
-cur_role="" cur_task="" cur_end="" cur_leave="" stage_prefix=""   # the prefix of the note's role and task
+cur_role="" cur_task="" cur_end="" cur_leave=""
 if [ -f "$note" ]; then
   text="$(<"$note")" || text=""
   if [[ $text =~ $FIELD_ROLE_RE ]]; then cur_role="${BASH_REMATCH[$FIELD_VALUE]}"; fi
-  if [[ $text =~ $FIELD_TASK_RE ]]; then stage_prefix="${BASH_REMATCH[1]}" cur_task="${BASH_REMATCH[$FIELD_VALUE]}"; fi
+  if [[ $text =~ $FIELD_TASK_RE ]]; then cur_task="${BASH_REMATCH[$FIELD_VALUE]}"; fi
   if [[ $text =~ $FIELD_END_RE ]]; then cur_end="${BASH_REMATCH[$FIELD_VALUE]}"; fi
   if [[ $text =~ $FIELD_LEAVE_RE ]]; then cur_leave="${BASH_REMATCH[1]}"; fi
 fi
@@ -217,15 +219,14 @@ write_note() {
 
 if [ "$cmd" = end ]; then
   if [ -n "$want_roles" ]; then
-    # A note with a leave and no role has nothing to filter by: only the task left, named by --task, may end it.
-    if [ -z "$cur_role" ] && [ -n "$cur_leave" ]; then [ -n "$want_task" ] || exit 0
-    else case ",$want_roles," in *",$cur_role,"*) ;; *) exit 0 ;; esac; fi
+    case ",$want_roles," in *",$cur_role,"*) ;; *) exit 0 ;; esac
   fi
   if [ -n "$want_task" ]; then
     wanted="$(item_id "$want_task")"
-    [ -n "$wanted" ] && [ "$wanted" = "${cur_task:-$cur_leave}" ] || exit 0
+    [ -n "$wanted" ] && [ "$wanted" = "$cur_task" ] || exit 0
   fi
-  write_note "${stage_prefix}role" "$cur_role" "${stage_prefix}task" "$cur_task" end "$new_end" leave "$cur_leave"
+  [ -z "$cur_role$cur_task" ] || cur_leave=""
+  write_note role "$cur_role" task "$cur_task" end "$new_end" leave "$cur_leave"
   exit 0
 fi
 
@@ -233,9 +234,9 @@ item="$(item_id "$new_task")"
 [ -n "$item" ] || exit 0
 if [ "$cmd" = leave ]; then
   # The stage on another task goes on, under names the connector does not apply again.
-  stage_prefix="$KEPT_PREFIX"
-  if [ "$cur_task" = "$item" ] || [ -z "$cur_task" ]; then cur_role="" cur_task="" stage_prefix=""; fi
-  write_note "${stage_prefix}role" "$cur_role" "${stage_prefix}task" "$cur_task" "${stage_prefix}end" "$cur_end" leave "$item"
+  if [ -n "$cur_task" ] && [ "$cur_task" != "$item" ]; then
+    write_note kept_role "$cur_role" kept_task "$cur_task" kept_end "$cur_end" leave "$item"
+  else write_note leave "$item"; fi
   exit 0
 fi
 if [ -n "$cur_task" ] && [ "$cur_task" != "$item" ] && is_slice "$cur_task" "$item"; then exit 0; fi

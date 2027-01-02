@@ -175,7 +175,7 @@ payload antigravity ok "$LAUNCH" "$(launch_args "/build $ITEM")" | jq -c '.conve
   fail "a subagent's call: the note is not the root conversation's: $(ls "$notes" 2>/dev/null)"
 fresh; mkdir -p "$notes"; echo '{"role": "Build", "task": "'"$ITEM"'", "end": "SUCCEEDED"}' >"$(file claude)"
 payload claude ok "$LAUNCH" "$(launch_args "/build $ITEM")" | hook "over a note with an end" claude
-[ "$(note claude)" = "$(jq -ncS --arg t "$ITEM" '{leave: $t, end: "SUCCEEDED"}')" ] || fail "over a note with an end: got $(note claude)"
+[ "$(note claude)" = "$(leave_note "$ITEM")" ] || fail "over a note with an end: got $(note claude)"
 fresh
 for text in "" "not json {{{" "[]" "{}" '{"tool_name": "mcp__t3-code__t3_thread_launch"}'; do
   printf '%s' "$text" | hook "the input '$text'" claude
