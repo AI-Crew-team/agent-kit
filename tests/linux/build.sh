@@ -15,7 +15,7 @@ readonly BYTE_AS_OCTAL='%03o'
 # The last line of a suite that ran every part. One that lacks a tool exits EXIT_INCOMPLETE without it, which stops the job too.
 readonly SUITE_DONE_LINE=ok
 # Every tests/linux-*.test.sh: this script is the one place that runs them all with the tools they need.
-readonly PACKAGE_SUITES=(tests/linux-package.test.sh tests/linux-repo.test.sh tests/linux-publish.test.sh tests/linux-wrapper.test.sh)
+readonly PACKAGE_SUITES=(tests/linux-package.test.sh tests/linux-repo.test.sh tests/linux-publish.test.sh tests/linux-wrapper.test.sh tests/linux-wrapper-takeover.test.sh)
 readonly AFFECTED_FLAG=--affected SELECTOR=bin/tests-affected AFFECTED_ARGS=2
 
 stop() { echo "build: $*" >&2; exit 1; }
