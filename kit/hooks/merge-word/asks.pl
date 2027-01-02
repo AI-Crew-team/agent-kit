@@ -10,7 +10,9 @@
 # The replay gives, first Q, then newest first down to the latest message that takes approvals back:
 #   Q  cwd  asked  names  refused  text  for a bare "merge": asked when an agent message named a request, the latest such
 #                                  one's names less the refused, the numbers refused since, and the text since, as for T
-#   G  ask_at  ask_cwd  name       the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
+#   G  ask_at  ask_cwd  commits  about  name   the owner answered yes: the question asked to merge name, at the commit recorded by ask_at
+#                                  (commits and about, each split by spaces: what the answer also named. What
+#                                  merges has to be each of those commits, and the request or item in about)
 #   C  at  ask_at  cwd  ask_cwd  names  index  text     a message that may itself be the word; names are what the question named
 #   D  name|*                      the owner held name back (* : said no to a question, so no approval by item id holds either)
 #   T  text                        a later message, to match against the branch or item recorded for an approved request
@@ -37,6 +39,7 @@ require(dirname(__FILE__) . '/rest.pl');
 
 my ($FIELD, $LINE, $MARK) = ("\x1f", "\x1e", "\x01");
 my $REQUEST = 'REQUESTNO-';
+my $GRANT_DENIED_ALL = '*';
 my $LINKED = 'link:';
 
 my $REQUEST_URL = qr{https?://(?:[^\s/\@()<>]*\@)?([^\s/:()<>]+)(?::\d+)?/([^\s?#()<>]+?)(?:/-)?/(?:pull|pulls|merge_requests)/(\d+)(?:/(?:files|commits|diffs))?/?(?:\#[\w.-]*)?(?![\w/=&%-]|\?[^\s])};
@@ -224,7 +227,7 @@ sub takes_back {
   return 0;
 }
 
-my $AGREE = qr/(?:yes|yeah|yep|yup|ok|okay|sure|approved|lgtm|go\s+ahead|go\s+for\s+it|do\s+it|please\s+do|merge)/;
+my $AGREE = qr/(?:yes|yeah|yep|yup|ok|okay|sure|approved?|lgtm|go\s+ahead|go\s+for\s+it|do\s+it|please\s+do|merge)/;
 # A plain "no" answers its own question; "wait", "hold" and "later" hold the work back whatever was asked.
 my $REFUSAL = qr/(?:no|nope|nah|no\s+thanks)/;
 my $NO = qr/(?:no|nope|nah|not\s+now|no\s+thanks|later|wait|hold|don\x27?t)/;
@@ -388,6 +391,7 @@ sub replay {
       next;
     }
     my ($q, $after, $answer, $read, $links, $yes, $no, $note, $ends, $counted, $own, $whole);
+    my $stray = unread_commit($text);
     if ($kind eq 'm') {
       $q = $ask =~ /\S/ ? questions($ask, $branches) : undef;
       # The owner typed after the question was there; a time that is missing proves nothing.
@@ -397,7 +401,7 @@ sub replay {
         delete $gone{$_} for map { number($_) } @{ $q->{all} };
         $since = '';
       }
-      ($answer, $read, $links, $whole) = answer($typed);
+      ($answer, $read, $links, $whole) = $stray ? () : answer($typed);
       ($yes, $no, $note, $ends) = judge($answer, $q) if $answer && $q && $after;
       # A numbered answer says which question its "no" is for, when it was read against one.
       $counted = $answer && $answer->[0] eq 'numbers' && defined $note && !$note;
@@ -412,7 +416,7 @@ sub replay {
         $yes = [ grep { my $name = $_; !grep { same_request($_, $links, $name) } @{ $read->{no} }, @{ $read->{done} } } @$yes ];
       }
       # A yes to a question that was not read as an approval.
-      $own = 1 if !$answer && $q && $after && $said =~ /^\W*$AGREE\b/;
+      $own = 1 if !$answer && $q && $after && $said =~ /^\W*(?:i\s+)?$AGREE\b/;
     }
     my ($all, $named, $refused, @held) = holds_back($said, $said_links, $typed);
     # A message that was read names requests to approve them; only a word that picks still counts.
@@ -440,10 +444,12 @@ sub replay {
     # What this message holds back is printed before what it approves, so that it wins.
     push @held, @$no if $no;
     push @block, map { join($FIELD, 'D', $_) } @held;
+    my @commits = $read ? @{ $read->{commits} } : ();
+    my @about = $read && @{ $read->{about} } ? about_requests($text) : ();
     if ($kind eq 'm') {
       if (defined $note) {
         push @block, join($FIELD, 'D', '*') if @$no;
-        push @block, map { join($FIELD, 'G', $ask_at, $ask_cwd, $_) } $own ? () : @$yes;
+        push @block, map { join($FIELD, 'G', $ask_at, $ask_cwd, "@commits", "@about", $_) } $own ? () : @$yes;
         push @block, join($FIELD, 'N', $note) if $latest && $note;
       } elsif ($answer && $latest && $said !~ /\bmerge\b/) {
         push @block, join($FIELD, 'N', 'unnamed');
@@ -465,6 +471,14 @@ sub replay {
       push @block, join($FIELD, 'T', $named);
       $since .= "$named ; ";
     }
+    # An approval of one commit replaces the earlier ones of the same requests, which may be for another commit. Where it names
+    # nothing else, those are the requests asked about, and the lines come last in the block, so that they end only what is
+    # older than this message. In every other case, and for a commit that was not read, all of them end.
+    if ($stray || @commits) {
+      my $names = $read && grep { @{ $read->{$_} } } qw(ids loose about no done);
+      if ($stray || $names || !@asked) { @blocks = () }
+      else { push @block, map { join($FIELD, 'D', $_) } @asked, $GRANT_DENIED_ALL }
+    }
     push @blocks, \@block;
   }
   my @cover = $scope ? grep { !grep { $gone{$_} } number($_) } @{$scope}[ 2 .. $#$scope ] : ();
@@ -476,7 +490,6 @@ sub replay {
 
 my $GRANT_STRICT = 'strict';
 my $GRANT_WORD = 'word';
-my $GRANT_DENIED_ALL = '*';
 # What the replay names for a message that answered a question and holds something unread: no request has this number.
 my $GRANT_NOTHING = 0;
 # The key in `since` of what was typed since the last question, for a bare "merge".
@@ -510,7 +523,7 @@ sub asked_only {
 
 # Keeps the name, unless a later message held it back (DENIED).
 sub grant_add {
-  my ($found, $denied, $later, $kind, $time, $folder, $name) = @_;
+  my ($found, $denied, $later, $kind, $time, $folder, $commits, $about, $name) = @_;
   return unless length $time && length $name;
   my ($number) = $name =~ /([^#-]*)\z/;
   my $item = $name !~ /\A(?:\Q$REQUEST\E|\Q$LINKED\E)/;
@@ -525,7 +538,7 @@ sub grant_add {
     return;
   }
   push @{ $found->{since} }, [ $time, $later ] if length $later;
-  push @{ $found->{grants} }, [ $kind, $time, $folder, $name ];
+  push @{ $found->{grants} }, [ $kind, $time, $folder, $commits, $about, $name ];
 }
 
 # What stays approved after the events LINES (the header), in a project whose branch names BRANCHES holds: the values
@@ -566,9 +579,10 @@ sub approvals {
       }
       $text =~ s/$LINE/\n/g;
       my $named = named_requests($text) // next;
+      my ($commits, $about) = (join(' ', named_commits($text)), join(' ', about_requests($text)));
       if ($latest) {
         $latest_at = $at;
-        if (!@$named) { $bare = 1 }
+        if (!@$named || length $about) { $bare = 1 }
         else {
           # A number that was asked about means that request: the linked one, or that of the repository it was asked in.
           $found{asked} = [ asked_only($named, $names) ];
@@ -577,15 +591,15 @@ sub approvals {
         }
       }
       $latest = 0;
-      if (@$named) {
+      if (@$named && !(length $about && length $names)) {
         for my $name (grep { length } @$named) {
           # A number that was asked about means the repository it was asked in, also once the order is an older one.
           my $one = asked_as($name, $names);
           my $folder = index(" $names ", " $one ") >= 0 ? $question_folder : $message_folder;
-          grant_add(\%found, \@denied, $later, "$GRANT_WORD$record", $at, $folder, $one);
+          grant_add(\%found, \@denied, $later, "$GRANT_WORD$record", $at, $folder, $commits, '', $one);
         }
       } else {
-        grant_add(\%found, \@denied, $later, $GRANT_WORD, $at, $question_folder, $_) for split ' ', $names;
+        grant_add(\%found, \@denied, $later, $GRANT_WORD, $at, $question_folder, $commits, $about, $_) for split ' ', $names;
         # A bare word also loses what was named, by branch or item, since the question.
         push @{ $found{since} }, [ $at, $since ] if length $since;
       }
