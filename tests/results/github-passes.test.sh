@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# bin/linux-passes: which suites count as passed on GitHub's Linux systems for one commit. A suite counts only from one finished
-# run of this repository's linux.yml on exactly that commit, when its pass line is in the log of a successful job of every
-# system. Anything else (failed, skipped, cancelled, missing, unreadable, another commit, repository, workflow or event) is
+# bin/github-passes: which suites count as passed on GitHub's computers for one commit. A suite counts only from one finished
+# run of this repository's linux.yml (or macos.yml) on exactly that commit, when its pass line is in the log of a successful
+# job: of every image for linux, of one part for macos. Anything else (failed, skipped, cancelled, missing, unreadable, another commit, repository, workflow or event) is
 # no pass. Stand-in gh: it answers from the files a case writes, and logs its calls.
 source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
@@ -14,9 +14,10 @@ readonly SYSTEM_A=debian:12 SYSTEM_B=alpine:3.25 PARTS=2
 # the jobs of a run: SYSTEM_A part 1 and 2, SYSTEM_B part 1 and 2; a job's id is the run's with this digit behind it
 readonly A1=1 A2=2 B1=3 B2=4
 readonly LAST_JOB="suites $SYSTEM_B $PARTS" LOG_TIME=2027-01-02T06:22:39.6400147Z
-repo="$tmp/repo"; git init -q -b main "$repo"; mkdir -p "$repo/bin" "$repo/tests/linux"
-cp "$src/bin/linux-passes" "$repo/bin/"
+repo="$tmp/repo"; git init -q -b main "$repo"; mkdir -p "$repo/bin" "$repo/tests/linux" "$repo/tests/macos"
+cp "$src/bin/github-passes" "$repo/bin/"
 printf '# shellcheck shell=bash\nreadonly SUITE_IMAGES="%s %s"\nreadonly OTHER=1 SUITE_PARTS=%s\n' "$SYSTEM_A" "$SYSTEM_B" "$PARTS" >"$repo/tests/linux/common.sh"
+printf 'readonly PARTS=%s NEW_SECONDS=1\n' "$PARTS" >"$repo/tests/macos/suites.sh"
 git -C "$repo" add -A; git -C "$repo" commit -qm base
 commit="$(git -C "$repo" rev-parse HEAD)"; other="${commit//[0-9]/a}"
 mkdir "$tmp/bin"
@@ -30,7 +31,7 @@ if [ -n "$job" ]; then
   cat "$FAKE/log-$job"; exit 0
 fi
 case "$path" in
-  */workflows/linux.yml/runs\?*)
+  */workflows/linux.yml/runs\?*|*/workflows/macos.yml/runs\?*)
     # a run that goes on is finished after the first look, when the case says so
     if [ -f "$FAKE/runs-later" ] && [ -f "$FAKE/looked" ]; then cat "$FAKE/runs-later"; else cat "$FAKE/runs" || exit 1; fi
     touch "$FAKE/looked" ;;
@@ -64,7 +65,8 @@ log() {
 # green RUN: A in part 1, B and C in part 2, passed on both systems
 green() { jobs "$1"; log "$1$A1" "pass $A 2s"; log "$1$A2" "pass $B 1s" "pass $C 12s"; log "$1$B1" "pass $A 2s"; log "$1$B2" "pass $B 1s" "pass $C 3s"; }
 fresh() { rm -rf "$FAKE"; mkdir "$FAKE"; runs "$(run "$NEW_RUN")"; green "$NEW_RUN"; }
-ask() { out="$(cd "$tmp" && PATH="$tmp/bin:$PATH" "$repo/bin/linux-passes" "${@:-$commit}" 2>"$tmp/err")"; rc=$?; suites="$(cut -f 1 <<<"$out" | tr '\n' ' ' | sed 's/ $//')"; }
+system=linux
+ask() { out="$(cd "$tmp" && PATH="$tmp/bin:$PATH" "$repo/bin/github-passes" "$system" "${@:-$commit}" 2>"$tmp/err")"; rc=$?; suites="$(cut -f 1 <<<"$out" | tr '\n' ' ' | sed 's/ $//')"; }
 # nothing LABEL TEXT: no suite counts, and the reason holds TEXT
 nothing() { is "$1: nothing counts" "1|" "$rc|$out"; contains "$1: the reason" "$2" "$(cat "$tmp/err")"; }
 
@@ -139,8 +141,48 @@ ask nonsense; is "no commit id" "$RC_USAGE|" "$rc|$out"
 ask "$commit" --other; is "an unknown option" "$RC_USAGE|" "$rc|$out"
 ask "$other"; nothing "a commit that is not here" "has no tests/linux/common.sh"
 # The checkout's own file says the systems today; the stand-in has the same two lines.
-real="$("$src/bin/linux-passes" nonsense 2>&1)"; contains "the real tool starts" "usage" "$real"
+is "no system" "$RC_USAGE" "$("$repo/bin/github-passes" "$commit" >/dev/null 2>&1; echo $?)"
+real="$("$src/bin/github-passes" nonsense 2>&1)"; contains "the real tool starts" "usage" "$real"
 for name in SUITE_IMAGES SUITE_PARTS; do
   contains "the real $name can be read" "$name=" "$(grep -E "(^| )$name=(\"[^\"]+\"|[0-9]+)" "$src/tests/linux/common.sh")"
 done
+
+# --- macos: the jobs are `suites macos PART`, each suite is in one part, and hooks' tests count too
+readonly MAC_WORKFLOW=.github/workflows/macos.yml HOOK=kit/hooks/guard/test.sh M1=1 M2=2
+system=macos
+mac_run() { run "$NEW_RUN" ".path = \"$MAC_WORKFLOW\" | ${1:-.}"; }
+# mac_jobs [FILTER]: the two jobs of the run
+mac_jobs() {
+  jq -n --arg run "$NEW_RUN" --arg sha "$commit" "[$M1, $M2]
+    | map({id: (\$run + tostring | tonumber), name: \"suites macos \(.)\", status: \"completed\", conclusion: \"success\", head_sha: \$sha})
+    | ${1:-.} | {jobs: .}" >"$FAKE/jobs-$NEW_RUN"
+}
+mac_fresh() { rm -rf "$FAKE"; mkdir "$FAKE"; runs "$(mac_run)"; mac_jobs; log "$NEW_RUN$M1" "pass $A 2s" "pass $HOOK 3s"; log "$NEW_RUN$M2" "pass $B 1s"; }
+mac_fresh; ask
+is "macos: the suites of both parts count, and a hook's tests" "$HOOK $A $B" "$suites"
+contains "macos: its own workflow is asked" "workflows/macos.yml/runs?head_sha=$commit" "$(cat "$FAKE/calls")"
+for end in failure cancelled timed_out skipped; do
+  mac_fresh; mac_jobs "map(if .id == ${NEW_RUN}$M2 then .conclusion = \"$end\" else . end)"; ask
+  is "macos: a part that ended with $end counts for none of its suites" "$HOOK $A" "$suites"
+done
+mac_fresh; mac_jobs "map(select(.id != ${NEW_RUN}$M2))"; ask
+is "macos: a missing part" "$HOOK $A" "$suites"
+for line in "FAIL $B 1s" "SKIP $B 1s" "PENDING $B 1s"; do
+  mac_fresh; log "$NEW_RUN$M2" "$line"; ask
+  is "macos: '$line' is no pass" "$HOOK $A" "$suites"
+done
+for change in ".head_sha = \"$other\"" ".path = \"$WORKFLOW\"" '.path = ".github/workflows/other.yml"' '.event = "pull_request"' \
+  '.head_repository.full_name = "someone/agent-kit"' '.head_repository = null'; do
+  mac_fresh; runs "$(mac_run "$change")"; ask
+  nothing "macos: a run with $change" "no run of macos.yml"
+done
+mac_fresh; runs "$(mac_run '.status = "in_progress"')"; ask
+nothing "macos: a run that goes on" "not finished"
+mac_fresh; ask "$other"; nothing "macos: a commit that is not here" "has no tests/macos/suites.sh"
+
+# The real parts: the workflow starts as many jobs as the suites are split into, under the names that are read.
+mac_suites="$src/tests/macos/suites.sh" mac_yml="$src/$MAC_WORKFLOW"
+real_parts="$(sed -n 's/^readonly PARTS=\([0-9]*\) .*/\1/p' "$mac_suites")"
+is "the real workflow runs every part" "$(seq -s ', ' 1 "$real_parts" | sed 's/, $//')" "$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$mac_yml")"
+contains "the real jobs have the name that is read" 'name: suites macos ${{ matrix.part }}' "$(cat "$mac_yml")"
 exit $((fails > 0))

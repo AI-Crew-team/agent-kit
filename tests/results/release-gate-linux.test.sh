@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # bin/release-gate and GitHub's Linux systems: only a suite that bin/linux-suites.tsv lists may count from there, and only when
-# bin/linux-passes names it for the tag's commit. Every other suite runs here, and so does a listed one without that pass.
-# The record of the release says where each suite passed, with the link. Fixture repo, stub runner and stub linux-passes.
+# bin/github-passes names it for the tag's commit. Every other suite runs here, and so does a listed one without that pass.
+# The record of the release says where each suite passed, with the link. Fixture repo, stub runner and stub github-passes.
 source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset AGENT_KIT_PROJECT AGENT_KIT_LEDGER_NOW AGENT_KIT_RELEASE_ALL_HERE AGENT_KIT_RELEASE_LINUX_WAIT
+unset AGENT_KIT_PROJECT AGENT_KIT_LEDGER_NOW AGENT_KIT_RELEASE_ALL_HERE AGENT_KIT_RELEASE_WAIT
 export ASKED="$tmp/asked" LINUX_ASKED="$tmp/linux-asked" LINUX_SAYS="$tmp/linux-says" BAD_SUITE="" LINUX_RC=0
 readonly NO_COMMIT=0000000000000000000000000000000000000000
 readonly OWN=tests/own.test.sh DOC=tests/doc.test.sh NODE=tests/node.test.sh LIVE=tests/live/net.test.sh
@@ -24,13 +24,13 @@ bad=0
 for t in "$@"; do if [ "$t" = "$BAD_SUITE" ]; then echo "FAIL $t 1s"; bad=1; else echo "pass $t 1s"; fi; done
 exit "$bad"
 STUB
-cat >"$repo/bin/linux-passes" <<'STUB'
+cat >"$repo/bin/github-passes" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$LINUX_ASKED"
 cat "$LINUX_SAYS"
 exit "$LINUX_RC"
 STUB
-chmod +x "$repo/tests/run.sh" "$repo/bin/linux-passes"
+chmod +x "$repo/tests/run.sh" "$repo/bin/github-passes"
 for t in "$OWN" "$DOC" "$NODE" "$LIVE"; do echo "# $t" >"$repo/$t"; done
 printf '# a comment\n%s\ttext\n%s\tnode\n%s\ttext\n' "$DOC" "$NODE" "$LIVE" >"$repo/bin/linux-suites.tsv"
 g add -A; g commit -qm base
@@ -51,7 +51,7 @@ passes "$DOC" "$NODE" "$OWN" "$LIVE"
 push
 is "listed suites with a pass: the push goes on" 0 "$rc"
 is "only the others run here, the live one and an unlisted one with a pass on Linux too" "$LIVE $OWN" "$ran"
-is "the tag's commit is asked about, without waiting" "$(g rev-parse HEAD)" "$(cat "$LINUX_ASKED")"
+is "the tag's commit is asked about, without waiting" "linux $(g rev-parse HEAD)" "$(cat "$LINUX_ASKED")"
 is "the record: a listed suite" "GitHub, Linux|$LINK" "$(place_of "$DOC")"
 is "the record: a suite that ran here" "this computer, now|" "$(place_of "$OWN")"
 contains "the run is named" "$LINK" "$out"
@@ -83,8 +83,8 @@ is "and GitHub is not asked" "" "$(cat "$LINUX_ASKED")"
 push AGENT_KIT_RELEASE_ALL_HERE=1
 is "the switch runs every suite here" "$DOC $LIVE $NODE $OWN" "$ran"
 is "and asks nothing of GitHub" "" "$(cat "$LINUX_ASKED")"
-push AGENT_KIT_RELEASE_LINUX_WAIT=1
-is "bin/release check waits for a run that goes on" "$(g rev-parse HEAD) --wait" "$(cat "$LINUX_ASKED")"
+push AGENT_KIT_RELEASE_WAIT=1
+is "bin/release check waits for a run that goes on" "linux $(g rev-parse HEAD) --wait" "$(cat "$LINUX_ASKED")"
 
 # The list and the tool come from the tag's commit, and without either every suite runs here.
 g rm -q bin/linux-suites.tsv; g commit -qm "no list"; push

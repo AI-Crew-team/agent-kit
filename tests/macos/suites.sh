@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # The suites that run on GitHub's Mac computers (.github/workflows/macos.yml), split into PARTS parts of about the same time.
-# They are every suite and every hook's tests, but for the suites that count from Linux (bin/linux-suites.tsv).
+# They are every suite and every hook's tests, but for those that count from Linux (bin/linux-suites.tsv) and those that only
+# the computer of the release can run (bin/laptop-suites.tsv). bin/github-passes reads PARTS here, and the jobs' names and
+# result lines.
 # seconds.tsv beside this file holds the seconds of each from an earlier run; one that is not there counts as NEW_SECONDS.
 # Usage: tests/macos/suites.sh list PART          prints the suites of the part
 #        tests/macos/suites.sh run TOOLS PART     runs them with the tools of setup.sh, as on a Mac of a person
 set -euo pipefail
 readonly PARTS=5 NEW_SECONDS=10 SUITE_JOBS=3 EXIT_USAGE=2
-readonly SECONDS_FILE=tests/macos/seconds.tsv LINUX_LIST=bin/linux-suites.tsv
+readonly SECONDS_FILE=tests/macos/seconds.tsv LINUX_LIST=bin/linux-suites.tsv LAPTOP_LIST=bin/laptop-suites.tsv
 readonly SUITE_FIELD=2   # in a line of SECONDS_FILE
 readonly SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd "$(dirname "$0")/../.."
@@ -14,10 +16,10 @@ cd "$(dirname "$0")/../.."
 # part_list PART: longest first, each to the part with the least time so far
 part_list() {
   git ls-files 'tests/*.test.sh' 'kit/hooks/*/test.sh' |
-    awk -F '\t' -v new="$NEW_SECONDS" -v suite="$SUITE_FIELD" -v linux="$LINUX_LIST" -v times="$SECONDS_FILE" '
-      FILENAME == linux { if (!/^#/) left[$1] = 1; next }
+    awk -F '\t' -v new="$NEW_SECONDS" -v suite="$SUITE_FIELD" -v linux="$LINUX_LIST" -v laptop="$LAPTOP_LIST" -v times="$SECONDS_FILE" '
+      FILENAME == linux || FILENAME == laptop { if (!/^#/) left[$1] = 1; next }
       FILENAME == times { if (!/^#/) { split($0, row, FS); seconds[row[suite]] = row[1] } next }
-      !($1 in left) { print (($1 in seconds) ? seconds[$1] : new) "\t" $1 }' "$LINUX_LIST" "$SECONDS_FILE" - |
+      !($1 in left) { print (($1 in seconds) ? seconds[$1] : new) "\t" $1 }' "$LINUX_LIST" "$LAPTOP_LIST" "$SECONDS_FILE" - |
     LC_ALL=C sort -t "$(printf '\t')" -k1,1nr |
     awk -F '\t' -v parts="$PARTS" -v part="$1" '
       { best = 1; for (i = 1; i <= parts; i++) if (sum[i] + 0 < sum[best] + 0) best = i

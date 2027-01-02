@@ -94,7 +94,7 @@ write_fixture_stubs() {   # write_fixture_stubs REPO
 echo "release-gate" >>"$FAKE_GH_DIR/calls.log"
 cat >"$FAKE_GH_DIR/gate.stdin"
 git rev-parse --show-toplevel >"$FAKE_GH_DIR/gate.top"
-echo "${AGENT_KIT_RELEASE_LINUX_WAIT:-}" >"$FAKE_GH_DIR/gate.wait"
+echo "${AGENT_KIT_RELEASE_WAIT:-}" >"$FAKE_GH_DIR/gate.wait"
 exit "${FAKE_GATE_RC:-0}"
 STUB
   cat >"$1/packaging/build-windows-package" <<'STUB'
@@ -153,7 +153,7 @@ release_template() {
     {signed_out: false, admin: true, variable: "on", origin: "", runs: [], hide_new: 0, fail: [], hooks: [], drop: [],
      corrupt: [], kill_after: 0, gh_calls: 0, unseen: 0, next_run: $next_run, next_asset: $next_asset, next_release: $next_release,
      releases: [page($previous; true; $previous_id), page($older; false; $older_id)],
-     dispatch: {"linux.yml": ok(["build", "suites"]), "windows.yml": ok(["kit"]), "published.yml": ok(["install"])}}
+     dispatch: {"linux.yml": ok(["build", "suites"]), "macos.yml": ok(["suites macos 1"]), "windows.yml": ok(["kit"]), "published.yml": ok(["install"])}}
   ' >"$t/gh/state.json"
 }
 

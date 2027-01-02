@@ -28,6 +28,12 @@ Before the release, a pull request gives `CHANGELOG.md` a `## vX.Y.Z` section on
 
 The owner approves the publish job on GitHub when the run asks. Both commands keep no state of their own: started again, they look at GitHub and go on. `vX.Y.Z-rcN` is a rehearsal, which publishes no packages and no page.
 
-The release gate runs the suites on the Mac, apart from those in `bin/linux-suites.tsv`: their result says nothing about a Mac, so a pass on all of GitHub's Linux systems counts, when it is of exactly the released commit. The gate runs the Mac's suites first, then waits for the `linux` run that `check` started. A listed suite without that pass runs on the Mac too. The gate prints the path of a file that says where each suite passed, with the link of the GitHub run. `AGENT_KIT_RELEASE_ALL_HERE=1` runs every suite on the Mac; set it for step 1 and step 2.
+The release gate counts the suites that GitHub passed on exactly the released commit. `check` starts the workflows `macos` and `linux` on `main`, and the gate waits for both:
+
+- The `macos` run holds every suite and every hook's tests that no list names. A missing or failed one refuses the release. Look at the run, fix the cause or run its failed jobs again, and start `check` again.
+- The `linux` run holds the suites of `bin/linux-suites.tsv`, whose result says nothing about a Mac. One without a pass there runs on your Mac.
+- The suites of `bin/laptop-suites.tsv` always run on your Mac. The file says why.
+
+The gate prints the path of a file that says where each suite passed, with the link of the GitHub run. `AGENT_KIT_RELEASE_ALL_HERE=1` runs every suite on your Mac; set it for step 1 and step 2.
 
 Homebrew needs no pull request at a release: the formula installs only the launcher `homebrew/agent-kit.sh`, which downloads the newest release. When the launcher changed, a pull request before the release points `revision` in `Formula/agent-kit.rb` at the commit on `main` that holds it, and `bin/release check` stops until it does (`bin/check-formula`).
