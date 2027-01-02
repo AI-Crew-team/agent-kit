@@ -16,6 +16,8 @@
 #   `kit-bin/host/lanify-setup` writes this file for you.
 #   workspace=   optional: the workspace slug the token must belong to
 #   The project key is not read here: it belongs to the repo (`tracker.project` in its agent-kit.json; the adapter reads it).
+#   A repo may name the server its task numbers belong to (`tracker.server`). The adapter's `check-server` compares it with this
+#   computer's connection, before the token is read; it is never used as the address.
 #
 # Refuses, exit 2, before it reads the Keychain
 #   AGENT_KIT_LANIFY_URL naming another scheme, host or port than url=. AGENT_KIT_LANIFY_CONFIG naming another file: a repo's
@@ -40,6 +42,8 @@ readonly KEY_WORKSPACE=workspace
 readonly KEY_CONNECTION=connection
 readonly TOKEN_VAR=LANIFY_TOKEN
 readonly SCHEME_SEPARATOR=://
+readonly CMD_WORKSPACE=workspace
+readonly CMD_CHECK_SERVER=check-server
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 readonly ADAPTER="$here/../../templates/project/trackers/lanify.sh"
@@ -70,6 +74,10 @@ case "$connection" in
     url="$(lanify_connector_server)" || die "cannot read the server in $LANIFY_CONNECTOR_CONFIG; not reading the token without the server it is for" ;;
   *) die "$KEY_CONNECTION=$connection in $MACHINE_FILE is not known; the only word is $LANIFY_CONNECTOR" ;;
 esac
+# `workspace` names no task, and is how a new connection is checked, in any folder.
+if [ "${1:-}" != "$CMD_WORKSPACE" ]; then
+  AGENT_KIT_LANIFY_URL="${AGENT_KIT_LANIFY_URL:-$url}" bash "$ADAPTER" "$CMD_CHECK_SERVER" </dev/null || exit $?
+fi
 no_token() { echo "$LANIFY_NO_TOKEN" >&2; }
 from_file=0   # the connector's token on a computer with no Keychain: no with-secret needed
 if [ -n "$connection" ] && ! lanify_has_keychain; then from_file=1; fi
