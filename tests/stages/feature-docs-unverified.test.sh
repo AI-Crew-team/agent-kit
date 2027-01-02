@@ -3,7 +3,8 @@
 # Runs the gates, the stage tools and the next-step hook from a copy of kit/bin with a fake host: kit/bin/gates/spec-approved,
 # kit/bin/gates/next-step, kit/bin/stages/feature-docs gate, kit/bin/stages/loop, kit/bin/slices/parent-command,
 # kit/bin/ship/item-size, kit/bin/ship/prerequisites and kit/hooks/next-step/run.sh. Exit 3 means "publication not verified".
-# Also the text of kit/skills/build/SKILL.md, kit/skills/planning/SKILL.md and kit/docs/ship-workflow.md. All ids are made up.
+# Also kit/bin/reader/read-item --approved-spec, and the text of kit/skills/build/SKILL.md, kit/skills/planning/SKILL.md,
+# kit/docs/ship-workflow.md and kit/docs/t3-handoff.md. All ids are made up.
 source "$(dirname "$0")/../lib/lib.sh"
 readonly OK=0 REFUSED=1 UNVERIFIED=3
 readonly TWO=2   # the leading arguments a helper takes before the rest
@@ -15,7 +16,9 @@ readonly REVOKED_REASON="feature-approval: the approval of request $PUBLICATION 
 readonly OTHER_SHA=0000000000000000000000000000000000000000
 readonly NO_PUBLICATION="no verified publication" NO_REQUEST="no open docs request" START="feature-docs start $ITEM"
 readonly PLANNING=/planning SPEC_WORDS="not 'Spec: approved'" PARENT_PHRASE="the stage ended without the parent's command"
-readonly HOOK_BUDGET_S=600
+readonly HOOK_BUDGET_S=600 DAY=2027-01-02
+readonly NO_SPEC="no approved spec" NOT_VERIFIED="not verified"
+readonly EXCEPTION_RE='checkpoint|resume' NEGATION_RE='(^|[^a-z])(not|never|no)([^a-z]|$)'
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=test@example.invalid
@@ -59,6 +62,14 @@ handoff() {   # handoff REPO SPEC-STATE [BUILD-ORDER-SLICE...]: the item's local
   printf 'Spec: %s\n' "$state" >"$file"
   [ $# -eq 0 ] || printf '\n## Build order\n\n' >>"$file"
   for slice in "$@"; do printf -- '- %s Part of it\n' "$slice" >>"$file"; done
+}
+# planned_elsewhere LABEL REPO: a shared M item with no planning handoff on this machine is refused with the gate's reason.
+planned_elsewhere() {
+  mkdir -p "$2/$LOCAL"
+  printf 'Size: M (owner, %s)\n' "$DAY" >"$2/$LOCAL/item.md"
+  refused_unverified "$1" "$2"
+  hasnt "$1: not called unapproved" "$NO_SPEC"
+  rm "$2/$LOCAL/item.md"
 }
 # verdict LABEL REPO WANT-EXIT: spec-approved's exit code.
 verdict() {
@@ -130,6 +141,7 @@ handoff "$tmp/second" approved
 open_request "open request, origin branch only" "$tmp/second"
 rm -rf "$tmp/second/private"
 at "$tmp/second" gates/spec-approved "$ITEM"; check "open request, no handoff here" "$UNVERIFIED" "$rc"
+planned_elsewhere "open request, planned on another computer" "$tmp/second"
 FIND_FAILS=1 refused_unverified "the host cannot be asked" "$planner"
 no_merge "the host cannot be asked"
 OPEN_BRANCH="" refused_unverified "the host shows no request" "$planner"
@@ -143,20 +155,27 @@ PUBLISHED="$(g rev-parse HEAD)"
 here="$tmp/builder"
 git clone -q "$tmp/remote" "$here" 2>/dev/null
 at "$here" gates/spec-approved "$ITEM"; check "published, no handoff here" "$UNVERIFIED" "$rc"
+planned_elsewhere "published, planned on another computer" "$here"
 handoff "$here" approved
 refused_unverified "published, not started" "$here"
 has "published, not started: names start" "$START"
 no_merge "published, not started"
+
+at "$here" reader/read-item "$ITEM" --approved-spec
+[ "$rc" -ne 0 ] || { echo "  read-item: it went on with an unverified publication"; fails=$((fails + 1)); }
+has "read-item: says it is not verified" "$NOT_VERIFIED"
+hasnt "read-item: does not say there is no approved spec" "$NO_SPEC"
+hasnt "read-item: no /planning" "$PLANNING"
 
 # --- the autoloop and the ship tools on the approved, unverified item -----------------------------------------------------------
 not_an_unapproved_spec() {   # not_an_unapproved_spec LABEL
   hasnt "$1: does not call the spec unapproved" "not approved"
   hasnt "$1: no /planning" "$PLANNING"
 }
-printf 'Size: M (owner, 2027-01-02)\nAutoloop: on (owner, /planning, 2027-01-02)\n' >"$here/$LOCAL/item.md"
+printf 'Size: M (owner, %s)\nAutoloop: on (owner, /planning, %s)\n' "$DAY" "$DAY" >"$here/$LOCAL/item.md"
 at "$here" stages/loop "$ITEM"
 [ "$rc" -ne 0 ] || { echo "  loop: it went on with an unverified publication"; fails=$((fails + 1)); }
-has "loop: says it is not verified" "not verified"
+has "loop: says it is not verified" "$NOT_VERIFIED"
 has "loop: gives the reason" "$START"
 not_an_unapproved_spec "loop"
 
@@ -169,7 +188,7 @@ hasnt "item-size route: the slices are there" "no slices"
 
 parent="$here/private/features/$PARENT-parent"
 mkdir -p "$parent"
-printf 'Size: XL (owner, 2027-01-02)\n' >"$parent/item.md"
+printf 'Size: XL (owner, %s)\n' "$DAY" >"$parent/item.md"
 printf 'Spec: approved\n\n## Build order\n\n- %s Search\n' "$ITEM" >"$parent/planning-handoff.md"
 at "$here" slices/parent-command "$PARENT"; check "parent-command: exit" "$OK" "$rc"
 has "parent-command: names the child" "$ITEM"
@@ -183,7 +202,7 @@ rm -rf "$parent"
 handoff "$here" approved
 printf '\n## Prerequisites in other repositories\n\n- %s in api (adds the endpoint)\n' "$PREREQUISITE" >>"$here/$LOCAL/planning-handoff.md"
 at "$here" ship/prerequisites "$ITEM"; check "prerequisites: exit" "$REFUSED" "$rc"
-has "prerequisites: says the plan is not verified" "not verified"
+has "prerequisites: says the plan is not verified" "$NOT_VERIFIED"
 not_an_unapproved_spec "prerequisites"
 
 # --- the next-step hook on a planning stop block that waits for the docs request ------------------------------------------------
@@ -231,15 +250,47 @@ at "$here" gates/next-step build "$ITEM"; check "control: verified with several 
 hook; has "control: the parent's command is asked for" "$PARENT_PHRASE"
 
 # --- the texts ------------------------------------------------------------------------------------------------------------------
-out="$(grep -F -- '- **M or larger:**' "$src/kit/skills/build/SKILL.md")"
+# advice TEXT: what TEXT says to do on exit 3, from there to the next exit code.
+advice() {
+  awk -v code="$UNVERIFIED" '{
+    at = match(tolower($0), "exits? " code); if (!at) next
+    rest = substr($0, at); own = substr(rest, 1, RLENGTH); rest = substr(rest, RLENGTH + 1)
+    if (match(rest, /Exit [0-9]|Any other/)) rest = substr(rest, 1, RSTART - 1)
+    print own rest; exit
+  }' <<<"$1"
+}
+# no_planning_advice LABEL: each clause of out that names /planning says not to.
+no_planning_advice() {
+  local told
+  told="$(tr '.;:,' '\n\n\n\n' <<<"$out" | grep -F -- "$PLANNING" | grep -Eiv "$NEGATION_RE")"
+  [ -z "$told" ] || { echo "  $1: exit $UNVERIFIED sends to /planning: $told"; fails=$((fails + 1)); }
+}
+matches() {   # matches LABEL REGEX: out holds the extended regex, in any case
+  grep -Eqi -- "$2" <<<"$out" || { echo "  $1: want /$2/ in: $out"; fails=$((fails + 1)); }
+}
+line="$(grep -F -- '- **M or larger:**' "$src/kit/skills/build/SKILL.md")"
+out="$line"
 has "build skill: exit 1 leads to /planning" "xit 1"
-has "build skill: exit 3 has its own answer" "xit 3"
 hasnt "build skill: not every refusal is a planning one" "Non-zero: stop"
-out="$(grep -F -- '- **Planned** (`planning-handoff.md` exists)' "$src/kit/docs/ship-workflow.md")"
-has "ship workflow: exit 3 has its own answer" "xit 3"
+out="$(advice "$line")"
+has "build skill: exit 3 shows the gate's line" "line"
+no_planning_advice "build skill"
+line="$(grep -F -- '- **Planned** (`planning-handoff.md` exists)' "$src/kit/docs/ship-workflow.md")"
+out="$line"
 hasnt "ship workflow: not every refusal is unfinished planning" "A non-zero exit stops the run: planning is unfinished"
-out="$(cat "$src/kit/skills/planning/SKILL.md")"
-grep -Eqi "exits? $UNVERIFIED" <<<"$out" || { echo "  planning skill: no waiting variant for spec-approved exit 3"; fails=$((fails + 1)); }
+out="$(advice "$line")"
+has "ship workflow: exit 3 shows the gate's line" "line"
+no_planning_advice "ship workflow"
+
+out="$(grep -i -- '^waiting variant' "$src/kit/skills/planning/SKILL.md")"
+matches "planning skill: a waiting variant for exit 3" "exits? $UNVERIFIED"
+has "planning skill: says what it waits for" "Waiting for"
+matches "planning skill: no stage command" "no (stage )?command"
+matches "planning skill: a resume stop at the checkpoint is the exception" "$EXCEPTION_RE"
+out="$(awk '/^## Steps/ {steps = 1} steps && /^1\. / {print; exit}' "$src/kit/docs/t3-handoff.md")"
+matches "t3 handoff step 1: exit 3 has its own answer" "exits? $UNVERIFIED"
+has "t3 handoff step 1: the waiting block has no Run next" "no Run next"
+matches "t3 handoff step 1: a resume stop at the checkpoint is the exception" "$EXCEPTION_RE"
 
 [ "$fails" -eq 0 ] && echo "feature-docs-unverified: all tests pass"
 exit "$fails"
