@@ -38,7 +38,7 @@ readonly PRIVATE_PATH='(^|[^[:alnum:]_.-])(private[/\\]|/Users/|/home/)|[[:alpha
 readonly CHECK_ACTION=check EXIT_BLOCKED=3 NO_ID=0 DOCS_BRANCH='docs/*' DOC_FILE='^(docs/|.*\.[mM][dD]$)'
 readonly ITEM_RE='^([0-9]+|[A-Z][A-Z0-9]*-[0-9]+)(\.[0-9]+)*(-|$)' SPEC_FILES=(spec.md plan.md planning-handoff.md)
 readonly PLAN_FILES=(plan.md planning-handoff.md) SCOPE_INDEX=index SCOPE_TRACKED=tracked SCOPE_ALL=all SCOPE_REQUEST=request
-readonly SCOPE_PATHS=paths GLOB_RE='[*?[]' LITERAL_NAMES=core.quotePath=false CHECK_WORDS=2
+readonly ITEM_FILE=item.md SCOPE_PATHS=paths GLOB_RE='[*?[]' LITERAL_NAMES=core.quotePath=false CHECK_WORDS=2
 fail() { echo "feature-docs: $*" >&2; exit 1; }
 case "${1:-}" in -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ "$#" -ge "$REQUIRED" ] || fail "expected a command and an item ID (see --help)"
@@ -262,12 +262,22 @@ on_new_docs_branch() {
   [ "$(git rev-parse HEAD)" = "$(git rev-parse "$base")" ] || fail "start the branch at the current $dev"
 }
 
-# has_spec DIR: the handoff folder holds a spec or a plan. Trial notes, briefs and logs are neither.
-has_spec() {
-  local file
-  for file in "${SPEC_FILES[@]}"; do [ ! -f "$1/$file" ] || return 0; done
-  return 1
+# holds_plan FILE: this item.md holds the short plan of an XS or S: a numbered line under `## Done when`, as the gate
+# playtest-verdict --plan reads it. Without one the file holds facts only (title, size, door).
+holds_plan() {
+  [ -f "$1" ] && awk '/^## / { done_when = /^## Done when[ \t\r]*$/; next }
+    done_when && /^[ \t]*[0-9]+\./ { found = 1 }
+    END { exit !found }' "$1"
 }
+
+# spec_files DIR: the names of the files in the handoff folder that hold a spec or a plan, one per line. Trial notes,
+# briefs and logs hold neither.
+spec_files() {
+  local file
+  for file in "${SPEC_FILES[@]}"; do [ ! -f "$1/$file" ] || printf '%s\n' "$file"; done
+  ! holds_plan "$1/$ITEM_FILE" || printf '%s\n' "$ITEM_FILE"
+}
+has_spec() { [ -n "$(spec_files "$1")" ]; }
 
 # lists_slice DIR ID: DIR's item holds the slice ID: a folder of it there, or a line of the build order or the slices.
 # A bare number there is prose as often as an ID, so it counts only as `#N` or alone on a line of the build order.
@@ -361,9 +371,7 @@ check() {
   found="$(changes "$branch" "$scope" "$@" | grep -Ev "$DOC_FILE|^${pd:-$LIB_PRIVATE_DIR}/" || true)"
   [ -n "$found" ] || return 0
   files=""
-  for name in "${SPEC_FILES[@]}"; do
-    [ ! -f "$owner_dir/$name" ] || files="$files${files:+, }${owner_dir#"$(dirname "$common")/"}/$name"
-  done
+  while IFS= read -r name; do files="$files${files:+, }${owner_dir#"$(dirname "$common")/"}/$name"; done < <(spec_files "$owner_dir")
   echo "feature-docs: $owner has a spec or plan on this machine only ($files) and this project shares feature docs, so nothing but docs goes on for it. Publish it: on a new docs/$owner-<revision> branch from $dev write docs/features/$owner-<slug>/spec.md and plan.md, git add them, run kit-bin/stages/feature-docs stage $owner, commit, open the request with kit-bin/host/open-request --part --item $owner, get it approved and merged (kit-docs/feature-docs.md), then git fetch. Only for an item that started before the project shared its docs, and only with the owner's yes: kit-bin/stages/feature-docs private $owner" >&2
   exit "$EXIT_BLOCKED"
 }
