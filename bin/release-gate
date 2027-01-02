@@ -14,6 +14,11 @@
 # Every suite asked for needs one result line (tests/run.sh says what the words mean): a missing, doubled, unknown or malformed
 # line, a SKIP or a FAIL refuses the push, whatever the runner's exit code. A suite that can lack a tool, and tests/live/, run at
 # every release: their pass in the ledger is not used. On a Mac the tests/linux-* suites are named as pending for Linux.
+# Suites that bin/linux-suites.tsv of the tag's commit lists, whose result cannot be different on a Mac, are not run here when
+# GitHub's Linux systems passed them on exactly this commit: bin/linux-passes asks. Every other suite runs here, and so does a
+# listed one without such a pass. AGENT_KIT_RELEASE_ALL_HERE=1 runs every suite here. AGENT_KIT_RELEASE_LINUX_WAIT=1
+# (bin/release check sets it) waits for a run that still goes on, after the suites that have to run here anyway. Where each suite passed
+# is written to <git common dir>/agent-kit/releases/<tag>-<short commit>.tsv: suite, place, link of the GitHub run.
 # It also runs bin/lint-shell over every shell file there, since a commit lints only its staged files.
 # A push without a tag runs nothing here. Commits run no suite; bin/tests-affected runs the affected ones while working.
 # Reads git's pre-push lines on stdin: <local ref> <local sha> <remote ref> <remote sha>.
@@ -28,7 +33,7 @@ readonly WORKTREE_DIR=wt
 readonly LEDGER_MISSING=missing
 readonly LEDGER_RECORD=record
 readonly RESULT_PASS=pass RESULT_FAIL=fail
-readonly SUITE_FIELD=2
+readonly SUITE_FIELD=2 LINK_FIELD=2   # in a result line; in a line of LINUX_PASSES
 readonly FAIL_LINE='^FAIL '
 readonly LINT_PATH=bin/lint-shell
 readonly DOCTOR_PATH=kit/bin/doctor
@@ -42,7 +47,11 @@ readonly LIVE_PATTERN='^tests/live/'
 readonly INCOMPLETE_CALL='(^|[^A-Za-z0-9_-])incomplete "'
 readonly LINUX_PATTERN='^tests/linux-[^/]*[.]test[.]sh$'
 readonly LINUX_SYSTEM=Linux
-readonly GREP_ERROR=2 COMM_ONLY_FIRST=-23
+readonly GREP_ERROR=2 COMM_ONLY_FIRST=-23 COMM_BOTH=-12
+readonly LINUX_LIST=bin/linux-suites.tsv LINUX_PASSES=bin/linux-passes
+readonly SWITCH_ON=1 WAIT_FLAG=--wait
+readonly RECORD_DIR=agent-kit/releases PASSES_OUT=linux.passes PLACES_OUT=places.tsv
+readonly PLACE_HERE="this computer, now" PLACE_LEDGER="this computer, before" PLACE_GITHUB="GitHub, Linux" PLACE_PENDING="pending: Linux, build job of the tag"
 
 # always_run: the suites of $suites whose pass in the ledger proves too little, one per line. A live suite asks a service that
 # changes, and a suite that calls incomplete needs tools that its key does not hold. Exit 1 when the suites cannot be read.
@@ -75,44 +84,27 @@ record_results() {
   # shellcheck disable=SC2086
   (cd "$wt" && "$ledger" "$LEDGER_RECORD" --result "$1" $2 >/dev/null 2>&1) || true
 }
-# run_suites: run what the ledger does not answer for on $wt, the tag's commit, and record it (or the runner does). Exit 1 when the suites do not
-# prove the commit. Uses $ledger, the ledger of $wt.
-run_suites() {
-  local suites run_list reusable always="" use_ledger=0 checked=0 out="$wt/../$RUN_OUT"
-  local miss rc tee_rc problem pending skipped short runner_records=0
+# lines TEXT...: the lines of every TEXT once, sorted, no empty ones
+lines() { printf '%s\n' "$@" | sed '/^$/d' | sort -u; }
+# place PLACE LINK SUITES: note where these suites passed
+place() { lines "$3" | awk -v place="$1" -v link="$2" '{ print $0 "\t" place "\t" link }' >>"$hold/$PLACES_OUT"; }
+# linux_listed: the suites that LINUX_LIST of $wt names. Nothing when everything has to run here.
+linux_listed() {
+  [ "${AGENT_KIT_RELEASE_ALL_HERE:-}" != "$SWITCH_ON" ] && [ -f "$wt/$LINUX_LIST" ] && [ -x "$wt/$LINUX_PASSES" ] || return 0
+  awk -F '\t' '!/^#/ && NF { print $1 }' "$wt/$LINUX_LIST" | command -p grep -v "$LIVE_PATTERN"
+}
+# run_here SUITES: run them on $wt, the tag's commit, and record the results (or the runner does). Exit 1 when they do not prove the commit.
+# Uses $ledger, and $use_ledger and $checked of run_suites. Notes the places.
+run_here() {
+  local run_list="$1" out="$hold/$RUN_OUT" rc tee_rc problem pending skipped runner_records=0
   local -a codes record_args=()
-  short="$(git rev-parse --short "$commit")"
-  # every suite by name, tests/live/ included: run.sh with no names leaves live/ out
-  suites="$(git -C "$wt" ls-files "$SUITES_GLOB")" || { echo "release-gate: cannot list the suites of $tag" >&2; return 1; }
-  [ -n "$suites" ] || { echo "release-gate: $tag has no suite" >&2; return 1; }
-  run_list="$suites"; reusable="$suites"
-  # an older tag's runner prints no such results: its lines are read as they were
-  ! command -p grep -q "$PROTOCOL_LINE" "$wt/$RUNNER" || checked=1
-  if [ -x "$ledger" ]; then
-    use_ledger=1
-    if [ "$checked" -eq 1 ]; then
-      if always="$(always_run | sort -u)"; then
-        reusable="$(sort <<<"$suites" | comm "$COMM_ONLY_FIRST" - <(sort <<<"$always"))"
-      else reusable=""; always="$suites"; fi
-    fi
-    miss=""
-    if [ -n "$reusable" ]; then
-      # shellcheck disable=SC2086
-      miss="$(cd "$wt" && "$ledger" "$LEDGER_MISSING" $reusable 2>/dev/null)" || { use_ledger=0; always=""; miss="$suites"; }
-    fi
-    run_list="$(printf '%s\n%s\n' "$always" "$miss" | sed '/^$/d' | sort -u)"
-  fi
-  if [ -z "$run_list" ]; then
-    echo "release-gate: every suite has a pass in the ledger for $tag ($short); nothing to run"
-    return 0
-  fi
-  if [ "$use_ledger" -eq 1 ]; then echo "release-gate: running the suites with no pass in the ledger on $tag ($short)"
-  else echo "release-gate: running every suite on $tag ($short)"; fi
   if [ "$use_ledger" -eq 1 ] && [ "$checked" -eq 1 ] && command -p grep -q "$RECORD_LINE" "$wt/$RUNNER"; then
     runner_records=1; record_args=("$RECORD_FLAG")
   fi
   # shellcheck disable=SC2086
   "$wt/$RUNNER" ${record_args[@]+"${record_args[@]}"} $run_list 2>&1 | tee "$out"; codes=("${PIPESTATUS[@]}"); rc="${codes[0]}"; tee_rc="${codes[1]}"
+  place "$PLACE_HERE" "" "$(suites_with "$RESULT_PASS" "$out")"
+  place "$PLACE_PENDING" "" "$(suites_with PENDING "$out")"
   if [ "$checked" -eq 0 ]; then
     record_results "$RESULT_PASS" "$(suites_with "$RESULT_PASS" "$out")"
     [ "$rc" -eq 0 ] && ! command -p grep -q "$FAIL_LINE" "$out"
@@ -138,6 +130,75 @@ run_suites() {
   fi
   [ -z "$skipped" ] || echo "release-gate: a suite lacks a tool here (see its SKIP line)" >&2
   [ "$rc" -eq 0 ] && [ -z "$skipped" ] && ! command -p grep -q "$FAIL_LINE" "$out"
+}
+# run_suites: prove every suite on $wt, the tag's commit: by a pass in the ledger, a run here, or GitHub's Linux systems for
+# a listed suite. Exit 1 when one is not proved. Uses $ledger, the ledger of $wt.
+run_suites() {
+  local suites run_list reusable always="" use_ledger=0 checked=0 miss short asked="" here passed="" wait_arg="" link
+  short="$(git rev-parse --short "$commit")"
+  # every suite by name, tests/live/ included: run.sh with no names leaves live/ out
+  suites="$(git -C "$wt" ls-files "$SUITES_GLOB")" || { echo "release-gate: cannot list the suites of $tag" >&2; return 1; }
+  [ -n "$suites" ] || { echo "release-gate: $tag has no suite" >&2; return 1; }
+  run_list="$suites"; reusable="$suites"
+  # an older tag's runner prints no such results: its lines are read as they were
+  ! command -p grep -q "$PROTOCOL_LINE" "$wt/$RUNNER" || checked=1
+  if [ -x "$ledger" ]; then
+    use_ledger=1
+    if [ "$checked" -eq 1 ]; then
+      if always="$(always_run | sort -u)"; then
+        reusable="$(sort <<<"$suites" | comm "$COMM_ONLY_FIRST" - <(sort <<<"$always"))"
+      else reusable=""; always="$suites"; fi
+    fi
+    miss=""
+    if [ -n "$reusable" ]; then
+      # shellcheck disable=SC2086
+      miss="$(cd "$wt" && "$ledger" "$LEDGER_MISSING" $reusable 2>/dev/null)" || { use_ledger=0; always=""; miss="$suites"; }
+    fi
+    run_list="$(lines "$always" "$miss")"
+  fi
+  : >"$hold/$PLACES_OUT"
+  place "$PLACE_LEDGER" "" "$(comm "$COMM_ONLY_FIRST" <(lines "$suites") <(lines "$run_list"))"
+  if [ -z "$run_list" ]; then
+    echo "release-gate: every suite has a pass in the ledger for $tag ($short); nothing to run"
+    write_record "$suites"
+    return
+  fi
+  # Only the newer runner says for each suite that it passed, so only its tags count passes from elsewhere.
+  [ "$checked" -eq 0 ] || asked="$(comm "$COMM_BOTH" <(lines "$run_list") <(lines "$(linux_listed)"))"
+  here="$(comm "$COMM_ONLY_FIRST" <(lines "$run_list") <(lines "$asked"))"
+  if [ "$use_ledger" -eq 1 ]; then echo "release-gate: running the suites with no pass in the ledger on $tag ($short)"
+  else echo "release-gate: running every suite on $tag ($short)"; fi
+  [ -z "$asked" ] || echo "release-gate: $(wc -l <<<"$asked" | tr -d ' ') of them may count from GitHub's Linux systems; they are looked at last"
+  [ -z "$here" ] || run_here "$here" || return 1
+  if [ -n "$asked" ]; then
+    [ "${AGENT_KIT_RELEASE_LINUX_WAIT:-}" != "$SWITCH_ON" ] || wait_arg="$WAIT_FLAG"
+    if "$wt/$LINUX_PASSES" "$commit" ${wait_arg:+"$wait_arg"} >"$hold/$PASSES_OUT"; then
+      passed="$(comm "$COMM_BOTH" <(lines "$asked") <(cut -f 1 "$hold/$PASSES_OUT" | sort -u))"
+    fi
+    here="$(comm "$COMM_ONLY_FIRST" <(lines "$asked") <(lines "$passed"))"
+    if [ -n "$passed" ]; then
+      link="$(cut -f "$LINK_FIELD" "$hold/$PASSES_OUT" | sort -u)"
+      echo "release-gate: $(wc -l <<<"$passed" | tr -d ' ') suites passed on GitHub's Linux systems on $commit: $link"
+      place "$PLACE_GITHUB" "$link" "$passed"
+    fi
+    if [ -n "$here" ]; then
+      echo "release-gate: $(wc -l <<<"$here" | tr -d ' ') listed suites have no pass on GitHub for this commit, so they run here"
+      run_here "$here" || return 1
+    fi
+  fi
+  write_record "$suites"
+}
+# write_record SUITES: where each of them passed, in the record of the release. Exit 1 when one of them has no place.
+write_record() {
+  local dir file without
+  # an older runner does not name every suite that passed
+  [ "$checked" -eq 1 ] || return 0
+  without="$(comm "$COMM_ONLY_FIRST" <(lines "$1") <(cut -f 1 "$hold/$PLACES_OUT" | sort -u))"
+  [ -z "$without" ] || { echo "release-gate: no proof of these suites: $(tr '\n' ' ' <<<"$without")" >&2; return 1; }
+  dir="$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)/$RECORD_DIR" && mkdir -p "$dir" &&
+    file="$dir/$tag-$(git rev-parse --short "$commit").tsv" && sort "$hold/$PLACES_OUT" >"$file" ||
+    { echo "release-gate: the record of $tag could not be written" >&2; return 1; }
+  echo "release-gate: where each suite passed: $file"
 }
 # run_doctor: the full doctor in $wt. Exit 1 when it fails, or when a hook of the table has no passed tests in its output.
 run_doctor() {
@@ -191,7 +252,7 @@ while read -r lref lsha _rref _rsha; do
     echo "release-gate: $tag has hooks but no $DOCTOR_PATH that runs, so their tests have no result; push refused" >&2
     status=1
   fi
-  rm -f "$hold/$RUN_OUT" "$hold/$DOCTOR_OUT"
+  rm -f "$hold/$RUN_OUT" "$hold/$DOCTOR_OUT" "$hold/$PASSES_OUT" "$hold/$PLACES_OUT"
   git -C "$top" worktree remove --force "$wt"; rmdir "$(dirname "$wt")" 2>/dev/null
 done
 exit "$status"

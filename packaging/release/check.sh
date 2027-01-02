@@ -159,7 +159,7 @@ run_check() {
   step_done
 
   step "the release gate"
-  printf '%s%s %s %s%s %s\n' "$TAG_REFS" "$VERSION" "$HEAD_SHA" "$TAG_REFS" "$VERSION" "$ZERO_SHA" | "$GATE" ||
+  printf '%s%s %s %s%s %s\n' "$TAG_REFS" "$VERSION" "$HEAD_SHA" "$TAG_REFS" "$VERSION" "$ZERO_SHA" | AGENT_KIT_RELEASE_LINUX_WAIT=1 "$GATE" ||
     fail "the release gate ($GATE) refused $HEAD_SHA"
   step_done
 

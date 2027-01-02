@@ -1116,13 +1116,16 @@ owner_order_items() {   # owner_order_items FILE [BRANCH...]
 }
 
 # items_cover NAMED ID...: exit 0 when there is at least one ID and every ID is in NAMED, the lines owner_merge_items
-# printed, whatever the case. No ID is no proof, so it fails.
+# printed, whatever the case. No ID is no proof, so it fails. So does a tr that fails: its empty answer would match the
+# empty NAMED of the same failure, and every ID would count as named.
 items_cover() {   # items_cover NAMED ID...
   local named id
-  named="$(printf '%s\n' "$1" | tr '[:lower:]' '[:upper:]')"; shift
+  named="$(printf '%s\n' "$1" | tr '[:lower:]' '[:upper:]')" || return 1
+  shift
   [ $# -gt 0 ] || return 1
   for id in "$@"; do
-    grep -qxF -- "$(printf '%s' "${id#\#}" | tr '[:lower:]' '[:upper:]')" <<<"$named" || return 1
+    id="$(printf '%s' "${id#\#}" | tr '[:lower:]' '[:upper:]')" && [ -n "$id" ] || return 1
+    grep -qxF -- "$id" <<<"$named" || return 1
   done
 }
 
