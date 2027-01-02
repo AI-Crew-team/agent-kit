@@ -113,6 +113,7 @@ These parts work in some tools only:
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | `leftovers`: a session that released work does not end while its files are still there | All four. In Codex only after you trust its hook and the guard in `/hooks` | Antigravity cannot show you the list itself, so the agent tells you. Tested by us with each tool's own input, not yet in real Codex, Grok and Antigravity sessions |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
+| A session that opens a thread with a stage command for a task leaves that task's card in Lanify | All four (`thread-leave`). In Codex only after you trust its hook in `/hooks` | [What each tool gives the hook](#what-the-thread-leave-hook-reads) |
 | `temp-rm`: a recursive `rm` is refused however its options are written, and for temporary files the refusal names the command that removes them | All four, for Bash commands. In Codex and Grok only with [the check turned on](#turn-the-check-on) | A PowerShell command on Windows is refused by the list of blocked commands, without the hint |
 | The message that a newer version is out | Claude Code | Run `agent-kit update` now and then |
 | A finished step opens the next step's thread in T3 Code, and the question about it on a new computer | Claude Code | The same steps, not yet tested by us in T3 Code. If the tool doesn't tell its commands the thread, nothing is asked and the step prints the next command |
@@ -140,6 +141,19 @@ These parts work in some tools only:
 | Screens | Neon, else Sonnet | Needs the `agy` command for Neon | The same |
 | Review | Opus | Its own helpers | Needs the `claude` command. Without it the work stops and asks you |
 | Second review | Sol | Needs the `codex` command | The same. Without it Opus reviews alone |
+
+## What the thread-leave hook reads
+
+The hook runs after a tool call and reads the call from each tool's payload:
+
+| Tool | Call and arguments | Session id | A failed call |
+|---|---|---|---|
+| Claude Code | `tool_name` (`mcp__<server>__<tool>`), `tool_input` | `session_id` | `PostToolUseFailure`, which the hook is not registered for |
+| Codex | the same two; T3 Code's server is `t3_code` | `session_id` | `tool_response.isError` |
+| Grok | `tool_name` (`<server>__<tool>`), the arguments in `tool_input.tool_input` | `session_id` | `PostToolUseFailure` |
+| Antigravity | `toolCall.name` `call_mcp_tool`, with `ToolName` and `Arguments` in its `args` | `rootConversationId` | `error` is filled |
+
+The payloads were recorded from each tool with a stand-in model and a stand-in `t3-code` server, and the installed hook command is tested with those shapes. Antigravity was also run with the installed hook, and it wrote the note. Not yet checked: that Claude Code, Codex and Grok run the installed entry with its matcher in a real session, and Antigravity's other form of tool name (`mcp_<server>_<tool>`).
 
 ## Turn the check on
 

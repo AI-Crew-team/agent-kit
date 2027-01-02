@@ -92,6 +92,8 @@ temp-rm	runtime	kit/bin/landing/worktree-guard.sh
 temp-rm	runtime	kit/bin/stages/scratch-clean
 temp-rm	runtime	kit/hooks/push-guard/guard.sh
 temp-rm	runtime	kit/hooks/push-guard/shell-reader.pl
+thread-leave	runtime	kit/bin/lib.sh
+thread-leave	runtime	kit/bin/stages/live-note
 update-check	runtime	kit/bin/checks/commit-hooks
 update-check	runtime	kit/bin/checks/project-checks
 update-check	runtime	kit/bin/landing/removal-setting.sh

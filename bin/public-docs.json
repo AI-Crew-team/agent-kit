@@ -215,6 +215,11 @@
       "summary": "At the start of a session, that this folder of a Lanify project is not linked to its board, with the command that links it. At most once a week, until you link it or say no.",
       "off": "AGENT_KIT_LANIFY_REMINDER"
     },
+    "thread-leave": {
+      "kind": "background",
+      "summary": "After a session opens a T3 Code thread with a planning, build or playtest command for a task, tells the Lanify connector to take that session off the task when its turn ends.",
+      "off": "AGENT_KIT_LIVE_NOTE"
+    },
     "leftovers": {
       "kind": "sends-back",
       "summary": "Sends a finished session back once when the files of a released task or its temporary files are still there, and tells you when they stay.",
