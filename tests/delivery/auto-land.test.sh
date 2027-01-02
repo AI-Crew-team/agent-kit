@@ -168,6 +168,11 @@ eq "--now ends the Playtest note" '{"role": "Playtest", "task": "DEM-7", "end": 
 mkproj notes2 '.auto_merge = {} | .tracker.name = "Lanify" | .tracker.project = "DEM" | del(.tracker.moments)'
 printf '{"role": "Playtest", "task": "DEM-%s"}\n' "$ITEM" >"$NOTE_FILE"
 CLAUDE_CODE_SESSION_ID="$SESSION" run; eq "a run of the timer ends no note" '{"role": "Playtest", "task": "DEM-7"}' "$(cat "$NOTE_FILE")"
+# an ordinary chat that opened a thread for the item holds only a leave: its typed merge of that item ends nothing
+mkproj notes3 '.auto_merge = {} | .tracker.name = "Lanify" | .tracker.project = "DEM" | del(.tracker.moments)'
+printf '{"leave": "DEM-%s"}\n' "$ITEM" >"$NOTE_FILE"
+CLAUDE_CODE_SESSION_ID="$SESSION" run --now "$CR1"; contains "--now merges beside a leave" "merged" "$out"
+eq "--now after a launch for the item writes no end" '{"leave": "DEM-7"}' "$(cat "$NOTE_FILE")"
 rm -rf "$HOME/.config/lanify-connect"
 mkproj nodev 'del(.environments.dev)'
 dry; contains "no dev branch" "skipped:" "$out"

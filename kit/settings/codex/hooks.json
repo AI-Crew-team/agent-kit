@@ -1,5 +1,6 @@
 {"hooks": {
   "PreToolUse": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/command-guard/run.sh' codex", "timeout": 60, "onFailure": "block"}]}],
+  "PostToolUse": [{"matcher": "mcp__.*__(t3_thread_launch|create_threads)", "hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/thread-leave/run.sh' codex", "timeout": 15}]}],
   "SessionStart": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/lanify-reminder/run.sh' codex", "timeout": 5}]}],
   "Stop": [{"hooks": [{"type": "command", "command": "bash '@PROFILE@/kit-bin/../hooks/leftovers/run.sh' codex", "timeout": 15}]}]
 }}

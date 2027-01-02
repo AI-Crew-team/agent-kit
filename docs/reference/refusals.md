@@ -103,6 +103,7 @@ The lists are made from the kit's own files.
 
 | Name | What it does | Turn it off |
 | --- | --- | --- |
+| `thread-leave` | After a session opens a T3 Code thread with a planning, build or playtest command for a task, tells the Lanify connector to take that session off the task when its turn ends. | `AGENT_KIT_LIVE_NOTE=off` |
 | `session-sweep` | Removes finished working copies of your project (Git worktrees) whose changes are already merged, and branches whose change request the code host shows as merged. | `AGENT_KIT_SESSION_SWEEP=off` |
 | `watch` | Writes risky commands and reads of private files to a log on your computer. Blocks nothing. | - |
 
