@@ -112,9 +112,11 @@ notice() { line notice ""; }
 queued() { line queued "$1"; }
 # The owner's message typed at time TIME, appended now: a queued one.
 owner_at() { TLINES+=("owner$FS$1$FS$SESSION$FS$2"); DIRTY=1; }
+# Each line ends with a NUL. jq 1.6 (Debian 12) drops the last one and newer versions keep it, so the empty rest is left out
+# by its text: cutting off the last part would lose the last line of the transcript there.
 # shellcheck disable=SC2016  # jq variables
 readonly LINES_JQ='
-  split("\u0000")[:-1][] | split("\u001f") as $f | $f[0] as $kind | $f[1] as $at | $f[2] as $cwd | ($f[3] // "") as $t
+  split("\u0000")[] | select(. != "") | split("\u001f") as $f | $f[0] as $kind | $f[1] as $at | $f[2] as $cwd | ($f[3] // "") as $t
   | {parentUuid: null, isSidechain: false, userType: "external", cwd: $cwd, sessionId: "s1", version: $v, gitBranch: "",
      uuid: "u\(input_line_number)-\($at)", timestamp: $at, entrypoint: "cli"} as $base
   | def user($c): $base + {type: "user", message: {role: "user", content: $c}};
