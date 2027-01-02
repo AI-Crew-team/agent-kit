@@ -1,0 +1,79 @@
+# Suites that a release may count from GitHub's Linux systems (bin/release-gate, bin/linux-passes). Every suite that is not
+# here runs on the computer of the release, so a new one runs there too. A suite belongs here only when its result says
+# nothing about a Mac: put the evidence in the second column, and look again when the suite changes what it starts.
+#   text   it reads files of the repository and starts none of the kit's shell or perl programs
+#   node   the only programs of the kit it starts are JavaScript, with no branch for a system
+#   linux  it tests the Linux packages; on a Mac its result is never a pass (tests/run.sh, PENDING)
+# The evidence for text and node: every shell and perl process that the suite started was recorded, and none ran a file of
+# the kit. Not here on purpose: a suite that starts a shell or perl program of the kit (bash 3.2, /usr/bin/perl and the
+# tools of macOS can change its result), one about Swift, and one that GitHub does not run on every system.
+tests/linux-wrapper-takeover.test.sh	linux
+tests/linux-wrapper.test.sh	linux
+tests/code-checks/code-checks-baseline.test.sh	node
+tests/code-checks/code-checks-disabled.test.sh	node
+tests/code-checks/code-checks-history.test.sh	node
+tests/delivery/door-docs.test.sh	node
+tests/lang-checks/code-checks-needs.test.sh	node
+tests/overview/door-docs.test.sh	node
+tests/overview/door.test.sh	node
+tests/overview/rules.test.sh	node
+tests/overview/serve.test.sh	node
+tests/overview/viewer.test.sh	node
+tests/structure/baseline.test.sh	node
+tests/structure/exceptions.test.sh	node
+tests/structure/exclusions.test.sh	node
+tests/structure/history.test.sh	node
+tests/structure/layers.test.sh	node
+tests/structure/names.test.sh	node
+tests/structure/ownership.test.sh	node
+tests/structure/settings.test.sh	node
+tests/structure/sizes.test.sh	node
+tests/structure/test-places.test.sh	node
+tests/checks/feature-map-docs.test.sh	text
+tests/checks/fold-blast-radius-docs.test.sh	text
+tests/checks/no-chrome-testing.test.sh	text
+tests/checks/test-first-docs.test.sh	text
+tests/checks/workaround-docs.test.sh	text
+tests/delivery/auto-merge-docs.test.sh	text
+tests/delivery/branch-cleanup-docs.test.sh	text
+tests/delivery/catch-up-stages-docs.test.sh	text
+tests/delivery/checkpoint-templates.test.sh	text
+tests/delivery/proof-docs.test.sh	text
+tests/delivery/rename-ship.test.sh	text
+tests/delivery/reviewed-docs.test.sh	text
+tests/delivery/thread-handoff-docs.test.sh	text
+tests/doctor/check-skill.test.sh	text
+tests/doctor/typed-only-skills.test.sh	text
+tests/loop/autoloop-docs.test.sh	text
+tests/loop/critic-agent.test.sh	text
+tests/prerequisites/two-repositories-docs.test.sh	text
+tests/release/checks-docs.test.sh	text
+tests/release/merge-current-docs.test.sh	text
+tests/release/pipeline-files.test.sh	text
+tests/release/revert-rate-docs.test.sh	text
+tests/repo/readme-lists.test.sh	text
+tests/report/skill.test.sh	text
+tests/scaffold/adapt-docs.test.sh	text
+tests/ship/one-way-docs.test.sh	text
+tests/ship/ship-docs.test.sh	text
+tests/skills/brain-skills.test.sh	text
+tests/skills/brainstorm.test.sh	text
+tests/skills/clarify-docs.test.sh	text
+tests/skills/codebase-design-doc.test.sh	text
+tests/skills/codex-typed-only.test.sh	text
+tests/skills/digests-content.test.sh	text
+tests/skills/grok-skills.test.sh	text
+tests/skills/idea-skills.test.sh	text
+tests/skills/merge-word-docs.test.sh	text
+tests/skills/owner-words.test.sh	text
+tests/skills/principles-unslop-docs.test.sh	text
+tests/skills/push-guard-docs.test.sh	text
+tests/skills/quiet-cleanup-docs.test.sh	text
+tests/skills/research-first-planning.test.sh	text
+tests/skills/skill-models.test.sh	text
+tests/skills/stage-rules-docs.test.sh	text
+tests/skills/write-great-skill-codex.test.sh	text
+tests/slices/build-one-slice.test.sh	text
+tests/slices/parent-command-docs.test.sh	text
+tests/tracker/contract-docs.test.sh	text
+tests/tracker/idea-skill.test.sh	text
