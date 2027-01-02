@@ -26,7 +26,7 @@ inloop=0
 if [ "${1:-}" = "$OPT_IN_LOOP" ]; then inloop=1; shift; fi
 [ $# -eq 1 ] && [ -n "$1" ] || die "usage: autoloop-on [--in-loop] N"
 n="${1#\#}"
-case "$n" in '' | .* | *[!A-Za-z0-9._-]*) die "'$n' is not an item id (letters, digits, '.', '_' and '-')" ;; esac
+valid_item_id "$n" || die "'$n' is not an item id (letters, digits, '.', '_' and '-')"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not in a git worktree"
 
 state=""

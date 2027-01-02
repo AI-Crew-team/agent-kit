@@ -6,7 +6,7 @@ source "$(dirname "$0")/../lib/lib.sh"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-readonly ONE_FILE="1 files clean" TWO_FILES="2 files clean"
+readonly ONE_FILE="1 files clean" TWO_FILES="2 files clean" MANY=25
 repo="$tmp/repo"; git init -q -b main "$repo"
 g() { git -C "$repo" "$@"; }
 g config user.email t@example.com; g config user.name t; g config commit.gpgsign false
@@ -30,6 +30,9 @@ printf '#!/usr/bin/env bash\ncd /nowhere\necho bad\n' >"$repo/tests/bad.sh"; g a
 out="$(lint tests/bad.sh)"; rc=$?; check "the file with a warning" 1 "$rc"; contains "names the finding" "SC2164" "$out"
 out="$(lint tests/good.sh)"; rc=$?; check "another file passes" 0 "$rc"; contains "another file: lints one" "$ONE_FILE" "$out"
 out="$(lint)"; rc=$?; check "everything fails with the bad file" 1 "$rc"
+# a finding is not lost when the files go to several ShellChecks: more files than one of them takes
+n=0; while [ "$n" -lt "$MANY" ]; do cp "$repo/tests/good.sh" "$repo/tests/a$n.sh"; n=$((n+1)); done; g add -A; g commit -qm many
+out="$(lint)"; rc=$?; check "many files: still fails" 1 "$rc"; contains "many files: names the finding" "SC2164" "$out"
 # a staged path that was deleted (lefthook passes it) is skipped
 g rm -q tests/bad.sh
 out="$(lint tests/bad.sh tests/good.sh)"; rc=$?; check "a deleted file is skipped" 0 "$rc"; contains "a deleted file: one linted" "$ONE_FILE" "$out"

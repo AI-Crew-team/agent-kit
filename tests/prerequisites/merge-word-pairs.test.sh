@@ -610,7 +610,9 @@ items_case() {
   want="$(printf '<%s>' "$@")"
   got="$(
     source "$tmp/kit/bin/lib.sh"; source "$tmp/kit/hooks/merge-word/request.sh"
-    eval "$(sed -n "/^readonly ITEM_JQ=/,/'\$/p" "$hook"; sed -n '/^request_items() {/,/^}/p' "$hook")"
+    # an assignment first: as an argument, bash 3.2 expands the braces inside the quotes
+    code="$(sed -n "/^readonly ITEM_JQ=/,/'\$/p" "$hook"; sed -n '/^request_items() {/,/^}/p' "$hook")"
+    eval "$code"
     find() { printf '%s\n' "$good"; }
     while IFS= read -r line; do printf '<%s>' "$line"; done < <(request_items "$recs" "$REC_CR")
   )"

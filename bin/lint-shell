@@ -3,7 +3,9 @@
 # A file counts if it ends in .sh or starts with a bash/sh shebang. Gate: warnings and errors.
 # Usage: bin/lint-shell [FILE...]   With files (pre-commit passes the staged ones), only those that are tracked shell
 # files in the folders above; a deleted or other file is skipped. Without, every one of them (bin/release-gate at a tag push).
+# It starts one ShellCheck per core (AGENT_KIT_SUITE_JOBS sets another number), as all files one after another take many minutes.
 set -euo pipefail
+readonly FILES_AT_ONCE=10
 readonly FOLDERS=(bin kit/bin kit/hooks kit/templates kit/skills/scaffold tests .lefthook)
 cd "$(dirname "$0")/.."
 is_shell() {
@@ -25,5 +27,9 @@ else
   done <<<"$tracked"
   [ "${#files[@]}" -gt 0 ] || { echo "lint-shell: no shell files found" >&2; exit 1; }
 fi
-mise exec -- shellcheck -x -S warning "${files[@]}"
+jobs="${AGENT_KIT_SUITE_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+# each ShellCheck prints its findings in one piece, so those of two files never mix
+# shellcheck disable=SC2016
+printf '%s\0' "${files[@]}" | mise exec -- xargs -0 -n "$FILES_AT_ONCE" -P "$jobs" \
+  bash -c 'found="$(shellcheck -x -S warning "$@" 2>&1)" && exit 0; printf "%s\n" "$found"; exit 1' lint-shell || exit 1
 echo "lint-shell: ${#files[@]} files clean"

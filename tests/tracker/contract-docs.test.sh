@@ -4,19 +4,19 @@
 # revert), `tracker.write_spec`, the `agent:` form, ids of letters, digits, `.`, `_` and `-`, `create_slice` and `file_bug`
 # printing the new id and taking a severity, `tracker` no longer required for any kind, "change request" for pull and merge
 # request, no `tracker.open_pr`, and the app template pointing at the stubs copied to scripts/tracker.sh and scripts/code-host.sh
-# (one path for each, so copying both stubs into scripts/ cannot overwrite one with the other). `merged` and `todo` are gone.
+# (one path for each, so copying both stubs into scripts/ cannot overwrite one with the other). `todo` is gone.
 # The stages announce moments (`kit-bin/stages/tracker-moment <moment> <ids>`) and name no status; the tracker block of
 # agent-kit.json has `writes`, `new`, `moments`, `sizes`; /release reads its list from `kit-bin/landing/release-items`. The one place a stage
 # doc may still name `set_status`, `release_items` or the old status names was the legacy paragraph of stages.md. It is gone:
 # there is no legacy mode, no marker lines, and no stage skill or stage doc says the word.
-# reads: kit
+# reads: kit README.md docs CHANGELOG.md
 source "$(dirname "$0")/../lib/lib.sh"
 # found GREP-ARGS: exit 0 when a line of standard input matches. It reads all of it: with `grep -q` the command before it can die of
 # a closed pipe, and pipefail then fails a check that holds.
 found() { [ -n "$(grep "$@")" ]; }
 readonly GAP_TOKEN_PAIR=10
 readonly STUB_HEADER_LINES=8
-readonly LABEL_HEADER_LINES=30
+readonly LABEL_HEADER_LINES=50
 readonly HITS_SHOWN=3
 readonly TRACKING_MIN_BYTES=40
 readonly TRACKING_MAX_BYTES=900
@@ -24,6 +24,7 @@ readonly TRACKING_MIN_SLOTS=4
 readonly GAP_NEAR=30
 readonly GAP_CLOSE=40
 readonly GAP_SENTENCE=200
+readonly SECOND_ITEM=2
 
 adapter="$src/kit/docs/project-adapter.md"
 stages="$src/kit/docs/stages.md"
@@ -160,15 +161,85 @@ hasf "project-adapter.md names the default code host" "code-hosts/git.sh" "$ad"
 [ -f "$src/kit/templates/project/trackers/file.sh" ] || { echo "  templates/project/trackers/file.sh is missing"; fails=$((fails+1)); }
 [ -f "$src/kit/templates/project/code-hosts/git.sh" ] || { echo "  templates/project/code-hosts/git.sh is missing"; fails=$((fails+1)); }
 
-# --- the moments replace the eight statuses --------------------------------------------------------------------------------------------
-# Words checked only as backticked tokens: the other four status words (backlog, planning, review, done) are ordinary English.
+# --- the template agent-kit.json run through tracker-moment with the file tracker (Done when 1) -------------------------------
+tdir="$(mktemp -d)"; trap 'rm -rf "$tdir"' EXIT
+mkdir -p "$tdir/repo/scripts" "$tdir/home"
+git init -q -b main "$tdir/repo"
+git -C "$tdir/repo" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m first
+cp "$app" "$tdir/repo/agent-kit.json"
+cp "$src/kit/templates/project/trackers/file.sh" "$tdir/repo/scripts/tracker.sh"
+chmod +x "$tdir/repo/scripts/tracker.sh"
+( cd "$tdir/repo" && printf 'First item\n' | bash scripts/tracker.sh new >/dev/null && printf 'Second item\n' | bash scripts/tracker.sh new >/dev/null )
+tpl_status() { awk -v id="$1" '$1 == id { s = $2 } END { print s }' "$tdir/repo/private/tracker/status.md" 2>/dev/null; }
+tpl_moment() {
+  ( cd "$tdir/repo" && unset AGENT_KIT_PROJECT && HOME="$tdir/home" AGENT_KIT_LIVE_NOTE=off AGENT_KIT_CHECK_LOG="$tdir/checks.jsonl" \
+    bash "$src/kit/bin/stages/tracker-moment" "$1" "$2" 2>&1 )
+}
+tm_out="$(tpl_moment planning-started 1)"; tm_rc=$?
+check "template moments: planning-started exits 0" 0 "$tm_rc"
+[ "$(tpl_status 1)" = in-progress ] || { echo "  template moments: planning-started left status '$(tpl_status 1)', want in-progress (out: $tm_out)"; fails=$((fails+1)); }
+tm_out="$(tpl_moment spec-approved 1)"; tm_rc=$?
+check "template moments: spec-approved exits 0" 0 "$tm_rc"
+[ "$tm_out" = nothing ] || { echo "  template moments: spec-approved printed '$tm_out', want nothing"; fails=$((fails+1)); }
+[ "$(tpl_status 1)" = in-progress ] || { echo "  template moments: spec-approved changed status to '$(tpl_status 1)'"; fails=$((fails+1)); }
+tm_out="$(tpl_moment build-started "$SECOND_ITEM")"; tm_rc=$?
+check "template moments: build-started exits 0" 0 "$tm_rc"
+[ "$(tpl_status "$SECOND_ITEM")" = in-progress ] || { echo "  template moments: build-started left status '$(tpl_status "$SECOND_ITEM")', want in-progress (out: $tm_out)"; fails=$((fails+1)); }
+tm_out="$(tpl_moment build-finished 1)"; tm_rc=$?
+check "template moments: build-finished exits 0" 0 "$tm_rc"
+[ "$(tpl_status 1)" = review ] || { echo "  template moments: build-finished left status '$(tpl_status 1)', want review (out: $tm_out)"; fails=$((fails+1)); }
+tm_out="$(tpl_moment landed 1)"; tm_rc=$?
+check "template moments: landed exits 0" 0 "$tm_rc"
+[ "$(tpl_status 1)" = merged ] || { echo "  template moments: landed left status '$(tpl_status 1)', want merged (out: $tm_out)"; fails=$((fails+1)); }
+tm_out="$(tpl_moment release-checked 1)"; tm_rc=$?
+check "template moments: release-checked exits 0" 0 "$tm_rc"
+[ "$tm_out" = nothing ] || { echo "  template moments: release-checked printed '$tm_out', want nothing"; fails=$((fails+1)); }
+[ "$(tpl_status 1)" = merged ] || { echo "  template moments: release-checked changed status to '$(tpl_status 1)'"; fails=$((fails+1)); }
+tm_out="$(tpl_moment released 1)"; tm_rc=$?
+check "template moments: released exits 0" 0 "$tm_rc"
+hasf "template moments: released passes --close" "--close" "$tm_out"
+[ "$(tpl_status 1)" = "done" ] || { echo "  template moments: released left status '$(tpl_status 1)', want done (out: $tm_out)"; fails=$((fails+1)); }
+tm_out="$(tpl_moment sent-back 1)"; tm_rc=$?
+check "template moments: sent-back exits 0" 0 "$tm_rc"
+[ "$(tpl_status 1)" = in-progress ] || { echo "  template moments: sent-back left status '$(tpl_status 1)', want in-progress (out: $tm_out)"; fails=$((fails+1)); }
+
+# --- the moments and the six default statuses ------------------------------------------------------------------------------------------
+# Words checked only as backticked tokens in stage docs: the other status words (backlog, review, merged, done) are ordinary English.
 t="$src/kit/templates/project/trackers/github.sh"
 hd="$(head -n "$LABEL_HEADER_LINES" "$t")"   # the GitHub adapter keeps the default labels of setup-labels in its header
-for x in to-do planning dev-testing ready-for-release; do hasf "${t#"$src"/}: the header names the default label $x" "$x" "$hd"; done
+for x in status:backlog status:to-do status:in-progress status:review status:merged status:done; do
+  hasf "${t#"$src"/}: the header names the default label $x" "$x" "$hd"
+done
+for old in status:planning status:dev-testing status:ready-for-release 'default eight' 'sixteen labels'; do
+  lacks "${t#"$src"/}: the header omits old wording '$old'" "$old" "$hd"
+done
+fhd="$(awk '/^#/ { print; next } { exit }' "$src/kit/templates/project/trackers/file.sh")"
+has "trackers/file.sh: header says six defaults" 'six defaults' "$fhd"
+lacks "trackers/file.sh: header omits eight defaults" "eight defaults" "$fhd"
+lan="$(cat "$src/kit/templates/project/lanify-tracker.sh")"
+hasf "lanify-tracker.sh: example names 'Merged'" "'Merged'" "$lan"
+lacks "lanify-tracker.sh: example omits 'Dev Testing'" "'Dev Testing'" "$lan"
+hasf "project-adapter.md: Lanify write example names 'Merged'" "'Merged'" "$(grep -F 'AGENT_KIT_LANIFY_WRITE=1' "$adapter" | grep -F '"landed"' || true)"
+has "project-adapter.md: web app example planning-started moves to In progress" 'In progress' "$(grep -E '^[[:space:]]+"planning-started":' "$adapter" | head -n 1 || true)"
+has "project-adapter.md: web app example landed moves to Merged" 'Merged' "$(grep -E '^[[:space:]]+"landed":' "$adapter" | head -n 1 || true)"
+has "project-adapter.md: web app example release-checked is null" 'null' "$(grep -E '^[[:space:]]+"release-checked":' "$adapter" | head -n 1 || true)"
+hasf "scaffold/SKILL.md: hand-over names merged" '`merged`' "$(cat "$src/kit/skills/scaffold/SKILL.md")"
 has "stages.md: a Moments section" '^## Moments$' "$st"
 if grep -qE '^## Statuses' "$stages"; then echo "  stages.md: the Statuses section is still there (it becomes Moments)"; fails=$((fails+1)); fi
 msec="$(awk '/^## Moments$/ { f = 1; next } f && /^## / { exit } f { print }' "$stages")"
 for m in $moments; do hasf "stages.md: the Moments section names $m" "\`$m\`" "$msec"; done
+for d in Backlog 'To do' 'In progress' Review Merged Done; do
+  has "stages.md: the Moments section names default status $d" "$d" "$msec"
+done
+# The entry may sit under any version heading. It is a default-status line that names all six as whole words, so an older entry that
+# only mentions default statuses neither satisfies this nor stands in for it.
+cl_lines="$(grep -iE 'default[^.]*status|status[^.]*default' "$src/CHANGELOG.md" || true)"
+for d in backlog 'to[- ]do' 'in[- ]progress' review merged 'done'; do
+  cl_lines="$(grep -iwE -- "$d" <<<"$cl_lines" || true)"
+  [ -n "$cl_lines" ] || { echo "  CHANGELOG.md: no entry naming the default statuses names all six (none left at $d)"; fails=$((fails+1)); break; }
+done
+hits="$(cd "$src" && /usr/bin/grep -rni -e dev.testing -e ready.for.release kit README.md docs | cut -c1-120 || true)"
+[ -z "$hits" ] || { echo "  dev-testing or ready-for-release is still in kit, README.md or docs:"; sed 's/^/    /' <<<"$hits"; fails=$((fails+1)); }
 hasf "stages.md: only /release announces released" 'Only `/release` announces `released`' "$st"
 if grep -qF 'No other stage sets `done`' "$stages"; then echo "  stages.md: still says 'No other stage sets done'"; fails=$((fails+1)); fi
 hasf "stages.md names kit-bin/stages/tracker-moment" 'tracker-moment' "$st"
@@ -255,9 +326,9 @@ else
   echo "  template AGENTS.md is missing"; fails=$((fails+1))
 fi
 
-# --- the old status names are gone from the flow: `merged`, `todo`, status:merged, status:todo ----------------------------------
-hits="$(cd "$src" && grep -rnIE -- '`(merged|todo)`|status:(merged|todo)|<id> merged|S is todo' kit/docs kit/skills kit/agents kit/templates 2>/dev/null | grep -v 'kit/docs/vetting-log.md' | cut -c1-120 || true)"
-[ -z "$hits" ] || { echo "  an old status name (merged, todo) is still in the kit:"; sed 's/^/    /' <<<"$hits"; fails=$((fails+1)); }
+# --- the old status name `todo` is gone from the flow: `todo`, status:todo, S is todo --------------------------------------------
+hits="$(cd "$src" && grep -rnIE -- '`todo`|status:todo|S is todo' kit/docs kit/skills kit/agents kit/templates 2>/dev/null | grep -v 'kit/docs/vetting-log.md' | cut -c1-120 || true)"
+[ -z "$hits" ] || { echo "  the old status name todo is still in the kit:"; sed 's/^/    /' <<<"$hits"; fails=$((fails+1)); }
 
 # --- `new` and `create` -----------------------------------------------------------------------------------------------------
 # project-adapter.md describes both commands, and each adapter's header lists them. A command is named in backticks: `new [SIZE]`,

@@ -73,7 +73,7 @@ few="$(sed -n 's/^readonly FEW_SUITES=\([0-9]*\) .*/\1/p' "$src/tests/run.sh")"
 printf '#!/usr/bin/env bash\necho "${AGENT_KIT_CHECK_LOCK_RUN_LIMIT:-default}" >%s/limit\n' "$tmp" >"$repo/$ONE"
 n=0; while [ "$n" -lt "$few" ]; do printf '#!/usr/bin/env bash\n' >"$repo/tests/more$n.test.sh"; n=$((n+1)); done
 printf 'tests/more0.test.sh\ttext\n' >"$repo/bin/linux-suites.tsv"
-printf '#!/usr/bin/env bash\nprintf "tests/more0.test.sh\\tlink\\n"\n' >"$repo/bin/linux-passes"; chmod +x "$repo/bin/linux-passes"
+printf '#!/usr/bin/env bash\nprintf "tests/more0.test.sh\\tlink\\n"\n' >"$repo/bin/github-passes"; chmod +x "$repo/bin/github-passes"
 commit_tag v1
 out="$(cd "$repo" && line_of v1 | TMPDIR="$tmp/t" bin/release-gate 2>&1)"; rc=$?
 check "limits: the push" 0 "$rc"

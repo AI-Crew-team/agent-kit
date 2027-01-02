@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# The project's pipeline as its full check: `check_pipeline` in agent-kit.json (docs/check-pipeline.md).
+# Usage: kit/bin/checks/check-pipeline passed REV     did the pipeline of the project's own request or branch pass REV?
+#        kit/bin/checks/check-pipeline edits REV      what REV changes in the pipeline or in the settings of the check
+#        kit/bin/checks/check-pipeline setting        the setting in force, as JSON
+#        kit/bin/checks/check-pipeline refused        the commands that are the full check, one {"dir","run"} per line
+#   passed reads everything live: the tip of the development branch from origin, the setting and the code host from the
+#   adapter committed there, and the pipelines of exactly REV from the host (`commit-pipelines` of the GitHub and GitLab
+#   drivers). Exit 0 with one line that links the pipeline. Else one line on stderr that says what to do next, and
+#     1  red: a pipeline of REV failed or was cancelled, or a needed job did
+#     3  no result: it runs, there is none, a needed job is missing or was skipped, the host does not answer, the setting
+#        cannot be used
+#   Counted are only the newest pipeline of each request or branch of the project itself. A fork's, one of a request into a
+#   branch that `environments` does not name, and one that began before its request got another target do not count.
+#   A job with `when` is needed when a file that differs between REV and its merge base with the development branch matches
+#   one of the globs; any other job always is. A missing job is accepted only when its own `when` says it is not needed.
+#   edits prints each path once: the setting's `definition` globs, the usual pipeline files and, when one of the keys that
+#   decide the check changes, agent-kit.json. Nothing printed: REV changes none of them. Exit 3 when that cannot be told.
+#   setting and refused read what was fetched last and ask nobody. Exit 1 when the pipeline is not the check here.
+#   Exit 2 on a usage error.
+set -uo pipefail
+# shellcheck source=../lib.sh
+source "$(dirname "$0")/../lib.sh"
+readonly TOOL=check-pipeline EXIT_RED=1 EXIT_USAGE=2 EXIT_NO_RESULT=3 EXIT_OFF=1 HELP_LINES='2,20p'
+readonly REV_ARGS=2 TIP_FIELD=1
+readonly DRIVERS=' github gitlab '
+readonly PIPELINE_FILES='[".gitlab-ci.yml", "**/.gitlab-ci.yml", ".gitlab/**", ".github/workflows/**", ".github/actions/**"]'
+readonly CHECK_KEYS='["check","check_passed","check_inputs","check_pipeline","environments","code_host","parts"]'
+# The shape of the setting. Every run command takes the changed files, and is not the full check under another name
+# (check-changed looks at that).
+readonly VALID='
+  def texts: type == "array" and length > 0 and all(.[]; type == "string" and test("\\S"));
+  def maybe_texts: . == null or texts;
+  # Forms that glob_to_regex reads as plain characters: such a rule would match nothing, and its job would look unneeded.
+  def globs: texts and all(.[]; test("[{}\\[\\]\\\\?+]|^!") | not);
+  def maybe_globs: . == null or globs;
+  type == "object" and ((keys - ["jobs", "definition", "local", "focused"]) == [])
+  and (.jobs | type == "array" and length > 0 and all(.[]; (type == "string" and test("\\S"))
+       or (type == "object" and ((keys - ["name", "when"]) == []) and (.name | type == "string" and test("\\S")) and (.when | globs))))
+  and (.definition | maybe_globs) and (.local | maybe_texts)
+  and (.focused == null or (.focused | type == "array" and all(.[]; type == "object" and ((keys - ["paths", "run", "dir"]) == [])
+       and (.paths | globs) and (.run | type == "string") and (.dir == null or (.dir | type == "string")))))'
+
+usage() { echo "usage: $TOOL passed REV | edits REV | setting | refused" >&2; exit "$EXIT_USAGE"; }
+none() { echo "$TOOL: $*" >&2; exit "$EXIT_NO_RESULT"; }
+red() { echo "$TOOL: $*" >&2; exit "$EXIT_RED"; }
+
+# matches PATHS GLOBS: exit 0 when a line of PATHS matches a glob of the JSON array GLOBS
+matches() {
+  local glob regex path
+  while IFS= read -r glob; do
+    regex="$(glob_to_regex "$glob")"
+    while IFS= read -r path; do [[ -z "$path" || ! "$path" =~ $regex ]] || return 0; done <<<"$1"
+  done < <(jq -r '.[]' <<<"$2")
+  return 1
+}
+
+# live REV: sets SHA, DEV, TIP (the development branch on origin now), ADAPTER, SETTING, BASE and CHANGED, or ends.
+live() {
+  SHA="$(git rev-parse --verify --quiet "$1^{commit}")" || { echo "$TOOL: $1 is not a commit here" >&2; exit "$EXIT_USAGE"; }
+  local ref
+  ref="$(check_pipeline_dev_refs)"
+  [ "$(wc -l <<<"$ref")" -eq 1 ] || none "several branches on origin name themselves the development branch ($(sed "s#^$LIB_ORIGIN_REFS##" <<<"$ref" | paste -sd' ' -)). Put $LIB_ADAPTER_FILE on the default branch, or delete the wrong ones"
+  DEV="${ref#"$LIB_ORIGIN_REFS"}"
+  if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref:$LIB_ADAPTER_FILE" 2>/dev/null; then LOCAL_ADAPTER=1; else LOCAL_ADAPTER=""; fi
+  TIP="$(git ls-remote "$LIB_ORIGIN" "$LIB_HEADS_PREFIX$DEV" 2>/dev/null)" || none "origin does not answer, so the pipeline of ${SHA:0:$LIB_SHORT_SHA} is not known. Try again later; a check on this computer would not count"
+  TIP="$(cut -f "$TIP_FIELD" <<<"$TIP")"
+  [ -n "$TIP" ] || none "origin has no branch $DEV"
+  git cat-file -e "$TIP^{commit}" 2>/dev/null || git fetch -q "$LIB_ORIGIN" "$LIB_HEADS_PREFIX$DEV" 2>/dev/null || true
+  git cat-file -e "$TIP^{commit}" 2>/dev/null || none "the tip of $DEV cannot be fetched from origin"
+  if [ -n "$LOCAL_ADAPTER" ]; then ADAPTER="$(check_pipeline_adapter)"; else ADAPTER="$(git cat-file blob "$TIP:$LIB_ADAPTER_FILE" 2>/dev/null)"; fi
+  SETTING="$(jq -c '.check_pipeline // empty' <<<"$ADAPTER" 2>/dev/null)"
+  [ -n "$SETTING" ] || none "$DEV on origin no longer has check_pipeline in $LIB_ADAPTER_FILE. Run git fetch, then try again"
+  jq -e "$VALID" <<<"$SETTING" >/dev/null 2>&1 || none "check_pipeline in $LIB_ADAPTER_FILE on $DEV cannot be used: compare it with kit-docs/check-pipeline.md (a glob takes no {a,b}, [ab], ?, +, \\ or leading !)"
+  BASE="$(git merge-base "$TIP" "$SHA" 2>/dev/null)" && CHANGED="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" "$SHA")" \
+    || none "${SHA:0:$LIB_SHORT_SHA} cannot be compared with $DEV"
+}
+
+# driver: the code host's driver. A project's own driver is a file of the repository, so a branch could change its answer.
+driver() {
+  local name url
+  name="$(jq -r '.code_host.driver? // empty' <<<"$ADAPTER")"
+  if [ -z "$name" ]; then
+    url="$(git remote get-url "$LIB_ORIGIN" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    url="${url#*://}"; url="${url#*@}"; url="${url%%[:/]*}"
+    case "$url" in *github*) name=github ;; *gitlab*) name=gitlab ;; esac
+  fi
+  [[ -n "$name" && "$DRIVERS" == *" $name "* ]] || none "check_pipeline needs a project on GitHub or GitLab, with no code_host.driver of its own"
+  kit_tool "code-host-$name"
+}
+
+passed() {
+  local tool pipelines job globs needed=() verdict state text short="${1:-}"
+  live "$1"; short="${SHA:0:$LIB_SHORT_SHA}"
+  tool="$(driver)" || exit $?
+  pipelines="$("$tool" commit-pipelines "$SHA" 2>/dev/null)" && jq -e 'type == "array"' <<<"$pipelines" >/dev/null 2>&1 \
+    || none "the code host does not answer, so the pipeline of $short is not known. Try again later; a check on this computer would not count"
+  while IFS= read -r job; do
+    globs="$(jq -c '.when? // empty' <<<"$job" 2>/dev/null)"
+    [ -z "$globs" ] || matches "$CHANGED" "$globs" || continue
+    needed+=("$(jq -r 'if type == "string" then . else .name end' <<<"$job")")
+  done < <(jq -c '.jobs[]' <<<"$SETTING")
+  # shellcheck disable=SC2016  # jq variables
+  verdict="$(jq -rn --argjson all "$pipelines" --argjson setting "$SETTING" --argjson adapter "$ADAPTER" --arg dev "$DEV" --arg sha "$SHA" '
+    ([$setting.jobs[] | if type == "string" then . else .name end]) as $named
+    | ([$dev] + [$adapter.environments? | objects | .[] | objects | .branch | strings]) as $into
+    | [$all[] | select(.sha == $sha)] as $mine
+    | [$mine[] | select(.fork | not) | select(.source == "branch"
+        or (.source == "request" and (.targets | length) > 0 and (.targets - $into) == [] and (.retargeted | not)))] as $own
+    # On GitHub each workflow is a pipeline: only those with a job of the setting count, and one that broke before it had any.
+    | [$own[] | select(.whole or (.jobs | length) == 0 or any(.jobs[]; .name | IN($named[])) or ($ARGS.positional | length) == 0)] as $count
+    | ($count | map(select(.state == "failed")) | first) as $failed
+    | ($count | map(select(.state != "success" and .state != "failed")) | first) as $open
+    | ($count | first | .url // "") as $url
+    | if ($own | length) == 0 then
+        (if any($mine[]; .fork) then "none\tonly a fork has a pipeline of this commit, which proves nothing here. Open a request from a branch of this project"
+         elif any($mine[]; .retargeted) then "none\tits request got another target branch after the pipeline began. Start the pipeline again"
+         elif ($mine | length) > 0 then "none\tits pipeline belongs to a request that does not go into \($into | unique | join(" or "))"
+         else "none\tit has no pipeline yet. Push the branch and open its request (kit-bin/host/open-request), then wait for the pipeline" end)
+      elif $failed != null then "red\tits pipeline failed or was cancelled: \($failed.url)"
+      elif $open != null then
+        (if $open.state == "running" then "none\tits pipeline is not finished: \($open.url). Wait for it with kit-bin/host/cr-watch"
+         else "none\tits pipeline ended as \($open.state), which is no pass: \($open.url)" end)
+      else
+        ([$ARGS.positional[] | . as $name | [$count[].jobs[] | select(.name == $name) | .state] as $states
+          | select(($states | length) == 0 or any($states[]; . != "success"))
+          | {name: $name, state: (if ($states | length) == 0 then "missing" else ($states | map(select(. != "success")) | first) end)}] | first) as $bad
+        | if $bad != null then (if $bad.state == "failed" then "red" else "none" end) + "\tthe job \($bad.name) is needed for these changes and is \($bad.state) in the pipeline: \($url)"
+          elif ($count | length) == 0 then "none\tno pipeline of this commit has a job that check_pipeline names"
+          else "pass\t\($url)" end
+      end' --args ${needed[@]+"${needed[@]}"} 2>/dev/null)" || verdict=""
+  IFS=$'\t' read -r state text <<<"$verdict"
+  case "$state" in
+    pass) echo "$TOOL: $short passed in the pipeline: $text" ;;
+    red) red "$short did not pass: $text" ;;
+    none) none "$short has no pass: $text" ;;
+    *) none "the answer of the code host about $short cannot be read" ;;
+  esac
+}
+
+# edits REV: the paths REV changes that decide what the pipeline proves.
+edits() {
+  local globs path base_adapter head_adapter
+  live "$1"
+  globs="$(jq -c --argjson usual "$PIPELINE_FILES" '$usual + (.definition // [])' <<<"$SETTING")"
+  while IFS= read -r path; do
+    [ -n "$path" ] && [ "$path" != "$LIB_ADAPTER_FILE" ] && matches "$path" "$globs" && printf '%s\n' "$path"
+  done <<<"$CHANGED"
+  grep -Fxq "$LIB_ADAPTER_FILE" <<<"$CHANGED" || return 0
+  base_adapter="$(git cat-file blob "$BASE:$LIB_ADAPTER_FILE" 2>/dev/null)"; head_adapter="$(git cat-file blob "$SHA:$LIB_ADAPTER_FILE" 2>/dev/null)"
+  # Anything but a clean "the same" counts as a change.
+  [ "$(jq -n --argjson keys "$CHECK_KEYS" --argjson a "${base_adapter:-null}" --argjson b "${head_adapter:-null}" \
+    'all($keys[]; . as $k | $a[$k] == $b[$k])' 2>/dev/null)" = true ] || printf '%s\n' "$LIB_ADAPTER_FILE"
+  return 0
+}
+
+case "${1:-}" in
+  -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  passed|edits) [ $# -eq "$REV_ARGS" ] || usage; git rev-parse --git-dir >/dev/null 2>&1 || usage; "$1" "$2" ;;
+  setting|refused)
+    check_pipeline_on || exit "$EXIT_OFF"
+    adapter="$(check_pipeline_adapter)"
+    if [ "$1" = setting ]; then jq -c .check_pipeline <<<"$adapter"; exit; fi
+    # The adapter in use counts too: a branch may write its check another way.
+    { printf '%s\n' "$adapter"; config="$(project_config)"; [ -z "$config" ] || jq -c 'del(.check_pipeline)' "$config" 2>/dev/null; } \
+      | jq -cs 'map((.check | {dir: "", run: .}), (.parts? | objects | .[] | objects | {dir: (.path // ""), run: .check}),
+          (.check_pipeline | objects | .local | arrays | .[] | {dir: "", run: .}))
+        | map(select((.run | type) == "string" and (.run | test("\\S")) and (.dir | type) == "string")) | unique | .[]' ;;
+  *) usage ;;
+esac

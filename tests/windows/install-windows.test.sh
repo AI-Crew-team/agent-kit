@@ -213,8 +213,10 @@ ps_hook() {
   local run_dir=bin; [ "$tool" != codex ] || run_dir="kit-bin"
   case "$(slashed "${words[RUN_AT]}")" in C:*/"$run_dir"/windows/run) ;; *) fail "$tool: RUN is ${words[RUN_AT]}" ;; esac
   case "$(slashed "${words[SCRIPT_AT]}")" in C:*hooks/command-guard/run.sh) ;; *) fail "$tool: SCRIPT is ${words[SCRIPT_AT]}" ;; esac
+  # the quote in a variable: bash 3.2 keeps the backslash of an escaped one inside "${...}"
+  local quote="'"
   for w in "${words[@]}"; do
-    [[ "$w" != *\'* ]] || [[ "$cmd" == *"${w//\'/\'\'}"* ]] || fail "$tool: an apostrophe in a path is not doubled: $cmd"
+    [[ "$w" != *\'* ]] || [[ "$cmd" == *"${w//$quote/$quote$quote}"* ]] || fail "$tool: an apostrophe in a path is not doubled: $cmd"
   done
   local name=Bash; [ "$tool" != grok ] || name=run_terminal_command
   ans="$(AGENT_KIT_OS=windows bash "$(posix_of "${words[RUN_AT]}")" "$(posix_of "${words[SCRIPT_AT]}")" "$tool" <<<"$(guard_payload "$name" "$PUSH_MAIN")" 2>/dev/null)"

@@ -1,0 +1,2 @@
+# Suites that only the computer of the release can run: GitHub's Mac computers cannot (bin/release-gate, tests/macos/suites.sh).
+# The second column says why. Keep this list short: every suite on it costs the owner's laptop its time at each release.

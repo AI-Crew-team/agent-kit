@@ -214,7 +214,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_ANTIGRAVITY_GUARD=agent-kit-guard LIB_ANTIGRAVITY_GUARD_LEGACY_RUN=hooks/agy-guard/run.sh
   # The guard Codex, Grok and Antigravity run before a tool call, the kit hooks it runs, and the time limit its header asks for.
   # shellcheck disable=SC2034  # read by install and doctor
-  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard bg-job temp-rm spec-guard"
+  readonly LIB_GUARD_RUN=hooks/command-guard/run.sh LIB_GUARD_HOOKS="command-guard agy-guard merge-word push-guard kill-guard check-guard bg-job temp-rm spec-guard"
   # shellcheck disable=SC2034
   readonly LIB_GUARD_LIMIT_S=60
   # The kit hooks of those three tools that are no guard: their scripts, and their members in Antigravity.
@@ -329,6 +329,7 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_SAMPLE_THEN_RUN="( $LIB_SAMPLE_START_SH ) >>\"\$2\" 2>/dev/null; exec sh -c \"\$3\""
   readonly LIB_CHECK_POLICY=1
   readonly LIB_KEY_CHECK_INPUTS=check_inputs
+  readonly LIB_PIPELINE_TOOL=check-pipeline
   readonly LIB_PASS_STATE_DIR=agent-kit
   readonly LIB_PASS_CHECKS_DIR=checks
   readonly LIB_PASS_LEDGER_TOOL=check-ledger
@@ -618,7 +619,7 @@ release_check() {   # release_check RELEASE-DIR
 # with this before it becomes part of a path.
 tag_name() {   # tag_name TEXT
   case "$1" in v[0-9]*) ;; *) return 1 ;; esac
-  case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  plain_name "$1"
 }
 
 # Compares two tags like v1.10.0 and v1.9.0-rc1 by version: prints -1, 0 or 1 (A older, same, newer).
@@ -1405,10 +1406,81 @@ check_own_pass_valid() {
   [ "$base" = "$tip" ] || [ "$(check_commit_identity "$base")" = "$there" ]
 }
 
-# check_pass_valid REV: exit 0 when REV has a valid recorded pass of the declared check: under the identity of this folder,
-# else under REV's own (check_own_pass_valid). No declared check, or an unreadable one: exit 1.
+# The pipeline as the check. A project whose agent-kit.json has `check_pipeline` (docs/check-pipeline.md) lets its pipeline
+# decide: a recorded pass on this computer proves nothing there, and the full check is not started here.
+
+# check_pipeline_dev_refs: the remote-tracking ref of the development branch. The adapter on origin's default branch names it when
+# it has one, else private/agent-kit.json of the main folder when it or the branch it names has `check_pipeline`, so that a branch cannot point the kit at another one by its own
+# edit. With neither, every branch of origin whose own adapter names that branch counts, those with `check_pipeline` first and
+# alone: a pushed branch can add itself, never take the real one away. More than one line: nobody can tell which it is.
+check_pipeline_dev_refs() {
+  local json ref common blob branch branches with="" without=""
+  for ref in "${LIB_ORIGIN_REFS}HEAD" "$LIB_ORIGIN_REFS$LIB_DEFAULT_BRANCH"; do
+    json="$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)" || continue
+    printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" <<<"$json" 2>/dev/null)"
+    return 0
+  done
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  json="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
+  if [ -n "$common" ] && [ -f "$json" ]; then
+    ref="$LIB_ORIGIN_REFS$(jq -r --arg d "$LIB_DEFAULT_BRANCH" "$LIB_KEY_DEV_BRANCH // \$d" "$json" 2>/dev/null)"
+    # A file that only this computer has may switch the setting on, never off.
+    for blob in "$(cat "$json")" "$(GIT_NO_LAZY_FETCH=1 git cat-file blob "$ref:$LIB_ADAPTER_FILE" 2>/dev/null)"; do
+      if jq -e '.check_pipeline != null' <<<"$blob" >/dev/null 2>&1; then printf '%s\n' "$ref"; return 0; fi
+    done
+  fi
+  # Each different adapter on origin once, with the branches that hold it.
+  branches="$(git for-each-ref --format="%(refname):$LIB_ADAPTER_FILE" "$LIB_ORIGIN_REFS" 2>/dev/null | while IFS= read -r ref; do printf '%s %s\n' "$ref" "$ref"; done \
+    | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype) %(rest)' 2>/dev/null | grep ' blob ')" || branches=""
+  while IFS= read -r blob; do
+    [ -n "$blob" ] || continue
+    json="$(git cat-file blob "$blob" 2>/dev/null)"
+    branch="$(jq -r "$LIB_KEY_DEV_BRANCH // empty" <<<"$json" 2>/dev/null)"
+    [ -n "$branch" ] && grep -Fxq "$blob blob $LIB_ORIGIN_REFS$branch:$LIB_ADAPTER_FILE" <<<"$branches" || continue
+    if jq -e '.check_pipeline != null' <<<"$json" >/dev/null 2>&1; then with+="$LIB_ORIGIN_REFS$branch"$'\n'; else without+="$LIB_ORIGIN_REFS$branch"$'\n'; fi
+  done < <(cut -d' ' -f1 <<<"$branches" | sort -u)
+  if [ -n "$with" ]; then printf '%s' "$with"; return 0; fi
+  if [ -n "$without" ]; then printf '%s' "$without"; return 0; fi
+  printf '%s%s\n' "$LIB_ORIGIN_REFS" "$(dev_branch)"
+}
+check_pipeline_dev_ref() { check_pipeline_dev_refs | head -n 1; }
+
+# check_pipeline_adapter: the adapter whose `check_pipeline` counts: the one committed on origin's development branch, as
+# last fetched, so a branch, an edit here or $AGENT_KIT_PROJECT cannot drop or change the key. Only when none is committed
+# there, private/agent-kit.json of the main folder, which no branch holds; and without that one, the adapter in use when it
+# is outside the worktree.
+check_pipeline_adapter() {
+  local top config ref common
+  ref="$(check_pipeline_dev_ref)"
+  if GIT_NO_LAZY_FETCH=1 git cat-file -e "$ref:$LIB_ADAPTER_FILE" 2>/dev/null; then git cat-file blob "$ref:$LIB_ADAPTER_FILE"; return; fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  config="$(dirname "$common")/$LIB_PRIVATE_DIR/$LIB_ADAPTER_FILE"
+  [ -f "$config" ] || config="$(project_config)"
+  [ -n "$config" ] && [ "$config" != "$top/$LIB_ADAPTER_FILE" ] || return 1
+  cat "$config"
+}
+
+# check_pipeline_on: exit 0 when the project's pipeline is its check. A value that cannot be used counts as on: it never
+# passes (check-pipeline says why), and it never lets the full check start here.
+check_pipeline_on() {
+  local adapter
+  adapter="$(check_pipeline_adapter 2>/dev/null)" || return 1
+  jq -e '.check_pipeline != null' <<<"$adapter" >/dev/null 2>&1
+}
+
+# check_pass_valid REV: exit 0 when the project's full check passed on REV. Where the pipeline is the check, its state is
+# read live from the code host (check-pipeline passed) and CHECK_PASS_WHY gets its one line. Else REV needs a valid recorded
+# pass of the declared check: under the identity of this folder, else under REV's own (check_own_pass_valid). No declared
+# check, or an unreadable one: exit 1.
+# shellcheck disable=SC2034  # CHECK_PASS_WHY is read by the gates that source this file
 check_pass_valid() {
   local id
+  CHECK_PASS_WHY=""
+  if check_pipeline_on; then
+    CHECK_PASS_WHY="$("$(kit_tool "$LIB_PIPELINE_TOOL")" passed "$1" 2>&1)" || return 1
+    return 0
+  fi
   if id="$(check_identity)" && check_pass_for "$1" "$id"; then return 0; fi
   check_own_pass_valid "$1"
 }
@@ -1544,8 +1616,11 @@ main_worktree() {
   dirname "$common"
 }
 
+# plain_name TEXT: only letters, digits, `.`, `_` and `-`, or nothing. In a UTF-8 locale the bash 3.2 of macOS counts an
+# accented letter as A-Z, so the letters are read as C has them.
+plain_name() { local LC_ALL=C; case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac; }
 # valid_item_id ID: letters, digits, `.`, `_` and `-`, not starting with a dot.
-valid_item_id() { case "$1" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac; }
+valid_item_id() { case "$1" in '' | .*) return 1 ;; esac; plain_name "$1"; }
 
 # outcome_record PROJECT ITEM EVENT DATE COMMIT VIA [EXTRA-JSON]: appends one JSON line to the outcome log, in one write.
 outcome_record() {

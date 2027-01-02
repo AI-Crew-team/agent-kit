@@ -90,7 +90,8 @@ while [ $# -gt 0 ]; do
 done
 label="${label//$TAB/ }"; label="${label//$'\n'/ }"
 case "$grace" in '' | *[!0-9]*) die "--grace is a whole number of seconds" ;; esac
-case "$item" in *[!A-Za-z0-9._-]*) die "an item id is letters, digits, '.', '_' and '-'" ;; esac
+# as plain_name of lib.sh, which is not loaded here: the bash 3.2 of macOS counts an accented letter as A-Z in a UTF-8 locale
+(LC_ALL=C; case "$item" in *[!A-Za-z0-9._-]*) exit 1 ;; esac) || die "an item id is letters, digits, '.', '_' and '-'"
 [ -z "$item" ] || [ "$session" = 0 ] || die "give --item or --session, not both"
 if [ "$pending" = 1 ]; then { [ "$sub" = "$SUB_LIST" ] && [ "$session" = 1 ]; } || die "--pending belongs to list --session"; fi
 case "$sub" in

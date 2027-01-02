@@ -143,9 +143,23 @@ ask_problem() {
   fi
   git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$dir" fetch -q "$LIB_ORIGIN" 2>/dev/null || true
   git -C "$dir" cat-file -e "$head^{commit}" 2>/dev/null || { echo "$cr: its head ${head:0:$LIB_SHORT_SHA} is not in $dir. Next step, you: fetch it there, then run ask again"; return 0; }
+  # A request into another branch, such as an item's integration branch, is no landing: the request that takes that branch on is asked.
+  local into; into="$(jq -r "$KEY_BASE // empty" <<<"$snap")"
+  if (cd "$dir" && check_pipeline_on && { [ -z "$into" ] || [[ " $named " == *" $into "* || "$(check_pipeline_dev_ref)" == "$LIB_ORIGIN_REFS$into" ]]; }); then
+    local why; why="$(cd "$dir" && "$(kit_tool "$LIB_PIPELINE_TOOL")" passed "$head" 2>&1)" ||
+      { echo "$cr: ${why#*: }"; return 0; }
+  fi
   local_head="$(git -C "$dir" rev-parse --verify --quiet "$LIB_HEADS_PREFIX$branch")" || return 0
   git -C "$dir" merge-base --is-ancestor "$local_head" "$head" 2>/dev/null ||
     echo "$cr: the branch $branch holds commits here that the request does not. Next step, you: push them, then run ask again"
+}
+
+# pipeline_edits DIR HEAD: what the owner has to know before a yes, when the change edits the pipeline that checks it.
+pipeline_edits() {
+  local edits
+  (cd "$1" && check_pipeline_on) || return 0
+  edits="$(cd "$1" && "$(kit_tool "$LIB_PIPELINE_TOOL")" edits "$2" 2>/dev/null)" || edits="what cannot be told"
+  [ -z "$edits" ] || printf ' (it edits the pipeline that checks it: %s)' "$(paste -sd' ' - <<<"$edits" | tr -d '<>[]`?~*|"')"
 }
 
 # ask ARGS...: see the header. Every request is checked before any is recorded.
@@ -167,6 +181,7 @@ ask() {
     # The text is part of the question the hook reads: no markup and no second question may come from a title.
     outcome="$(tr '\n' ' ' <<<"$outcome" | tr -d '<>[]`?~*|"' | cut -c "1-$OUTCOME_CHARS")"
     outcome="${outcome%"${outcome##*[![:space:]]}"}"
+    outcome+="$(pipeline_edits "$dir" "$(jq -r "$KEY_HEAD" <<<"$snap")")"
     list+="$dir$ASK_SEP$(jq -r "$KEY_BRANCH" <<<"$snap")$ASK_SEP$(jq -r "$KEY_HEAD" <<<"$snap")$ASK_SEP$(jq -r "$KEY_BASE // empty" <<<"$snap")$ASK_SEP$(jq -r '.url // empty' <<<"$snap")$ASK_SEP$outcome"$'\n'
   done
   [ -z "$problems" ] || { printf 'code-host: ask: %s' "${problems//$'\n'/$'\n'code-host: ask: }" | sed '$d' >&2; exit "$EXIT_REFUSED"; }

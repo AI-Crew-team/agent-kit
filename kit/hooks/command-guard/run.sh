@@ -20,7 +20,7 @@
 #     files a writing call names, anchored at the tool's own settings folder where Claude's entry is anchored at its own,
 #     and so does each settings file of tools.json. A path is read as given, trimmed, with ~ and $HOME expanded, joined to
 #     the folder and with . and .. resolved. Only the values under a path key are paths, never other text of a call.
-#   - a land command or a merge of a pull or merge request (../merge-word), a push to a long-lived branch (../push-guard), a kill by name (../kill-guard), a job
+#   - a land command or a merge of a pull or merge request (../merge-word), a push to a long-lived branch (../push-guard), a kill by name (../kill-guard), the full check where the pipeline runs it (../check-guard), a job
 #     in the background (../bg-job) and a commit or request of an item whose spec is only here (../spec-guard). Each gets the Claude PreToolUse JSON for Bash. A land, a merge or a push of the dev branch
 #     passes when the owner's latest message in the session approves it, by the rules of Claude Code: owner_transcript hands the
 #     two guards what the owner typed. A session where nothing proves who typed is refused all three,
@@ -72,7 +72,7 @@ readonly WRITES_MARK=$'\x1e'
 readonly CLAUDE_AGENT=subagent
 readonly NEWLINE=$'\n'
 readonly MAPS_DIR=maps
-readonly GUARDS="merge-word push-guard kill-guard bg-job spec-guard"
+readonly GUARDS="merge-word push-guard kill-guard check-guard bg-job spec-guard"
 readonly SHAPE_NESTED=nested
 readonly PUSH_GUARD=push-guard
 readonly TEMP_RM=temp-rm
@@ -251,7 +251,10 @@ check() {
   [ -n "$request" ] || return 0
   local cmd cwd session_cwd session transcript subagent edit truncated bytes
   local nul
-  fields="$(jq -r '[.session_id, .transcript, .subagent, .edit, .truncated, (.command | utf8bytelength), (.command | explode | index(0) != null), .session_cwd, .cwd, .command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
+  # A command over the limit is not handed on: bash 3.2 alone can need the whole deadline to read a megabyte, and the
+  # answer would say "too slow" where it means "too long".
+  fields="$(jq -r --argjson max "$MAX_COMMAND_BYTES" '(.command | utf8bytelength) as $bytes | (if $bytes > $max then "" else .command end) as $command
+    | [.session_id, .transcript, .subagent, .edit, .truncated, $bytes, ($command | explode | index(0) != null), .session_cwd, .cwd, $command] | map(tostring) | join("\u001f")' <<<"$request")" || exit 1
   IFS="$UNIT_SEP" read -r -d '' session transcript subagent edit truncated bytes nul session_cwd cwd cmd <<<"$fields"
   cmd="${cmd%$'\n'}"
   if [ "$truncated" = true ] || [ "$bytes" -gt "$MAX_COMMAND_BYTES" ]; then

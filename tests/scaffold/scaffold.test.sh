@@ -53,7 +53,7 @@ readonly GIT_EXEC_MODE=100755
 readonly WIDTH_FIRST=1280
 readonly WANT_STACK_CHECK_RUNS=2
 readonly WANT_INSTALL_RUNS=2
-readonly WANT_LABELS=16
+readonly WANT_LABELS=14
 readonly MOMENT_NUMBER=3
 readonly WANT_DISTINCT_INSTRUCTIONS=5
 readonly WANT_MOMENT_KEYS=10
@@ -510,7 +510,7 @@ is "D3: a second --create-remote runs create no more" 1 "$(nlines "$(ghlog rich)
 # D3: --tracker-setup runs the setup once
 sc rich --answers "$A" --tracker-setup
 check "D3: --tracker-setup" 0 "$rc"
-is "D3: setup-labels created the sixteen labels" "$WANT_LABELS" "$(nlines "$(ghlog rich)" '^label create ')"
+is "D3: setup-labels created the fourteen labels" "$WANT_LABELS" "$(nlines "$(ghlog rich)" '^label create ')"
 yes_ "D3: tracker-setup is recorded" jq -e '.steps | index("tracker-setup") != null' "$P/private/scaffold-state.json"
 sc rich --answers "$A" --tracker-setup
 check "D3: --tracker-setup again" 0 "$rc"
@@ -1180,7 +1180,7 @@ contains "never: the Writes line says never" never "$(grep -i 'writes' <<<"$tt" 
 lacks "never: the section does not say agents write to the tracker themselves" "write to the tracker themselves" "$tt"
 contains "never: an owner: moment's text is in the section (In Review)" "In Review" "$tt"
 contains "never: an owner: moment's text is in the section (Shipped)" "Shipped" "$tt"
-for w in dev-testing ready-for-release; do lacks "never: null moments leave no line ($w)" "$w" "$tt"; done
+for w in merged dev-testing ready-for-release; do lacks "never: null moments leave no line ($w)" "$w" "$tt"; done
 agents_check nmom
 }
 t_new_ask() {

@@ -3,7 +3,7 @@
 # The workflow runs of GitHub for bin/release: look for one, start one, wait for it.
 readonly BRANCH_MAIN=main
 readonly EVENT_PUSH=push EVENT_DISPATCH=workflow_dispatch
-readonly LINUX_WORKFLOW=linux.yml WINDOWS_WORKFLOW=windows.yml PUBLISHED_WORKFLOW=published.yml
+readonly LINUX_WORKFLOW=linux.yml MACOS_WORKFLOW=macos.yml WINDOWS_WORKFLOW=windows.yml PUBLISHED_WORKFLOW=published.yml
 readonly FROM_REPOSITORY=repository FROM_RELEASE=release
 readonly RUN_LIMIT=100
 # list_runs and ensure_run each name three arguments before the ones they pass on.

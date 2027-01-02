@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -ge 1 ] && [ $# -le "$MAX_ARGS" ] && [ -n "$1" ] || { echo "$USAGE" >&2; exit "$EXIT_USAGE"; }
 n="${1#\#}"
-case "$n" in '' | .* | *[!A-Za-z0-9._-]*) echo "landed-refs: '$1' is not an item id (letters, digits, '.', '_' and '-')" >&2; exit "$EXIT_USAGE" ;; esac
+valid_item_id "$n" || { echo "landed-refs: '$1' is not an item id (letters, digits, '.', '_' and '-')" >&2; exit "$EXIT_USAGE"; }
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "landed-refs: not in a git worktree" >&2; exit "$EXIT_USAGE"; }
 dev="$(project_key "$DEV_BRANCH_KEY")"; dev="${dev:-$DEFAULT_BRANCH}"
 prod="$(project_key "$PROD_BRANCH_KEY")"; prod="${prod:-$DEFAULT_BRANCH}"

@@ -66,10 +66,12 @@ want=0; PATH="$clean_path" jq -n 'error("x")' >/dev/null 2>&1 || want=$?
 check "an error keeps jq's code" "$want" "$rc"
 jq . "$d/nothing.json" >/dev/null 2>&1; [ $? != 0 ] || fail "a missing file exits 0"
 
-# A plain unix jq and no cygpath: paths pass unchanged.
-unix_jq="$(PATH="$clean_path" command -v jq)"
+# A plain unix jq and no cygpath: paths pass unchanged. bash 3.2 remembers the shim as jq even under another PATH, and the
+# shim would start itself without end, so the lookups forget what they know.
+without_shims() { (PATH="$clean_path"; hash -r; command -v "$1"); }
+unix_jq="$(without_shims jq)"
 got="$(PATH="$shims:$clean_path" AGENT_KIT_JQ="$unix_jq" jq .a "$d/one.json" 2>&1)"
-command -v cygpath >/dev/null 2>&1 && ! PATH="$clean_path" command -v cygpath >/dev/null 2>&1 && is "unix jq, no cygpath" '"x"' "$got"
+command -v cygpath >/dev/null 2>&1 && ! without_shims cygpath >/dev/null 2>&1 && is "unix jq, no cygpath" '"x"' "$got"
 
 # shasum without a real one: shaNsum.
 mkdir -p "$tmp/sums"

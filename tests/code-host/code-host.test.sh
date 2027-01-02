@@ -143,7 +143,9 @@ reset() { rm -rf "$tmp/fake"; mkdir -p "$tmp/fake"; : >"$tmp/fake/calls"; export
   printf '[]' >"$FAKE/discussions.json"; printf '[]' >"$FAKE/jobs.json"; }
 # mr STATUS [EXTRA]: a merge request whose head pipeline is on the head
 readonly MR_DESCRIPTION="A made-up description of the change"
-mr() { jq -nc --arg s "$1" --arg h "$HEAD" --argjson extra "${2:-{\}}" --argjson pl "$PIPELINE" --argjson iid "$IID" \
+# bash 3.2 keeps the backslash of "${2:-{\}}", so the empty object has a name
+readonly NO_EXTRA='{}'
+mr() { jq -nc --arg s "$1" --arg h "$HEAD" --argjson extra "${2:-$NO_EXTRA}" --argjson pl "$PIPELINE" --argjson iid "$IID" \
   --arg url "$MR_URL" --arg ref "$MR_REF" --arg desc "$MR_DESCRIPTION" '{
   iid: $iid, state: "opened", draft: false, title: "Add x", description: $desc, target_branch: "main", source_branch: "fast/x", sha: $h,
   detailed_merge_status: $s, merge_when_pipeline_succeeds: false, merge_commit_sha: null, squash_commit_sha: null,
@@ -287,7 +289,7 @@ reset; printf '{"title":"Bug","description":"It breaks","web_url":"https://i","s
 contains "gitlab: item" 'Bug|It breaks|https://i|open' "$(cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.title)|\(.body)|\(.url)|\(.state)"')"
 # gl_item AUTHOR [EXTRA]: what `item` says about who wrote it, as "author written_by"; the signed-in account is "me"
 gl_item() {
-  jq -n --arg a "$1" --arg t "$T_1000" --argjson extra "${2:-{\}}" '{title: "Bug", description: "It breaks", web_url: "https://i", state: "opened",
+  jq -n --arg a "$1" --arg t "$T_1000" --argjson extra "${2:-$NO_EXTRA}" '{title: "Bug", description: "It breaks", web_url: "https://i", state: "opened",
     author: (if $a == "" then null else {username: $a} end), created_at: $t, updated_at: $t} + $extra' >"$FAKE/issue.json"
   (cd "$R" && "$ch" item "$ITEM" | jq -r '"\(.author) \(.written_by)"')
 }

@@ -32,6 +32,8 @@ FILE_MODE = "100644"
 NONE = "none"
 NOTHING = "nothing"
 DEFAULT = "default"
+COMMA = ", "
+MANY_FOLDERS = "more than one folder for {item}: {folders}"
 LIST_INDEX = ("ls-files", "-s", "-z", "--")
 LIST_TREE, SEP = ("ls-tree", "-r", "-z", "--full-tree"), "--"
 READ_BLOB = ("cat-file", "blob")
@@ -364,7 +366,8 @@ def find_folder(item, rev):
     if not matches:
         refuse(f"no folder {ROOT}/{item}-<slug> at {rev}")
     if len(matches) > 1:
-        refuse(f"more than one folder for {item}: {', '.join(sorted(folder for folder, _ in matches))}")
+        folders = COMMA.join(sorted(folder for folder, _ in matches))
+        refuse(MANY_FOLDERS.format(item=item, folders=folders))
     folder, files = matches[0]
     base = posixpath.basename(folder)
     if not base.startswith(prefix) or not SLUG_RE.fullmatch(base[len(prefix):]):

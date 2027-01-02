@@ -207,7 +207,7 @@ readonly BUCKET_FAIL=fail
 readonly BUCKET_PENDING=pending
 readonly KEY_CHECK=.check
 # The adapter keys that decide what counts as a pass: a request that changes one is left to the owner.
-readonly OWNER_KEYS='["check","check_passed","check_inputs"]'
+readonly OWNER_KEYS='["check","check_passed","check_inputs","check_pipeline"]'
 readonly STATE_SUBDIR=agent-kit
 readonly PLAYTEST_FILE=playtest.md
 readonly CODE_HOST=code-host
@@ -458,6 +458,16 @@ settings_wait() {
   return 1
 }
 
+# pipeline_wait: returns 1 with WAIT set when R_HEAD edits the pipeline that checks it: a green run of it then proves only
+# what the edit left in, so a person looks.
+pipeline_wait() {
+  local edits
+  edits="$("$(kit_tool "$LIB_PIPELINE_TOOL")" edits "$R_HEAD" 2>/dev/null)" || { WAIT="what it changes in the pipeline cannot be told; the owner's merge takes it"; return 1; }
+  [ -n "$edits" ] || return 0
+  WAIT="it changes the pipeline that checks it ($(paste -sd, - <<<"$edits" | sed 's/,/, /g')); the owner's merge takes it"
+  return 1
+}
+
 # after_wait: asks may-merge about R_ITEM's `After:` line; returns 1 with WAIT set. A wait for another item clears by itself,
 # so it is silent; a line it cannot use needs a person, so it counts as stuck.
 after_wait() {
@@ -515,7 +525,12 @@ evaluate() {
   name="$(jq -r --arg b "$BUCKET_PENDING" '[.checks[]? | select(.bucket == $b) | .name][0] // empty' <<<"$snap")"
   [ -z "$name" ] || { WAIT="pending check $name"; R_SILENT=1; return 1; }
   [ -n "$NOW_CR" ] || settings_wait || return 1
-  if [ "$(jq -r '(.checks // []) | length' <<<"$snap")" -eq 0 ]; then
+  if check_pipeline_on; then
+    # The setting decides which jobs count, so a green request can still lack one.
+    check_pass_valid "$R_HEAD" || { WAIT="${CHECK_PASS_WHY#*: }"; return 1; }
+    [ -n "$NOW_CR" ] || pipeline_wait || return 1
+  fi
+  if [ "$(jq -r '(.checks // []) | length' <<<"$snap")" -eq 0 ] && ! check_pipeline_on; then
     if [ -z "$(project_key "$KEY_CHECK")" ] || ! check_pass_valid "$R_HEAD"; then
       WAIT="the host shows no check and ${R_HEAD:0:$LIB_SHORT_SHA} has no recorded local pass (the adapter needs a check key; run kit-bin/checks/check-commit on it)"; return 1
     fi

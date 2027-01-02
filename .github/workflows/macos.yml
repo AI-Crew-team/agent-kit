@@ -1,0 +1,39 @@
+# Runs the suites that need a Mac (tests/macos/suites.sh names them) on GitHub's Mac computers, so that a release does not have to
+# run them on the owner's. It runs for branches with macos in the name, and by hand; bin/release starts it on main. Only
+# standard runners: they are free for a public repository, and at most five run at a time. The runner has no secrets, and the
+# token can only read.
+name: macos
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**macos**']
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  suites:
+    name: suites macos ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: The tools the suites need
+        run: tests/macos/setup.sh "$HOME/kit-tools"
+      - name: One part of the suites
+        env:
+          # some suites ask the real gh about its flags
+          GH_TOKEN: ${{ github.token }}
+        run: tests/macos/suites.sh run "$HOME/kit-tools" "${{ matrix.part }}"

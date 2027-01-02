@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# The narrow run of a project whose pipeline is its full check (docs/check-pipeline.md): only the commands of
+# `check_pipeline.focused` whose `paths` match a file changed since BASE, each given those files.
+# Usage: kit/bin/checks/check-changed REV --base REF [--need] [--recorded]
+#   REV must be HEAD of this worktree and the tree clean (exit 2). The changed files are those that differ between HEAD and
+#   its merge base with REF, without deleted ones. An entry's command runs with `sh -c` in its `dir` (default: the top folder),
+#   with {files} replaced by the files that match, and {dirs} by their folders, as ./FOLDER, both seen from `dir`.
+#   How it differs from a full check, in code: a command must take {files} or {dirs} as a word of its own, so it only ever
+#   gets what changed; one that holds the project's `check`, a part's `check` or a name under `local` is refused (exit 2);
+#   and all of them together are stopped after AGENT_KIT_FOCUSED_LIMIT seconds (default 600, and never more).
+#   The entries come from the adapter on the development branch, like the whole setting.
+#   They run under the same one-at-a-time lock as the full check. A pass is recorded for these files, this tree and these
+#   commands at <git common dir>/agent-kit/focused/, and counts for a week: it is the proof test-first and the slice merge
+#   ask for. It never counts as a pass of the full check.
+#   --recorded   run nothing: exit 0 when that pass is recorded, else 1
+#   --need       exit 2 when no entry matches a changed file (test-first --red: nothing ran, so nothing is proven). Without it
+#                that is a pass, and the files that no entry covers are named.
+# Exit 0 passed, 1 a command failed, 2 nothing was proven (usage, a setting that cannot be used, the limit, no lock,
+#   commands that passed and left the tree changed).
+set -uo pipefail
+# shellcheck source=../lib.sh
+source "$(dirname "$0")/../lib.sh"
+readonly TOOL=check-changed EXIT_USAGE=2 HELP_LINES='2,19p' OPTION_WORDS=2
+readonly FOCUSED_DIR=agent-kit/focused FOCUSED_POLICY=1 FOCUSED_LIMIT=600
+readonly FILES_WORD='{files}' DIRS_WORD='{dirs}'
+die() { echo "$TOOL: $*" >&2; exit "$EXIT_USAGE"; }
+# filled TEXT WORD VALUE: TEXT with VALUE for each WORD. No pattern substitution: bash 5.2 reads an & in VALUE there.
+filled() {
+  local rest="$1" done=""
+  while [[ "$rest" == *" $2 "* ]]; do done+="${rest%%" $2 "*} $3 "; rest=" ${rest#*" $2 "}"; done
+  printf '%s' "$done$rest"
+}
+
+rev="" base="" need=0 recorded=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --base) [ $# -ge "$OPTION_WORDS" ] || die "--base needs a ref"; base="$2"; shift "$OPTION_WORDS" ;;
+    --need) need=1; shift ;;
+    --recorded) recorded=1; shift ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$rev" ] || die "one commit, please"; rev="$1"; shift ;;
+  esac
+done
+[ -n "$rev" ] && [ -n "$base" ] || die "usage: $TOOL REV --base REF [--need] [--recorded]"
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree"
+head="$(git rev-parse --verify --quiet "$rev^{commit}")" || die "$rev is not a commit here"
+from="$(git merge-base "$base" "$head" 2>/dev/null)" || die "$base and $rev have no common commit"
+setting="$("$(kit_tool "$LIB_PIPELINE_TOOL")" setting)" || die "the pipeline is not the check of this project: run kit-bin/checks/check-commit"
+jq -e '(.focused // []) | type == "array" and all(.[]; (.paths | type) == "array" and (.run | type) == "string" and (.run | test("\\S")))' <<<"$setting" >/dev/null 2>&1 \
+  || die "check_pipeline.focused cannot be used: compare it with kit-docs/check-pipeline.md"
+refused="$("$(kit_tool "$LIB_PIPELINE_TOOL")" refused)"
+
+files=()
+while IFS= read -r -d '' file; do files+=("$file"); done < <(git diff --name-only --no-renames --diff-filter=d -z "$from" "$head")
+commands=() covered=" " uncovered=""
+entries="$(jq '(.focused // []) | length' <<<"$setting")"
+for ((i = 0; i < entries; i++)); do
+  run="$(jq -r --argjson i "$i" '.focused[$i].run' <<<"$setting")"
+  dir="$(jq -r --argjson i "$i" '.focused[$i].dir // "" | rtrimstr("/")' <<<"$setting")"
+  [[ " $run " == *" $FILES_WORD "* || " $run " == *" $DIRS_WORD "* ]] || die "the focused command \`$run\` takes no $FILES_WORD or $DIRS_WORD as a word of its own, so it would not be a narrow run"
+  hit="$(FC_CMD="$run" FC_DIR="$top/$dir" FC_ROOT="$top" FC_FULL="$refused" perl "$(kit_tool full-check.pl)" match)" || die "the focused command \`$run\` cannot be read"
+  [ -z "$hit" ] || die "the focused command \`$run\` runs the full check \`$hit\`"
+  patterns=()
+  while IFS= read -r glob; do patterns+=("$(glob_to_regex "$glob")"); done < <(jq -r --argjson i "$i" '.focused[$i].paths[]' <<<"$setting")
+  names="" folders="" seen=$'\n'
+  for n in ${files[@]+"${!files[@]}"}; do
+    file="${files[$n]}"; hit=""
+    for pattern in "${patterns[@]}"; do [[ ! "$file" =~ $pattern ]] || { hit=1; break; }; done
+    [ -n "$hit" ] || continue
+    covered+="$n "
+    if [ -n "$dir" ]; then [[ "$file" == "$dir"/* ]] || die "$file is not in the dir $dir of its focused entry"; file="${file#"$dir"/}"; fi
+    case "$file" in -*) file="./$file" ;; esac
+    names+=" $(shell_quoted "$file")"
+    case "$file" in */*) folder="./${file%/*}" ;; *) folder=. ;; esac
+    [[ "$seen" == *$'\n'"$folder"$'\n'* ]] || { seen+="$folder"$'\n'; folders+=" $(shell_quoted "$folder")"; }
+  done
+  [ -n "$names" ] || continue
+  run="$(filled " $run " "$DIRS_WORD" "$folders")"
+  hit="$(FC_CHANGED=1 FC_CMD="$run" FC_DIR="$top/$dir" FC_ROOT="$top" FC_FULL="$refused" perl "$(kit_tool full-check.pl)" match)" || die "the focused command \`$run\` cannot be read"
+  [ -z "$hit" ] || die "with the folders of these files the focused command runs the full check \`$hit\`:$run. Let it take $FILES_WORD"
+  run="$(filled "$run" "$FILES_WORD" "$names")"
+  commands+=("(cd $(shell_quoted "./$dir") && $run
+)")
+done
+for n in ${files[@]+"${!files[@]}"}; do [[ "$covered" == *" $n "* ]] || uncovered+="${uncovered:+, }${files[$n]}"; done
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+key="$(printf '%s\n' "$FOCUSED_POLICY" "$(uname -sm)" "$(git rev-parse "$head^{tree}")" ${commands[@]+"${commands[@]}"} | shasum -a "$LIB_SHA_BITS" | cut -d' ' -f1)"
+record="$common/$FOCUSED_DIR/$key"
+is_recorded() { [ -s "$record" ] && check_epoch_fresh "$(cat "$record")"; }
+if [ "${#commands[@]}" -eq 0 ]; then
+  [ "$need" -eq 0 ] || die "no entry of check_pipeline.focused covers a file changed since ${from:0:$LIB_SHORT_SHA}: ${uncovered:-none changed}"
+  [ "$recorded" -eq 1 ] || echo "$TOOL: no focused command covers this change (${uncovered:-nothing changed}); the pipeline of the request checks it"
+  exit 0
+fi
+if is_recorded; then [ "$recorded" -eq 1 ] || echo "$TOOL: ${head:0:$LIB_SHORT_SHA} passed its focused commands before"; exit 0; fi
+[ "$recorded" -eq 0 ] || exit 1
+[ "$(git rev-parse HEAD)" = "$head" ] || die "HEAD is not $rev; check out that commit first"
+tree_clean || die "the tree is not clean (untracked files count); commit or remove the changes first"
+[ -z "$uncovered" ] || echo "$TOOL: no focused command covers $uncovered; the pipeline of the request checks them"
+limit="${AGENT_KIT_FOCUSED_LIMIT:-$FOCUSED_LIMIT}"
+[[ "$limit" =~ ^[1-9][0-9]*$ ]] && [ "$limit" -le "$FOCUSED_LIMIT" ] || limit="$FOCUSED_LIMIT"
+text="$(printf '%s || rc=1\n' "${commands[@]}")"
+cd "$top" || exit "$EXIT_USAGE"
+AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$limit" check_lock_run "rc=0
+$text
+exit \$rc"; rc=$?
+if [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_RUN_LIMIT" ]; then die "the focused commands were stopped after $limit seconds: they are wider than a narrow run. Nothing was proven"; fi
+[ "$LIB_LOCK_FAILED" -eq 0 ] || exit "$EXIT_USAGE"
+if [ "$rc" -ne 0 ]; then echo "$TOOL: a focused command failed on ${head:0:$LIB_SHORT_SHA}" >&2; exit 1; fi
+[ "$(git rev-parse HEAD)" = "$head" ] && tree_clean || { echo "$TOOL: the tree changed while the commands ran; no pass recorded. A command that leaves files behind needs them ignored or removed" >&2; exit "$EXIT_USAGE"; }
+mkdir -p "$(dirname "$record")" && printf '%s\n' "${AGENT_KIT_LEDGER_NOW:-$(date +%s)}" >"$record.$$" && mv -f "$record.$$" "$record" || die "the pass could not be recorded"
+echo "$TOOL: ${head:0:$LIB_SHORT_SHA} passed its focused commands"

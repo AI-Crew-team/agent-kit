@@ -22,7 +22,7 @@ Verdict: merge
 
 - it is merged into the integration branch, in build order;
 - its head is the reviewed one, with no open thread and no change requested;
-- its checks passed on the host. A host without checks needs a pass on this machine from `kit-bin/checks/check-commit HEAD_COMMIT`.
+- its checks passed on the host. A host without checks needs a pass on this machine from `kit-bin/checks/check-commit HEAD_COMMIT`, except where the pipeline is the check ([check-pipeline.md](check-pipeline.md)): there the pipeline of the item's own request decides, on its final head.
 
 It then writes the review file that `/playtest` reads, unless one is there. A slice you leave out of the command was built on this machine, and its last local review must say `Verdict: merge`. A slice that `kit-bin/slices/slice-run` built is such a slice: its reviews are the `review-N.md` files of its slice folder. A verdict the autoloop accepted (`Verdict: merge (autoloop: ...)`) does not count for a shared item.
 

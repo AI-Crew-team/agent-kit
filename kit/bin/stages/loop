@@ -131,6 +131,7 @@ readonly SLICE_LABEL="Slice branch: "
 readonly NOT_READY_LINE="verdict: not ready"
 readonly STAGE_READY=ready
 readonly STAGE_PLAYTEST=playtest
+readonly STAT_MTIME=9   # the time of the last change, in perl's stat
 readonly STAGE_BUILD=build
 readonly SESSION_STAGE=stage
 readonly SESSION_CRITIC=critic
@@ -226,7 +227,7 @@ done
 [ -n "$n" ] || die "$USAGE"
 [ -n "$t3_provider" ] && [ -z "$t3_model" ] && die "--t3-provider and --t3-model come together: --t3-model is missing"
 [ -z "$t3_provider" ] && [ -n "$t3_model" ] && die "--t3-provider and --t3-model come together: --t3-provider is missing"
-case "$n" in .* | *[!A-Za-z0-9._-]*) die "'$n' is not an item id (letters, digits, '.', '_' and '-')" ;; esac
+[ -z "$n" ] || valid_item_id "$n" || die "'$n' is not an item id (letters, digits, '.', '_' and '-')"
 if [ "$provider" = codex ]; then
   agent_command="${AGENT_KIT_LOOP_CODEX:-codex}"
   agent_command="$(command -v -- "$agent_command")" || die "codex executable not found"
@@ -346,6 +347,15 @@ end_failed() { note_end_failed "$main" "$child_sid"; }
 stopped_by_person() { note_stopped "$1"; }
 # --- end of the Lanify connector
 
+# is_newer A B: A was written after B, compared below one second: the bash 3.2 of macOS looks at whole seconds only, so a
+# file written in the second in which its session started read as an old one. A perl without Time::HiRes leaves it to bash.
+is_newer() {
+  local rc=0
+  MTIME="$STAT_MTIME" perl -MTime::HiRes=stat -e 'my ($new, $old) = map { [stat $_] } @ARGV;
+    exit(@$new && (!@$old || $new->[$ENV{MTIME}] > $old->[$ENV{MTIME}]) ? 0 : 1)' "$1" "$2" 2>/dev/null || rc=$?
+  case "$rc" in 0 | 1) return "$rc" ;; esac
+  [ "$1" -nt "$2" ]
+}
 # The integration branch of the handoff, and the stage the files on disk ask for.
 labelled() { awk -v label="$2" 'index($0, label) == 1 { v = substr($0, length(label) + 1); gsub(/^[ \t`]+|[ \t\r`]+$/, "", v); print v; exit }' "$1" 2>/dev/null; }   # labelled FILE LABEL
 integration_branch() { labelled "$H/$HANDOFF_FILE" "$INTEGRATION_LABEL"; }
@@ -360,14 +370,14 @@ merge_waits() { local o; o="$(cd "$main" && "$(kit_tool "$TOOL_MAY_MERGE")" "$H"
 # A playtest.md whose last Verdict line says `not ready` and that the handoff has not been rewritten since: the way back is /build.
 notready_pending() {
   [ -f "$H/$PLAYTEST_FILE" ] && [ -f "$H/$HANDOFF_FILE" ] || return 1
-  [ "$H/$HANDOFF_FILE" -nt "$H/$PLAYTEST_FILE" ] && return 1
+  ! is_newer "$H/$HANDOFF_FILE" "$H/$PLAYTEST_FILE" || return 1
   [ "$(awk '/^Verdict:/ { v = $0 } END { print v }' "$H/$PLAYTEST_FILE" | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:]]*$//')" = "$NOT_READY_LINE" ]
 }
 # build_progressed: the build session that just ended stopped between slices as /build may: it wrote build-progress.md, and a branch the
 # file names has a commit that no branch had when the session started. Without that commit a session that only rewrites the file would run again.
 build_progressed() {
   local f="$H/$PROGRESS_FILE" b tip
-  [ -f "$f" ] && [ "$f" -nt "$launch_mark" ] || return 1
+  [ -f "$f" ] && is_newer "$f" "$launch_mark" || return 1
   while IFS= read -r b; do
     tip="$(git -C "$main" rev-parse --verify --quiet "$HEADS_PREFIX$b^{commit}")" || continue
     [ -z "$({ echo "$tip"; cat "$tmp/$TIPS_FILE"; } | git -C "$main" rev-list --max-count=1 --stdin 2>/dev/null)" ] || return 0
@@ -836,7 +846,7 @@ while :; do
           elif [ ! -f "$H/$HANDOFF_FILE" ]; then reason="the build session ended without writing playtest-handoff.md"
           elif notready_pending; then reason="the build session ended without rewriting playtest-handoff.md after a not-ready playtest"; fi ;;
         "$STAGE_PLAYTEST")
-          if [ ! -f "$H/$PLAYTEST_FILE" ] || [ ! "$H/$PLAYTEST_FILE" -nt "$launch_mark" ]; then reason="the playtest session ended without writing playtest.md"
+          if [ ! -f "$H/$PLAYTEST_FILE" ] || ! is_newer "$H/$PLAYTEST_FILE" "$launch_mark"; then reason="the playtest session ended without writing playtest.md"
           elif ! is_ready; then
             v="$(awk '/^Verdict:/ { v = $0 } END { print v }' "$H/$PLAYTEST_FILE")"
             reason="playtest.md does not pass the land gate: ${v:-no Verdict line}"

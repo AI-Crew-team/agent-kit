@@ -106,7 +106,7 @@ pd="$(project_key "$PRIVATE_DIR_KEY")"; root="$main/${pd:-$DEFAULT_PRIVATE_DIR}"
 # value FILE KEY: the text after `KEY:` on the first line that starts with it, trimmed.
 value() { awk -v k="$2:" 'index($0, k) == 1 { v = substr($0, length(k) + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit }' "$1" 2>/dev/null; }
 # valid_id ID: letters, digits, `.`, `_` and `-`, not starting with a dot, and not the id that stands for no item.
-valid_id() { case "$1" in '' | "$NO_ITEM_ID" | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac; }
+valid_id() { [ "$1" != "$NO_ITEM_ID" ] && valid_item_id "$1"; }
 # in_list ID LIST...: ID is one of the words after it.
 in_list() { local x="$1"; shift; local y; for y in "$@"; do [ "$x" = "$y" ] && return 0; done; return 1; }
 # folder ID: the id's folder under features/, empty when none; returns 2 when several match (callers exit on it).
