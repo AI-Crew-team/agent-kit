@@ -113,6 +113,7 @@ These parts work in some tools only:
 | `round-limit`, `next-step`, `cleanup-handback`, `empty-search`, `session-sweep`, `watch` | Claude Code | Missing. The other [refusals](refusals.md) work in every tool |
 | `leftovers`: a session that released work does not end while its files are still there | All four. In Codex only after you trust its hook and the guard in `/hooks` | Antigravity cannot show you the list itself, so the agent tells you. Tested by us with each tool's own input, not yet in real Codex, Grok and Antigravity sessions |
 | The reminder that a folder's sessions do not show in Lanify | All four. In Codex only after you trust its hook in `/hooks`, in Grok only in a folder you trust | Not on Windows |
+| A session that opens a thread with a stage command for a task leaves that task's card in Lanify | All four (`thread-leave`). In Codex only after you trust its hook in `/hooks` | [What each tool gives the hook](#what-the-thread-leave-hook-reads) |
 | `temp-rm`: a recursive `rm` is refused however its options are written, and for temporary files the refusal names the command that removes them | All four, for Bash commands. In Codex and Grok only with [the check turned on](#turn-the-check-on) | A PowerShell command on Windows is refused by the list of blocked commands, without the hint |
 | `spec-guard`: no commit or request while a shared project's spec is only on your computer | All four, for `git commit`, `gh pr create` and `glab mr create`. In Codex and Grok only with [the check turned on](#turn-the-check-on). T3 Code's own button or tool for a request: Claude Code | A commit you type yourself, a script that commits, a git alias and `git push -o merge_request.create` pass, and so does a file that one command creates and adds by its folder (the request is still refused) |
 | The note that a project has no `feature_docs` setting, so specs stay on your computer | Claude Code, at the start of a session | `kit-bin/doctor --project` says it |
@@ -142,6 +143,19 @@ These parts work in some tools only:
 | Screens | Neon, else Sonnet | Needs the `agy` command for Neon | The same |
 | Review | Opus | Its own helpers | Needs the `claude` command. Without it the work stops and asks you |
 | Second review | Sol | Needs the `codex` command | The same. Without it Opus reviews alone |
+
+## What the thread-leave hook reads
+
+The hook runs after a tool call and reads the call from each tool's payload:
+
+| Tool | Call and arguments | Session id | A failed call |
+|---|---|---|---|
+| Claude Code | `tool_name` (`mcp__<server>__<tool>`), `tool_input` | `session_id` | `PostToolUseFailure`, which the hook is not registered for |
+| Codex | the same two; T3 Code's server is `t3_code` | `session_id` | `tool_response.isError` |
+| Grok | `tool_name` (`<server>__<tool>`), the arguments in `tool_input.tool_input` | `session_id` | `PostToolUseFailure` |
+| Antigravity | `toolCall.name` `call_mcp_tool`, with `ToolName` and `Arguments` in its `args` | `rootConversationId` | `error` is filled |
+
+The payloads were recorded from each tool with a local fake model and a stub `t3-code` server, and the installed hook command is tested with those shapes. All four tools were also run with the installed hook against the same stand-ins: each wrote the note, and a refused launch wrote none. Not checked: a run with a real model, the responses of the real T3 Code server, and Antigravity's other form of tool name (`mcp_<server>_<tool>`).
 
 ## Turn the check on
 

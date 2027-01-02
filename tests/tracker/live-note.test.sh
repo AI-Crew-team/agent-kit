@@ -174,6 +174,89 @@ nt end SUCCEEDED --task "$ITEM" --role Playtest,Build; is "both filters match" S
 fresh; nt role Build "$NUMBER"; nt end SUCCEEDED --task "$NUMBER"; is "a number in the task filter" SUCCEEDED "$(field "$JSON_END")"
 fresh; nt end SUCCEEDED --role Build; none "a role filter with no note"
 
+# --- leave: the session takes itself off a task --------------------------------------------------------------------------------------
+note_is() { is "$1" "$(jq -cS . <<<"$2")" "$(jq -cS . "$(file "${3:-}")" 2>/dev/null || echo none)"; }   # note_is LABEL JSON [SESSION]
+fresh; nt leave "$ITEM"; quiet "leave"
+note_is "leave with no note before it" '{"leave": "LAN-5"}'
+is "leave: the file is 0600" "$MODE_FILE" "$(stat -c %a "$(file)" 2>/dev/null || stat -f %Lp "$(file)" 2>/dev/null)"
+fresh; nt role Build "$ITEM"; nt leave "$ITEM"; note_is "leave drops the role and the task" '{"leave": "LAN-5"}'
+fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"
+note_is "leave of another item moves the old stage and its end aside" \
+  '{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-6"}'
+fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$ITEM"; note_is "leave of the note's task drops the end too" '{"leave": "LAN-5"}'
+fresh; nt role Build "$NUMBER_ITEM"; nt leave "#$NUMBER"; note_is "leave of the note's task, by number" '{"leave": "DEM-107"}'
+# A leave of another item keeps the old stage under kept_ keys: the connector applies every field of a changed note again, and does not
+# know those keys. An end of the stage is written plain with its role and task, and no leave.
+readonly KEPT='{"kept_role": "Build", "kept_task": "LAN-5", "leave": "LAN-6"}'
+readonly KEPT_ENDED='{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-6"}'
+readonly STAGE_ENDED='{"role": "Build", "task": "LAN-5", "end": "SUCCEEDED"}'
+kept() { fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; }   # a Build on the item, then a launch for the other one
+kept_ended() { fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"; }
+kept; quiet "leave of another item"; note_is "leave of another item" "$KEPT"
+nt leave "$THIRD_ITEM"; note_is "a later leave keeps the old stage too" '{"kept_role": "Build", "kept_task": "LAN-5", "leave": "LAN-9"}'
+kept_ended; nt leave "$THIRD_ITEM"
+note_is "a later leave keeps the old stage and its end" '{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "FAILED", "leave": "LAN-9"}'
+kept; nt leave "$ITEM"; note_is "leave of the kept stage's own item keeps no stage" '{"leave": "LAN-5"}'
+kept_ended; nt leave "$ITEM"; note_is "leave of the kept stage's item drops its end" '{"leave": "LAN-5"}'
+for filter in "--role Build --task $ITEM" "--task $ITEM" "--role Build" ""; do
+  kept; nt end SUCCEEDED $filter; quiet "the old stage's end after a leave: $filter"
+  note_is "the old stage's end after a leave: $filter" "$STAGE_ENDED"
+done
+kept_ended; nt end SUCCEEDED; note_is "a later end replaces the kept one" "$STAGE_ENDED"
+for filter in "--task $OTHER_ITEM" "--role Build,Playtest --task $OTHER_ITEM" "--role Planning" "--role Build --task $THIRD_ITEM"; do
+  kept; nt end SUCCEEDED $filter; quiet "an end that is not the old stage's: $filter"
+  note_is "an end that is not the old stage's: $filter" "$KEPT"
+done
+kept_ended; nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of the item left keeps the kept end" "$KEPT_ENDED"
+# an end the connector has had never comes back as a plain end through a later leave
+fresh; nt role Build "$ITEM"; nt end SUCCEEDED; nt leave "$ITEM"; nt leave "$THIRD_ITEM"
+note_is "an ended stage, a leave of its item, a later leave" '{"leave": "LAN-9"}'
+kept; nt end SUCCEEDED; nt leave "$THIRD_ITEM"
+note_is "a kept stage that ended, a later leave keeps its end aside" \
+  '{"kept_role": "Build", "kept_task": "LAN-5", "kept_end": "SUCCEEDED", "leave": "LAN-9"}'
+nt leave "$ITEM"; note_is "and a leave of its item drops the end" '{"leave": "LAN-5"}'
+# the kept stage is read as the plain one was: the same item with no end goes on
+kept; before="$(cat "$(file)")"; nt role Build "$ITEM"; quiet "role of the kept stage"
+is "the kept stage goes on: nothing is written" "$before" "$(cat "$(file)")"
+nt role Playtest "$ITEM"; is "a hand-over of the kept stage writes nothing" "$before" "$(cat "$(file)")"
+kept; nt role Build "$THIRD_ITEM"; note_is "a role for a new task starts fresh" '{"role": "Build", "task": "LAN-9"}'
+kept_ended; nt role Build "$ITEM"; note_is "the kept stage that ended starts again" '{"role": "Build", "task": "LAN-5"}'
+kept; nt end SUCCEEDED; nt role Build "$ITEM"; note_is "the kept stage that ended after the leave starts again" '{"role": "Build", "task": "LAN-5"}'
+fresh; nt leave "$ITEM"; nt leave "$OTHER_ITEM"; note_is "a later leave replaces it" '{"leave": "LAN-6"}'
+fresh; nt leave lan-5; note_is "leave: a lower-case id" '{"leave": "LAN-5"}'
+fresh; nt leave "#$NUMBER"; note_is "leave: a number takes the project key" '{"leave": "DEM-107"}'
+fresh; nt leave "$LOCAL_SLICE"; quiet "leave of a local slice"; none "a local slice has no card to leave"
+nt role Build "$ITEM"; before="$(cat "$(file)")"; nt leave "$LOCAL_SLICE"; is "a local slice changes no note" "$before" "$(cat "$(file)")"
+fresh; nt leave "$ITEM" --session "$OTHER_SESSION"; note_is "leave --session" '{"leave": "LAN-5"}' "$OTHER_SESSION"; none "only that session"
+# with no stage, only an end with no filter is written, and it keeps the leave
+fresh; nt leave "$ITEM"; nt end SUCCEEDED; note_is "end after a leave" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+nt end FAILED; note_is "a later end after a leave" '{"leave": "LAN-5", "end": "FAILED"}'
+nt leave "$OTHER_ITEM"; note_is "a later leave drops that end" '{"leave": "LAN-6"}'
+fresh; mkdir -p "$notes"; echo '{"end": "FAILED"}' >"$(file)"; nt leave "$ITEM"; note_is "leave over a note with only an end" '{"leave": "LAN-5"}'
+# The note holds no stage, so no filter matches: not --task of the item left, nor the stage's own end after it left its own item.
+for filter in "--task $ITEM" "--role Build --task $ITEM" "--role Playtest,Build --task $ITEM" "--role Build" "--role Planning" "--task $OTHER_ITEM"; do
+  fresh; nt leave "$ITEM"; nt end SUCCEEDED $filter; quiet "a filtered end on a leave: $filter"
+  note_is "a filtered end on a leave: $filter" '{"leave": "LAN-5"}'
+done
+fresh; nt role Build "$ITEM"; nt leave "$ITEM"; nt end SUCCEEDED --role Build --task "$ITEM"
+note_is "a stage that left its own item writes no end" '{"leave": "LAN-5"}'
+nt end FAILED; nt end SUCCEEDED --role Planning; note_is "a filtered end keeps the end a leave has" '{"leave": "LAN-5", "end": "FAILED"}'
+# a task chosen after the launch wins
+fresh; nt leave "$ITEM"; nt role Build "$ITEM"; note_is "a later role replaces the leave" '{"role": "Build", "task": "LAN-5"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED; nt role Planning "$OTHER_ITEM"
+note_is "a later role replaces the leave and its end" '{"role": "Planning", "task": "LAN-6"}'
+nt leave; check "leave with no task" "$EXIT_USAGE" "$RC"; contains "the usage line names leave" "leave" "$ERR"
+nt leave "$ITEM" extra; check "leave with an extra argument" "$EXIT_USAGE" "$RC"
+nt leave "$ITEM" --role Build; check "leave takes no --role" "$EXIT_USAGE" "$RC"
+nt leave "$ITEM" --task "$ITEM"; check "leave takes no --task" "$EXIT_USAGE" "$RC"
+set_adapter '{"tracker": {"name": "the file tracker", "project": "DEM"}}'
+fresh; nt leave "$ITEM"; quiet "leave in a project with another tracker"; none "leave: another tracker"
+set_adapter '{"tracker": {"name": "Lanify", "project": "DEM", "writes": "auto"}}'
+fresh; AGENT_KIT_LIVE_NOTE=off nt leave "$ITEM"; quiet "leave with the switch off"; none "leave: switch off"
+mv "$connector/setup.json" "$connector/setup.off"
+fresh; nt leave "$ITEM"; quiet "leave with no setup.json"; none "leave: no setup.json"
+mv "$connector/setup.off" "$connector/setup.json"
+
 # --- stopped -------------------------------------------------------------------------------------------------------------------------
 fresh; mkdir -p "$notes"
 nt stopped "$SESSION"; check "no .stopped file" "$EXIT_NO" "$RC"; quiet_out="$OUT$ERR"; is "stopped prints nothing" "" "$quiet_out"
