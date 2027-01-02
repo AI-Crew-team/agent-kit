@@ -95,6 +95,8 @@ with_origin() {   # sets bare, whose default branch is main; pushes main, develo
 # $HOST_DIR/hook, when executable, runs with the branch name before the answer. $HOST_DIR/default is the default branch.
 # `merged BASE SINCE` lists every merged request into BASE from those files, whatever SINCE. $HOST_DIR/merged-mode (else
 # mode) is its exit code, "garbage", or "cut": half of the answer, then exit 0.
+# `guards` is a command a driver may lack: without $HOST_DIR/guards it ends with 3. With it, the file's word is `ok` (the
+# open and protected branches of the answer files), `garbage`, or an exit code.
 readonly ADAPTER_HOST='{"environments": {"dev": {"branch": "develop"}, "prod": {"branch": "main"}}, "code_host": {"driver": "bash \"$HOST_STUB\""}}'
 export HOST_STUB="$tmp/host.sh"
 cat >"$HOST_STUB" <<'STUB'
@@ -126,6 +128,19 @@ case "$cmd" in
       jq -c --arg b "$name" --arg n "$n" '.merged[] | select(.base == $b) | {branch: $n, head, merged_at, url}' "$f"
     done | jq -cs '{merged: .}')"
     if [ "$mode" = cut ]; then printf '%s' "${out:0:${#out}/2}"; else printf '%s\n' "$out"; fi ;;
+  guards)
+    mode="$(cat "$HOST_DIR/guards" 2>/dev/null)"
+    case "$mode" in
+      ok) ;;
+      garbage) echo '{"open": "none"}'; exit 0 ;;
+      ?*) echo "stub host: cannot answer" >&2; exit "$mode" ;;
+      *) exit 3 ;;
+    esac
+    for f in "$HOST_DIR"/*.json; do
+      [ -e "$f" ] || continue
+      n="${f##*/}"; n="$(tr '%' '/' <<<"${n%.json}")"
+      jq -c --arg n "$n" '{n: $n, open, protected}' "$f"
+    done | jq -cs '{open: [.[] | select(.open) | .n], protected: [.[] | select(.protected) | .n]}' ;;
   *) exit 3 ;;
 esac
 STUB

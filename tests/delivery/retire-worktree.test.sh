@@ -8,6 +8,8 @@
 source "$(dirname "$0")/../lib/lib.sh"
 source "$src/tests/lib/held-lib.sh"
 readonly EXIT_KEPT=1
+readonly EXIT_PARTIAL=3
+readonly READ_ONLY=555
 readonly MAC_BASH_MAJOR=3
 readonly SHIM_REFUSAL='fatal: refused by the test shim'
 readonly SHIM_EXIT=128
@@ -19,7 +21,7 @@ readonly DAYS_PAST_WORKTREE_LIMIT=31
 rt="$src/kit/bin/landing/retire-worktree"
 hd="$src/kit/bin/stages/held"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export AGENT_KIT_HELD="$tmp/held" AGENT_KIT_SETTINGS="$tmp/settings.json"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -142,8 +144,24 @@ out="$(AGENT_KIT_HELD="$(wt holds)/node_modules/held" retire "$(wt holds)")"; rc
 
 # --- a removal that fails half way still leaves a name for a lone commit ------------------------------------------------------------------------------
 g worktree add -q --detach "$(wt "half one")" develop; w="$(wt "half one")"; echo l >"$w/lone"; git -C "$w" add lone; git -C "$w" commit -q -m lone; lone="$(git -C "$w" rev-parse HEAD)"
-mkdir -p "$w/node_modules/ro"; echo x >"$w/node_modules/ro/x"; chmod a-w "$w/node_modules/ro"
-out="$(retire "$w")"; rc=$?; check "half removed" "$EXIT_KEPT" "$rc"; chmod u+w "$w/node_modules/ro"
+# git as it behaves when it cannot delete something: most files and its entry for the worktree are gone, the rest stays.
+mkdir -p "$tmp/halfshim"; real_git="$(command -v git)"
+cat >"$tmp/halfshim/git" <<SHIM
+#!/usr/bin/env bash
+case " \$* " in
+  *" worktree remove "*)
+    for last in "\$@"; do :; done
+    admin="\$("$real_git" -C "\$last" rev-parse --absolute-git-dir)"
+    rm -rf "\$last/.git" "\$last/base.txt" "\$admin"
+    echo "$SHIM_REFUSAL" >&2; exit $SHIM_EXIT ;;
+esac
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$tmp/halfshim/git"
+out="$( cd "$repo" && PATH="$tmp/halfshim:$PATH" "$rt" "$w" 2>&1 )"; rc=$?; check "half removed" "$EXIT_PARTIAL" "$rc"
+contains "half removed: says what is left and where" "What is left is in $w" "$out"
+contains "half removed: says no clean-up finds it" "no later clean-up finds it" "$out"
+exists "half removed: the rest stays" "$w/lone"
 [ -n "$(g for-each-ref --contains "$lone")" ] || { echo "  half removed: no ref has the lone commit"; fails=$((fails+1)); }
 
 # --- an ignored file written while the others move keeps the worktree ----------------------------------------------------------------------------------
@@ -191,6 +209,21 @@ same "git refused: nothing stays held" "$HELD_N_BEFORE" "$(held_count)"
 listed "$(wt refused)" || { echo "  git refused: git does not list the worktree"; fails=$((fails+1)); }
 [ -z "$(git -C "$(wt refused)" status --porcelain)" ] || { echo "  git refused: the worktree shows changes after the files came back"; fails=$((fails+1)); }
 out="$(retire "$(wt refused)")"; rc=$?; gone refused "$out" "$rc"; held_has "after the shim is gone, the .env is held" "$(wt refused)/.env" KEY=nine
+
+# --- read-only folders inside do not leave half a worktree behind -------------------------------------------------------------------------
+mode_of() { ls -ld "$1" | cut -c1-10; }
+mkwt ro; w="$(wt ro)"; mkdir -p "$w/scripts/lib/deep" "$tmp/ro-outside" "$w/node_modules/ro"
+echo c >"$w/scripts/lib/deep/check.sh"; echo o >"$tmp/ro-outside/f"; ln -s "$tmp/ro-outside" "$w/scripts/outside"; echo n >"$w/node_modules/ro/x"
+git -C "$w" add -A; git -C "$w" commit -q -m ro
+chmod "$READ_ONLY" "$w/scripts/lib/deep" "$w/scripts/lib" "$w/scripts" "$w/node_modules/ro" "$tmp/ro-outside"
+outside_mode="$(mode_of "$tmp/ro-outside")"; HELD_N_BEFORE="$(held_count)"
+out="$(retire "$w")"; rc=$?; gone ro "$out" "$rc"
+same "ro: a folder a link points to keeps its mode" "$outside_mode" "$(mode_of "$tmp/ro-outside")"; same "ro: and its file" o "$(cat "$tmp/ro-outside/f")"
+chmod u+w "$tmp/ro-outside"
+# a worktree that stays keeps its folders as they are
+mkwt rokept; w="$(wt rokept)"; mkdir -p "$w/scripts"; echo c >"$w/scripts/c"; git -C "$w" add -A; git -C "$w" commit -q -m c; chmod "$READ_ONLY" "$w/scripts"; echo more >>"$w/item.txt"
+before_mode="$(mode_of "$w/scripts")"; HELD_N_BEFORE="$(held_count)"
+out="$(retire "$w")"; rc=$?; kept rokept "uncommitted files" "$out" "$rc"; same "rokept: the mode" "$before_mode" "$(mode_of "$w/scripts")"; chmod u+w "$w/scripts"
 
 # --- the callers go through it ---------------------------------------------------------------------------------------------------------------------
 for tool in landing/sweep landing/catch-up landing/auto-land stages/loop; do

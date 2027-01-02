@@ -15,11 +15,15 @@
 #   Success prints `removed worktree PATH (BRANCH)` (`(detached)` for a detached HEAD), and nothing about held files.
 #   A held file is found with `held list` and put back with `held restore ID`; a signal between the move and the removal
 #   leaves the entries there, each with its original path.
-#   Exit 0 removed, 1 kept, 2 usage error. On Windows it always keeps: whether a process uses a folder cannot be established.
+#   Just before the removal the user's own read-only folders inside the worktree are made writable, never through a link:
+#   git cannot delete what they hold, and by then it has deleted the rest. A removal that stops half way all the same says
+#   what is left and where (exit 3): git no longer lists the worktree, so nothing else finds that folder.
+#   Exit 0 removed, 1 kept, 2 usage error, 3 removed in part. On Windows it always keeps: whether a process uses a folder cannot be established.
 set -uo pipefail
 readonly EXIT_KEPT=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,18p'
+readonly EXIT_PARTIAL=3
+readonly HELP_LINES='2,21p'
 readonly DETACHED_LABEL=detached
 readonly HEADS_PREFIX=refs/heads/
 readonly HELD_TOOL=stages/held
@@ -86,9 +90,17 @@ if ! wt_hold_entries "$top" "$main" >"$listing" || [ -s "$listing" ]; then put_b
 # The ref comes first: a removal that fails half way can still take git's entry, and with it the only name of the commit.
 pin="$(date +%s)-$$-0-$(basename "$top" | LC_ALL=C tr -c "$REF_NAME_CHARS" -)"
 if [ -n "$head" ] && [ -z "$branch" ] && ! wt_pin_head "$main" "$head" "$pin"; then put_back; kept "could not keep its commit"; fi
+# Folders only, and only those `find` can already read: what it could not list was never looked at. -P, the default, follows
+# no link, and -xdev stays on this file system.
+find "$top" -xdev -type d -user "$(id -u)" -perm -u=rx ! -perm -u=w -exec chmod u+w {} + 2>/dev/null
 if ! out="$(git -C "$main" worktree remove "$top" 2>&1)"; then
   put_back
   [ "$(git -C "$top" rev-parse HEAD 2>/dev/null)" != "$head" ] || git -C "$main" update-ref -d "$HELD_REF_PREFIX$pin" 2>/dev/null
+  # git drops its entry for the worktree even when it could not delete every file.
+  if [ ! -d "$admin" ] && [ -e "$top" ]; then
+    echo "kept $path: git removed only part of it ($(head -n 1 <<<"$out")). What is left is in $top, which git no longer lists as a worktree, so no later clean-up finds it: delete that folder yourself when you have what you need from it"
+    exit "$EXIT_PARTIAL"
+  fi
   kept "git refused: $(head -n 1 <<<"$out")"
 fi
 echo "removed worktree $path ($label)"

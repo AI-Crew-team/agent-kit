@@ -752,7 +752,7 @@ done
 
 # --- a list, then "no requests here" for one branch of it: a failure of the host, so every branch stays ---------------------------
 # exit 3 on `branch` says nothing about protection or open requests, so it must not read as "neither".
-readonly SAY_NO_ANSWER="did not answer"
+readonly SAY_NO_ANSWER="did not answer" SAY_NO_ANSWER_HOST="the code host did not answer" SAY_BROUGHT_BACK_WT="the kit deleted it at this commit before"
 listless_branch() {   # listless_branch: `branch` ends with exit 3, `merged` still lists
   echo "$HOST_NONE" >"$HOST_DIR/mode"; : >"$HOST_DIR/merged-mode"
 }
@@ -795,5 +795,112 @@ out="$(run "$OPT_BRANCHES")"; check "push elsewhere" 0 "$?"
 deleted feat/x "$sha" "push elsewhere: the local branch still goes, on the host's proof"
 contains "push elsewhere: says why the remote one stays" "$SAY_PUSH; the remote branch feat/x stays" "$out"
 remote_kept feat/x "push elsewhere"; same "push elsewhere: the other repository keeps its branch" "$sha" "$(fork_has feat/x)"
+
+# --- the worktree of a squash merge: only the code host knows it is merged -----------------------------------------------------------
+readonly SAY_AFTER="it has commits its merged request does not hold" SAY_PROTECTED="protected on the code host"
+readonly SAY_OPEN="a change request into or from it is open" SAY_NO_WORK="it has no work of its own"
+readonly SLEEP_SECONDS=4245
+holder=""
+stop_holder() { [ -z "$holder" ] || { kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""; }; }
+trap 'stop_holder; rm -rf "$tmp"' EXIT
+# squashed NAME: branch feat/0-NAME with a worktree and one commit, landed on develop as one squash commit with no trailer.
+squashed() {
+  g worktree add -q -b "feat/0-$1" "$(wt "$1")" develop; echo "$1" >"$(wt "$1")/$1.txt"; git -C "$(wt "$1")" add -A
+  at "$T_NEW" git -C "$(wt "$1")" commit -q -m "work $1"; squash "feat/0-$1" "$T_NEW"
+}
+proven_wt() { squashed "$1"; host_says_merged "feat/0-$1"; }
+wt_stays() { exists "$2: the worktree" "$(wt "$1")"; branch_kept "feat/0-$1" "$2"; lacks "$2: not removed" "removed worktree $(wt "$1") " "$out"; }
+wt_gone() { absent "$2: the worktree" "$(wt "$1")"; branch_gone "feat/0-$1" "$2"; contains "$2: says so" "removed worktree $(wt "$1") (feat/0-$1)" "$out"; }
+wt_named() { contains "$3: the dry run says why" "kept $(wt "$1"): $2" "$out"; }
+
+# it goes, with its branch and the branch on origin, in one run; with a driver that has `guards` and one that has not
+for guards in ok ""; do
+  hosted "wtsq$guards"; [ -z "$guards" ] || echo "$guards" >"$HOST_DIR/guards"; baseline "$BASELINE_ANCIENT"
+  proven_wt one; proven_wt two; with_origin feat/0-one feat/0-two
+  out="$(run --landed --dry-run)"; check "squash [$guards], dry run" 0 "$?"
+  contains "squash [$guards], dry run: the worktree" "would remove worktree $(wt one) (feat/0-one)" "$out"
+  contains "squash [$guards], dry run: its branch" "$SAY_WOULD feat/0-one (" "$out"
+  exists "squash [$guards], dry run keeps it" "$(wt one)"
+  : >"$HOST_DIR/calls"; out="$(run --landed)"; check "squash [$guards]" 0 "$?"
+  for n in one two; do wt_gone "$n" "squash [$guards] $n"; same "squash [$guards] $n: on origin too" "" "$(remote_sha "feat/0-$n")"; done
+  same "squash [$guards]: one list" 1 "$(grep -c '^merged ' "$HOST_DIR/calls")"
+  if [ -n "$guards" ]; then same "guards: asked once" 1 "$(grep -c '^guards' "$HOST_DIR/calls")"; same "guards: no branch is asked about" 0 "$(grep -c '^branch ' "$HOST_DIR/calls")"
+  else same "no guards: each branch is asked about once" 1 "$(grep -c '^branch feat/0-one$' "$HOST_DIR/calls")"; fi
+done
+
+# what must stay
+for guards in ok ""; do
+  hosted "wtsqstay$guards"; [ -z "$guards" ] || echo "$guards" >"$HOST_DIR/guards"; baseline "$BASELINE_ANCIENT"
+  for n in after other closed prot open dirty untracked locked inuse parent control; do squashed "$n"; done
+  for n in after dirty untracked locked inuse parent control; do host_says_merged "feat/0-$n"; done
+  echo late >"$(wt after)/late.txt"; git -C "$(wt after)" add -A; at "$T_NEW" git -C "$(wt after)" commit -q -m late
+  host_says_merged feat/0-other "" main
+  answer feat/0-prot true false "$(sha_of feat/0-prot)"; answer feat/0-open false true "$(sha_of feat/0-open)"
+  echo wip >>"$(wt dirty)/dirty.txt"; echo new >"$(wt untracked)/new.txt"; g worktree lock "$(wt locked)"
+  g worktree add -q -b feat/0-inner "$(wt parent)/inner" develop
+  printf 'inner/\n' >>"$repo/.git/info/exclude"
+  ( cd "$(wt inuse)" && exec sleep "$SLEEP_SECONDS" ) & holder=$!
+  until [ "$(ps -o comm= -p "$holder" | sed 's|.*/||')" = sleep ]; do :; done
+  out="$(run --landed --dry-run)"
+  wt_named after "$SAY_AFTER" "a commit after the merge"; wt_named prot "$SAY_PROTECTED" protected; wt_named open "$SAY_OPEN" "an open request"
+  wt_named dirty "uncommitted files" dirty; wt_named untracked "uncommitted files" untracked; wt_named locked locked locked
+  wt_named inuse "in use by process $holder" "in use"; wt_named parent "another worktree is inside it" "an inner worktree"
+  for n in after prot open dirty untracked locked inuse parent other closed; do lacks "dry run would not remove $n" "would remove worktree $(wt "$n") " "$out"; done
+  out="$(run --landed)"; check "what stays [$guards]" 0 "$?"
+  for n in after other closed prot open dirty untracked locked inuse parent; do wt_stays "$n" "stays [$guards] $n"; done
+  lacks "a normal run prints no kept line" "kept " "$out"
+  wt_gone control "control [$guards]"
+  stop_holder
+done
+
+# a host that gives no answer, whole or half: every worktree stays, and goes once the host answers
+for broken in "merged-mode $HOST_FAILED" "merged-mode cut" "merged-mode garbage" "merged-mode $HOST_NO_COMMAND" "mode $HOST_FAILED" "mode garbage" "mode $HOST_NONE"; do
+  set -- $broken; hosted "wtsqbroken-$1-$2"; baseline "$BASELINE_ANCIENT"; proven_wt x; echo "$2" >"$HOST_DIR/$1"
+  # `branch` alone says "no requests here": the list is still given
+  [ "$broken" != "mode $HOST_NONE" ] || : >"$HOST_DIR/merged-mode"
+  for how in "" "$OPT_OLD"; do out="$(run --landed $how)"; check "no answer [$broken] $how" 0 "$?"; wt_stays x "no answer [$broken] $how"; done
+  out="$(run --landed --dry-run)"; lacks "no answer [$broken]: nothing would go" "would remove worktree" "$out"
+  wt_named x "$SAY_NO_ANSWER_HOST" "no answer [$broken]"
+  rm -f "$HOST_DIR/$1" "$HOST_DIR/merged-mode"; out="$(run --landed)"; wt_gone x "control: the host answers [$broken]"
+done
+# `guards` that fails or cannot be read falls back to `branch NAME`, and its word still counts
+for broken in "$HOST_FAILED" garbage; do
+  hosted "wtsqguards-$broken"; baseline "$BASELINE_ANCIENT"; proven_wt x; proven_wt p; answer feat/0-p true false "$(sha_of feat/0-p)"
+  echo "$broken" >"$HOST_DIR/guards"; out="$(run --landed)"; wt_gone x "guards [$broken]: fallback"; wt_stays p "guards [$broken]: protected"
+done
+
+# a merge from before the first cleanup: only --old-branches takes the worktree
+hosted wtsqold; baseline "$T_BASE"; squashed o; answer feat/0-o false false "$(sha_of feat/0-o)" develop "$ISO_OLD"
+out="$(run --landed --dry-run)"; wt_named o "$SAY_OLD" "an old merge"; lacks "an old merge would stay" "would remove worktree" "$out"
+out="$(run --landed)"; wt_stays o "an old merge"
+out="$(run --landed "$OPT_OLD")"; wt_gone o "an old merge, --old-branches"
+
+# a new branch at a commit of dev that a request of the same name ended at: it has no work of its own
+hosted wtsqnew; baseline "$BASELINE_ANCIENT"; g worktree add -q -b feat/0-again "$(wt again)" develop; host_says_merged feat/0-again
+out="$(run --landed --dry-run)"; wt_named again "$SAY_NO_WORK" "a new worktree"
+out="$(run --landed)"; wt_stays again "a new worktree at the merged commit"
+
+# a long-lived branch, a worktree outside the session folders, a detached HEAD, a branch the kit deleted and you brought back
+hosted wtsqguard; baseline "$BASELINE_ANCIENT"
+g worktree add -q -b release/2 "$(wt rel)" develop; echo r >"$(wt rel)/r.txt"; git -C "$(wt rel)" add -A; at "$T_NEW" git -C "$(wt rel)" commit -q -m r; host_says_merged release/2
+g worktree add -q -b feat/0-out "$tmp/wtsqguard-out" develop; echo o >"$tmp/wtsqguard-out/o.txt"; git -C "$tmp/wtsqguard-out" add -A; at "$T_NEW" git -C "$tmp/wtsqguard-out" commit -q -m o; host_says_merged feat/0-out
+proven_wt det; git -C "$(wt det)" checkout -q --detach
+proven_wt back; log_line local feat/0-back "$(sha_of feat/0-back)"
+out="$(run --landed --dry-run)"
+contains "outside the session folders: named" "kept $tmp/wtsqguard-out:" "$out"; wt_named back "$SAY_BROUGHT_BACK_WT" "brought back"
+out="$(run --landed "$OPT_OLD")"
+exists "a release branch's worktree" "$(wt rel)"; exists "outside the session folders" "$tmp/wtsqguard-out"
+exists "a detached HEAD" "$(wt det)"; exists "a branch brought back" "$(wt back)"
+
+# the settings: "none" for worktrees lists it, "none" for branches keeps only the branch
+hosted wtsqnone; baseline "$BASELINE_ANCIENT"; proven_wt x; echo "$SET_WORKTREES_NONE" >"$settings"
+out="$(run --landed)"; contains "worktrees none: listed" "finished worktree $(wt x) (feat/0-x)" "$out"; exists "worktrees none" "$(wt x)"; branch_kept feat/0-x "worktrees none"
+echo "$SET_NONE" >"$settings"; out="$(run --landed)"; absent "branches none: the worktree goes" "$(wt x)"; branch_kept feat/0-x "branches none"
+rm "$settings"
+# with no dev branch in the adapter the host's word removes nothing
+readonly ADAPTER_NO_DEV='{"environments": {"prod": {"branch": "main"}}, "code_host": {"driver": "bash \"$HOST_STUB\""}}'
+hosted wtsqnodev "$ADAPTER_NO_DEV"; g checkout -q develop
+g worktree add -q -b feat/0-x "$(wt x)" develop; echo x >"$(wt x)/x.txt"; git -C "$(wt x)" add -A; at "$T_NEW" git -C "$(wt x)" commit -q -m x; host_says_merged feat/0-x
+out="$(run --landed)"; exists "no dev branch: the worktree stays" "$(wt x)"
 
 exit "$fails"

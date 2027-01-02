@@ -1415,6 +1415,9 @@ render_pipeline() {
 # own_cmd KIND ENV: the command of a pipeline script, written for the layout's scripts folder
 own_cmd() { printf 'bash %sscripts/%s.sh %s' "$lp" "$1" "$2"; }
 
+# writable PATH...: what `cp` took from the kit keeps its mode, and `agent-kit update` makes its release copy read-only.
+writable() { chmod -R u+w "$@"; }
+
 copy_scripts() {
   local n
   mkdir -p scripts
@@ -1435,13 +1438,14 @@ copy_scripts() {
     if [ -n "$n" ]; then render_pipeline "$n" "$PIPE_DEV_WORD" "$PIPE_PROD_WORD" "$TAG_FORMAT_SEMVER" "$(pipeline_installs)"; fi
   fi
   if [ -f scripts/tracker.sh ]; then chmod "$MODE_EXECUTABLE" scripts/tracker.sh; fi
+  writable scripts
 }
 
 # The code checks go in where they apply to what the generator made.
 copy_code_checks() {
   git add -A
   code_checks_of "$target"
-  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; fi
+  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; writable "scripts/$LINT_DIR"; fi
   # a check that is there and cannot run stops here, before anything that a second run would not write alike
   probe_code_checks "$target"
 }
@@ -1666,6 +1670,7 @@ write_mcp_json() {
     jq -s '.[0] * .[1]' .mcp.json "$src" >.mcp.json.tmp && mv .mcp.json.tmp .mcp.json
   else
     cp "$src" .mcp.json
+    writable .mcp.json
   fi
 }
 
@@ -1932,6 +1937,8 @@ web_analytics_files() {
   local t="$tpl/../$ANALYTICS_TEMPLATE_DIR"
   [ -d "$t" ] || die "I cannot find the analytics template at $t" "$EXIT_FAILED"
   cp -R "$t/." .
+  # only what came from the template: the project's other files keep their modes
+  (cd "$t" && find . ! -name .) | while IFS= read -r n; do chmod u+w "$n"; done
   apply_analytics_features
   wire_edit "$SRC_MAIN_TS" 's/(import App from [^\n]*\n)/$1import { startAnalytics } from \x27.\/analytics\/posthog\x27\n/; s/(app\.mount)/startAnalytics()\n\n$1/' "startAnalytics()"
   wire_edit "$SRC_APP_VUE" 's/<script setup lang="ts"><\/script>/<script setup lang="ts">\nimport ConsentBanner from \x27.\/components\/ui\/ConsentBanner.vue\x27\n<\/script>/; s/<\/template>/  <ConsentBanner \/>\n<\/template>/' "<ConsentBanner />"
@@ -2448,7 +2455,7 @@ adapt_bless() {
 # adapt_write SOURCE DEST
 adapt_write() {
   mkdir -p "$(dirname "$2")"
-  cp "$1" "$2" || adapt_stop "I could not write ${2#"$target"/}."
+  cp "$1" "$2" && writable "$2" || adapt_stop "I could not write ${2#"$target"/}."
   adapt_note "$2"
 }
 adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }

@@ -2,6 +2,11 @@
 
 ## v0.0.8
 
+- Fix: the worktree of a squash-merged request stayed forever when its branch name held no item id, and so did its branch. `sweep --landed` now also takes the code host's word: a request from that branch merged into the dev branch at exactly the worktree's commit. The same guards hold as before, plus those of the branch (protected, an open request, a merge after the first cleanup). Worktrees left from before the first cleanup go with `sweep --landed --old-branches`, and `--dry-run` says why one stays.
+- Fix: one rate limit answer from GitLab or GitHub stopped all branch cleanup. The drivers now wait and try again, up to four tries and two minutes of waiting for one call. Only calls that read are repeated, never a merge or a comment.
+- Branch cleanup on GitLab asks for the open and protected branches once a run instead of several times for each branch. A driver of your own may add the command `guards` (`kit-docs/code-host-driver.md`); without it nothing changes.
+- Fix: read-only folders in a worktree left it half removed, with no later cleanup able to find the rest. The removal now makes your own folders in the worktree writable first, and says what is left and where when it still fails.
+- Fix: `/scaffold` from an installed release gave a project read-only `scripts/structure/` and `scripts/lint/` folders. By hand, in a project you set up before: `chmod -R u+w scripts`.
 - The `spec-guard` test no longer fails by chance in the case with the hook switched off.
 - **A spec that is only on your computer stops the work in a shared project.** With `feature_docs: shared`, an item with a spec or plan in its local folder and no publication on the development branch takes no commit beyond docs and gets no change request. The refusal says how to publish it, or how to keep it private (`feature-docs private ID`). A new hook, `spec-guard`, does this in Claude Code, and the command guard in Codex, Grok and Antigravity. `AGENT_KIT_SPEC_GUARD=off` turns it off.
 - **The development branch's `feature_docs` counts.** A branch or worktree that is behind can no longer skip the rule: the setting is read from the remote development branch as last fetched.

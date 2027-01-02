@@ -16,7 +16,7 @@ readonly LONG_SOURCES="develop main qa release/1.2 release staging prod producti
 readonly H1=1111111111111111111111111111111111111111 H2=2222222222222222222222222222222222222222 H3=3333333333333333333333333333333333333333
 readonly MERGED_LINE="merged $H1"
 readonly FEW_BRANCHES=3 MANY_BRANCHES=40 MANY=150 TWO_PAGES=2 FIRST_PAGE=1
-readonly OTHER_BASES="main qa feat/7-int other"
+readonly OTHER_BASES="main qa feat/7-int other" STATE_OPENED_LIST=opened
 readonly PR_A=1 PR_B=2 PR_FORK=3 PR_CLOSED=4 PR_ELSE=5 PR_STACKED=8 PR_OPEN=9
 readonly TAB=$'\t' BASELINE_ANCIENT=1 NO_WRITE=400 NO_READ=200 BACK_TO_RW=600 DEFAULT_OTHER=trunk
 readonly SAY_DEL_REMOTE="deleted remote branch" SAY_DEL="deleted branch" SAY_BACK="to bring it back:"
@@ -42,11 +42,16 @@ chmod +x "$tmp/ssh"; export GIT_SSH_COMMAND="$tmp/ssh" GIT_SSH_VARIANT=simple
 # line), branches (names the host has), fail (every call fails), queue (a merge is queued), failpage / cutpage (the number of
 # the page of the merged list that fails, or comes half). branchanswer, ruleanswer, stands: the whole answer about a branch,
 # about its rules, and about where a request stands. noanswer (glab): the state whose list of requests gets no answer.
+# limit: how many calls the host answers with its rate limit (limitmsg, on stderr); with limitonly, only calls whose
+# arguments hold that text. Each such call is one line in `limited`. `sleep` is a fake that notes its argument in `slept`.
 export STATE="$tmp/state"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 { printf '%s\037' "$@"; printf '\n'; } >>"$STATE/calls"
+if [ -e "$STATE/limit" ] && [ "$(cat "$STATE/limit")" -gt 0 ] && [[ "$*" == *"$(cat "$STATE/limitonly" 2>/dev/null)"* ]]; then
+  echo $(($(cat "$STATE/limit") - 1)) >"$STATE/limit"; echo x >>"$STATE/limited"; cat "$STATE/limitmsg" >&2; exit 1
+fi
 [ ! -e "$STATE/fail" ] || { echo "gh: could not connect" >&2; exit 1; }
 jqx=""; head=""; base=""; state=""; path=""; q=(); per=""; page=1
 cmd="${1:-} ${2:-}"
@@ -123,6 +128,9 @@ GH
 cat >"$tmp/bin/glab" <<'GLAB'
 #!/usr/bin/env bash
 { printf '%s\037' "$@"; printf '\n'; } >>"$STATE/calls"
+if [ -e "$STATE/limit" ] && [ "$(cat "$STATE/limit")" -gt 0 ] && [[ "$*" == *"$(cat "$STATE/limitonly" 2>/dev/null)"* ]]; then
+  echo $(($(cat "$STATE/limit") - 1)) >"$STATE/limit"; echo x >>"$STATE/limited"; cat "$STATE/limitmsg" >&2; exit 1
+fi
 [ ! -e "$STATE/fail" ] || { echo "glab: could not connect" >&2; exit 1; }
 method=""; path=""; q=()
 while [ $# -gt 0 ]; do
@@ -150,6 +158,9 @@ case "$path" in
   projects/g%2Fp) echo '{"id":1,"default_branch":"main","merge_method":"merge"}' ;;
   projects/g%2Fp/protected_branches) if [ -s "$STATE/protected" ]; then jq -Rsc 'split("\n") | map(select(length > 0) | {name: .})' "$STATE/protected"; else echo '[]'; fi ;;
   projects/g%2Fp/protected_branches/*) n="${path##*/}"; n="${n//%2F//}"; protected "$n" || missing; jq -nc --arg n "$n" '{name: $n}' ;;
+  projects/g%2Fp/repository/branches)
+    [ ! -e "$STATE/brancheslist" ] || { cat "$STATE/brancheslist"; exit 0; }
+    while IFS= read -r n; do if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}'; done <"$STATE/branches" | jq -cs . ;;
   projects/g%2Fp/repository/branches/*) [ ! -e "$STATE/branchanswer" ] || { cat "$STATE/branchanswer"; exit 0; }
     n="${path##*/}"; n="${n//%2F//}"; grep -qxF -- "$n" "$STATE/branches" 2>/dev/null || missing
     if protected "$n"; then p=true; else p=false; fi; jq -nc --arg n "$n" --argjson p "$p" '{name: $n, protected: $p}' ;;
@@ -162,7 +173,11 @@ case "$path" in
   *) echo "fake glab: unexpected $method $path" >&2; exit 1 ;;
 esac
 GLAB
-chmod +x "$tmp/bin/gh" "$tmp/bin/glab"
+cat >"$tmp/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+echo "$1" >>"$STATE/slept"
+SLEEP
+chmod +x "$tmp/bin/gh" "$tmp/bin/glab" "$tmp/bin/sleep"
 export PATH="$tmp/bin:$PATH"
 
 reset() { rm -rf "$STATE"; mkdir -p "$STATE"; echo '[]' >"$STATE/prs.json"; : >"$STATE/calls"; : >"$STATE/protected"; : >"$STATE/branches"; rm -f "$settings"; }
@@ -616,5 +631,78 @@ for content in false true; do
 done
 reset; echo feat/x >"$STATE/branches"; pr "$PR_A" OPEN feat/x "$H1" develop; echo "$STATE_OPENED" >"$STATE/noanswer"
 out="$(branch_info feat/x)"; rc=$?; refused "gitlab: no answer about open requests"
+
+# --- the rate limit: a call that reads waits and tries again, a call that writes is sent once ---------------------------------------
+readonly GL_LIMIT="glab: rate limited by burst_traffic_per_user_free_plan, retry after 3s" GL_LIMIT_BARE="glab: 429 Too Many Requests (HTTP 429)"
+readonly GL_LIMIT_LONG="glab: rate limited by some_plan, retry after 3000s" NAMED_WAIT=3 UNNAMED_WAIT=60
+readonly GH_SECONDARY="gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)"
+readonly GH_PRIMARY="gh: API rate limit exceeded for user ID 1. (HTTP 403)"
+readonly TWICE=2 FOREVER=1000 MAX_TRIES=4 MAX_UNNAMED_TRIES=3
+limit() { echo "$1" >"$STATE/limit"; echo "$2" >"$STATE/limitmsg"; : >"$STATE/limited"; : >"$STATE/slept"; rm -f "$STATE/limitonly"; [ -z "${3:-}" ] || echo "$3" >"$STATE/limitonly"; }
+lines() { grep -c . "$1" 2>/dev/null || true; }
+slept() { tr '\n' ' ' <"$STATE/slept"; }
+URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"; reset; newrepo rl "git@gitlab.example.com:$GL_PATH.git"
+reset; echo feat/x >"$STATE/branches"; limit "$TWICE" "$GL_LIMIT"
+out="$(branch_info feat/x)"; check "gitlab: rate limited twice" 0 "$?"; same "gitlab: the answer after the wait" false "$(q .protected)"
+same "gitlab: waits the time the host names" "$NAMED_WAIT $NAMED_WAIT " "$(slept)"
+reset; limit "$FOREVER" "$GL_LIMIT"; out="$(branch_info feat/x)"; rc=$?; refused "gitlab: rate limited for good"
+same "gitlab: a limit on the tries" "$MAX_TRIES" "$(lines "$STATE/limited")"; contains "gitlab: says the host's words" "rate limited" "$(cat "$tmp/err")"
+reset; limit "$FOREVER" "$GL_LIMIT_BARE"; out="$(branch_info feat/x)"; rc=$?; refused "gitlab: a limit with no time"
+same "gitlab: a limit on the total wait" "$MAX_UNNAMED_TRIES" "$(lines "$STATE/limited")"; same "gitlab: waits a minute each" "$UNNAMED_WAIT $UNNAMED_WAIT " "$(slept)"
+reset; limit "$FOREVER" "$GL_LIMIT_LONG"; out="$(branch_info feat/x)"; rc=$?; refused "gitlab: a wait longer than the limit"
+same "gitlab: one try, no wait" "1:" "$(lines "$STATE/limited"):$(slept)"
+# writes
+readonly FIRST_MR=1
+gl_run() { out="$(cd "$R" && "$gl_drv" "$@" 2>"$tmp/err" <<<"text")"; rc=$?; }
+reset; pr "$FIRST_MR" OPEN feat/w "$H1" develop
+for write in "POST notes|reply $FIRST_MR" "PUT add_labels|label $FIRST_MR add x" "PUT resolved|resolve $FIRST_MR t" "POST retry|rerun $FIRST_MR 5"; do
+  limit "$FOREVER" "$GL_LIMIT" "-X ${write%% *}"; : >"$STATE/calls"; gl_run ${write#*|}
+  check "gitlab: a limited write fails [${write#*|}]" 1 "$rc"; same "gitlab: sent once [${write#*|}]" 1 "$(lines "$STATE/limited")"
+done
+git -C "$R" checkout -q -B feat/posted develop; git -C "$R" commit -q --allow-empty -m posted
+limit "$FOREVER" "$GL_LIMIT" "-X POST"; out="$(cd "$R" && printf 'T\nD\n' | "$gl_drv" open develop 2>"$tmp/err")"; rc=$?
+check "gitlab: a limited open fails" 1 "$rc"; same "gitlab: the request is sent once" 1 "$(lines "$STATE/limited")"; git -C "$R" checkout -q develop
+limit "$FOREVER" "$GL_LIMIT" "-X PUT"; out="$(cd "$R" && AGENT_KIT_LOOP='' "$gl_drv" merge "$FIRST_MR" --method merge --expected-head "$H1" 2>"$tmp/err")"; rc=$?
+check "gitlab: a limited merge fails" 1 "$rc"; same "gitlab: the merge is sent once" 1 "$(lines "$STATE/limited")"
+
+# `guards`: the open and protected branches of the whole project, once
+reset; for n in feat/p feat/o feat/child feat/free; do echo "$n" >>"$STATE/branches"; done; echo feat/p >"$STATE/protected"
+pr "$PR_A" OPEN feat/o "$H1" develop; pr "$PR_B" OPEN feat/child "$H2" feat/base; pr "$PR_FORK" OPEN feat/fork "$H3" develop true
+pr "$PR_ELSE" MERGED feat/free "$H3" develop false false "$ISO"
+out="$(cd "$R" && "$ch" guards 2>"$tmp/err")"; check "gitlab: guards" 0 "$?"
+same "gitlab: guards, protected" '["feat/p"]' "$(q .protected)"
+same "gitlab: guards, open: sources of this repository and every target" '["develop","feat/base","feat/child","feat/o"]' "$(q '.open | sort')"
+for content in '' '{}' '[{"name": "a"}]' 'not json'; do
+  printf '%s' "$content" >"$STATE/brancheslist"; out="$(cd "$R" && "$ch" guards 2>"$tmp/err")"; rc=$?; refused "gitlab: guards, branch list [$content]"
+done
+rm "$STATE/brancheslist"; echo "$STATE_OPENED_LIST" >"$STATE/noanswer"; out="$(cd "$R" && "$ch" guards 2>"$tmp/err")"; rc=$?; refused "gitlab: guards, no open list"
+
+# GitHub: the secondary limit names no time in what `gh` prints; the primary one resets too late to wait for
+URL_BASE="https://github.com/$REPO_PATH/pull/"; reset; newrepo rlh "git@github.com:$REPO_PATH.git"
+reset; echo feat/x >"$STATE/branches"; limit 1 "$GH_SECONDARY"
+out="$(branch_info feat/x)"; check "github: a secondary limit" 0 "$?"; same "github: waits a minute" "$UNNAMED_WAIT " "$(slept)"
+reset; limit "$FOREVER" "$GH_PRIMARY"; out="$(branch_info feat/x)"; rc=$?; refused "github: the primary limit"; same "github: no retry" "1:" "$(lines "$STATE/limited"):$(slept)"
+prepare; limit "$FOREVER" "$GH_SECONDARY" "pr merge"; merge_pr; check "github: a limited merge fails" 1 "$rc"; same "github: the merge is sent once" 1 "$(lines "$STATE/limited")"
+reset; pr "$PR" OPEN feat/x "$H1" develop; limit "$FOREVER" "$GH_SECONDARY" "pr comment"
+out="$(cd "$R" && "$gh_drv" reply "$PR" <<<"text" 2>"$tmp/err")"; same "github: a comment is sent once" 1 "$(lines "$STATE/limited")"
+reset; pr "$PR" OPEN feat/x "$H1" develop; limit "$FOREVER" "$GH_SECONDARY" "mutation"
+out="$(cd "$R" && "$gh_drv" resolve "$PR" t 2>"$tmp/err")"; same "github: a mutation is sent once" 1 "$(lines "$STATE/limited")"
+
+# a sweep over many merged branches: as many host calls as over a few, and a rate limit on the way does not stop it
+URL_BASE="https://gitlab.example.com/$GL_PATH/-/merge_requests/"
+readonly FEW_MERGED=3 MANY_MERGED=21
+merged_run() {   # merged_run COUNT: COUNT merged branches, proven by the host, then one sweep; sets calls
+  local i=0
+  calls_n=$((calls_n + 1)); reset; newrepo "merged$calls_n" "git@gitlab.example.com:$GL_PATH.git"
+  while [ "$i" -lt "$1" ]; do i=$((i + 1)); feature "feat/done$i"; pr "$i" MERGED "feat/done$i" "$HEAD_SHA" develop false false "$ISO"; done
+  mkdir -p "$R/.git/agent-kit"; echo "$BASELINE_ANCIENT" >"$R/.git/agent-kit/branch-cleanup.since"; : >"$STATE/calls"
+  [ -z "${2:-}" ] || limit "$TWICE" "$GL_LIMIT"
+  sweep_branches --old-branches
+  calls="$(grep -c . "$STATE/calls")"
+  same "sweep with $1 merged ${2:-}: every branch goes" "" "$(git -C "$R" branch --list 'feat/*')"
+  same "sweep with $1 merged ${2:-}: on origin too" "" "$(git -C "$BARE" branch --list 'feat/*')"
+}
+merged_run "$FEW_MERGED"; few="$calls"; merged_run "$MANY_MERGED"; same "gitlab: as many calls for $MANY_MERGED merged branches as for $FEW_MERGED" "$few" "$calls"
+merged_run "$MANY_MERGED" limited
 
 exit "$fails"
