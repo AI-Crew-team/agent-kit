@@ -151,7 +151,7 @@ The word to type names the item: "merge #6". An item that is not ready and appea
 | "merge" | the requests your agent named last; when it has named none, what lands now |
 | "merged !8, go ahead, merge", "done, merge" | what the words after the report cover, never a request the report names. The report ("merged", "done", "finished", "deployed", "released" or "landed", after "I" or "we" if you like) stands once, at the start |
 | "merge #6", "merge !12" | that one only |
-| "I approve 9cb74e14, merge" | what "merge" covers, and only when its commit starts with the one named. The refusal names both. An approval with a commit in any other form, also in a code block or pasted text, covers nothing and ends earlier approvals |
+| "I approve 9cb74e14, merge" | what "merge" covers, and only when its commit starts with the one named. The refusal names both. Any other message with a commit and a word of approval ("yes", "ok", "merge") covers nothing, ends earlier approvals and ends a running `/auto-ship`, also when the commit is in a link, a code block or pasted text |
 | "second review yes, merge", "second review for KIT-20: yes, merge" | what "merge" covers, and only the named item or request of it. "second review no, merge" and "second review yes, then merge" approve nothing |
 | "Merge and run a new thread", "merge them, then remove the mute" | the merge: an order at the start of a longer message counts when an everyday order follows (run, open, start, remove, update, continue, release, deploy, report) |
 | a question, a negation, a condition ("merge when CI is green"), a quotation, pasted text, a description | nothing |

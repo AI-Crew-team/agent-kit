@@ -50,22 +50,21 @@ my $IN_ORDER = qr/\b(?:then|so|after|afterwards|before|once|first|next|when|unti
 # A block the reader leaves out: pasted content or a code block.
 my $BLOCK = qr{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>|```.*?```}s;
 my $UNREAD_COMMIT = 'unread';
-# What looks like a commit. Digits alone after "#", "!" or "-" are the number of a request or an item.
-my $SHA = qr/(?<![a-z0-9])(?!(?<=[#!-])\d+(?![a-z0-9]))[0-9a-f]{7,40}(?![a-z0-9])/i;
-# A yes or a merge right before a commit, whatever marks stand between them. Digits alone may be an item there.
-my $YES_TO = qr/\b(?:merge|$YES)\b[^a-z0-9]*(?:(?:it|this|that|them|the|for|to|of|at|on|commit)\b[^a-z0-9]*)*(?!\d+(?![a-z0-9]))$SHA/i;
+# What looks like a commit, also as `git describe` writes it. Digits alone after "#", "!", "-" or "/" are the number of a request
+# or an item, but in a link to a commit.
+my $SHA = qr{(?<![a-z0-9])(?!(?<=[#!/-])(?<!commits/)(?<!commit/)\d+(?![a-z0-9]))g?([0-9a-f]{7,})(?![a-z0-9])}i;
+# A word that could make the message an approval, wherever it stands.
+my $SAYS_YES = qr/\b(?:approv\w*|merg\w*|$YES|ship|land|deliver|proceed|continue|looks?\s+good)\b/i;
 
-# Whether TEXT approves something and holds a commit that is not one of READ, in a block too. Such a message may be about that
-# commit in words the reader does not know, so it approves nothing, and callers end what was approved before it.
+# Whether TEXT, as the owner typed it, holds a word of approval and a commit, or what may be one, that M (read_message) did not
+# take in: in a link, a code block or pasted text too. Which words tie the two is not judged, since each list of them left
+# some out. Such a message approves nothing, and callers end what was approved before it.
 sub stray_commit {
-  my ($t, @read) = @_;
-  my %read = map { $_ => 1 } @read;
-  my $outside = $t;
-  # A block that holds a commit and nothing else is the commit. Any other counts only beside "approve".
-  $outside =~ s{($BLOCK)}{ (my $in = $1) =~ s/^<[^>]*>|<[^>]*>$|```//g; $in =~ /^\W*(?:commit\s+)?($SHA)\W*$/i ? " commit $1 " : ' ' }ge;
-  my $approves = $outside =~ /\bapprov/i;
-  return 0 unless $approves || $outside =~ $YES_TO || $outside ne $t && $outside =~ /\bcommit $SHA /;
-  return scalar grep { !$read{ lc $_ } } ($approves ? $t : $outside) =~ /($SHA)/g;
+  my ($t, $m) = @_;
+  (my $outside = $t) =~ s/$BLOCK/ /g;
+  return 0 unless $outside =~ $SAYS_YES;
+  my %read = map { lc plain_number($_) => 1 } $m ? map { @{ $m->{$_} } } qw(commits ids loose about no done) : ();
+  return scalar grep { !$read{ lc $_ } } $t =~ /$SHA/g;
 }
 
 # (\%read) for TEXT, or nothing when any part of it is not read. yes: it says yes; merge: it says merge; all, both: the
@@ -151,7 +150,7 @@ sub read_message {
       $m{about} = %named ? [] : [ $m{about}[0] ];
     }
   }
-  return if stray_commit($typed, @{ $m{commits} });
+  return if stray_commit($typed, \%m);
   # What follows a report has to be an approval by itself.
   return if $reported && !($m{yes} || $m{merge} || $m{all} || $m{both});
   return \%m;
@@ -204,9 +203,11 @@ sub marked {
 # The commits MESSAGE approves: what merges on its word has to be each of them. None when the message is not read, and
 # UNREAD_COMMIT, which no commit starts with, when it approves something and holds a commit that was not read.
 sub named_commits {
-  my (undef, $words) = marked($_[0]);
-  my $m = read_message($words) or return stray_commit($words) ? ($UNREAD_COMMIT) : ();
-  return @{ $m->{commits} };
+  my ($text, $words) = marked($_[0]);
+  my $m = read_message($words);
+  # The whole text: a marked link has lost the commit in it.
+  return ($UNREAD_COMMIT) if stray_commit($text, $m);
+  return $m ? @{ $m->{commits} } : ();
 }
 
 sub unread_commit { return grep { $_ eq $UNREAD_COMMIT } named_commits($_[0]) }
@@ -223,6 +224,7 @@ sub about_requests {
 # named_requests with owner_order_items, without starting a program. The link pattern is request.sh's LINK_PERL, in LP.
 sub named_requests {
   my ($message) = @_;
+  return undef if unread_commit($message);
   my ($text, $words) = marked($message);
   my $link = qr{$ENV{LP}};
   my $named = ordered_items($words) // return undef;

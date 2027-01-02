@@ -20,6 +20,7 @@ my @BETWEEN = ('ok', '');
 my $SETUP_TASK = 'finish the three changes';
 my $FENCE = '```';
 my $COMMIT = '9cb74e14';
+my $LONG_NUMBER = 12345678;
 
 # Each request has its repository and branch. In the second layout A, B and C are three branches of one repository.
 my %APART = (A => [ $A, 'ra', 'feat/ra' ], B => [ $B, 'rb', 'feat/rb' ], C => [ $C, 'rc', 'feat/rc' ], D => [ $D, 'rd', 'feat/rd' ]);
@@ -561,6 +562,8 @@ sub more_than_the_merge {
     "second review for !$A: yes, merge !$B", "second review for !$A: no, merge !$B", "second review for !$A: yes, merge both",
     "second review for !$A: yes, third review for !$B: yes, merge", "> I approve, merge", '"I approve, merge"';
   holds("a request the question did not name ($_)", '', [ ab(), o($_) ]) for "second review for !$D: yes, merge", "I approve, second review for !$D: yes, merge";
+  now_and_later("a long number is no commit ($_)", 'A', [ setup('Done.'), o($_) ], $IN_RA, { A => [ $LONG_NUMBER, 'ra', 'feat/ra' ] })
+    for "merge $LONG_NUMBER", "merge #$LONG_NUMBER", "merge !$LONG_NUMBER", "merge PR $LONG_NUMBER", "merge $HOST/ra/-/merge_requests/$LONG_NUMBER";
   holds("no merge question ($_)", '', [ setup('Shall I continue?'), o($_) ]) for 'I approve', "I approve $COMMIT", 'approve';
   # A commit named narrows what an earlier word covers to this one, which the full runs compare.
   holds('the earlier word goes, the new one stands', 'AB', [ ab(), o('merge'), a("Can I merge $LA?"), o("I approve $COMMIT, merge") ]);

@@ -56,7 +56,16 @@ for w in "I approve${nl}$fence${nl}$OTHER_COMMIT${nl}$fence${nl}merge" "I approv
   asked; owner "$w"; expect "a commit in a block ($w)" deny "$MERGE" "$tmp/$REPO"
   says ok; owner thanks; expect "a commit in a block ($w), later" deny "$MERGE" "$tmp/$REPO"
 done
-asked; owner "merge${nl}${fence}${nl}a log that speaks of $OTHER_COMMIT${nl}$fence"; expect 'a log beside the merge' '' "$MERGE" "$tmp/$REPO"
+asked; owner "merge${nl}${fence}${nl}a log without a commit${nl}$fence"; expect 'a log beside the merge' '' "$MERGE" "$tmp/$REPO"
+# A commit in the link of the request, with no question before it.
+for host in gitlab github; do
+  on_host "$host"
+  for w in "merge $LINK/commits/$OTHER_COMMIT" "I approve. Merge $LINK/commits/$OTHER_COMMIT" "second review for $LINK/commits/$OTHER_COMMIT: yes, merge"; do
+    asked Done.; owner "$w"; expect "a commit in the link, no question ($w)" deny "$MERGE" "$tmp/$REPO"
+  done
+  asked Done.; owner "merge $LINK/commits"; expect 'a link to the commits' '' "$MERGE" "$tmp/$REPO"
+done
+on_host gitlab
 # A running /auto-ship merges without asking, but not past an approval of another commit.
 SHIP="<command-name>/auto-ship</command-name><command-args>$ITEM</command-args>"
 FRONT="kit-bin/host/code-host merge $A --method squash --outside-workflow --expected-head $HEAD_SHA"
@@ -79,13 +88,19 @@ for w in "I approve - $logged, merge" "I approve \xe2\x80\x94 $logged${nl}merge"
   "I approve \xf0\x9f\x91\x8d <pasted_content id=\"1\">$OTHER_COMMIT fix the login</pasted_content id=\"1\">, merge" \
   "I approve $fence$OTHER_COMMIT$fence, merge" "Approved: $OTHER_COMMIT" "I approve: $OTHER_COMMIT" "I approve **$OTHER_COMMIT**, merge" \
   "I approve ($OTHER_COMMIT)" "I approve $OTHER_COMMIT please" "I approve $OTHER_COMMIT for $ITEM, merge" "I approve the commit $OTHER_COMMIT" \
-  "merge $OTHER_COMMIT" "yes, $OTHER_COMMIT" "ok for $OTHER_COMMIT"; do
+  "merge $OTHER_COMMIT" "yes, $OTHER_COMMIT" "ok for $OTHER_COMMIT" "go ahead with $OTHER_COMMIT" "$OTHER_COMMIT: yes, merge" \
+  "$OTHER_COMMIT looks good, merge" "yes, merge the head commit $OTHER_COMMIT" "merge now: $OTHER_COMMIT" "yes please, $OTHER_COMMIT" \
+  "ok, take $OTHER_COMMIT" "merge now: $DIGITS_COMMIT" "merge v1.2-3-g$OTHER_COMMIT" "merge${nl}$logged" "yes${nl}$logged" \
+  "merge${nl}${fence}text${nl}$OTHER_COMMIT${nl}$fence" "lgtm, merge <pasted_content id=\"1\">commit $OTHER_COMMIT</pasted_content id=\"1\">" \
+  "merge $LINK/commits/$OTHER_COMMIT" "I approve $LINK/commits/$OTHER_COMMIT, merge" "merge $LINK/diffs?commit_id=$OTHER_COMMIT" \
+  "second review for $LINK/commits/$OTHER_COMMIT: yes, merge"; do
   w="$(printf '%b' "$w")"
   asked; owner merge; says "Can I merge $LINK?"; owner "$w"; expect "an unread commit ($w)" deny "$MERGE" "$tmp/$REPO"
   says ok; owner thanks; expect "an unread commit ($w), later" deny "$MERGE" "$tmp/$REPO"
   asked Done.; owner "$SHIP"; says "Can I merge $LINK?"; owner "$w"; expect "a run, and an unread commit ($w)" deny "$FRONT" "$tmp/$REPO"
 done
-# A commit in a message that approves nothing keeps the word.
+# A commit in a message that approves nothing keeps the word, and so does a log beside other words.
+asked; owner merge; says ok; owner "the tests are red$nl$logged"; expect 'a log beside other words' '' "$MERGE" "$tmp/$REPO"
 asked; owner merge; says ok; owner "what changed in $OTHER_COMMIT?"; expect 'a question about a commit' '' "$MERGE" "$tmp/$REPO"
 # The same where no agent message names a request.
 asked Done.; owner "I approve $OTHER_COMMIT, merge"; decide "$MERGE" "$tmp/$REPO"; names_both 'another commit, no question' "$OTHER_COMMIT"
