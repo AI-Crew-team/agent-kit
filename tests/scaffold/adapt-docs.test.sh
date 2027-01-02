@@ -54,6 +54,18 @@ if [ -f "$adapt" ]; then
   for m in planning-started spec-approved build-started build-finished landed release-checked released sent-back; do
     grep -qF -- "$m" "$adapt" || bad "adapt.md does not name the moment $m (the table has one row per moment)"
   done
+  # step 4 proposes the six default statuses (backlog, to-do, in-progress, review, merged, done) and none of the dropped defaults
+  default_line="$(grep -i 'propose the default' "$adapt" | head -n 1 || true)"
+  [ -n "$default_line" ] || bad "adapt.md has no line proposing the default statuses"
+  if [ -n "$default_line" ]; then
+    grep -qi 'six' <<<"$default_line" || bad "adapt.md does not say six default statuses: $default_line"
+    for st in backlog to-do in-progress review merged "done"; do
+      grep -qF -- "\`$st\`" <<<"$default_line" || bad "adapt.md default status list lacks \`$st\`"
+    done
+    for old in planning dev-testing ready-for-release; do
+      ! grep -qF -- "\`$old\`" <<<"$default_line" || bad "adapt.md default status list still has \`$old\`"
+    done
+  fi
   grep -qi "I'm not sure" "$adapt" || bad "adapt.md does not say what \"I'm not sure\" writes (the template's placeholder)"
   grep -qi 'not set' "$adapt" || bad "adapt.md does not say a placeholder is listed in the hand-over as not set"
   grep -qi 'one question per message' "$adapt" "$skill" || bad "no file says one question per message in adapt mode"

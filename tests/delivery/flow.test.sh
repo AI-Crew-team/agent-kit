@@ -68,9 +68,9 @@ J
 # The file tracker, written through the moments map (every moment moves the item to a status of its statuses list).
 tr="$src/kit/templates/project/trackers/file.sh"
 jq --arg t "bash $tr" '.tracker = {name: "file", writes: "auto", moments: {
-  "planning-started": ($t + " move <N> planning"), "spec-approved": null, "build-started": ($t + " move <N> in-progress"),
-  "build-finished": ($t + " move <N> review"), "landed": ($t + " move <N> dev-testing"),
-  "release-checked": ($t + " move <N> ready-for-release"), "released": ($t + " move <N> done --close"),
+  "planning-started": ($t + " move <N> in-progress"), "spec-approved": null, "build-started": ($t + " move <N> in-progress"),
+  "build-finished": ($t + " move <N> review"), "landed": ($t + " move <N> merged"),
+  "release-checked": null, "released": ($t + " move <N> done --close"),
   "sent-back": ($t + " move <N> in-progress")}}' agent-kit.json >agent-kit.tmp && mv agent-kit.tmp agent-kit.json
 printf 'private/\n' >.gitignore
 mkdir src; printf 'export const a = 1\n' >src/a.ts
@@ -187,6 +187,8 @@ status_now() { awk -v id="$1" '$1 == id { s = $2 } END { print s }' private/trac
 mkdir -p private/tracker/items
 printf 'Dummy\n' >private/tracker/items/42.md; printf 'Other\n' >private/tracker/items/43.md
 printf 'Title: Dummy\nSize: M (owner, 2026-12-11)\nDoor: two-way (playtest, 2026-12-14)\n' >"$h/item.md"
+expect "tracker-moment: planning-started" 0 "$kb/stages/tracker-moment" planning-started "$ITEM_A"
+[ "$(status_now "$ITEM_A")" = in-progress ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after planning-started, want in-progress"; fails=$((fails+1)); }
 expect "tracker-moment: build-started" 0 "$kb/stages/tracker-moment" build-started "$ITEM_A" "$ITEM_B"
 contains "tracker-moment: ran for 42" "ran: bash $tr move 42 in-progress" "$last_out"
 contains "tracker-moment: ran for 43" "ran: bash $tr move 43 in-progress" "$last_out"
@@ -209,17 +211,19 @@ git commit -q --allow-empty -m "Merge feature/43-other into develop (item $ITEM_
 git push -q origin develop
 expect "landed-refs: $ITEM_A landed" 0 "$kb/landing/landed-refs" "$ITEM_A"
 expect "tracker-moment: landed" 0 "$kb/stages/tracker-moment" landed "$ITEM_A" "$ITEM_B"
-[ "$(status_now "$ITEM_A")" = dev-testing ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after landed, want dev-testing"; fails=$((fails+1)); }
+[ "$(status_now "$ITEM_A")" = merged ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after landed, want merged"; fails=$((fails+1)); }
 # what ships: read from git (the defaults are origin/develop and origin/main), titles from item.md, in landing order
 listed "release-items: two items landed"
 warned "release-items: two items landed"
 [ "$last_out" = "$(printf '%s Dummy\n%s (no handoff folder)' "$ITEM_A" "$ITEM_B")" ] || { echo "  release-items: got '$(tr '\n' '|' <<<"$last_out")', want '$ITEM_A Dummy|$ITEM_B (no handoff folder)'"; fails=$((fails+1)); }
-expect "tracker-moment: release-checked" 0 "$kb/stages/tracker-moment" release-checked "$ITEM_A" "$ITEM_B"
-[ "$(status_now "$ITEM_A")" = ready-for-release ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after release-checked, want ready-for-release"; fails=$((fails+1)); }
-# a failed production smoke sends the item back, and the next check moves it on again
+expect "tracker-moment: release-checked is null" 0 "$kb/stages/tracker-moment" release-checked "$ITEM_A" "$ITEM_B"
+[ "$last_out" = "$(printf 'nothing\nnothing')" ] || { echo "  tracker-moment: release-checked printed '$last_out', want two nothing lines"; fails=$((fails+1)); }
+[ "$(status_now "$ITEM_A")" = merged ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after release-checked, want merged"; fails=$((fails+1)); }
+# a failed production smoke sends the item back, and the next check leaves its status alone
 expect "tracker-moment: sent-back" 0 "$kb/stages/tracker-moment" sent-back "$ITEM_A"
 [ "$(status_now "$ITEM_A")" = in-progress ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after sent-back, want in-progress"; fails=$((fails+1)); }
 expect "tracker-moment: release-checked again" 0 "$kb/stages/tracker-moment" release-checked "$ITEM_A"
+[ "$(status_now "$ITEM_A")" = in-progress ] || { echo "  tracker-moment: $ITEM_A is '$(status_now "$ITEM_A")' after release-checked again, want in-progress"; fails=$((fails+1)); }
 
 # the production merge, then the release list is empty and the item is released
 git checkout -q main; git merge -q --no-ff -m "Release" develop; git push -q origin main; git checkout -q develop

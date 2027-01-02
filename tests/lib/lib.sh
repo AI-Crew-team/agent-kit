@@ -88,7 +88,7 @@ nojq_bin() {
 # is saved to $FAKE_GH_DIR/stdin. Canned answers come from $FAKE_GH_DIR/*.json (issue-view[-N], issue-list[-LABEL], pr-list);
 # `--jq EXPR` is applied. `pr view` answers with the first listed request; `pr merge` fails like gh does when none is listed.
 # State, for the commands that create things:
-#   labels      $FAKE_GH_DIR/labels, one name per line, is the repository's label set. Absent: the sixteen labels of the tracker
+#   labels      $FAKE_GH_DIR/labels, one name per line, is the repository's label set. Absent: the fourteen labels of the tracker
 #               adapter. An empty file: a repository where `setup-labels` never ran. `label create` adds to it (it is created
 #               full first), `label list` prints it, `issue create --label X` fails when X is not in it, creating nothing.
 #   issues      `issue create` records issue 99 in $FAKE_GH_DIR/issue-99.json (title, body, state, url, labels) and a line in
@@ -121,8 +121,8 @@ answer() { if [ -n "$expr" ]; then jq -r "$expr" <"$1"; else cat "$1"; fi; }
 empty() { [ "$(jq 'length' <"$d/pr-list.json")" = 0 ]; }
 labels_now() {
   if [ -f "$d/labels" ]; then cat "$d/labels"; else
-    printf '%s\n' size:XS size:S size:M size:L size:XL status:backlog status:to-do status:planning status:in-progress status:review \
-      status:dev-testing status:ready-for-release status:done severity:bug severity:critical slice
+    printf '%s\n' size:XS size:S size:M size:L size:XL status:backlog status:to-do status:in-progress status:review \
+      status:merged status:done severity:bug severity:critical slice
   fi
 }
 case "${1:-}-${2:-}" in
