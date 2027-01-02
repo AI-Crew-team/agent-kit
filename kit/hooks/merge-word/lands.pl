@@ -84,6 +84,35 @@ my %FLAGS = (
   $AUTO_LAND => {$NOW => 1, '--dry-run' => 0},
 );
 
+# One start for the four questions merge-word asks about a command (mode `all`). Before any mode constant is set, a child per
+# mode is forked and runs the code below as that mode. The parent writes the four answers, NUL after each, in @ALL_MODES'
+# order, and only when every child succeeded, so a reader that gets fewer has a failure.
+my $ALL_MODE = 'all';
+my @ALL_MODES = qw(tags detect merges landings);
+if (($ENV{MW_MODE} // '') eq $ALL_MODE) {
+  my (@children, $mine);
+  for my $mode (@ALL_MODES) {
+    defined(my $pid = open(my $from, '-|')) or die "cannot fork\n";
+    if (!$pid) { $mine = $mode; last }
+    push @children, $from;
+  }
+  if (!defined $mine) {
+    my @answers;
+    for my $from (@children) {
+      local $/;
+      my $answer = <$from> // '';
+      close $from or die "a mode failed\n";
+      # What a command substitution drops, as when each mode was captured by one.
+      $answer =~ tr/\0//d;
+      $answer =~ s/\n+\z//;
+      push @answers, $answer;
+    }
+    print "$_\0" for @answers;
+    exit 0;
+  }
+  $ENV{MW_MODE} = $mine;
+}
+
 my $COLLECT = ($ENV{MW_MODE} // '') eq 'merges';
 my $LANDINGS = ($ENV{MW_MODE} // '') eq 'landings';
 my @LANDS;           # landings mode: [kind, folder, catch-up's target, rewritten]
