@@ -61,11 +61,11 @@ new_repo() {
 }
 # waiting_suite REPO NAME LABEL: a suite that writes its wrapper's PID and waits on a gate that never comes
 waiting_suite() {
-  printf '#!/usr/bin/env bash\necho $PPID >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
+  printf '#!/usr/bin/env bash\nps -o pgid= -p $$ | tr -d " " >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
     "$tmp" "$3" "$2" "$tmp" "$GATE_TICKS" "$TICK" >"$1/tests/$2.test.sh"
 }
 # ending_suite REPO NAME LABEL RC: a suite that writes its wrapper's PID and ends with RC
-ending_suite() { printf '#!/usr/bin/env bash\necho $PPID >%s/%s-pid-%s\nexit %s\n' "$tmp" "$3" "$2" "$4" >"$1/tests/$2.test.sh"; }
+ending_suite() { printf '#!/usr/bin/env bash\nps -o pgid= -p $$ | tr -d " " >%s/%s-pid-%s\nexit %s\n' "$tmp" "$3" "$2" "$4" >"$1/tests/$2.test.sh"; }
 # wait_gone PID LABEL: a suite's wrapper is gone only once its result is written
 wait_gone() {
   local began=$SECONDS
@@ -131,7 +131,7 @@ slow_case() {
 refused_case() {
   local label=refused repo pg began
   new_repo "$label"; repo="$tmp/repo-$label"
-  printf '#!/usr/bin/env bash\necho $PPID >%s/%s-pid-r\nn=0; while [ ! -e %s/red-end ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\nexit 1\n' \
+  printf '#!/usr/bin/env bash\nps -o pgid= -p $$ | tr -d " " >%s/%s-pid-r\nn=0; while [ ! -e %s/red-end ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\nexit 1\n' \
     "$tmp" "$label" "$tmp" "$GATE_TICKS" "$TICK" >"$repo/tests/r.test.sh"
   waiting_suite "$repo" s "$label"
   mv "$repo/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/check-ledger.real"
@@ -203,9 +203,9 @@ finished_case() {
   mkdir -p "$repo/tests" "$repo/kit/bin/checks"
   cp "$src/tests/run.sh" "$repo/tests/"
   cp "$src/kit/bin/lib.sh" "$repo/kit/bin/"; cp "$src/kit/bin/checks/check-lock.pl" "$src/kit/bin/checks/check-ledger" "$repo/kit/bin/checks/"
-  printf '#!/usr/bin/env bash\nsleep %s &\necho $PPID >%s/%s-pid-first\n' "$CHILD_SECONDS" "$tmp" "$label" >"$repo/tests/first.test.sh"
+  printf '#!/usr/bin/env bash\nsleep %s &\nps -o pgid= -p $$ | tr -d " " >%s/%s-pid-first\n' "$CHILD_SECONDS" "$tmp" "$label" >"$repo/tests/first.test.sh"
   for n in "${WAITING_NAMES[@]}"; do
-    printf '#!/usr/bin/env bash\necho $PPID >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
+    printf '#!/usr/bin/env bash\nps -o pgid= -p $$ | tr -d " " >%s/%s-pid-%s\nn=0; while [ ! -e %s/never ] && [ $n -lt %s ]; do sleep %s; n=$((n+1)); done\n' \
       "$tmp" "$label" "$n" "$tmp" "$GATE_TICKS" "$TICK" >"$repo/tests/$n.test.sh"
   done
   git -C "$repo" add -A; git -C "$repo" commit -qm c

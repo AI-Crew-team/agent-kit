@@ -312,6 +312,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_LOCK_RC_TIMEOUT=75
   readonly LIB_LOCK_REASON_TIMEOUT=lock-timeout
   readonly LIB_LOCK_REASON_ERROR=lock-error
+  readonly LIB_LOCK_STATUS_STOPPED=stopped
+  readonly LIB_LOCK_RC_STOPPED=76
+  readonly LIB_LOCK_REASON_RUN_LIMIT=run-limit
   readonly LIB_LOAD_SAMPLER=machine-load
   readonly LIB_LOAD_UNKNOWN=null
   readonly LIB_EPOCH_RE='^[0-9]+$'
@@ -1856,13 +1859,17 @@ codex_skill_policy_ok() {   # codex_skill_policy_ok SKILL.md
 # message only. See check-lock.pl for the runner's contract.
 #   AGENT_KIT_CHECK_LOCK=off              skip the lock
 #   AGENT_KIT_CHECK_LOCK_TIMEOUT=SECONDS  default 7200; past it the waiter gives up
+#   AGENT_KIT_CHECK_LOCK_RUN_LIMIT=SECONDS  default 2700 (45 minutes), 0 for none; a command that runs longer, counted from
+#                                         the moment it has the lock, is stopped with all it started (not with the lock off)
+#   AGENT_KIT_CHECK_LOCK_STOP_GRACE=SECONDS  default 30; the time between its TERM and its KILL
 #   AGENT_KIT_CHECK_LOCK_POLL=SECONDS     poll interval, default 2
 #   AGENT_KIT_CHECK_LOCK_PERL=PATH        the Perl to use; default /usr/bin/perl, else `perl` from PATH
 # check_lock_run COMMAND runs `sh -c COMMAND` in the current folder under the lock and returns its exit status, with
 # LIB_LOCK_WAITED set to the whole seconds waited (0 when it did not wait; on a timeout, the seconds waited) and
 # LIB_LOCK_FAILED 0. When the check did not run (timeout, no Perl, lock file not openable) it returns 2, sets
 # LIB_LOCK_FAILED to 1 and LIB_LOCK_REASON to lock-timeout or lock-error, and prints the reason on stderr; it never runs
-# the check unlocked. It never kills anything.
+# the check unlocked. The same with LIB_LOCK_REASON run-limit when the check ran past its limit and was stopped: it has no
+# result, so it is neither a pass nor a red run. It kills nothing else.
 # It also samples the machine right before and right after the command (after the wait, with or without the lock) into
 # LIB_SAMPLE_START and LIB_SAMPLE_END, which load_fields reads; both stay empty when the command did not run.
 LIB_LOCK_WAITED=0
@@ -1895,7 +1902,7 @@ lock_perl() {
 # shellcheck disable=SC2034  # LIB_LOCK_WAITED, _FAILED and _REASON are read by check-commit and test-first
 check_lock_run() {
   # a LIB_ name: a local named like a variable the caller exported would replace its value for the command
-  local perl statusfile word n rc timeout poll LIB_SAMPLER_PATH LIB_QUEUE_FILE
+  local perl statusfile word n rc timeout poll stopped="" LIB_SAMPLER_PATH LIB_QUEUE_FILE
   LIB_LOCK_WAITED=0; LIB_LOCK_FAILED=0; LIB_LOCK_REASON=; LIB_SAMPLE_START=; LIB_SAMPLE_END=
   LIB_SAMPLER_PATH="$(kit_tool "$LIB_LOAD_SAMPLER")"
   if [ "${AGENT_KIT_CHECK_LOCK:-}" = "$LIB_LOCK_OFF" ]; then
@@ -1918,9 +1925,13 @@ check_lock_run() {
   rc=$?
   # the runner writes the first line, the command's wrapper the second
   { read -r word n; read -r LIB_SAMPLE_START; } <"$statusfile"
+  [ "$rc" -ne "$LIB_LOCK_RC_STOPPED" ] || stopped="$(sed -n "/^$LIB_LOCK_STATUS_STOPPED /p" "$statusfile")"
   rm -f "$statusfile"
   case "$word" in
-    "$LIB_LOCK_STATUS_RAN") LIB_SAMPLE_END="$(load_sample_end "$LIB_SAMPLER_PATH")"; LIB_LOCK_FAILED=0; LIB_LOCK_REASON=; LIB_LOCK_WAITED="$n"; return "$rc" ;;
+    "$LIB_LOCK_STATUS_RAN")
+      LIB_SAMPLE_END="$(load_sample_end "$LIB_SAMPLER_PATH")"
+      if [ -n "$stopped" ]; then LIB_LOCK_REASON="$LIB_LOCK_REASON_RUN_LIMIT"; LIB_LOCK_WAITED="$n"; return "$LIB_RC_ERROR"; fi
+      LIB_LOCK_FAILED=0; LIB_LOCK_REASON=; LIB_LOCK_WAITED="$n"; return "$rc" ;;
     "$LIB_LOCK_STATUS_TIMEOUT") [ "$rc" -eq "$LIB_LOCK_RC_TIMEOUT" ] && LIB_LOCK_REASON="$LIB_LOCK_REASON_TIMEOUT"; LIB_LOCK_WAITED="$n" ;;
   esac
   [ "$LIB_LOCK_REASON" = "$LIB_LOCK_REASON_TIMEOUT" ] || echo "check lock: could not take the lock; the check was not run. Set AGENT_KIT_CHECK_LOCK=off to run it without the lock." >&2

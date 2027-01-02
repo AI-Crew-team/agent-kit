@@ -195,6 +195,7 @@ readonly LOCK_DEFAULT_SUBDIR=.local/state/agent-kit/auto-land.lock
 readonly LOCKED_VAR=AUTO_LAND_LOCKED
 readonly LOCK_POLL=1
 readonly LOCK_NO_WAIT=0
+readonly LOCK_NO_LIMIT=0
 readonly DEFAULT_LOCK_WAIT=120
 readonly LABEL_WAIT=wait-for-owner
 readonly METHOD_SQUASH=squash
@@ -270,7 +271,7 @@ readonly FEATURE_DOCS_TOOL=feature-docs FEATURE_LANDING=landing OPT_OWNER_HEAD=-
 # The caller's check-lock variables travel to the run inside the lock in variables of another name (CALLER_PREFIX + name),
 # so no shell string is built out of their values.
 readonly CALLER_PREFIX=AUTO_LAND_CALLER_
-readonly CALLER_VARS=("$LOCK_SWITCH" AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL)
+readonly CALLER_VARS=("$LOCK_SWITCH" AGENT_KIT_CHECK_LOCK_DIR AGENT_KIT_CHECK_LOCK_TIMEOUT AGENT_KIT_CHECK_LOCK_POLL AGENT_KIT_CHECK_LOCK_RUN_LIMIT)
 case "${1:-}" in -h | --help) sed -n "$HELP_LINES" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 die() { echo "auto-land: $*" >&2; exit "$EXIT_USAGE"; }
 command -v jq >/dev/null 2>&1 || die "jq is required"
@@ -963,7 +964,8 @@ if [ -z "${!LOCKED_VAR:-}" ]; then
   lock_wait="${AGENT_KIT_AUTO_LAND_LOCK_WAIT:-$DEFAULT_LOCK_WAIT}"
   case "$lock_wait" in *[!0-9]*) die "AGENT_KIT_AUTO_LAND_LOCK_WAIT needs a whole number of seconds, not '$lock_wait'" ;; esac
   [ "$DRY" -eq 0 ] || lock_wait="$LOCK_NO_WAIT"
-  AGENT_KIT_CHECK_LOCK="" AGENT_KIT_CHECK_LOCK_DIR="$(lock_folder)" AGENT_KIT_CHECK_LOCK_TIMEOUT="$lock_wait" AGENT_KIT_CHECK_LOCK_POLL="$LOCK_POLL" \
+  # no limit on the run itself: it waits for the checks it starts, and each of those has its own
+  AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$LOCK_NO_LIMIT" AGENT_KIT_CHECK_LOCK="" AGENT_KIT_CHECK_LOCK_DIR="$(lock_folder)" AGENT_KIT_CHECK_LOCK_TIMEOUT="$lock_wait" AGENT_KIT_CHECK_LOCK_POLL="$LOCK_POLL" \
     check_lock_run "$inner" 2>/dev/null
   rc=$?
   if [ "$LIB_LOCK_FAILED" -eq 1 ]; then

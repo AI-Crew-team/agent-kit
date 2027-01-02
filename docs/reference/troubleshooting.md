@@ -223,6 +223,10 @@ Your brain and your tools' settings folders stay.
 
 A check ran out of time, most often because the computer was busy, so it refused the command without judging it. The agent tries again without you. If the same refusal comes back, run the command yourself.
 
+### "check lock: stopped after 2700s of running"
+
+One project check runs at a time on your computer. This one ran for 45 minutes, so the kit stopped it with every program it had started, and the next check in the queue went on. It counts as failed. Most often a test waits for something that never comes; ask the agent to find it. If your check really needs longer, set the limit in seconds before you start the session, for example `export AGENT_KIT_CHECK_LOCK_RUN_LIMIT=5400`. 0 means no limit.
+
 ### A command was refused that I need
 
 Run it yourself in the terminal, or see [how to turn one refusal off](refusals.md#turn-one-off) for one session.
