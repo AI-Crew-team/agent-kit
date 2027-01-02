@@ -16,9 +16,9 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT
 unset AGENT_KIT_PROJECT
 readonly R="$src/kit/bin/gates/reviewed"
 readonly DONE=0 REFUSED=1 USAGE=2 ITEM=7 SHORT=7 OTHER_ITEM=9 NO_SUCH_EXIT=129 TWO_HEADS=2
-readonly BR=feat/7-x DEV=develop
+readonly BR=feat/7-x DEV=develop EARLY=2026-01-02T00:00:00Z YES_AT=2026-02-01T00:00:00Z
 readonly UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$'
-readonly LINK=https://example.invalid/o/r/pull/31
+readonly LINK=https://example.invalid/o/r/pull/31 LINK_NUMBER=31 NEW_LINK=https://example.invalid/o/r/pull/32
 bad() { echo "  $*"; fails=$((fails + 1)); }
 eq() { [ "$2" = "$3" ] || bad "$1: expected '$2', got '$3'"; }
 
@@ -65,9 +65,37 @@ rv set; eq "set again: exit" "$DONE" "$rc"; eq "set again: the same head adds no
 rv set --cr "$LINK"; eq "set --cr on a recorded head: exit" "$DONE" "$rc"
 rv show --branch "$BR"; contains "set --cr: fills in the missing link" "$LINK" "$out"
 eq "set --cr: one head in the record" 1 "$(jq -r .head "$(file "$BR")" 2>/dev/null | sort -u | grep -c .)"
+# The request was closed and opened again from the same commit.
+had="$(lines)"
+rv set --cr "$LINK"; rv set --cr "$LINK_NUMBER"; rv set; eq "set --cr: the known request adds nothing" "$had" "$(lines)"
+rv check --rev "$HEAD1" --cr "$NEW_LINK"; eq "another request: not covered before it is recorded" "$REFUSED" "$rc"
+rv set --cr "$NEW_LINK"; eq "set --cr of another request: exit" "$DONE" "$rc"
+rv show --branch "$BR"; contains "set --cr of another request: the new link" "$NEW_LINK" "$out"
+rv check --rev "$HEAD1" --cr "$NEW_LINK"; eq "another request: covered by its link" "$DONE" "$rc"
+# The branch's request record may still hold the closed request: it does not put the old link back.
+mkdir -p "$repo/.git/agent-kit/requests/${BR%/*}"; jq -nc --arg cr "$LINK" '{cr: $cr}' >"$repo/.git/agent-kit/requests/$BR.json"
+rv set; rv show --branch "$BR"; contains "set without --cr: the new link stays" "$NEW_LINK" "$out"
+rm "$repo/.git/agent-kit/requests/$BR.json"
 commit b; HEAD2="$(g rev-parse HEAD)"
+rv check --rev "$HEAD2" --cr "$NEW_LINK"; eq "another request: a later commit is not covered" "$REFUSED" "$rc"
 rv set; eq "set of a new head: exit" "$DONE" "$rc"
 eq "set of a new head: the old one stays" "$TWO_HEADS" "$(jq -r .head "$(file "$BR")" 2>/dev/null | sort -u | grep -c .)"
+# The new request has its own base: a merge of the old one's base on top is new work in it, before and after the word.
+mk rebased; g branch main "$DEV"
+jq_line() { jq -nc --arg b "$BR" --arg h "$HEAD1" --arg c "$1" --arg base "$2" --arg at "$3" '{branch: $b, cr: $c, base: $base, head: $h, at: $at}'; }
+mkdir -p "$(dirname "$(file "$BR")")"; jq_line "$LINK" "$DEV" "$EARLY" >"$(file "$BR")"
+rv set --cr "$NEW_LINK" --base main
+g checkout -q "$DEV"; commit c; g checkout -q "$BR"; at_date "$EARLY" g merge -q --no-ff -m base "$DEV"; MERGED="$(g rev-parse HEAD)"
+rv check --rev "$MERGED" --cr "$LINK"; eq "the old request: its base merged on top" "$DONE" "$rc"
+rv check --rev "$MERGED" --cr "$NEW_LINK"; eq "another request: the old base on top is not covered" "$REFUSED" "$rc"
+rv check --rev "$MERGED" --cr "$NEW_LINK" --word "$YES_AT"; eq "another request recorded after the word: nor then" "$REFUSED" "$rc"
+rv check --rev "$HEAD1" --cr "$NEW_LINK" --word "$YES_AT"; eq "another request recorded after the word: the commit itself" "$DONE" "$rc"
+# A yes covers only a link that was on record before the question, for another request and for a missing link.
+rv check --rev "$HEAD1" --cr "$NEW_LINK" --word "$YES_AT" --strict; eq "strict: a request linked after the yes" "$REFUSED" "$rc"
+rv check --rev "$HEAD1" --cr "$LINK" --word "$YES_AT" --strict; eq "strict: the request linked before the yes" "$DONE" "$rc"
+jq_line "$LINK" "$DEV" "$EARLY" | jq -c '.cr = null' >"$(file "$BR")"; rv set --cr "$NEW_LINK"
+rv check --rev "$HEAD1" --cr "$NEW_LINK" --word "$YES_AT" --strict; eq "strict: a missing link filled in after the yes" "$REFUSED" "$rc"
+rv check --rev "$HEAD1" --branch "$BR" --word "$YES_AT" --strict; eq "strict: the commit by its branch" "$DONE" "$rc"
 # --branch, --rev, --item, --base
 mk opts
 g checkout -q "$DEV"
