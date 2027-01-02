@@ -15,9 +15,10 @@
 #          the parent. A Build for a parent that files the task being planned, or for an XL item (Size: XL in its item.md), is left out:
 #          it only moves that item on the board.
 #   end    sets `end`, which the connector uses once, at the next end of a turn, when the session closes or when its process is gone.
-#          --role and --task make it apply only to a note with that role or task (--task also with that `leave`; --role passes one).
-#   leave  {"leave": TASK}: the session opened a thread for that task, so the connector takes it off the task. The note keeps only
-#          the `end` it has; a later `end` keeps the `leave`, and a later `role` replaces the note.
+#          --role and --task make it apply only to a note with that role or task (--task also with that `leave`). On a note with a
+#          `leave` and no role, --role applies only together with a --task that matches the `leave`.
+#   leave  adds `leave`: the session opened a thread for that task, so the connector takes it off the task. The note keeps its `end`,
+#          and its role and task only when that is another task. A later `end` keeps the `leave`; a `role` that rewrites the note drops it.
 #   stopped  exit 0 when the connector wrote <session id>.stopped (a person stopped the session from Lanify and it is over), else 1.
 # Writes only where ~/.config/lanify-connect/setup.json exists (the connector is set up; the folder alone can be the kit's, for host/lanify-folders), and only for a project whose `tracker.name` says Lanify. The note goes to a
 # temporary name in its folder and is renamed; the file is 0600, a folder made here 0700. AGENT_KIT_LIVE_NOTE=off writes nothing.
@@ -27,7 +28,7 @@ set -uo pipefail
 readonly EXIT_USAGE=2
 readonly EXIT_NO=1
 readonly OPT_WORDS=2
-readonly HELP_LINES='2,24p'
+readonly HELP_LINES='2,26p'
 readonly SWITCH_VAR=AGENT_KIT_LIVE_NOTE
 readonly SWITCH_OFF=off
 readonly KEY_VAR=AGENT_KIT_LANIFY_PROJECT
@@ -211,8 +212,10 @@ write_note() {
 }
 
 if [ "$cmd" = end ]; then
-  if [ -n "$want_roles" ] && { [ -n "$cur_role" ] || [ -z "$cur_leave" ]; }; then
-    case ",$want_roles," in *",$cur_role,"*) ;; *) exit 0 ;; esac
+  if [ -n "$want_roles" ]; then
+    # A note with a leave and no role has nothing to filter by: only the task left, named by --task, may end it.
+    if [ -z "$cur_role" ] && [ -n "$cur_leave" ]; then [ -n "$want_task" ] || exit 0
+    else case ",$want_roles," in *",$cur_role,"*) ;; *) exit 0 ;; esac; fi
   fi
   if [ -n "$want_task" ]; then
     wanted="$(item_id "$want_task")"
@@ -225,7 +228,9 @@ fi
 item="$(item_id "$new_task")"
 [ -n "$item" ] || exit 0
 if [ "$cmd" = leave ]; then
-  write_note "" "" "$cur_end" "$item"
+  # The stage on another task goes on; the note never names one task as both `task` and `leave`.
+  if [ "$cur_task" = "$item" ] || [ -z "$cur_task" ]; then cur_role="" cur_task=""; fi
+  write_note "$cur_role" "$cur_task" "$cur_end" "$item"
   exit 0
 fi
 if [ -n "$cur_task" ] && [ "$cur_task" != "$item" ] && is_slice "$cur_task" "$item"; then exit 0; fi

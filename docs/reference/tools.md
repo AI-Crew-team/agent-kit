@@ -155,7 +155,7 @@ The hook runs after a tool call and reads the call from each tool's payload:
 | Grok | `tool_name` (`<server>__<tool>`), the arguments in `tool_input.tool_input` | `session_id` | `PostToolUseFailure` |
 | Antigravity | `toolCall.name` `call_mcp_tool`, with `ToolName` and `Arguments` in its `args` | `rootConversationId` | `error` is filled |
 
-The payloads were recorded from each tool with a stand-in model and a stand-in `t3-code` server, and the installed hook command is tested with those shapes. Antigravity was also run with the installed hook, and it wrote the note. Not yet checked: that Claude Code, Codex and Grok run the installed entry with its matcher in a real session, and Antigravity's other form of tool name (`mcp_<server>_<tool>`).
+The payloads were recorded from each tool with a local fake model and a stub `t3-code` server, and the installed hook command is tested with those shapes. All four tools were also run with the installed hook against the same stand-ins: each wrote the note, and a refused launch wrote none. Not checked: a run with a real model, the responses of the real T3 Code server, and Antigravity's other form of tool name (`mcp_<server>_<tool>`).
 
 ## Turn the check on
 

@@ -122,10 +122,11 @@ for tool in $TOOLS; do
   stays "$tool: a command on line two" "$tool" "$LAUNCH" "$(launch_args "Please go on."$'\n'"/build $ITEM")"
   stays "$tool: a command after an empty first line" "$tool" "$LAUNCH" "$(launch_args $'\n'"/build $ITEM")"
   stays "$tool: a command on line two of a prompt" "$tool" "$MANY" "$(many_args "Notes"$'\n'"/build $ITEM")"
-  # a launch for another item names only that item, whatever the old session was on
+  # a launch for another item adds its leave and changes nothing for the old stage
   mkdir -p "$notes"; echo '{"role": "Build", "task": "'"$ITEM"'"}' >"$(file "$tool")"
   payload "$tool" ok "$LAUNCH" "$(launch_args "/build $OTHER_ITEM")" | hook "$tool: another item" "$tool"
-  [ "$(note "$tool")" = "$(leave_note "$OTHER_ITEM")" ] || fail "$tool: another item: got $(note "$tool")"
+  [ "$(note "$tool")" = "$(jq -ncS --arg t "$ITEM" --arg l "$OTHER_ITEM" '{role: "Build", task: $t, leave: $l}')" ] ||
+    fail "$tool: another item: got $(note "$tool")"
 done
 
 # --- the message -------------------------------------------------------------------------------------------------------------
