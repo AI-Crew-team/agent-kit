@@ -13,10 +13,11 @@
 # recorded, why recording stopped, and which fails were recorded after that or not at all. The exit code is the test result
 # either way.
 # One run at a time on the machine: run.sh takes the check lock of kit/bin/lib.sh (check_lock_run, check-lock.pl: the same
-# lock file and AGENT_KIT_CHECK_LOCK, _DIR, _TIMEOUT, _POLL, _PERL as a project's check, so a kit run and a check never
+# lock file and AGENT_KIT_CHECK_LOCK, _DIR, _TIMEOUT, _POLL, _PERL, _RUN_LIMIT as a project's check, so a kit run and a check never
 # overlap) and runs itself again under it, after the arguments are checked. A run that waited prints the runner's
 # `check lock: waiting for PID <n>` and `check lock: waited <N>s` on stderr. A lock failure (timeout, no Perl, lock file
-# not openable) exits 2 and runs no suite; AGENT_KIT_CHECK_LOCK=off runs without the lock. While it holds the lock the run
+# not openable) exits 2 and runs no suite; so does a run stopped at AGENT_KIT_CHECK_LOCK_RUN_LIMIT. Unless the caller set
+# that, a run of more than FEW_SUITES suites gets SUITE_LIMIT_SECONDS for each: every suite of a release takes hours. AGENT_KIT_CHECK_LOCK=off runs without the lock. While it holds the lock the run
 # gives each suite a private lock folder of its own (AGENT_KIT_CHECK_LOCK_DIR), so a check-commit, test-first or nested
 # run.sh that a suite starts never waits on this run or on another suite; a suite that sets its own folder keeps it. The --record clean check runs after the
 # lock is taken, so a run that waited records at the HEAD it ran on.
@@ -54,6 +55,7 @@ readonly LIVE_DIR=tests/live/
 readonly LIB=kit/bin/lib.sh
 readonly LOCKED_VAR=AGENT_KIT_SUITES_LOCKED   # set for the second run of this script, the one that holds the lock
 readonly PRIVATE_LOCK_SUBDIR=lock
+readonly FEW_SUITES=45 SUITE_LIMIT_SECONDS=60   # up to FEW_SUITES the limit of the check lock holds, 45 minutes
 readonly EXIT_NO_LIB=2
 readonly EXIT_USAGE=2
 # shellcheck disable=SC2034  # bin/release-gate reads this line in the tag's own copy
@@ -120,6 +122,7 @@ else
   case "$jobs_cap" in ''|*[!0-9]*|0*) jobs_cap="$FALLBACK_JOBS" ;; esac
 fi
 if [ -z "${!LOCKED_VAR:-}" ]; then
+  [ "${#list[@]}" -le "$FEW_SUITES" ] || export AGENT_KIT_CHECK_LOCK_RUN_LIMIT="${AGENT_KIT_CHECK_LOCK_RUN_LIMIT:-$(( ${#list[@]} * SUITE_LIMIT_SECONDS ))}"
   # shellcheck source=../kit/bin/lib.sh
   source "$LIB" || { echo "run.sh: cannot read $LIB, which holds the check lock" >&2; exit "$EXIT_NO_LIB"; }
   # exec: a sh that stayed between them (dash) would end on the signal, and the lock would be free before the suites are gone

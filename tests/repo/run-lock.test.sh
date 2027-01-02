@@ -9,6 +9,8 @@ readonly EXIT_REFUSED=2
 readonly TICK=0.1
 readonly STATE_TIMEOUT=60
 readonly LOCK_TIMEOUT_SECONDS=2
+readonly RUN_LIMIT=2 STOP_GRACE=5 HANG_SECONDS=120
+readonly FEW_SUITES=45 MANY_SUITES_LIMIT=2760   # 46 suites at 60 seconds each
 readonly LOCK_POLL_SECONDS=0.1
 readonly GATE_TICKS=600
 readonly WAITING_LINE='check lock: waiting for PID'
@@ -30,7 +32,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW
+unset AGENT_KIT_PROJECT AGENT_KIT_CHECK_LOCK AGENT_KIT_CHECK_LOCK_PERL AGENT_KIT_LEDGER_NOW AGENT_KIT_CHECK_LOCK_RUN_LIMIT
 export AGENT_KIT_CHECK_LOCK_DIR="$tmp/lock"
 export AGENT_KIT_CHECK_LOCK_TIMEOUT="$LOCK_TIMEOUT_SECONDS" AGENT_KIT_CHECK_LOCK_POLL="$LOCK_POLL_SECONDS"
 export AGENT_KIT_CHECK_LOG="$tmp/state/checks.jsonl"
@@ -103,6 +105,26 @@ dir_a="$(cat "$tmp/dir-a" 2>/dev/null)"; dir_b="$(cat "$tmp/dir-b" 2>/dev/null)"
 [ -n "$dir_a" ] && [ -n "$dir_b" ] || { echo "  own folders: a suite saw no lock folder"; fails=$((fails+1)); }
 [ "$dir_a" != "$dir_b" ] || { echo "  own folders: two suites share $dir_a"; fails=$((fails+1)); }
 [ "$dir_a" != "$AGENT_KIT_CHECK_LOCK_DIR" ] || { echo "  own folders: a suite got the outer lock folder"; fails=$((fails+1)); }
+
+# --- the limit on running time: more suites get a longer one, a few keep the check's -----------------------------------------
+mkrepo limits
+printf '#!/usr/bin/env bash\necho "${AGENT_KIT_CHECK_LOCK_RUN_LIMIT:-default}" >%s/limit\n' "$tmp" >"$repo/tests/a.test.sh"
+n=1; while [ "$n" -lt "$FEW_SUITES" ]; do printf '#!/usr/bin/env bash\n' >"$repo/tests/b$n.test.sh"; n=$((n+1)); done; commit_all
+( cd "$repo" && tests/run.sh >/dev/null 2>&1 )
+same "run limit: $FEW_SUITES suites" default "$(cat "$tmp/limit" 2>/dev/null)"
+printf '#!/usr/bin/env bash\n' >"$repo/tests/c.test.sh"; commit_all
+( cd "$repo" && tests/run.sh >/dev/null 2>&1 )
+same "run limit: one suite more" "$MANY_SUITES_LIMIT" "$(cat "$tmp/limit" 2>/dev/null)"
+( cd "$repo" && AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$HANG_SECONDS" tests/run.sh >/dev/null 2>&1 )
+same "run limit: the caller's value wins" "$HANG_SECONDS" "$(cat "$tmp/limit" 2>/dev/null)"
+mkrepo hung
+# a suite that hangs: the run is stopped, the suite too, and no result line or row says it passed
+printf '#!/usr/bin/env bash\necho $$ >%s/hung.pid\nsleep %s\n' "$tmp" "$HANG_SECONDS" >"$repo/tests/a.test.sh"; commit_all
+out="$(cd "$repo" && AGENT_KIT_CHECK_LOCK_RUN_LIMIT="$RUN_LIMIT" AGENT_KIT_CHECK_LOCK_STOP_GRACE="$STOP_GRACE" tests/run.sh --record 2>&1)"; rc=$?
+check "a hung suite: exit" "$EXIT_REFUSED" "$rc"; contains "a hung suite: says why" "stopped after" "$out"
+lacks "a hung suite: no pass" "pass tests/" "$out"
+! kill -0 "$(cat "$tmp/hung.pid")" 2>/dev/null || { echo "  a hung suite still runs after its run was stopped"; fails=$((fails+1)); }
+same "a hung suite: no row in the ledger" "" "$(cd "$repo" && kit/bin/checks/check-ledger list)"
 
 # --- AGENT_KIT_CHECK_LOCK=off takes no lock ----------------------------------------------------------------------------
 mkrepo off; printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/tests/ok.test.sh"; commit_all

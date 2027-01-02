@@ -11,7 +11,7 @@
 #   --red first runs the adapter's optional `static_checks` (one command, `sh -c` in the worktree): when it fails, exit 1,
 #   result static-failed, the message names the key, no red record. Without the key nothing changes.
 #   --red then runs `check` with `sh -c`, under the same one-check-at-a-time kernel file lock as check-commit (lib.sh, check_lock_run;
-#   exit 2 when the wait passes AGENT_KIT_CHECK_LOCK_TIMEOUT, or when Perl is missing or the lock file cannot be opened). It fails: red, recorded at <git common dir>/agent-kit/red/<T>, exit 0. It passes:
+#   exit 2 when the wait passes AGENT_KIT_CHECK_LOCK_TIMEOUT, when the run passes AGENT_KIT_CHECK_LOCK_RUN_LIMIT and is stopped (no red), or when Perl is missing or the lock file cannot be opened). It fails: red, recorded at <git common dir>/agent-kit/red/<T>, exit 0. It passes:
 #   exit 1, "false pass". T is the last commit of the leading run of `Stage: test` commits and must be HEAD. When every file
 #   of that run (at least one) is under .claude/skills/verify-*/features/, `check` does not run them: red-skipped, recorded,
 #   exit 0. An empty test commit is not that case: the check runs.

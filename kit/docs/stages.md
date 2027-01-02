@@ -518,6 +518,8 @@ Each check run writes one JSON line, so a failure on a busy machine can be told 
 
 `ran_s`, `load_start`, `load_end` and `cpus` are null in every row where `check` did not run (refused, lock timeout, a pass taken from a record or from `check_passed`, `static-failed`, `red-skipped`, `order-ok`, `order-broken`, `no-tests`), and a load or CPU number that cannot be read is null. Rows written by an older kit do not have these four keys.
 
+A `check` that holds the machine's check lock for more than 45 minutes is stopped with every process it started, so a check that hangs does not block the others; the wait for the lock does not count. `check-commit` then exits 1 and logs `fail` with the reason `run-limit`, and `ran_s` says how long it ran. `test-first --red` exits 2 and logs `refused` with the same reason: a hung check is no red run. `AGENT_KIT_CHECK_LOCK_RUN_LIMIT` sets the limit in seconds, 0 for none, and `AGENT_KIT_CHECK_LOCK_STOP_GRACE` (30) the seconds between asking the processes to end and killing them. A wait for the lock that is given up has the reason `lock-timeout`.
+
 Failed runs with their load per CPU, taken at the end of the run because that covers the time the failure happened:
 
 ```sh

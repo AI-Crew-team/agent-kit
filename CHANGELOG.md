@@ -2,6 +2,7 @@
 
 ## v0.0.8
 
+- **A check that hangs stops itself.** One project check runs at a time on a computer, and one that never ended kept every other project waiting until a person killed it. A check that runs for more than 45 minutes is now stopped with every process it started, and the next one in the queue goes on. Time in the queue does not count. `check-commit` reports it as failed with the reason `run-limit`, and `test-first --red` does not take it for a red run. `AGENT_KIT_CHECK_LOCK_RUN_LIMIT` sets another limit in seconds, 0 for none.
 - The `merge-word` hook answers sooner: a check of a merge or a land starts fewer programs and reads the transcript less often. What it allows and refuses is unchanged. A message you type while the check runs still counts where it counted before.
 - Fix: on a busy computer with jq 1.6, which Debian 12 ships, the check of a merge could run out of time and refuse it as "the machine was too slow". It now starts far fewer programs, and asks for a run's prerequisites in other repositories less often. It allows and refuses the same merges as before.
 - The `spec-guard` test no longer fails by chance in the case with the hook switched off.
