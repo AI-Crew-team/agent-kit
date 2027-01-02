@@ -85,4 +85,24 @@ for how in first every; do
   same_as_original "uninstall, $how write fails"
 done
 
+# 5. A shasum that fails now and then: for no input, and for a listing that names $ODD_FILE. The manifest still owns every link
+#    and hook folder. Only the folder with that file has no hash, and no other one gets a hash that is not its own.
+readonly ODD_FILE='odd\name'   # a name the quick hash leaves to tree_hash
+owned() { jq -S -c '[(.links[] | [.dest, .hash]), (.hooks[] | [.path, .hash])]' "$prof/.agent-kit/manifest.json"; }
+setup nohash
+mkdir -p "$kit/skills/beta" "$kit/hooks/one" "$tmp/failing"
+echo b >"$kit/skills/beta/SKILL.md"; echo ':' >"$kit/hooks/one/run.sh"; echo o >"$kit/skills/alpha/$ODD_FILE"
+cat >"$tmp/failing/shasum" <<SH
+#!/usr/bin/env bash
+for arg; do [ ! -f "\$arg" ] || exec "$(command -v shasum)" "\$@"; done
+input="\$(cat; echo .)"; input="\${input%.}"
+case "\$input" in ""|*odd*) exit 1 ;; esac
+printf '%s' "\$input" | "$(command -v shasum)" "\$@"
+SH
+chmod +x "$tmp/failing/shasum"
+out="$(inst)"; rc=$?; check "install, shasum works" 0 "$rc"
+want_owned="$(jq -S -c --arg d "$prof/skills/alpha" 'map(if .[0] == $d then [$d, ""] else . end)' <<<"$(owned)")"
+out="$(PATH="$tmp/failing:$PATH" inst)"; rc=$?; check "install, shasum fails at times" 0 "$rc"
+[ "$(owned)" = "$want_owned" ] || { echo "  shasum fails at times: the manifest has $(owned), not $want_owned"; fails=$((fails+1)); }
+
 exit "$fails"

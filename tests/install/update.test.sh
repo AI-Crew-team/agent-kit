@@ -5,6 +5,7 @@
 # real ~/.local/share/agent-kit (HOME and AGENT_KIT_RELEASES point into the temp dir).
 # shellcheck disable=SC2034  # out="$(upd ...)" keeps output out of the log, read or not
 # What is refused, and the bad calls, are in tests/update/update-refusals.test.sh.
+# reads: kit/tiers.json kit/budgets.json kit/models.json
 # shellcheck source=../setup/update.sh
 source "$(dirname "$0")/../setup/update.sh"
 

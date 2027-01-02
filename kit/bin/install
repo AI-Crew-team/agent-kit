@@ -382,12 +382,13 @@ for_target() {   # for_target SKILL-DIR
     return 1
   fi
 }
-# Each PATH's tree_hash, one a line, in the order given. shasum says itself what it puts between a hash and a name.
+# Each PATH's tree_hash, one a line, in the order given; an empty line where shasum failed. shasum says itself what it puts
+# between a hash and a name: without an answer there is no listing to repeat, and tree_hash does them all.
 tree_hashes() {   # tree_hashes PATH...
   local mark hashes="" hash path n=0
   [ $# -gt 0 ] || return 0
   mark="$(shasum -a "$LIB_SHA_BITS" </dev/null)"; mark="${mark%-}"; mark="${mark#"${mark%??}"}"
-  hashes="$(printf '%s\n' "$@" | perl -e "$TREE_HASHES_PL" "$LIB_SHA_BITS" "$LIB_DS_STORE" "$mark" "$NO_FAST_HASH")" || hashes=""
+  [ -z "$mark" ] || hashes="$(printf '%s\n' "$@" | perl -e "$TREE_HASHES_PL" "$LIB_SHA_BITS" "$LIB_DS_STORE" "$mark" "$NO_FAST_HASH")" || hashes=""
   for path in "$@"; do
     n=$((n + 1))
     hash=""; [ -z "$hashes" ] || { hash="${hashes%%$'\n'*}"; hashes="${hashes#"$hash"}"; hashes="${hashes#$'\n'}"; }
@@ -1084,8 +1085,9 @@ else
   hashes="$(tree_hashes ${link_srcs[@]+"${link_srcs[@]}"} ${hook_dirs[@]+"${hook_dirs[@]}"})"
   link_count=${#link_srcs[@]}
   i=0 link_rows="" hook_rows=""
-  while IFS= read -r hash; do
-    [ -n "$hash" ] || continue
+  # Counted, and an empty hash keeps its place: to skip it would give every later entry the hash of another.
+  while [ "$i" -lt $((link_count + ${#hook_dirs[@]})) ]; do
+    IFS= read -r hash || hash=""
     if [ "$i" -lt "$link_count" ]; then link_rows+="${link_lines[$i]}"$'\t'"$hash"$'\n'
     else hook_rows+="${hook_dirs[$((i - link_count))]}"$'\t'"$hash"$'\n'; fi
     i=$((i + 1))

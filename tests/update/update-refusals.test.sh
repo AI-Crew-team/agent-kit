@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kit/bin/update: what it refuses, with the profile and the release copies left as they were, and its bad calls.
 # The fixture (kit/bin/install at v1, then the tags) is in tests/setup/update.sh; nothing real is touched.
-# reads: kit/settings/claude/deny.json
+# reads: kit/settings/claude/deny.json kit/tiers.json kit/budgets.json kit/models.json
 # shellcheck disable=SC2034  # out="$(upd ...)" keeps output out of the log, read or not
 # shellcheck source=../setup/update.sh
 source "$(dirname "$0")/../setup/update.sh"

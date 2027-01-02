@@ -167,5 +167,6 @@ cp "$P/$ADAPTER" "$W/$ADAPTER"; commit; pass
 found "an untracked adapter, the same settings"
 jq --argjson p "$PARTS_NEW" '.parts = $p' "$P/$ADAPTER" >"$W/$ADAPTER"; commit; pass
 not_found "an untracked adapter, settings the main folder does not have"
+eq "auto-land and check_pass_valid leave no temp files" "" "$(ls -A "$tmp/scratch")"
 
 echo "$fails failed"; exit "$fails"
