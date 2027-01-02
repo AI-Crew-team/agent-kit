@@ -84,7 +84,8 @@ sub covered {
 sub granted {
   my ($held, $number, $repo, $branch) = @_;
   for my $grant (@{ $held->{grants} }) {
-    my (undef, $at, $folder, $name) = @$grant;
+    my (undef, $at, $folder, undef, $about, $name) = @$grant;
+    next if length $about && !names([ split ' ', $about ], $number, $repo);
     next unless here($name, $folder, $repo) && names([$name], $number, $repo);
     return 1 unless named_since($held, $at, $branch);
   }
