@@ -2,6 +2,7 @@
 
 ## v0.0.8
 
+- Fix: on a busy computer with jq 1.6, which Debian 12 ships, the check of a merge could run out of time and refuse it as "the machine was too slow". It now starts far fewer programs, and asks for a run's prerequisites in other repositories less often. It allows and refuses the same merges as before.
 - The `spec-guard` test no longer fails by chance in the case with the hook switched off.
 - **A spec that is only on your computer stops the work in a shared project.** With `feature_docs: shared`, an item with a spec or plan in its local folder and no publication on the development branch takes no commit beyond docs and gets no change request. The refusal says how to publish it, or how to keep it private (`feature-docs private ID`). A new hook, `spec-guard`, does this in Claude Code, and the command guard in Codex, Grok and Antigravity. `AGENT_KIT_SPEC_GUARD=off` turns it off.
 - **The development branch's `feature_docs` counts.** A branch or worktree that is behind can no longer skip the rule: the setting is read from the remote development branch as last fetched.
