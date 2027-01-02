@@ -279,7 +279,7 @@ all_granted() {   # all_granted MERGES LANDINGS NAMES HERE_LAND
   if [ -n "$landings$4" ]; then
     call="$(MW_TARGETS="$LONG_LIVED $3" lands "$MODE_ALONE")" || return 1
     call_kind="${call%%"$UNIT_SEP"*}"
-    ids="$(cut -d "$UNIT_SEP" -f4- <<<"$call" | tr "$UNIT_SEP" ' ')"
+    ids="$(cut -d "$UNIT_SEP" -f4- <<<"$call" | tr "$UNIT_SEP" ' ')" || return 1
     # auto-land merges a request, which is judged as one below.
     [ "$call_kind" != "$KIND_AUTO" ] || [ -n "$merges" ] || return 1
     [ "$call_kind" = "$KIND_AUTO" ] || [ -n "$landings" ] || return 1

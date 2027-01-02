@@ -1265,6 +1265,9 @@ mk_release req12 merge; show_dev
 silent "$rel" "$(said "merge PR $REL_REQ")" "$tagpush"
 silent "$rel" "$(said "merge $RV_HOST/pull/$REL_REQ")" "$tagpush"
 denies "$rel" "$(said "merge https://example.invalid/o/other/pull/$REL_REQ")" "$tagpush"
+# Without tr the names of the repositories cannot be compared: that refuses too.
+mkdir -p "$tmp/no-tr"; printf '#!/bin/sh\nexit 1\n' >"$tmp/no-tr/tr"; chmod +x "$tmp/no-tr/tr"
+PATH="$tmp/no-tr:$PATH" denies "$rel" "$(said "merge https://example.invalid/o/other/pull/$REL_REQ")" "$tagpush"
 
 if [ "$fails" = 0 ]; then echo "push-guard: all tests pass"; else echo "push-guard: $fails failed"; fi
 exit "$fails"

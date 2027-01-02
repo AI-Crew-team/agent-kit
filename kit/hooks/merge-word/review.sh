@@ -46,8 +46,9 @@ foreign_request() {   # foreign_request DIR REF NUMBER NAMED
     named="${BASH_REMATCH[$REPO_VALUE_GROUP]}"
     case "$named" in *'$'*|*'`'*) return 0 ;; esac
   fi
-  name="$(link_repo "$2")"
-  [ -n "$name" ] || name="$(repo_name "$named")"
+  # A program that fails here leaves no name, which would read as the folder's own repository: the whole check ends instead.
+  name="$(link_repo "$2")" || exit 1
+  [ -n "$name" ] || name="$(repo_name "$named")" || exit 1
   [ -n "$name" ] || return 1
   other_repo "$1" "$3" "$name"
 }
@@ -74,7 +75,7 @@ pinned_form() {   # pinned_form WHAT REF SHA
 
 # Prints why the merge of one request is refused, nothing when it may run.
 merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
-  local kind="$1" ref="$2" repo="$3" dir="$4" pin="$5" word="$6" number="" branch="" sha out head file
+  local kind="$1" ref="$2" repo="$3" dir="$4" pin="$5" word="$6" number="" branch="" sha pins out head file
   local -a select
   [ -n "$dir" ] || dir="$MW_CWD"
   [ "$pin" != "$PIN_TOOL" ] || [ "$dir" != "$UNKNOWN" ] || return 0
@@ -113,7 +114,10 @@ merge_review() {   # merge_review KIND REF REPO RUNS_IN PIN WORD
         out="$(reviewed_in "$dir" check --rev "$head" "${select[@]}" --word "$word" 2>&1)" || printf '%s' "$out"
       else out="$(REVIEW_STRICT=""; reviewed_in "$dir" made-before --rev "$head" --word "$word" 2>&1)" || printf '%s' "$out"; fi ;;
     "$PIN_SHA"*)
-      for sha in $(tr ',' ' ' <<<"${pin#"$PIN_SHA"}"); do
+      # Split without a program: one that could not start would leave no commit to compare, and the merge would pass.
+      pins="${pin#"$PIN_SHA"},"
+      while [ -n "$pins" ]; do
+        sha="${pins%%,*}" pins="${pins#*,}"
         out="$(reviewed_in "$dir" check --rev "$sha" "${select[@]}" --word "$word" 2>&1)" && continue
         printf '%s' "${out:-kit-bin/gates/reviewed could not check the pinned commit}"; return 0
       done ;;
