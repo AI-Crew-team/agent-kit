@@ -110,7 +110,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,109p'
+readonly HELP_LINES='2,110p'
 readonly OPTION_WORDS=2
 readonly CLAIM_WORDS=3
 readonly STATE_DIR=agent-kit

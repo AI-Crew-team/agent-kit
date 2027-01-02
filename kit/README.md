@@ -235,7 +235,7 @@ A short-lived branch is deleted only on positive proof, in a project whose `agen
 
 The second proof also removes the worktree that has the branch checked out, so a squash merge leaves neither behind. A commit added after the merge keeps both.
 
-The host is asked for one list of the requests merged into the dev branch, and then only about the branches it names, so the calls do not grow with your local branches; a list it cannot give whole deletes nothing. GitLab also answers once for all open and protected branches, and a rate limit is waited out before the host counts as silent. Right after a landing only the landed branch is looked at; the next sweep takes the others.
+The host is asked for one list of the requests merged into the dev branch, and then only about the branches it names, so the calls do not grow with your local branches; a list it cannot give whole deletes nothing. Where the host can, it also answers once for all open and protected branches, and a rate limit is waited out before the host counts as silent. Right after a landing only the landed branch is looked at; the next sweep takes the others.
 
 Everything else that looks merged stays and is listed by `kit-bin/landing/sweep --landed --dry-run`: a merge only git shows (a plain git remote has no host to ask), one the host dates before the first cleanup, a branch at another commit than the merged one. `kit-bin/landing/sweep --landed --old-branches` deletes the ones that git or the host shows merged; run it with `--dry-run` first. The kit guesses no merge date from commits.
 
