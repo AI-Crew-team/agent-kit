@@ -181,7 +181,21 @@ note_is "leave with no note before it" '{"leave": "LAN-5"}'
 is "leave: the file is 0600" "$MODE_FILE" "$(stat -c %a "$(file)" 2>/dev/null || stat -f %Lp "$(file)" 2>/dev/null)"
 fresh; nt role Build "$ITEM"; nt leave "$ITEM"; note_is "leave drops the role and the task" '{"leave": "LAN-5"}'
 fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$OTHER_ITEM"
-note_is "leave keeps the end the note has" '{"leave": "LAN-6", "end": "FAILED"}'
+note_is "leave of another item keeps the old stage and its end" '{"role": "Build", "task": "LAN-5", "end": "FAILED", "leave": "LAN-6"}'
+fresh; nt role Build "$ITEM"; nt end FAILED; nt leave "$ITEM"; note_is "leave of the note's task keeps the end" '{"leave": "LAN-5", "end": "FAILED"}'
+fresh; nt role Build "$NUMBER_ITEM"; nt leave "#$NUMBER"; note_is "leave of the note's task, by number" '{"leave": "DEM-107"}'
+# a launch for another item changes nothing for the old stage: its ends still apply
+fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; quiet "leave of another item"
+note_is "leave of another item" '{"role": "Build", "task": "LAN-5", "leave": "LAN-6"}'
+nt leave "$THIRD_ITEM"; note_is "a later leave keeps the old stage too" '{"role": "Build", "task": "LAN-5", "leave": "LAN-9"}'
+nt leave "$ITEM"; note_is "the note never names one item as task and leave" '{"leave": "LAN-5"}'
+fresh; nt role Build "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --task "$ITEM" --role Build
+note_is "the old stage's end after a leave" '{"role": "Build", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
+fresh; nt role Planning "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --role Planning
+note_is "the old stage's role end after a leave" '{"role": "Planning", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
+fresh; nt role Planning "$ITEM"; nt leave "$OTHER_ITEM"; nt end SUCCEEDED --role Build --task "$OTHER_ITEM"
+note_is "another role's end does not end the old stage" '{"role": "Planning", "task": "LAN-5", "leave": "LAN-6"}'
+nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of the item left, beside an old stage" '{"role": "Planning", "task": "LAN-5", "end": "SUCCEEDED", "leave": "LAN-6"}'
 fresh; nt leave "$ITEM"; nt leave "$OTHER_ITEM"; note_is "a later leave replaces it" '{"leave": "LAN-6"}'
 fresh; nt leave lan-5; note_is "leave: a lower-case id" '{"leave": "LAN-5"}'
 fresh; nt leave "#$NUMBER"; note_is "leave: a number takes the project key" '{"leave": "DEM-107"}'
@@ -194,9 +208,15 @@ nt end FAILED; note_is "a later end after a leave" '{"leave": "LAN-5", "end": "F
 fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$ITEM"; note_is "end --task of the task left" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
 fresh; nt leave "$NUMBER_ITEM"; nt end SUCCEEDED --task "$NUMBER"; note_is "end --task with a number" '{"leave": "DEM-107", "end": "SUCCEEDED"}'
 fresh; nt leave "$ITEM"; nt end SUCCEEDED --task "$OTHER_ITEM"; note_is "end --task of another task" '{"leave": "LAN-5"}'
-# a leave note has no role, so a role filter does not drop its end
-fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Build; quiet "end --role after a leave"
-note_is "end --role after a leave writes the end and keeps the leave" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+# on a note that holds only a leave, a role filter needs --task of the task left: gates/next-step ends the Planning role with no task
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Planning; quiet "end --role after a leave, no --task"
+note_is "a role filter alone writes nothing on a leave" '{"leave": "LAN-5"}'
+nt end SUCCEEDED --role Build; note_is "another role alone writes nothing on a leave" '{"leave": "LAN-5"}'
+nt end FAILED; nt end SUCCEEDED --role Planning; note_is "a role filter alone keeps the end a leave has" '{"leave": "LAN-5", "end": "FAILED"}'
+fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Build --task "$ITEM"; quiet "end --role --task after a leave"
+note_is "a role filter with the task left writes the end" '{"leave": "LAN-5", "end": "SUCCEEDED"}'
+fresh; nt leave "$NUMBER_ITEM"; nt end SUCCEEDED --task "$NUMBER" --role Playtest,Build
+note_is "a role filter with the number of the task left" '{"leave": "DEM-107", "end": "SUCCEEDED"}'
 fresh; nt leave "$ITEM"; nt end SUCCEEDED --role Build --task "$OTHER_ITEM"; note_is "end --role for another task" '{"leave": "LAN-5"}'
 # a task chosen after the launch wins
 fresh; nt leave "$ITEM"; nt role Build "$ITEM"; note_is "a later role replaces the leave" '{"role": "Build", "task": "LAN-5"}'

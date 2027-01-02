@@ -12,6 +12,8 @@ readonly MINE="true a-hook-of-mine"
 readonly KEY=KIT
 readonly ITEM="$KEY-9"
 readonly SESSION=11111111-2222-3333-4444-555555555555
+readonly ENV_SESSION=99999999-8888-7777-6666-555555555555   # a session id of the environment, not of the payload
+readonly BLANK="   "
 readonly T3_HASH=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -100,6 +102,15 @@ writes_note() {   # writes_note LABEL FILE TOOL: the installed command, given th
     [ -z "$out" ] || bad "$1: a launch with no session id: exit or output: $out"
   left="$(find "$HOME/.config/lanify-connect" -path '*/notes/*' -type f)"
   [ -z "$left" ] || { bad "$1: a launch with no session id wrote ${left##*/}"; rm -f "$HOME/.config/lanify-connect/notes/"*; }
+  local id
+  for id in "" "$BLANK"; do
+    out="$(cd "$tmp" && payload "$3" ok |
+      jq -c --arg v "$id" 'with_entries(if .key | IN("session_id", "sessionId", "conversationId", "rootConversationId") then .value = $v else . end)' |
+      CLAUDE_CODE_SESSION_ID="$ENV_SESSION" CODEX_THREAD_ID="$ENV_SESSION" ANTIGRAVITY_CONVERSATION_ID="$ENV_SESSION" \
+        GROK_SESSION_ID="$ENV_SESSION" sh -c "$cmd" 2>&1)" && [ -z "$out" ] || bad "$1: a launch with the session id '$id': exit or output: $out"
+    left="$(find "$HOME/.config/lanify-connect" -path '*/notes/*' -type f)"
+    [ -z "$left" ] || { bad "$1: a launch with the session id '$id' wrote ${left##*/}"; rm -f "$HOME/.config/lanify-connect/notes/"*; }
+  done
   out="$(cd "$tmp" && payload "$3" ok | sh -c "$cmd" 2>&1)" && [ -z "$out" ] || bad "$1: exit or output: $out"
   [ "$(jq -cS . "$note" 2>/dev/null)" = "$(jq -ncS --arg t "$ITEM" '{leave: $t}')" ] || bad "$1: no leave note from the installed command"
 }

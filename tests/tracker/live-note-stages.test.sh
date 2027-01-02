@@ -75,6 +75,10 @@ is "the other moments change nothing" "Planning LAN-5 -" "$(state)"
 fresh; (cd "$proj" && CLAUDE_CODE_SESSION_ID="$SESSION" "$src/kit/bin/stages/live-note" leave "$ITEM")
 tm_run build-finished "$ITEM"; check "build-finished after a leave" 0 "$RC"
 is "build-finished after a leave keeps it" "$ITEM" "$(field '.leave // "-"')"
+# a launch for another item changes nothing for the old stage: its own end still applies
+fresh; tm_run build-started "$ITEM"; (cd "$proj" && CLAUDE_CODE_SESSION_ID="$SESSION" "$src/kit/bin/stages/live-note" leave "$SLICE")
+tm_run build-finished "$ITEM"; is "build-finished after a launch for another item" "Build $ITEM SUCCEEDED" "$(state)"
+is "that end keeps the leave" "$SLICE" "$(field '.leave // "-"')"
 fresh; tm_run build-started "$NUMBER"; is "a number alone takes the project key" "Build $NUMBER_ITEM -" "$(state)"
 tm_run build-finished "$NUMBER"; is "a moment with the number alone" "Build $NUMBER_ITEM SUCCEEDED" "$(state)"
 fresh; tm_run build-started "$LOCAL_SLICE"; check "a local slice" 0 "$RC"; [ ! -e "$(file)" ] || { echo "  a local slice got a note"; fails=$((fails+1)); }
