@@ -32,7 +32,7 @@ run)
   # without a name tests/run.sh would run every suite
   [ -n "$suites" ] || { echo "part $part of $PARTS has no suite to run" >&2; exit 1; }
   # A person's Mac has none of these, and some tools behave in another way with them.
-  for name in $(env | sed -n 's/=.*//;/^\(CI$\|GITHUB_\|RUNNER_\|HOMEBREW_\|ACTIONS_\)/p'); do unset "$name"; done
+  for name in $(env | sed -nE 's/=.*//;/^(CI$|GITHUB_|RUNNER_|HOMEBREW_|ACTIONS_)/p'); do unset "$name"; done
   export PATH="$tools/bin:$SYSTEM_PATH" AGENT_KIT_TEST_NODE_MODULES="$tools/node_modules" AGENT_KIT_SUITE_JOBS="$SUITE_JOBS"
   echo "macOS $(sw_vers -productVersion), $(bash --version | head -n 1), $(python3 --version), $(perl -e 'print "perl $^V"'), $(git --version), $(jq --version), node $(node --version)"
   # shellcheck disable=SC2086  # one word per suite
