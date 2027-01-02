@@ -1705,6 +1705,22 @@ denies "$past" "$word" "$pub --latest --verify-tag"
 for t in "$plain" "$word"; do allows "$past" "$t" "$pub --tag v1.2.3 --latest --verify-tag"; done
 
 
+# Two pinned commits: each one is compared, wherever the other one stands.
+mk_shown two_pins; show_it; w="$(word_at "$SHOWN_WORD")"; move_on
+denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H1 --sha $H2"
+denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H2 --sha $H1"
+# A tr that cannot start or fails skips no comparison: neither the one of the pinned commit, nor the one of the repository.
+readonly OTHER_REPO=g/another
+for code in "$EXIT_STUB_ERROR" "$EXIT_JQ_MISSING"; do
+  mk_shown "no_tr_$code"; show_it; w="$(word_at "$SHOWN_WORD")"; move_on
+  mkdir -p "$tmp/no-tr-$code"; printf '#!/bin/sh\nexit %s\n' "$code" >"$tmp/no-tr-$code/tr"; chmod +x "$tmp/no-tr-$code/tr"
+  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H2"
+  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO glab mr merge $SHOWN_REQ --sha $H1"
+  PATH="$tmp/no-tr-$code:$PATH" denies "$shown" "$w" "glab mr merge $SHOWN_REQ -R $OTHER_REPO --sha $H1"
+  allows "$shown" "$w" "glab mr merge $SHOWN_REQ --sha $H1"
+  denies "$shown" "$w" "GITLAB_REPO=$OTHER_REPO glab mr merge $SHOWN_REQ --sha $H1"
+done
+
 # The tag rules judge the owner's latest message when they run, not when the check began: a "stop" written while the merge
 # of the same line is judged refuses the tag. The stub writes it when git is asked for the merge's pinned commit.
 mk_shown late_stop; show_it; late="$(word_at "$SHOWN_WORD")"
