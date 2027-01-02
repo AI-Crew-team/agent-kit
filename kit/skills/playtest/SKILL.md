@@ -118,7 +118,7 @@ One HTML page that shows the whole change in a sane reading order. Make it as [r
 
    Verdict: **<verdict>** for `<short head sha>`. Size and route: <size>, <full | XS/S route>.
 
-   <after `not ready` only: Door: **<one-way (<what can't be undone>) | two-way>**>
+   Door: **<one-way (<what can't be undone>) | two-way>**
 
    Change request: <link | none (reason)>
 

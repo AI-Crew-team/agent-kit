@@ -36,6 +36,7 @@ readonly RE_PLAYTEST_STEP_2_HEADING='^2\. \*\*Quick look'
 readonly RE_PLAYTEST_STEP_1_ANY_ONE='any[^.]{0,80}one-way|one-way[^.]{0,80}any'
 readonly RE_PLAYTEST_STEP_3_HEADING='^3\. \*\*Hands-on'
 readonly RE_PLAYTEST_STEP_7_HEADING='^7\. \*\*Stop block'
+readonly RE_PLAYTEST_STOP_DOOR_LINE='^Door: \*\*<one-way .*two-way>\*\*$'
 readonly RE_PLAYTEST_STEP_8_HEADING='^8\. \*\*Merge'
 readonly RE_PLAYTEST_STEP_4='^4\. \*\*Mutation' RE_PLAYTEST_STEP_5='^5\. \*\*Verdict' RE_PLAYTEST_STEP_6='^6\. \*\*Summary' RE_PLAYTEST_STEP_9='^9\. \*\*Settle'
 readonly RE_GATE_INTEGRATION_BASE='mutation-gate[^.`]{0,40}--base <integration'
@@ -190,10 +191,11 @@ s2="$(flat "$(section "$play" "$RE_PLAYTEST_STEP_2_HEADING" "$RE_PLAYTEST_STEP_3
 has "playtest step 2: the change request text gets $HEADING_CAN_UNDO" 'Can it be undone' "$s2"
 s7lines="$(section "$play" "$RE_PLAYTEST_STEP_7_HEADING" "$RE_PLAYTEST_STEP_8_HEADING")"
 s7="$(flat "$s7lines")"
-has "playtest step 7: after not ready the door line is bold, Door: **" 'Door: \*\*' "$s7"
 # The printed message, fence by fence: 1 the stop block, 2 the two-way Run next, 3 the one-way Run next.
 fence() { awk -v n="$2" '/^ *```markdown$/ { c++; on = (c == n); next } /^ *```$/ { on = 0; next } on { sub(/^   /, ""); print }' <<<"$1"; }
 stop="$(fence "$s7lines" "$FENCE_STOP")"; two="$(fence "$s7lines" "$FENCE_TWO_WAY")"; one="$(fence "$s7lines" "$FENCE_ONE_WAY")"
+# Whatever the verdict: a ready message without this line named the door only by a hint in step 1.
+has "playtest step 7: the stop block always names the door" "$RE_PLAYTEST_STOP_DOOR_LINE" "$stop"
 for pair in "two-way:$two" "one-way:$one"; do
   name="${pair%%:*}"; door="${pair#*:}"
   [ -n "$door" ] || { echo "  playtest step 7: no $name Run next block"; fails=$((fails+1)); continue; }
