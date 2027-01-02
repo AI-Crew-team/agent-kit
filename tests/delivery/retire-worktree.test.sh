@@ -20,6 +20,8 @@ readonly DAYS_BEFORE_WORKTREE_LIMIT=29
 readonly DAYS_PAST_WORKTREE_LIMIT=31
 rt="$src/kit/bin/landing/retire-worktree"
 hd="$src/kit/bin/stages/held"
+sw="$src/kit/bin/landing/sweep"
+readonly SAY_HALF="sweep: a worktree was removed only in part: what is left is in"
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; mkdir -p "$HOME"
@@ -34,6 +36,8 @@ exists() { [ -e "$2" ] || [ -L "$2" ] || { echo "  $1: $2 is gone"; fails=$((fai
 absent() { { [ ! -e "$2" ] && [ ! -L "$2" ]; } || { echo "  $1: $2 is still there"; fails=$((fails+1)); }; }
 repo="$tmp/repo"
 g() { git -C "$repo" "$@"; }
+contains() { case "$3" in *"$2"*) ;; *) echo "  $1: output lacks '$2'"; fails=$((fails+1)) ;; esac; }
+lacks() { case "$3" in *"$2"*) echo "  $1: output has '$2'"; fails=$((fails+1)) ;; esac; }
 retire() { ( cd "$repo" && "$rt" "$@" 2>&1 ); }
 listed() { [ -n "$(g worktree list --porcelain | grep -xF "worktree $1")" ]; }
 wt() { echo "$tmp/wt-$1"; }
@@ -163,6 +167,17 @@ contains "half removed: says what is left and where" "What is left is in $w" "$o
 contains "half removed: says no clean-up finds it" "no later clean-up finds it" "$out"
 exists "half removed: the rest stays" "$w/lone"
 [ -n "$(g for-each-ref --contains "$lone")" ] || { echo "  half removed: no ref has the lone commit"; fails=$((fails+1)); }
+# a caller may drop that line, so every later sweep says it again while the folder is there
+for how in "" --landed "--landed --dry-run"; do
+  out="$( cd "$repo" && "$sw" $how 2>&1 )"; contains "half removed: sweep [$how] says it again" "$SAY_HALF $w," "$out"
+done
+rm -rf "$w"; out="$( cd "$repo" && "$sw" 2>&1 )"; lacks "half removed: silent once the folder is gone" "$SAY_HALF" "$out"
+
+# --- a folder that cannot be read keeps the worktree: git would drop its entry and leave that folder ---------------------------------------------
+readonly UNREADABLE=000 SAY_UNREADABLE="it has a folder that cannot be read"
+mkwt blind; HELD_N_BEFORE="$(held_count)"; w="$(wt blind)"; mkdir -p "$w/dark"; echo d >"$w/dark/d"; chmod "$UNREADABLE" "$w/dark"
+out="$(retire "$w")"; rc=$?; kept blind "$SAY_UNREADABLE" "$out" "$rc"
+chmod u+rwx "$w/dark"; exists "blind: its file stays" "$w/dark/d"
 
 # --- an ignored file written while the others move keeps the worktree ----------------------------------------------------------------------------------
 mkwt race; echo one >"$(wt race)/.env"; mkdir -p "$tmp/raceshim"

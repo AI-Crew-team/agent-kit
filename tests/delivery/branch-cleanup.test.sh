@@ -890,6 +890,15 @@ hosted wtsqnew; baseline "$BASELINE_ANCIENT"; g worktree add -q -b feat/0-again 
 out="$(run --landed --dry-run)"; wt_named again "$SAY_NO_WORK" "a new worktree"
 out="$(run --landed)"; wt_stays again "a new worktree at the merged commit"
 
+# a worktree made again under the name, at the merged commit itself: new, so it stays, after a squash and after a merge commit
+hosted wtsqagain; baseline "$BASELINE_ANCIENT"; proven_wt s
+squashed m; g checkout -q develop; g merge -q --no-ff --no-edit feat/0-m; host_says_merged feat/0-m
+for n in s m; do
+  at_head="$(sha_of "feat/0-$n")"; g worktree remove "$(wt "$n")"; g branch -q -D "feat/0-$n"; g worktree add -q -b "feat/0-$n" "$(wt "$n")" "$at_head"
+done
+out="$(run --landed --dry-run)"; wt_named s "$SAY_NO_WORK" "made again after a squash"; wt_named m "$SAY_NO_WORK" "made again after a merge commit"
+out="$(run --landed "$OPT_OLD")"; wt_stays s "made again after a squash"; wt_stays m "made again after a merge commit"
+
 # a long-lived branch, a worktree outside the session folders, a detached HEAD, a branch the kit deleted and you brought back
 hosted wtsqguard; baseline "$BASELINE_ANCIENT"
 g worktree add -q -b release/2 "$(wt rel)" develop; echo r >"$(wt rel)/r.txt"; git -C "$(wt rel)" add -A; at "$T_NEW" git -C "$(wt rel)" commit -q -m r; host_says_merged release/2

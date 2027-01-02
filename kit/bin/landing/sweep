@@ -68,10 +68,11 @@
 #   one from the worktree's branch whose head is exactly the worktree's HEAD. Its branch goes in the same run by the rules
 #   below. Every rule above holds for it, and so do the branch's: the adapter names the dev branch, no long-lived,
 #   protected or brought-back branch, no open request into or from it, a merge after the repository's first clean-up
-#   (--old-branches takes older ones), and a worktree at a commit of the dev branch has work of its own in its reflog. A
+#   (--old-branches takes older ones), and work of its own in the branch's reflog (so a new worktree stays). A
 #   commit added after the merge, a request into another branch or closed unmerged, and a host that gives no answer keep it.
 #   --dry-run prints `kept PATH: REASON` for one that looks merged this way and stays.
-#   A removal that stops half way (retire-worktree, exit 3) is printed on stderr, in every run.
+#   A removal that stops half way (retire-worktree, exit 3) is printed on stderr, and again by every later run, in any
+#   mode, while the folder is there (<git common dir>/agent-kit/half-removed.tsv).
 #   Merged branches. --landed, --branches (that pass alone, no worktree removed) and --merged-into delete a short-lived
 #   local branch only on positive proof, one of two:
 #     --just-landed NAME COMMIT: this very landing merged it. The local branch NAME is at COMMIT, its reflog shows work
@@ -110,7 +111,7 @@
 #   Adapter: agent-kit.json (see docs/project-adapter.md).
 set -uo pipefail
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,110p'
+readonly HELP_LINES='2,111p'
 readonly OPTION_WORDS=2
 readonly CLAIM_WORDS=3
 readonly STATE_DIR=agent-kit
@@ -232,6 +233,14 @@ if [ -n "$(project_config)" ]; then command -v jq >/dev/null 2>&1 || die "jq is 
 [ "$branches_only" -eq 1 ] || ! is_windows || echo "sweep: $WHY_WINDOWS"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 main="$(dirname "$common")"
+# A caller may drop the line that said so at the removal, and no scan finds such a folder: every run says it again while
+# the folder is there. One with a .git of its own is a new checkout at the same path.
+if [ -f "$common/$WT_HALF_LIST" ]; then
+  sort -u "$common/$WT_HALF_LIST" | while IFS= read -r half; do
+    [ -n "$half" ] && [ -d "$half" ] && [ ! -e "$half/.git" ] || continue
+    echo "sweep: a worktree was removed only in part: what is left is in $half, which git no longer lists; delete that folder yourself when you have what you need from it" >&2
+  done
+fi
 
 # fetch_dev BRANCH: origin/BRANCH as the host has it now. Only the remote-tracking ref moves. perl ends a fetch that hangs.
 fetch_dev() {
@@ -659,8 +668,8 @@ listed_worktree() {
     [ "$LIST_OTHER" -eq 0 ] || in_dev "$head" || keep "$3" "$WHY_AFTER_MERGE"
     return 1
   fi
-  # A branch just cut from the dev branch can sit at the very commit an earlier request of that name merged.
-  [ -n "$(own_work "$2")" ] || ! grep -qxF "$head" "$tmp/devline" || { keep "$3" "$WHY_NO_WORK"; return 1; }
+  # A branch made again under the name, at the very commit an earlier request merged, is somebody's new start.
+  [ -n "$(own_work "$2")" ] || { keep "$3" "$WHY_NO_WORK"; return 1; }
   [ "$old_branches" -eq 1 ] || [ "$LIST_NEW" -eq 1 ] || { keep "$3" "$WHY_OLD"; return 1; }
 }
 
