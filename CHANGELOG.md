@@ -56,6 +56,7 @@
 - The test of the Linux package's `agent-kit` command now runs for every release tag, before the packages are published. Until now it ran only in a run started by hand.
 - Fix: the closing message of `/playtest` names the door, one-way or two-way, under the verdict each time. After a ready verdict it only hinted at it.
 - The README describes what the `spec-guard` hook refuses without naming one code host's commands.
+- Fix: the plan of a small item in `/build` asks for a plain `go`. The skill named no word, so some sessions asked for `go` with the task id.
 
 ## v0.0.7
 
