@@ -4,7 +4,7 @@
 source "$(dirname "$0")/../lib/lib.sh"
 readonly EXIT_BLOCKED=3
 readonly EXIT_REFUSED=1
-readonly ITEM=ABC-17 SLICE=ABC-19 KEYED=ABC-30 NUMBERED=12 PROSE_NUMBER=31
+readonly ITEM=ABC-17 SLICE=ABC-19 KEYED=ABC-30 NUMBERED=12 PROSE_NUMBER=31 SMALL=ABC-50
 tmp="$(mktemp -d)"; tmp="$(cd "$tmp" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=test@example.invalid
@@ -27,6 +27,11 @@ spec() {
   mkdir -p "private/features/$id-thing"
   for f in "$@"; do echo "Spec: approved" >"private/features/$id-thing/$f"; done
 }
+# The short plan /build and the fast track write into item.md for an XS or S (kit/docs/stages.md, "What done means").
+readonly ITEM_FACTS='Title: thing\nSize: S (owner, 2027-01-02)\nDoor: two-way (guess: a label, 2027-01-02)\n'
+readonly PLAN_LINES='1. A label shows.\n   Proof: test | open the page | the label\n## Must not break\nnone (one label)\n'
+# small TEXT: writes the small item's item.md; TEXT may hold \n and \r.
+small() { mkdir -p "private/features/$SMALL-thing"; printf '%b' "$1" >"private/features/$SMALL-thing/item.md"; }
 forget() { rm -f "private/features/$1-thing/"*; rmdir "private/features/$1-thing"; }
 # verdict BRANCH [SCOPE] [PATH...]: the check's exit code; its output goes to $tmp/out.
 verdict() { local b="$1" s="${2:-index}"; shift; [ $# -eq 0 ] || shift; "$tool" check "$b" "$s" "$@" >"$tmp/out" 2>&1; echo $?; }
@@ -67,6 +72,32 @@ spec 0 spec.md
 is "id 0 passes" 0 "$(verdict "fix/0-thing")"
 spec "$NUMBERED" spec.md
 is "a numbered item blocks" "$EXIT_BLOCKED" "$(verdict "feat/$NUMBERED-thing")"
+
+# An XS or S keeps its short plan in item.md: a numbered line under `## Done when` makes the file a plan.
+small "$ITEM_FACTS"
+is "an item.md with facts only passes" 0 "$(verdict "feat/$SMALL-thing")"
+small "$ITEM_FACTS\nAn idea: 1. show a label. The Done when lines come later.\n"
+is "an idea in an item.md passes" 0 "$(verdict "feat/$SMALL-thing")"
+small "$ITEM_FACTS## Done when\n\n## Notes\n1. ask the owner\n"
+is "an empty Done when section passes" 0 "$(verdict "feat/$SMALL-thing")"
+small "$ITEM_FACTS## Done when\r\n\r\n1. A label shows.\r\n"
+is "a plan with Windows line ends blocks" "$EXIT_BLOCKED" "$(verdict "feat/$SMALL-thing")"
+small "$ITEM_FACTS## Done when\n$PLAN_LINES"
+is "a plan in item.md blocks" "$EXIT_BLOCKED" "$(verdict "feat/$SMALL-thing")"
+out="$(cat "$tmp/out")"
+contains "names item.md" "(private/features/$SMALL-thing/item.md)" "$out"
+contains "names the publishing step for a small item" "feature-docs stage $SMALL" "$out"
+contains "names the opt-out for a small item" "feature-docs private $SMALL" "$out"
+is "a small item's docs pass" 0 "$(verdict "feat/$SMALL-thing" paths +docs/notes.md)"
+is "a small item's docs branch passes" 0 "$(verdict "docs/$SMALL-first")"
+is "another item's commit passes" 0 "$(verdict "feat/ABC-51-thing")"
+"$tool" private "$SMALL" >"$tmp/out" 2>&1; is "feature-docs private for a small item" 0 "$?"
+is "a small item kept private passes" 0 "$(verdict "feat/$SMALL-thing")"
+rm "private/features/$SMALL-thing/feature-docs-private"
+git switch -q develop; mkdir -p "docs/features/$SMALL-thing"; echo s >"docs/features/$SMALL-thing/spec.md"
+git add docs/features; git commit -qm "docs: publish" -- docs/features; git push -q origin develop; git switch -q "feat/$ITEM-thing"
+is "a published small item passes" 0 "$(verdict "feat/$SMALL-thing")"
+forget "$SMALL"
 
 # A slice with its own tracker ID: the parent's build order, or a folder inside the parent's, names it.
 printf '## Build order\n1. ABC-18\n2. %s\n' "$SLICE" >>"private/features/$ITEM-thing/plan.md"
@@ -132,6 +163,8 @@ git remote set-url origin "$tmp/remote"
 # The dev branch's setting counts in both directions, and without a remote the checkout's does.
 git reset -q --hard; publish "$PRIVATE"; git switch -q "feat/$KEYED-old"; echo code >old.js; git add old.js
 is "private on the dev branch never blocks" 0 "$(verdict "")"
+mkdir -p private/features/ABC-52-thing; printf '%b' "$ITEM_FACTS## Done when\n$PLAN_LINES" >private/features/ABC-52-thing/item.md
+is "nor for a plan in item.md" 0 "$(verdict feat/ABC-52-thing)"
 publish ""; git switch -q "feat/$KEYED-old"; git reset -q; adapter "$SHARED"; git add old.js
 is "no key on the dev branch never blocks" 0 "$(verdict "")"
 git remote remove origin

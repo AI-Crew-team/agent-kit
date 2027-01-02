@@ -5,6 +5,10 @@
 #     ("release v1.2.3", "tag v1.2.3", "push the tag v1.2.3", "merge and tag v1.2.3", read as "merge" is: no question,
 #     negation, quotation or condition). A message that names items or a request opens it only when what it names is what
 #     was reviewed for the tagged commit: a request ("PR 12") as a request only, a link in its own repository only.
+#   - or the word alone: a latest message that is only "release" (owner_said_release in lib.sh) opens a push of one version
+#     tag, when it is the only version tag here on that commit and production and dev are different branches, so that there
+#     is a review to hold it against. A second version tag there, published or not, could ride on the same word. It opens
+#     no host command: after the push, `gh release create --verify-tag` needs no word.
 #   - the commit: the tip of the production branch as last fetched (environments.prod.branch; without an adapter the
 #     remote's default branch, else main or master; the local branch when there is no remote-tracking ref).
 #   - the review, when production and dev are different branches: that tip holds the reviewed dev commit in force for the
@@ -15,6 +19,8 @@ readonly TAG_PROD_KEY=.environments.prod.branch
 readonly TAG_DEV_KEY=.environments.dev.branch
 readonly TAG_FALLBACK_BRANCHES="main master"
 readonly TAG_FIXED_ARGS=2   # tag_names' MESSAGE and TAG, before the branches
+readonly TAG_VERSION_RE='^v[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.-]+)?$'
+readonly TAG_ALONE=alone   # tag_refusal's last argument: the push publishes this tag and no other
 readonly TAG_ONE_PARENT=1
 readonly TAG_TWO_PARENTS=2
 
@@ -38,10 +44,23 @@ tag_default_branch() {   # tag_default_branch DIR REMOTE
   return 1
 }
 
-# tag_refusal DIR TAG SHA TRANSCRIPT [REMOTE]: prints why TAG on commit SHA of the repository in DIR waits, nothing when it
-# may be published. Exit 1 when it cannot be checked.
+# release_unclear DIR TAG SHA PROD DEV ALONE: prints why a bare "release" does not say that TAG on SHA is the one meant,
+# nothing when it does.
+release_unclear() {
+  local dir="$1" tag="$2" sha="$3" prod="$4" dev="$5" alone="$6" others
+  if [ "$alone" != "$TAG_ALONE" ]; then printf 'it covers a push of one tag, and nothing else'
+  elif [[ ! "$tag" =~ $TAG_VERSION_RE ]]; then printf '%s is no version tag' "$tag"
+  elif [ "$dev" = "$prod" ]; then printf 'this project releases from %s itself, so no reviewed release is on record' "$prod"
+  else
+    others="$(git -C "$dir" tag --no-column --points-at "$sha" | grep -E "$TAG_VERSION_RE" | paste -sd ' ' -)"
+    [ "$others" = "$tag" ] || printf 'the version tags here on that commit are: %s' "${others:-none}"
+  fi
+}
+
+# tag_refusal DIR TAG SHA TRANSCRIPT [REMOTE [ALONE]]: prints why TAG on commit SHA of the repository in DIR waits, nothing
+# when it may be published. ALONE is TAG_ALONE for a push of this one tag. Exit 1 when it cannot be checked.
 tag_refusal() {
-  local dir="$1" tag="$2" sha="$3" transcript="$4" remote="${5:-$LIB_ORIGIN}"
+  local dir="$1" tag="$2" sha="$3" transcript="$4" remote="${5:-$LIB_ORIGIN}" alone="${6:-}" unclear="" again=""
   local prod dev tip message named word parents line id selector reviewed out
   local -a parent kinds
   prod="$(cd "$dir" && project_key "$TAG_PROD_KEY")" || return 1
@@ -51,14 +70,22 @@ tag_refusal() {
   message=""
   [ -z "$transcript" ] || message="$(owner_last_message "$transcript")"
   if [ -z "$message" ] || ! named="$(tag_names "$message" "$tag" "$prod" "$dev")"; then
-    printf 'publishing tag %s waits for the owner: their latest message does not approve it. Ask them to type "merge", or "release %s", as their latest message' "$tag" "$tag"
-    return 0
+    if [ -z "$message" ] || ! owner_said_release "$transcript"; then
+      printf 'publishing tag %s waits for the owner: their latest message does not approve it. Ask them to type "merge", or "release %s", as their latest message' "$tag" "$tag"
+      return 0
+    fi
+    unclear="$(release_unclear "$dir" "$tag" "$sha" "$prod" "$dev" "$alone")" || return 1
+    if [ -n "$unclear" ]; then
+      printf 'the owner'\''s "release" does not say that tag %s is meant: %s. Ask them to type "release %s" as their latest message, and push that tag by itself' "$tag" "$unclear" "$tag"
+      return 0
+    fi
+    named="" again=". If you then ask the owner again, the word is \"release $tag\""
   fi
   tip="$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/$remote/$prod^{commit}")" ||
     tip="$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$prod^{commit}")" || { printf 'tag %s: there is no branch %s here to tag; fetch it first' "$tag" "$prod"; return 0; }
   if [ "$sha" != "$tip" ]; then
-    printf 'tag %s is on %s, but the tip of %s as last fetched is %s: a release tag goes on that commit. Fetch %s, put the tag there, then push it' \
-      "$tag" "${sha:0:$LIB_SHORT_SHA}" "$prod" "${tip:0:$LIB_SHORT_SHA}" "$prod"
+    printf 'tag %s is on %s, but the tip of %s as last fetched is %s: a release tag goes on that commit. Fetch %s, put the tag there, then push it%s' \
+      "$tag" "${sha:0:$LIB_SHORT_SHA}" "$prod" "${tip:0:$LIB_SHORT_SHA}" "$prod" "$again"
     return 0
   fi
   word="$(owner_last_time "$transcript")"
@@ -69,12 +96,12 @@ tag_refusal() {
     if [ "$parents" -eq "$TAG_TWO_PARENTS" ]; then
       reviewed="${parent[$TAG_TWO_PARENTS]}"
       out="$(cd "$dir" && "$TAG_REVIEWED" check --rev "$reviewed" --branch "$dev" --word "$word" 2>&1)" ||
-        { printf 'tag %s holds a commit of %s the owner was not shown: %s' "$tag" "$dev" "${out%.}"; return 0; }
+        { printf 'tag %s holds a commit of %s the owner was not shown: %s%s' "$tag" "$dev" "${out%.}" "$again"; return 0; }
     else
       reviewed="$(cd "$dir" && "$TAG_REVIEWED" show --branch "$dev" --word "$word" --head 2>/dev/null)" || reviewed=""
       if [ "$parents" -ne "$TAG_ONE_PARENT" ] || [ -z "$reviewed" ] || [ "$(git -C "$dir" rev-parse --verify --quiet "$reviewed^{tree}")" != "$(git -C "$dir" rev-parse "$tip^{tree}")" ]; then
-        printf 'tag %s: the tip of %s does not hold the %s commit the owner was shown. Show them %s, record it with: kit-bin/gates/reviewed set --branch %s --rev <that commit>, release it, then tag' \
-          "$tag" "$prod" "$dev" "$dev" "$dev"
+        printf 'tag %s: the tip of %s does not hold the %s commit the owner was shown. Show them %s, record it with: kit-bin/gates/reviewed set --branch %s --rev <that commit>, release it, then tag%s' \
+          "$tag" "$prod" "$dev" "$dev" "$dev" "$again"
         return 0
       fi
     fi

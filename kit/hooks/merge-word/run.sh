@@ -75,14 +75,13 @@ readonly KIT_BIN_REL=../../bin
 readonly LOG_DEFAULT_REL=.local/state/agent-kit/merge-word.jsonl
 readonly READER=lands.pl
 readonly LONG_LIVED="main master develop dev"
-readonly MODE_DETECT=detect
+readonly MODE_ALL=all
 readonly MODE_ALONE=alone
-readonly MODE_MERGES=merges
-readonly MODE_LANDINGS=landings
-readonly MODE_TAGS=tags
 readonly TAGS_LIB=../push-guard/tags.sh
 readonly REVIEW_LIB=review.sh
 readonly REQUEST_LIB=request.sh
+readonly WORDS_READER=rest.pl
+readonly REQUESTS_OPT=--requests
 readonly GRANTS_LIB=grants.sh
 readonly BEYOND_QUESTION="the owner's word does not cover this: your last message that names requests did not name it, or they took it back since."
 readonly ASK_WITH_LINK="A number alone counts only in the repository it was asked from, and this one was asked from outside any: ask again with the request's link."
@@ -99,6 +98,7 @@ readonly GRANT_CHANGED="The owner approved this merge, but not the commit it hol
 readonly UNPINNED_START="the merge names no commit"
 readonly OWNER_READER_REL=landing/owner-record.sh
 readonly UNIT_SEP=$'\x1f'
+readonly TR_FROM=a TR_TO=b   # one letter for the other: tr works
 readonly KIND_FRONT=front
 readonly LOG_UMASK=077
 readonly LOG_COMMAND_CHARS=200
@@ -135,7 +135,8 @@ readonly PAYLOAD_JQ='fromjson? | objects | select(.tool_name == "Bash") | . as $
 readonly ADAPTER_JQ='fromjson? | objects | [((.land | strings) // ""), ((.code_host | objects | .merge | strings) // ""),
   ((.code_host | objects | .driver | strings) // ""), ([.environments | objects | (.dev, .prod) | objects | .branch | strings] | join(" "))] | join("\u001f")'
 
-# lands MODE: lands.pl on MW_CMD (detect, or alone: the one land command's kind, folder, change request and ids).
+# lands MODE: lands.pl on MW_CMD (alone: the one land command's kind, folder, change request and ids; all: its tags, detect,
+# merges and landings answers, a NUL after each).
 lands() {   # lands MODE
   MW_MODE="$1" perl "$HERE/$READER"
 }
@@ -186,11 +187,13 @@ branch_request() {   # branch_request DIR BRANCH
 
 # Exit 0 when every land command of CALLS lands items of NAMED only; else prints the ids of the first that does not.
 calls_named() {   # calls_named NAMED CALLS
-  local kind dir cr rest i ids
+  local kind dir cr rest i ids line_end=$'\n'
   while IFS=$'\x1f' read -r kind dir cr rest; do
     ids=()
+    # Split without a program: one that could not start would lose an id that refuses.
+    rest=${rest//$UNIT_SEP/$line_end}
     while IFS= read -r i; do [ -z "$i" ] || ids+=("$i"); done < <(
-      printf '%s\n' "$rest" | tr '\037' '\n'
+      printf '%s\n' "$rest"
       if [ "$dir" = "$UNKNOWN" ]; then echo "$UNKNOWN"
       elif [ "$kind" = "$KIND_AUTO" ]; then
         if [ "$cr" = "$UNKNOWN" ]; then echo "$UNKNOWN"; else request_items "$dir" "$cr"; fi
@@ -250,7 +253,7 @@ request_number() {   # request_number REF
 # the command names (empty: the folder's own): by a link to it, by its number as a request, or by its number or item as an
 # id (the item of a branch name, of a request record, or of the branch of DIR when REF is empty).
 merge_named() {   # merge_named NAMED REF DIR REPO
-  local named="$1" ref="$2" dir="$3" repo="$4" number="" shown="" here line i ids=() branch="" raw
+  local named="$1" ref="$2" dir="$3" repo="$4" number="" shown="" here line i ids=() branch="" raw linked
   [ "$ref" != "$UNKNOWN" ] || return 1
   [ -n "$ref" ] || [ "$dir" != "$UNKNOWN" ] || return 1
   [ "$dir" != "$UNKNOWN" ] || dir="$MW_CWD"
@@ -261,7 +264,8 @@ merge_named() {   # merge_named NAMED REF DIR REPO
   else
     number="$(request_number "$ref")"
     shown="${number:-$(branch_request "$dir" "$ref")}"
-    [ -z "$(link_repo "$ref")" ] || repo="$(link_repo "$ref")"
+    linked="$(link_repo "$ref")" || return 1
+    repo="${linked:-$repo}"
   fi
   raw="$repo"
   if [ -n "$raw" ] && [ "$raw" != "$UNKNOWN" ]; then repo="$(repo_name "$raw")"; repo="${repo:-$UNKNOWN}"; fi
@@ -559,15 +563,24 @@ run_covers() {   # run_covers MERGES LANDINGS TRANSCRIPT SUBAGENT
   return "$COVERS_RC"
 }
 
-# request_reason CMD MERGES TRANSCRIPT SUBAGENT NAMES: prints why the merge of a pull or merge request is refused, nothing when
+# What the owner's latest message in transcript FILE approves, as rest.pl's named_requests gives it, one name a line; exit 1
+# when it is no approval.
+ordered_request_items() {   # ordered_request_items FILE
+  local message
+  [ -r "$1" ] || return 1
+  message="$(owner_last_message "$1")"
+  [ -n "$message" ] || return 1
+  LP="$LINK_PERL" perl "$HERE/$WORDS_READER" "$REQUESTS_OPT" <<<"$message"
+}
+
+# request_reason CMD MERGES TRANSCRIPT SUBAGENT: prints why the merge of a pull or merge request is refused, nothing when
 # the owner's word, or the /auto-ship they typed, allows it.
 request_reason() {
-  local cmd="$1" merges="$2" transcript="$3" subagent="$4" names="$5"
+  local cmd="$1" merges="$2" transcript="$3" subagent="$4"
   local named left="" why="" told="$NEXT_AGENT $ASK_ONCE" bare=""
   BARE_HELD=""
   if [ -n "$transcript" ] && [ -r "$transcript" ]; then
-    # shellcheck disable=SC2086  # the branch names are separate arguments
-    if named="$(APPROVE_ITEMS=owner_order_items; owner_request_items "$transcript" $names)"; then
+    if named="$(ordered_request_items "$transcript")"; then
       [ -n "$named" ] || return 0
       left="$(merges_named "$named" "$merges")" && return 0
       [[ "$left" != *$'\n'"$BARE_MARK" ]] || { left="${left%$'\n'*}"; bare=1; }
@@ -686,12 +699,15 @@ check() {
   # merge of a request are held in any folder.
   [ -n "$cwd" ] || cd "$here" || exit 1
   local lands_here merges landings tagging
-  tagging="$(lands "$MODE_TAGS")" || exit 1
-  lands_here="$(lands "$MODE_DETECT")" || exit 1
-  merges="$(lands "$MODE_MERGES")" || exit 1
-  # Every land command of the line, also one in a folder no kit project owns: the owner's word there still means what they saw.
-  landings="$(lands "$MODE_LANDINGS")" || exit 1
+  # landings: every land command of the line, also one in a folder no kit project owns: the owner's word there still means
+  # what they saw. A short read is a lands.pl that failed. LC_ALL=C: no byte of an answer may swallow the NUL behind it.
+  {
+    LC_ALL=C IFS= read -r -d '' tagging && LC_ALL=C IFS= read -r -d '' lands_here &&
+      LC_ALL=C IFS= read -r -d '' merges && LC_ALL=C IFS= read -r -d '' landings
+  } < <(lands "$MODE_ALL") || exit 1
   [ -n "$lands_here$merges$landings$tagging" ] || return 0
+  # Names and repositories are compared through tr: without it they read as empty, and empty ones match or are left out.
+  [ "$(printf '%s' "$TR_FROM" | tr "$TR_FROM" "$TR_TO")" = "$TR_TO" ] || exit 1
 
   # A session another agent opened in a terminal of its own holds no owner's word.
   local reason="" above="" worded=""
@@ -700,6 +716,8 @@ check() {
     transcript="" above="Nothing typed in this session counts as the owner's word: $OWNER_WHY. $NEXT_OWNER land it from a session or terminal of their own."
   fi
   MW_SAID="$transcript" BARE_HELD="" BARE_ASKED="" SHIP_HEARD="" HEARD_READ="" COVERS_RC=""
+  # Read once: the check asks for the owner's last message and its time again and again.
+  owner_remember "$transcript"
   if [ -n "$lands_here" ]; then
     # The project of the folder the land command runs in, and the land string that made it one.
     local target="" target_land=""
@@ -712,11 +730,13 @@ check() {
     [ -z "$target_land" ] || export MW_LAND="$target_land"
     reason="$(land_reason "$cmd" "$transcript" "$names")" || exit 1
   fi
-  if [ -z "$reason" ] && [ -n "$merges" ]; then reason="$(request_reason "$cmd" "$merges" "$transcript" "$subagent" "$names")" || exit 1; fi
+  if [ -z "$reason" ] && [ -n "$merges" ]; then reason="$(request_reason "$cmd" "$merges" "$transcript" "$subagent")" || exit 1; fi
   # A bare "merge" covers what the latest naming message asked for, less what was refused since, at its commits.
   GRANT_WORD_AT=""
+  local grants_known=""
   if [ -z "$reason" ] && [ -n "$merges$landings" ] && ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     grants_read "$transcript" "$names" || exit 1
+    grants_known=1
     if beyond_question "$merges" "$landings"; then
       reason="merge-word: this waits (${cmd:0:LOG_COMMAND_CHARS}). $BEYOND_QUESTION $NEXT_AGENT $ASK_ONCE" worded=1
     fi
@@ -727,19 +747,24 @@ check() {
   if [ -z "$reason" ] && { [ -n "$lands_here$merges" ] || owner_order_items "$transcript" $names >/dev/null; } &&
     ! run_covers "$merges" "$landings" "$transcript" "$subagent"; then
     reason="$(review_reason "$cmd" "$merges" "$landings" "$transcript")" || exit 1
-    [ -z "$reason" ] || worded=1
+    # The commits took a while to compare: what the owner typed meanwhile counts, so the grants are read again.
+    [ -z "$reason" ] || worded=1 grants_known=""
   fi
   # An approval the owner gave before, or a yes to the question, may still cover all of it.
   if [ -n "$reason" ] && [ -n "$merges$landings" ]; then
     GRANT_SEEN="" GRANT_WHY="" BARE_HELD=""
-    grants_read "$transcript" "$names" || exit 1
+    [ -n "$grants_known" ] || grants_read "$transcript" "$names" || exit 1
     if all_granted "$merges" "$landings" "$names" "$lands_here"; then reason=""
     # With the word there and only the commit in question, that deny says what to do.
     elif [ -z "$worded" ]; then reason="$(granted_reason "$cmd" "$reason")"; fi
     [ -z "$reason" ] || [ -z "$GRANT_UNBOUND" ] || reason="$reason $ASK_WITH_LINK"
     [ -z "$reason" ] || [ -z "$BARE_HELD" ] || [[ "$reason" == *"$BARE_NOTE"* ]] || reason="$reason $BARE_NOTE"
   fi
-  if [ -z "$reason" ] && [ -n "$tagging" ]; then reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1; fi
+  if [ -z "$reason" ] && [ -n "$tagging" ]; then
+    # A tag is judged by what the owner's latest message says now, after the rest of the line was judged.
+    owner_forget
+    reason="$(host_tag_reason "$cmd" "$tagging" "$transcript")" || exit 1
+  fi
   [ -n "$reason" ] || return 0
   local log="${AGENT_KIT_MERGE_WORD_LOG:-$HOME/$LOG_DEFAULT_REL}"
   if mkdir -p "$(dirname "$log")" 2>/dev/null; then

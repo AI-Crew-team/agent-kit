@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# The suites that passed on GitHub's Linux systems for one commit, for bin/release-gate. A suite is printed only when one
+# finished run of .github/workflows/linux.yml, of this repository and on exactly that commit, shows its `pass` line in a
+# job that succeeded, for every system the release requires (SUITE_IMAGES in the commit's own tests/linux/common.sh).
+# A job that failed, was skipped or cancelled, is missing, or has a log that cannot be read, counts for none of its suites.
+# Only the newest run that has suite jobs is read, so an older green run never hides a newer red one.
+#
+# Usage: bin/linux-passes COMMIT [--wait]
+#   --wait: while that run still goes on, look again every AGENT_KIT_RELEASE_POLL seconds (30), for WAIT_LIMIT_SECONDS at most.
+# Prints one line `SUITE<TAB>LINK OF THE RUN` per suite. Exit 0 with at least one suite; 1 with the reason on stderr; 2 bad call.
+# Needs: bash, git, gh, jq, perl. Works with macOS's bash 3.2. It only reads.
+set -uo pipefail
+readonly REPOSITORY=AI-Crew-team/agent-kit
+readonly WORKFLOW_FILE=linux.yml WORKFLOW_PATH=.github/workflows/linux.yml
+readonly IMAGES_FILE=tests/linux/common.sh
+readonly SUITES_JOB=suites   # the jobs are named `suites IMAGE PART`
+readonly SHA_RE='^[0-9a-f]{40}$'
+readonly WAIT_FLAG=--wait ARGS_WITH_WAIT=2
+readonly POLL_SECONDS="${AGENT_KIT_RELEASE_POLL:-30}" WAIT_LIMIT_SECONDS=10800
+readonly READ_TRIES=3 LOGS_AT_ONCE=6 RUNS_PER_PAGE=100
+readonly COMPLETED=completed SUCCESS=success SKIPPED=skipped
+readonly EXIT_NONE=1 EXIT_USAGE=2
+readonly STATE_NONE=none STATE_GOES_ON=goes-on STATE_READY=ready
+
+none() { echo "linux-passes: $*" >&2; exit "$EXIT_NONE"; }
+usage() { echo "usage: bin/linux-passes COMMIT [$WAIT_FLAG]" >&2; exit "$EXIT_USAGE"; }
+
+[[ "${1:-}" =~ $SHA_RE ]] || usage
+commit="$1" wait=0
+case "$#" in
+  1) ;;
+  "$ARGS_WITH_WAIT") [ "$2" = "$WAIT_FLAG" ] || usage; wait=1 ;;
+  *) usage ;;
+esac
+command -v gh >/dev/null && command -v jq >/dev/null || none "gh or jq is not here"
+cd "$(dirname "$0")/.." || exit "$EXIT_NONE"
+tmp="$(mktemp -d)" || none "no temporary folder"
+trap 'rm -rf "$tmp"' EXIT
+
+# read_gh FILE ARGS...: the answer of a gh call that only reads, tried READ_TRIES times.
+read_gh() {
+  local file="$1" try; shift
+  for ((try = 1; try <= READ_TRIES; try++)); do
+    gh "$@" >"$file" 2>"$file.err" && return 0
+    [ "$try" -eq "$READ_TRIES" ] || sleep "$POLL_SECONDS"
+  done
+  return 1
+}
+
+# setting NAME: the value of `NAME=value` or `NAME="value"` in the commit's IMAGES_FILE.
+setting() { perl -ne 'if (/\b'"$1"'=(?:"([^"]*)"|(\S+))/) { print defined $1 ? $1 : $2; exit }' "$tmp/settings"; }
+
+# newest_run: RUN_STATE, and the link of the newest run with suite jobs. Its jobs are in $tmp/jobs: conclusion, id, name.
+RUN_STATE="$STATE_NONE" RUN_LINK=""
+newest_run() {
+  local id status link
+  RUN_STATE="$STATE_NONE"
+  read_gh "$tmp/runs.json" api "repos/$REPOSITORY/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$commit&per_page=$RUNS_PER_PAGE" ||
+    none "GitHub did not answer about the runs of $commit"
+  # A pull request's run checks out another commit than its head_sha says, so only these two events count.
+  jq -r --arg sha "$commit" --arg path "$WORKFLOW_PATH" --arg repo "$REPOSITORY" '
+    [.workflow_runs[] | select(.head_sha == $sha and .path == $path and .repository.full_name == $repo and
+      .head_repository.full_name == $repo and (.event == "push" or .event == "workflow_dispatch"))]
+    | sort_by(.id) | reverse[] | [.id, .status, .html_url] | @tsv' "$tmp/runs.json" >"$tmp/runs" 2>/dev/null ||
+    none "the list of runs of $commit cannot be read"
+  while IFS=$'\t' read -r id status link; do
+    read_gh "$tmp/jobs.json" api --paginate "repos/$REPOSITORY/actions/runs/$id/jobs?per_page=$RUNS_PER_PAGE" ||
+      none "GitHub did not answer about the jobs of $link"
+    jq -r --arg sha "$commit" --arg job "$SUITES_JOB " '.jobs[] | select(.head_sha == $sha and (.name | startswith($job)))
+      | [(if .status == "'"$COMPLETED"'" then .conclusion else .status end), .id, .name] | @tsv' "$tmp/jobs.json" >"$tmp/jobs" 2>/dev/null ||
+      none "the jobs of $link cannot be read"
+    if [ -s "$tmp/jobs" ]; then
+      # A run of a pushed tag or branch leaves its suite jobs out: it says nothing about the suites.
+      ! awk -F '\t' -v skipped="$SKIPPED" '$1 != skipped { other = 1 } END { exit other }' "$tmp/jobs" || continue
+    elif [ "$status" = "$COMPLETED" ]; then continue; fi
+    RUN_LINK="$link"
+    if [ "$status" = "$COMPLETED" ]; then RUN_STATE="$STATE_READY"; else RUN_STATE="$STATE_GOES_ON"; fi
+    return 0
+  done <"$tmp/runs"
+}
+
+git show "$commit:$IMAGES_FILE" >"$tmp/settings" 2>/dev/null || none "$commit has no $IMAGES_FILE"
+images="$(setting SUITE_IMAGES)" parts="$(setting SUITE_PARTS)"
+[ -n "$images" ] && [[ "$parts" =~ ^[1-9][0-9]*$ ]] || none "$IMAGES_FILE of $commit does not say the systems and the parts"
+
+began=$SECONDS
+while :; do
+  newest_run
+  [ "$RUN_STATE" = "$STATE_GOES_ON" ] && [ "$wait" -eq 1 ] || break
+  [ $((SECONDS - began)) -lt "$WAIT_LIMIT_SECONDS" ] || break
+  [ "$SECONDS" -gt "$began" ] || echo "linux-passes: waiting for $RUN_LINK" >&2
+  sleep "$POLL_SECONDS"
+done
+case "$RUN_STATE" in
+  "$STATE_READY") ;;
+  "$STATE_GOES_ON") none "the run is not finished: $RUN_LINK" ;;
+  *) none "no run of $WORKFLOW_FILE has run the suites on $commit" ;;
+esac
+
+# The logs of the jobs that count: exactly one job of that name, and it succeeded. IMAGE<TAB>PART<TAB>JOB ID, a file each.
+systems=0 fetched=0
+mkdir "$tmp/logs"
+for image in $images; do
+  systems=$((systems + 1))
+  for ((part = 1; part <= parts; part++)); do
+    id="$(awk -F '\t' -v name="$SUITES_JOB $image $part" -v good="$SUCCESS" '
+      $3 == name { n++; if ($1 == good) id = $2 } END { if (n == 1) print id }' "$tmp/jobs")"
+    [ -n "$id" ] || { echo "linux-passes: no successful job \"$SUITES_JOB $image $part\" in $RUN_LINK" >&2; continue; }
+    log="$tmp/logs/$systems-$part"
+    # A log that came only in part must not count: the file gets its name when gh ended well.
+    { ! read_gh "$log.part" run view -R "$REPOSITORY" --job "$id" --log || mv "$log.part" "$log.log"; } &
+    fetched=$((fetched + 1))
+    [ $((fetched % LOGS_AT_ONCE)) -ne 0 ] || wait
+  done
+done
+wait
+# A line is JOB<TAB>STEP<TAB>TIME TEXT; the text of a result is `pass SUITE Ns`. A suite counts once per system.
+for log in "$tmp/logs"/*.log; do
+  [ -s "$log" ] || continue
+  system="${log##*/}"; system="${system%%-*}"
+  perl -ne 's/\r?\n\z//; s/^.*\t//; s/^\x{EF}\x{BB}\x{BF}//; s/^[\d-]+T[\d:.]+Z //;
+    print "$1\n" if m{^pass (tests/\S+\.test\.sh) \d+s$}' "$log" | sort -u | awk -v image="$system" '{ print image "\t" $0 }'
+done | sort -u | awk -F '\t' -v all="$systems" -v link="$RUN_LINK" '
+  { seen[$2]++ } END { for (s in seen) if (seen[s] == all) print s "\t" link }' | sort >"$tmp/passes"
+[ -s "$tmp/passes" ] || none "no suite passed on every system in $RUN_LINK"
+cat "$tmp/passes"

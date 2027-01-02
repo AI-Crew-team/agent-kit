@@ -22,8 +22,6 @@
 # Loaded with `source`. Also which repository a request is in (other_repo), which merge-word and the tag rules
 # (../push-guard/tags.sh) share.
 
-# Which reading of the owner's message named_requests uses; merge-word's own calls set owner_order_items around theirs.
-APPROVE_ITEMS=owner_merge_items
 readonly SHIP_COMMAND=auto-ship
 readonly REVIEWED_RECORDS='*.jsonl'
 readonly HARMLESS_COMMANDS="compact context cost usage status help model effort fast config"
@@ -78,7 +76,8 @@ readonly TYPED_JQ='
       elif .entrypoint != "t3-code" and ($c | test("^\\s*/")) then .message.content = "\u0001" + $c
       else . end end;'
 
-# request_words: reads the owner's text on stdin, prints it with every way of naming a request marked, so that
+# request_words: reads the owner's text on stdin, prints it with every way of naming a request marked (rest.pl's
+# mark_requests does the same for its reader), so that
 # owner_merge_items reads it and it is not taken for an item: "PR 12", "MR 12", "pull request 12", "merge request 12" and
 # "!12" as "#REQUESTNO-12", and the n-th full link to request 12 as "#LINKn-12".
 request_words() {
@@ -127,12 +126,13 @@ approves() {
   local text="$1" file rc; shift
   file="$(mktemp "${TMPDIR:-/tmp}/merge-word.XXXXXX")" || return 1
   printf '%s' "$text" | jq -Rsc '{type: "user", origin: {kind: "human"}, message: {role: "user", content: .}}' >"$file"
-  "$APPROVE_ITEMS" "$file" "$@"; rc=$?
+  owner_merge_items "$file" "$@"; rc=$?
   rm -f "$file"
   return "$rc"
 }
 
-# named_requests MESSAGE [BRANCH...]: what MESSAGE, as the owner's latest, approves: nothing for a bare "merge", else one line
+# named_requests MESSAGE [BRANCH...]: what MESSAGE, as the owner's latest, approves by the strict reader (merge-word's own
+# reading of a merge is rest.pl's named_requests): nothing for a bare "merge", else one line
 # per item id, REQUESTNO-<number> for a request, or link:<host/owner/repo>#<number>; exit 1 when it is no approval.
 named_requests() {
   local message="$1" named links line repo number i; shift
@@ -146,15 +146,6 @@ named_requests() {
       [ -z "$number" ] || printf '%s%s#%s\n' "$LINK_PREFIX" "$repo" "$number"
     else printf '%s\n' "$line"; fi
   done <<<"$named"
-}
-
-# owner_request_items FILE [BRANCH...]: named_requests on the owner's latest message in transcript FILE.
-owner_request_items() {
-  local file="$1" message; shift
-  [ -r "$file" ] || return 1
-  message="$(owner_last_message "$file")"
-  [ -n "$message" ] || return 1
-  named_requests "$message" "$@"
 }
 
 # keeps_run TEXT: exit 0 when a message the owner types during a run leaves it going: nothing in it stops, holds off, reverses
@@ -296,22 +287,23 @@ record_repos() {   # record_repos DIR NUMBER
   local record link common
   [ -n "$2" ] || return 0
   while IFS= read -r record; do
-    [ -z "$record" ] || link_repo "$(jq -r '.cr // empty' "$record")"
+    [ -z "$record" ] || link_repo "$(jq -r '.cr // empty' "$record")" || return 1
     echo
   done < <(request_records "$1" "$2")
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 0
   [ -d "$common/$LIB_REVIEWED_SUBDIR" ] || return 0
   while IFS= read -r link; do
-    ! [[ "$link" =~ $LINK_REF_RE ]] || [ "${BASH_REMATCH[$LINK_NUMBER_GROUP]}" != "$2" ] || { link_repo "$link"; echo; }
+    ! [[ "$link" =~ $LINK_REF_RE ]] || [ "${BASH_REMATCH[$LINK_NUMBER_GROUP]}" != "$2" ] || { link_repo "$link" && echo; } || return 1
   done < <(find "$common/$LIB_REVIEWED_SUBDIR" -type f -name "$REVIEWED_RECORDS" -exec jq -rR 'fromjson? | objects | .cr // empty' {} +)
 }
 
 # Exit 0 when REPO, which a command or the owner names, is another repository than the ones request NUMBER of folder DIR is
-# known in: the folder's origin, and the links of its records. Nothing known is nothing to differ from.
+# known in: the folder's origin, and the links of its records. Nothing known is nothing to differ from. A name that could not be
+# worked out (repo_name's tr failed) is not that: it counts as another repository, so that every caller refuses.
 other_repo() {   # other_repo DIR NUMBER REPO
   local known repo
-  known="$(repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)")"
-  known="$known $(record_repos "$1" "$2" | tr '\n' ' ')"
+  known="$(repo_name "$(git -C "$1" remote get-url origin 2>/dev/null)")" || return 0
+  known="$known $(record_repos "$1" "$2")" || return 0
   [[ "$known" == *[![:space:]]* ]] || return 1
   for repo in $known; do ! same_repo "$3" "$repo" || return 1; done
   return 0

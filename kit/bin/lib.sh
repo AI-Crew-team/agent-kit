@@ -337,6 +337,9 @@ if [ -z "${LIB_LOADED:-}" ]; then
   readonly LIB_INPUT_MISSING=missing
   readonly LIB_GIT_LINK_MODE=120000
   readonly LIB_OSM_MIDDLE_WORDS=4
+  readonly LIB_OSM_MERGE=merge
+  readonly LIB_OSM_RELEASE=release
+  readonly LIB_OSM_FIXED_ARGS=2   # owner_verb_items' VERB and FILE, before the branches
   # A request from one of these branches (or release/*) is a release: only a typed "merge" in the latest message covers it.
   # shellcheck disable=SC2034  # grants.sh and code-host read it
   readonly LIB_RELEASE_SOURCES="main master develop dev staging prod production release"
@@ -711,13 +714,48 @@ readonly LIB_T3_BUSY_MS=2000
 readonly LIB_T3_SESSION_ID='^[0-9A-Za-z-]+$'
 readonly LIB_NONE=-
 readonly LIB_T3_EARLY_S=600   # how long before a transcript's first record its first message may have been written
+readonly LIB_T3_MARK='"t3-code"'   # what every T3 record of a transcript holds
+readonly LIB_T3_NO_SESSIONS='{"ok":true,"sessions":{}}'
+# What owner_remember keeps of one transcript, for a caller that asks about it many times within seconds (merge-word's
+# check). Nothing is kept without that call, so a long-running tool reads a growing transcript anew each time. Assigned
+# here, whatever the environment holds.
+LIB_SEEN_FILE="" LIB_SEEN_T3="" LIB_SEEN_STATE="" LIB_SEEN_AT="" LIB_SEEN_TEXT=""
+readonly LIB_SEEN_NONE=none   # the transcript holds no message of the owner's
+readonly LIB_SEEN_ONE=one
+readonly LIB_SEEN_END=x   # behind the message, so that a command substitution keeps its trailing newlines
+owner_seen() { [ -n "$LIB_SEEN_FILE" ] && [ "${1:-}" = "$LIB_SEEN_FILE" ]; }   # owner_seen FILE
+owner_forget() { LIB_SEEN_FILE=""; }   # the readers read their file again
+# owner_remember FILE: from now on t3_authors, owner_last_message and owner_last_time answer for FILE, an absolute path, from
+# memory. Call it in the shell whose subshells will ask, not in a substitution. It keeps nothing, and they read as before,
+# when FILE cannot be read or the message holds what a shell variable cannot.
+owner_remember() {   # owner_remember FILE
+  local t3 row state="" at="" text=""
+  LIB_SEEN_FILE=""
+  case "$1" in /*) ;; *) return 0 ;; esac
+  [ -f "$1" ] && [ -r "$1" ] || return 0
+  t3="$(t3_authors "$1")" && [ -n "$t3" ] || return 0
+  row="$(jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(printf '%s\n' "$t3") \
+    --arg none "$LIB_SEEN_NONE" --arg one "$LIB_SEEN_ONE" --arg end "$LIB_SEEN_END" "$LIB_OWNER_JQ"'
+    def held: type == "string" and (explode | any(. == 0) | not);
+    [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0])
+    | if length == 0 then $none
+      else last | (.at // "") as $at | .text as $text
+        | if ($text | held) and ($at | held and (contains("\n") | not)) then "\($one)\n\($at)\n\($text)\($end)" else empty end
+      end' -r "$1" 2>/dev/null)" || return 0
+  { IFS= read -r state; IFS= read -r at; IFS= read -r -d '' text; } <<<"$row"
+  case "$state" in "$LIB_SEEN_NONE"|"$LIB_SEEN_ONE") ;; *) return 0 ;; esac
+  LIB_SEEN_STATE="$state" LIB_SEEN_AT="$at" LIB_SEEN_TEXT="${text%"$LIB_SEEN_END"$'\n'}" LIB_SEEN_T3="$t3" LIB_SEEN_FILE="$1"
+}
 # t3_authors FILE: one JSON object, {ok, sessions}. `sessions` maps each T3 session of transcript FILE that T3's database
 # knows to its user messages ({by, text, at}). ok is false when FILE has T3 records and the database cannot be read.
 t3_authors() {   # t3_authors FILE
   local db="${T3CODE_HOME:-$HOME/$LIB_T3_HOME_REL}/$LIB_T3_DB_REL" ids rows
-  ids="$(grep -F '"t3-code"' "$1" 2>/dev/null | jq -rR 'fromjson? | select(.entrypoint == "t3-code") | .sessionId // empty' 2>/dev/null \
+  ! owner_seen "$1" || { printf '%s\n' "$LIB_SEEN_T3"; return 0; }
+  # Without a T3 record there is nothing to look up, and one program says so instead of five.
+  grep -qF "$LIB_T3_MARK" "$1" 2>/dev/null || { printf '%s\n' "$LIB_T3_NO_SESSIONS"; return 0; }
+  ids="$(grep -F "$LIB_T3_MARK" "$1" 2>/dev/null | jq -rR 'fromjson? | select(.entrypoint == "t3-code") | .sessionId // empty' 2>/dev/null \
     | sort -u | grep -E "$LIB_T3_SESSION_ID" | sed "s/.*/'&'/" | paste -sd, -)"
-  [ -n "$ids" ] || { printf '{"ok":true,"sessions":{}}\n'; return 0; }
+  [ -n "$ids" ] || { printf '%s\n' "$LIB_T3_NO_SESSIONS"; return 0; }
   if [ -f "$db" ] && command -v sqlite3 >/dev/null 2>&1 && rows="$(sqlite3 -readonly -cmd ".timeout $LIB_T3_BUSY_MS" "$db" "
       SELECT json_object('session', s.native, 'by', json_extract(m.payload_json, '\$.createdBy'),
           'text', json_extract(m.payload_json, '\$.text'), 'at', m.created_at)
@@ -806,12 +844,14 @@ owner_messages() {   # owner_messages FILE
 
 # The text of the owner's latest message in transcript FILE, newlines kept; nothing when there is none.
 owner_last_message() {   # owner_last_message FILE
+  if owner_seen "$1"; then [ "$LIB_SEEN_STATE" = "$LIB_SEEN_NONE" ] || printf '%s\n' "$LIB_SEEN_TEXT"; return 0; fi
   owner_texts "$1" | tail -n 1 | jq -r . 2>/dev/null
 }
 
 # The time the owner typed their latest message in transcript FILE, as the record has it (T3 Code: the database row's); nothing
 # when there is no message or no time. kit-bin/gates/reviewed decides with it which reviewed commit their word was about.
 owner_last_time() {   # owner_last_time FILE
+  if owner_seen "${1:-}"; then [ -z "$LIB_SEEN_AT" ] || printf '%s\n' "$LIB_SEEN_AT"; return 0; fi
   [ -n "${1:-}" ] && [ -r "$1" ] || return 0
   jq -nR --argjson early "$LIB_T3_EARLY_S" --slurpfile t3 <(t3_authors "$1") "$LIB_OWNER_JQ"'
     [inputs | fromjson? | select(type == "object")] | owner_marks($t3[0]) | last | .at // empty' -r "$1" 2>/dev/null
@@ -943,15 +983,34 @@ owner_said_merge() {   # owner_said_merge FILE [BRANCH...]
 }
 
 # owner_merge_items reads the strict shapes above: push-guard, the tag rules and /auto-ship ask it.
-owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
-  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
-  local f="$1"; shift
-  owner_last_message "$f" | OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
+owner_merge_items() { owner_verb_items "$LIB_OSM_MERGE" "$@"; }   # owner_merge_items FILE [BRANCH...]
+
+# owner_said_release FILE: exit 0 when the owner's latest message is only the word "release", with the lead-in and the tail
+# that a bare "merge" may have ("yes, release", "release it please"). The whole message counts: an id, a version, a branch,
+# a question, a quotation, pasted text, a command such as /release or any other sentence makes it no approval, and so does
+# praise of a release ("good release"). Only push-guard's tag rule asks it (hooks/push-guard/tags.sh), for one version tag:
+# it approves no merge and no push of a branch.
+owner_said_release() {   # owner_said_release FILE
+  owner_verb_items "$LIB_OSM_RELEASE" "${1:-}" >/dev/null
+}
+
+# owner_verb_items VERB FILE [BRANCH...]: the reader behind the two above. VERB is the word that approves.
+owner_verb_items() {
+  [ -n "${2:-}" ] && [ -f "$2" ] && [ -r "$2" ] || return 1
+  local verb="$1" f="$2"; shift "$LIB_OSM_FIXED_ARGS"
+  owner_last_message "$f" | OSM_VERB="$verb" OSM_RELEASE="$LIB_OSM_RELEASE" OSM_BRANCHES="$*" OSM_MIDDLE_WORDS="$LIB_OSM_MIDDLE_WORDS" OSM_DENIED_WORDS="$LIB_OSM_DENIED_WORDS" perl -e '
     my @n = (qw(develop dev main master production prod), grep { length } split(" ", $ENV{OSM_BRANCHES} // ""));
     my $names = join "|", map { quotemeta } sort { length($b) <=> length($a) } @n;
     my $apos = "(?:\x27|\xe2\x80\x99)";
     my $PAIR = () = qw(text terminator);   # split keeps each terminator beside its text
     local $/; my $t = <STDIN>; exit 1 unless defined $t && length $t;
+    my $verb = quotemeta $ENV{OSM_VERB};
+    my $whole = $ENV{OSM_VERB} eq $ENV{OSM_RELEASE};   # the message has to be the word and nothing else
+    # Letters, blanks and plain punctuation (a curly apostrophe, a dash and an ellipsis too): no digit, "?", "/", mark of a
+    # quotation, tag of pasted text, emoji or letter of another alphabet.
+    exit 1 if $whole && $t !~ /\A(?:[A-Za-z\s.,:;!\x27-]|\xe2\x80[\x93\x94\x99\xa6])+\z/;
+    exit 1 if $whole && $t =~ /[A-Za-z]-|-[A-Za-z]/;   # "release-please" is a tool and "--release" a flag
+    exit 1 if $whole && $t =~ /(?<!\blook\s)(?<!\blooks\s)\b(?:good|great|fine|perfect)\s+$verb\b/i;
     $t =~ s{<pasted_content\b[^>]*>.*?</pasted_content[^>]*>}{ }gs;
     $t =~ s{```.*?```}{ }gs;
     $t =~ s{^[ \t]*>.*$}{ }gm;
@@ -981,7 +1040,7 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     exit 1 if $open;
     $t = $kept;
     $t =~ s{`[^`]*\b(?:merge|deliver|ship|land|push|release|bring|take)\w*\b[^`]*`}{ QUOTED_TEXT }gi;
-    $t =~ s{\b(?:don$apos?t|do not|no need to|without)\s+(?:wait|hesitat|worr|ask|forget)\w*}{ }gi;
+    $t =~ s{\b(?:don$apos?t|do not|no need to|without)\s+(?:wait|hesitat|worr|ask|forget)\w*}{ }gi unless $whole;
     # A line that stops in the middle of a refusal, a hedge or a condition is one sentence with the next one.
     my $unfinished = qr/(?:\b\w+n${apos}t|\b(?:dont|not|never|no|nor|cannot|if|unless|until|before|after|once|when|while|whether|without|maybe|perhaps|only|to|yet|should\s+(?:i|we)|(?:can|could|would|will)\s+you))/i;
     # A line that is a whole answer ("no", "12. no", "#12 nope") is finished, so the next line is not part of it.
@@ -999,7 +1058,8 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my $tail = qr/$item(?:\W+(?:it|this|that|them|these|all|everything|now|please|pls|then|too|thanks|thank\s+you)\b)*(?:\W+(?:and|then)\W+(?:push|ship|land|release|deploy|deliver)\w*(?:\W+(?:it|this|them)\b)*)?\W*/i;
     my $MIDDLE_WORDS = $ENV{OSM_MIDDLE_WORDS};   # most words between a delivery verb and "to <branch>"
     my $DENIED_WORDS = $ENV{OSM_DENIED_WORDS};   # most words between "no" and the merge it denies
-    my $merge = qr/^\W*$lead\bmerge\b$tail$/i;
+    my $merge = qr/^\W*$lead\b$verb\b$tail$/i;
+    my $only_lead = qr/^\W*$lead$/i;   # "Yes." before the word, "Thanks!" after it
     my $deliver = qr/^\W*$lead(?:deliver|ship|land|push|release|bring|take)\w*\b(?:\s+[^\s.]+){0,$MIDDLE_WORDS}?\s+(?:up\s+to|into|onto|to|on)\s+(?:the\s+)?[`"\x27]?(?:$names)(?![\w\/-])/i;
     my $said = qr/\b(?:said|says|say|saying|told|wrote|typed?|quot\w+|called|means?|meant|word|asked?|asking)\b/i;
     my $neg = qr/(?:\b\w+n${apos}t\b|\b(?:not|never|without|cannot|dont|nor)\b)/i;
@@ -1037,6 +1097,7 @@ owner_merge_items() {   # owner_merge_items FILE [BRANCH...]
     my @p = split /((?:[!?;]|(?<!\d)\.|\.(?!\d))+|\n+)/, $t;   # a dot inside 5.2 ends no sentence
     for (my $i = 0; $i < @p; $i += $PAIR) {
       my ($s, $term) = ($p[$i], $p[$i + 1] // "");
+      exit 1 if $whole && $s !~ $merge && $s !~ $only_lead;
       if ($s =~ $reverse) { $blocked = 1; next }
       my $hit = ($s =~ $merge || $s =~ $deliver) ? 1 : 0;
       if (!$hit) {
@@ -1078,13 +1139,16 @@ owner_order_items() {   # owner_order_items FILE [BRANCH...]
 }
 
 # items_cover NAMED ID...: exit 0 when there is at least one ID and every ID is in NAMED, the lines owner_merge_items
-# printed, whatever the case. No ID is no proof, so it fails.
+# printed, whatever the case. No ID is no proof, so it fails. So does a tr that fails: its empty answer would match the
+# empty NAMED of the same failure, and every ID would count as named.
 items_cover() {   # items_cover NAMED ID...
   local named id
-  named="$(printf '%s\n' "$1" | tr '[:lower:]' '[:upper:]')"; shift
+  named="$(printf '%s\n' "$1" | tr '[:lower:]' '[:upper:]')" || return 1
+  shift
   [ $# -gt 0 ] || return 1
   for id in "$@"; do
-    grep -qxF -- "$(printf '%s' "${id#\#}" | tr '[:lower:]' '[:upper:]')" <<<"$named" || return 1
+    id="$(printf '%s' "${id#\#}" | tr '[:lower:]' '[:upper:]')" && [ -n "$id" ] || return 1
+    grep -qxF -- "$id" <<<"$named" || return 1
   done
 }
 

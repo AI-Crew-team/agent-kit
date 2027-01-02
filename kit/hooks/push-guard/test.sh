@@ -1117,8 +1117,11 @@ tagpush='git push origin v1.2.3'
 mk_release unshown merge
 denies "$rel" "$word_t" "$tagpush"
 says "$rel" "$word_t" "$tagpush" 'reviewed set'
+denies "$rel" "$(said release)" "$tagpush"
+says "$rel" "$(said release)" "$tagpush" 'reviewed set' '"release v1.2.3"'
 show_dev
 silent "$rel" "$word_t" "$tagpush"
+silent "$rel" "$(said release)" "$tagpush"
 
 mk_release shipped merge; show_dev; ship="$rel"
 # Every way of writing a tag push: held without a word, open with "merge".
@@ -1141,8 +1144,33 @@ for w in 'looks good' "don't tag v1.2.3" 'do not release v1.2.3' 'should I tag v
   'the note says "release v1.2.3"' 'merge #99' 'tag v1.2.4' 'release v1.2.30'; do
   denies "$ship" "$(said "$w")" "$tagpush"
 done
+# A message that is only "release" opens the one version tag that waits (the phrases: tests/merge-word/merge-phrases.test.sh).
+release_t="$(said Release)"
+for w in 'release' 'RELEASE' 'yes, release' 'ok release it' 'release please'; do silent "$ship" "$(said "$w")" "$tagpush"; done
+for c in 'git push origin HEAD:refs/tags/v1.2.3' "cd $ship && git push origin v1.2.3"; do silent "$ship" "$release_t" "$c"; done
+for w in 'release?' "don't release" 'release if CI passes' 'the note says "release"' '"release"' 'release notes' 'the release' 'release v0.2.0' \
+  '/release' '<pasted_content id="1">release</pasted_content>'; do
+  denies "$ship" "$(said "$w")" "$tagpush"
+done
+# Only the latest message counts, and only the owner's.
+stale_t="$tmp/stale.jsonl"; { human release; human 'what is in it'; } >"$stale_t"
+denies "$ship" "$stale_t" "$tagpush"
+release_headless_t="$tmp/release-headless.jsonl"; headless release >"$release_headless_t"
+denies "$ship" "$release_headless_t" "$tagpush"
+# It is no yes to push a branch, alone or beside the tag.
+for c in 'git push origin develop' 'git push origin main' 'git push origin v1.2.3 develop' 'git push origin v1.2.3 main'; do denies "$ship" "$release_t" "$c"; done
+# A tag that is no version.
+git -C "$ship" tag nightly; denies "$ship" "$release_t" 'git push origin nightly'
+says "$ship" "$release_t" 'git push origin nightly' 'no version tag' 'release nightly'
+# A tag name the push makes up is not the tag that waits.
+denies "$ship" "$release_t" 'git push origin HEAD:refs/tags/v9.0.0'
 # A named tag opens that tag only.
 git -C "$ship" tag v1.2.4
+# Two version tags on the release: the bare word does not say which, in one push or in two.
+for c in "$tagpush" 'git push origin v1.2.4' 'git push origin v1.2.3 v1.2.4'; do
+  denies "$ship" "$release_t" "$c"
+  says "$ship" "$release_t" "$c" 'Ask them to type "release v1.2.'
+done
 denies "$ship" "$(said 'tag v1.2.3')" 'git push origin v1.2.4'
 denies "$ship" "$(said 'tag v1.2.3')" 'git push origin v1.2.3 v1.2.4'
 silent "$ship" "$word_t" 'git push origin v1.2.3 v1.2.4'
@@ -1167,6 +1195,8 @@ for c in 'git push origin v1.2.2' 'git push origin v0.9.0' "git push origin $DEV
 says "$ship" "$word_t" 'git push origin v1.2.2' "$(git -C "$ship" rev-parse --short="$REL_SHORT" "$TIP^")" "${TIP:0:REL_SHORT}"
 add_file "$ship" "$RELEASE_DATE" unpushed; git -C "$ship" tag v1.3.0
 denies "$ship" "$word_t" 'git push origin v1.3.0'
+denies "$ship" "$release_t" 'git push origin v1.3.0'
+says "$ship" "$release_t" 'git push origin v1.3.0' 'the tip of main' '"release v1.3.0"'
 denies "$ship" "$word_t" 'git push origin HEAD:refs/tags/v1.3.1'
 git -C "$ship" reset -q --hard "$TIP"
 # --follow-tags, when an annotated tag would go along.
@@ -1200,14 +1230,20 @@ silent "$rel" "$(said_at "$LATER_WORD" merge)" 'git push origin v2.0.0'
 # A release squashed to one parent: its tree is the reviewed one, or it is not.
 mk_release squashed squash; show_dev
 silent "$rel" "$word_t" "$tagpush"
+silent "$rel" "$release_t" "$tagpush"
 mk_release edited squash; show_dev
 add_file "$rel" "$RELEASE_DATE" extra; git -C "$rel" push -q origin main; git -C "$rel" tag -f v1.2.3 >/dev/null
 denies "$rel" "$word_t" "$tagpush"
+denies "$rel" "$release_t" "$tagpush"
+says "$rel" "$release_t" "$tagpush" '"release v1.2.3"'
 
 # One branch for both: the word and the tip are enough. Without an adapter it is the remote's default branch.
 new_project single; git -C "$rel" tag v1.2.3
 denies "$rel" "$plain_t" "$tagpush"
 silent "$rel" "$word_t" "$tagpush"
+# No review is on record there, so the bare "release" is not enough.
+denies "$rel" "$release_t" "$tagpush"
+says "$rel" "$release_t" "$tagpush" 'releases from main itself' '"release v1.2.3"'
 git -C "$rel" checkout -q -b feat/4-s; add_file "$rel" "$WORK_DATE" side; git -C "$rel" tag v1.2.4
 denies "$rel" "$word_t" 'git push origin v1.2.4'
 new_project trunked trunk; git -C "$rel" remote set-head origin trunk
@@ -1265,6 +1301,9 @@ mk_release req12 merge; show_dev
 silent "$rel" "$(said "merge PR $REL_REQ")" "$tagpush"
 silent "$rel" "$(said "merge $RV_HOST/pull/$REL_REQ")" "$tagpush"
 denies "$rel" "$(said "merge https://example.invalid/o/other/pull/$REL_REQ")" "$tagpush"
+# Without tr the names of the repositories cannot be compared: that refuses too.
+mkdir -p "$tmp/no-tr"; printf '#!/bin/sh\nexit 1\n' >"$tmp/no-tr/tr"; chmod +x "$tmp/no-tr/tr"
+PATH="$tmp/no-tr:$PATH" denies "$rel" "$(said "merge https://example.invalid/o/other/pull/$REL_REQ")" "$tagpush"
 
 if [ "$fails" = 0 ]; then echo "push-guard: all tests pass"; else echo "push-guard: $fails failed"; fi
 exit "$fails"

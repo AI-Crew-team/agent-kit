@@ -9,6 +9,10 @@ use strict;
 use warnings;
 use Encode qw(decode encode);
 
+my $REQUEST_NAMED = 'REQUESTNO-';
+my $LINK_NAMED = 'link:';
+my $REQUESTS_OPT = '--requests';
+
 my $ID = qr/(?:[a-z][a-z0-9]*-)?\d+(?:\.\d+)*/i;   # 9, ENG-42, 5.2, REQUESTNO-9, LINK0-9
 my $REF = qr/(?:(?:pr|mr)\s*)?[#!]?\s*$ID(?![\w%-])/i;
 my $YES = qr/(?:yes|yeah|yep|yup|ok|okay|sure|approved|lgtm|go\s+ahead|go\s+for\s+it|do\s+it|please\s+do|go)/i;
@@ -88,23 +92,76 @@ sub read_message {
   return \%m;
 }
 
-# As a script, for lib.sh: the message on standard input; prints the items its "merge" names, none for a bare one, and
-# exits 1 when it is no approval. "both" needs a question, which only asks.pl has.
-sub main {
-  local $/;
-  my $t = <STDIN>;
-  my $m = defined $t && read_message($t) or return 1;
-  return 1 unless $m->{merge} && !$m->{both};
+# The items the "merge" of TEXT names, sorted, none for a bare one; undef when TEXT is no approval. "both" needs a
+# question, which only asks.pl has.
+sub ordered_items {
+  my ($t) = @_;
+  my $m = defined $t && read_message($t) or return undef;
+  return undef unless $m->{merge} && !$m->{both};
   my %named = map { $_ => 1 } @{ $m->{ids} } ? @{ $m->{ids} } : @{ $m->{loose} };
   # A request reported as finished is not approved.
   my $count = keys %named;
   delete @named{ @{ $m->{done} } };
-  return 1 if $count && !%named;
+  return undef if $count && !%named;
   # A refusal stands only beside a named order, and may not take back what that order names.
   my $number = sub { (my $n = $_[0]) =~ s/^(?:REQUESTNO|LINK\d+)-//; return $n };
   my %refused = map { $number->($_) => 1 } @{ $m->{no} };
-  return 1 if %refused && (!%named || grep { $refused{ $number->($_) } } keys %named);
-  print "$_\n" for sort keys %named;
+  return undef if %refused && (!%named || grep { $refused{ $number->($_) } } keys %named);
+  return [ sort keys %named ];
+}
+
+# request.sh's request_words, line by line as its `perl -pe` reads them: every way of naming a request is marked.
+sub mark_requests {
+  my ($message, $link) = @_;
+  my $n = 0;
+  my @lines = split /^/, "$message\n";
+  for (@lines) {
+    s{<?$link>?}{"#LINK" . $n++ . "-$3"}ge;
+    s/\bmerge\s+request\s*#?(?=\d)/merge #$REQUEST_NAMED/gi;
+    s/(?<![A-Za-z])(?:pull\s+request|request|pr|mr)\s*#?(?=\d)/#$REQUEST_NAMED/gi;
+    s/(?<![^\s(])!(?=\d)/#$REQUEST_NAMED/g;
+  }
+  return join '', @lines;
+}
+
+# The names MESSAGE approves as the owner's latest message: undef for no approval, [] for a bare "merge". It is request.sh's
+# named_requests with owner_order_items, without starting a program. The link pattern is request.sh's LINK_PERL, in LP.
+sub named_requests {
+  my ($message) = @_;
+  die "no link pattern\n" unless $ENV{LP};
+  my $link = qr{$ENV{LP}};
+  # Bash variables hold no NUL, and a command substitution drops the trailing newlines.
+  (my $text = $message) =~ tr/\0//d;
+  (my $words = mark_requests($text, $link)) =~ s/\n+\z//;
+  my $named = ordered_items("$words\n") // return undef;
+  my @links;
+  for (split /^/, "$text\n") { push @links, [ lc("$1/$2"), $3 ] while /$link/g }
+  my @names;
+  for my $name (@$named) {
+    if ($name =~ /\ALINK([0-9]+)-[0-9]+\z/) {
+      my $i = $1;
+      # Bash arithmetic reads a leading 0 as octal, and fails on an 8 or a 9 in it.
+      next if $i =~ /\A0.*[89]/;
+      $i = oct $i if $i =~ /\A0/;
+      my $found = $links[$i] or next;
+      push @names, "$LINK_NAMED$found->[0]#$found->[1]";
+    } else { push @names, $name }
+  }
+  return \@names;
+}
+
+# As a script: the message on standard input; prints the names one a line and exits 1 when it is no approval. Plain, for
+# lib.sh, these are the items ordered_items gives; with --requests, for merge-word, what named_requests gives.
+sub main {
+  local $/;
+  my $t = <STDIN>;
+  my $named;
+  if (@ARGV && $ARGV[0] eq $REQUESTS_OPT) {
+    ($t //= '') =~ s/\n\z//;
+    $named = named_requests($t);
+  } else { $named = ordered_items($t) }
+  return 1 unless defined $named;
+  print "$_\n" for @$named;
   return 0;
 }
 

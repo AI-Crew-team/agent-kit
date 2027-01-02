@@ -140,6 +140,7 @@ is "success: the published test of the newest release" 1 "$(calls "^dispatched p
 is "success: the gate ran once" 1 "$(calls '^release-gate')"
 lref="" lsha="" rref="" rsha="" extra=""
 [ -f "$gh_dir/gate.stdin" ] || : >"$gh_dir/gate.stdin"
+is "the gate waits for the linux run that check started" 1 "$(cat "$gh_dir/gate.wait")"
 read -r lref lsha rref rsha extra <"$gh_dir/gate.stdin"
 is "gate stdin: the tag and the commit" "refs/tags/$VERSION $head refs/tags/$VERSION $ZERO_SHA " "$lref $lsha $rref $rsha $extra"
 is "gate stdin: one line" "$GATE_FIELDS" "$(wc -w <"$gh_dir/gate.stdin" | tr -d ' ')"

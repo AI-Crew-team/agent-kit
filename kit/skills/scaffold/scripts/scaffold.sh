@@ -1415,6 +1415,10 @@ render_pipeline() {
 # own_cmd KIND ENV: the command of a pipeline script, written for the layout's scripts folder
 own_cmd() { printf 'bash %sscripts/%s.sh %s' "$lp" "$1" "$2"; }
 
+# writable PATH...: what `cp` took from the kit keeps its mode, and `agent-kit update` makes its release copy read-only.
+# chmod runs only where something is read-only.
+writable() { find "$@" ! -type l ! -perm -u=w -exec chmod u+w {} +; }
+
 copy_scripts() {
   local n
   mkdir -p scripts
@@ -1435,13 +1439,14 @@ copy_scripts() {
     if [ -n "$n" ]; then render_pipeline "$n" "$PIPE_DEV_WORD" "$PIPE_PROD_WORD" "$TAG_FORMAT_SEMVER" "$(pipeline_installs)"; fi
   fi
   if [ -f scripts/tracker.sh ]; then chmod "$MODE_EXECUTABLE" scripts/tracker.sh; fi
+  writable scripts
 }
 
 # The code checks go in where they apply to what the generator made.
 copy_code_checks() {
   git add -A
   code_checks_of "$target"
-  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; fi
+  if lint_applies; then mkdir -p "scripts/$LINT_DIR"; cp -R "$tpl/$LINT_DIR/." "scripts/$LINT_DIR/"; writable "scripts/$LINT_DIR"; fi
   # a check that is there and cannot run stops here, before anything that a second run would not write alike
   probe_code_checks "$target"
 }
@@ -1528,15 +1533,22 @@ probe_code_check() {
 # probe_kit_view: the literals trial over the scripts the run would add, which a project that exists does not hold yet.
 # They are copied from the kit into a temporary folder; nothing of the project is.
 probe_kit_view() {
-  local view="$pipe_dir/view" n src
+  local view="$pipe_dir/view" n src dir at="" batch=()
   rm -rf "${view:?}"
   mkdir -p "$view"
   git -C "$view" init -q
+  # one cp for the files that follow each other into one folder under their own names
   while read -r n src; do
     [ ! -e "$target/$n" ] || continue
-    mkdir -p "$view/$(dirname "$n")"
-    cp "$src" "$view/$n"
+    dir=.; [ "$n" = "${n%/*}" ] || dir="${n%/*}"
+    if [ "$dir" != "$at" ] || [ "${src##*/}" != "${n##*/}" ]; then
+      [ "${#batch[@]}" -eq 0 ] || cp "${batch[@]}" "$view/$at/"
+      batch=() at="$dir"
+      mkdir -p "$view/$dir"
+    fi
+    if [ "${src##*/}" = "${n##*/}" ]; then batch+=("$src"); else cp "$src" "$view/$n"; fi
   done < <(adapt_scripts)
+  [ "${#batch[@]}" -eq 0 ] || cp "${batch[@]}" "$view/$at/"
   probe_code_check "$LITERALS_CHECK" "$view"
 }
 # literals_trial DIR: the trial of the literals check, over the project and over what the run would add to it
@@ -1666,6 +1678,7 @@ write_mcp_json() {
     jq -s '.[0] * .[1]' .mcp.json "$src" >.mcp.json.tmp && mv .mcp.json.tmp .mcp.json
   else
     cp "$src" .mcp.json
+    writable .mcp.json
   fi
 }
 
@@ -1932,6 +1945,8 @@ web_analytics_files() {
   local t="$tpl/../$ANALYTICS_TEMPLATE_DIR"
   [ -d "$t" ] || die "I cannot find the analytics template at $t" "$EXIT_FAILED"
   cp -R "$t/." .
+  # only what came from the template: the project's other files keep their modes
+  (cd "$t" && find . ! -name .) | while IFS= read -r n; do [ -w "$n" ] || chmod u+w "$n"; done
   apply_analytics_features
   wire_edit "$SRC_MAIN_TS" 's/(import App from [^\n]*\n)/$1import { startAnalytics } from \x27.\/analytics\/posthog\x27\n/; s/(app\.mount)/startAnalytics()\n\n$1/' "startAnalytics()"
   wire_edit "$SRC_APP_VUE" 's/<script setup lang="ts"><\/script>/<script setup lang="ts">\nimport ConsentBanner from \x27.\/components\/ui\/ConsentBanner.vue\x27\n<\/script>/; s/<\/template>/  <ConsentBanner \/>\n<\/template>/' "<ConsentBanner />"
@@ -2440,8 +2455,10 @@ adapt_line_path() { local p="${1:$PORCELAIN_PATH_START}"; printf '%s' "${p% *}";
 adapt_bless() {
   local line others=""
   [ -n "$(st_get tree)" ] || return 0
+  local path
   while IFS= read -r line; do
-    [ "$(adapt_line_path "$line")" = "$1" ] || others="$others$line"$'\n'
+    path="${line:$PORCELAIN_PATH_START}"   # adapt_line_path, without a shell for every line
+    [ "${path% *}" = "$1" ] || others="$others$line"$'\n'
   done <<<"$(st_get tree)"
   st_update '.tree = $t' --arg t "$others$(adapt_tree "$1")"
 }
@@ -2450,15 +2467,15 @@ adapt_write() {
   mkdir -p "$(dirname "$2")"
   cp "$1" "$2" || adapt_stop "I could not write ${2#"$target"/}."
   adapt_note "$2"
+  # after the note: a run cut here has recorded the file
+  writable "$2" || adapt_stop "I could not make ${2#"$target"/} writable."
 }
 adapt_put() { if adapt_differs "$1" "$2"; then adapt_write "$1" "$2"; fi; }
 adapt_written() { jq -r '.written // {} | keys[]' "$STATE"; }
 # adapt_written_changed: the recorded paths that no longer hold what the run wrote
 adapt_written_changed() {
-  local p h
-  while IFS=$'\t' read -r p h; do
-    if [ -L "$target/$p" ] || [ ! -f "$target/$p" ] || [ "$(adapt_hash "$target/$p")" != "$h" ]; then printf '%s\n' "$p"; fi
-  done < <(jq -r '.written // {} | to_entries[] | [.key, .value] | @tsv' "$STATE")
+  jq -r '.written // {} | to_entries[] | [.key, .value] | @tsv' "$STATE" |
+    perl -e "$ADAPT_HASH_PL$ADAPT_CHANGED_PL" "$target"
 }
 # adapt_tree_changed: the paths whose uncommitted state is not the one the run recorded
 adapt_tree_changed() {
@@ -2734,7 +2751,43 @@ adapt_kit_files() {
 }
 
 # adapt_hash FILE: the hash of the file's content
-adapt_hash() { shasum <"$1" | cut -d' ' -f1; }
+adapt_hash() { local out; out="$(shasum <"$1")" || out=""; printf '%s\n' "${out%% *}"; }
+# The same hash for many files in one process: a shasum and a cut for each file took most of a run in a large work tree.
+# content_hash returns "" for a file that cannot be read. Names arrive as they are, so nothing needs escaping.
+# shellcheck disable=SC2016  # perl variables
+readonly ADAPT_HASH_PL='
+use strict;
+use warnings;
+use Digest::SHA;
+sub content_hash {
+  my ($path) = @_;
+  open(my $handle, "<:raw", $path) or do { warn "scaffold: $path: $!\n"; return "" };
+  return Digest::SHA->new->addfile($handle)->hexdigest;
+}
+'
+# stdin: `path<TAB>hash` lines; prints each path under ARGV[0] that no longer holds that content
+# shellcheck disable=SC2016  # perl variables
+readonly ADAPT_CHANGED_PL='
+my ($root) = @ARGV;
+while (my $line = <STDIN>) {
+  chomp $line;
+  my ($path, $hash) = split(/\t+/, $line);
+  my $full = "$root/$path";
+  print "$path\n" if -l $full || !-f $full || content_hash($full) ne $hash;
+}
+'
+# stdin: the NUL-ended entries of adapt_status; ARGV: the length of the status and where the path starts
+# shellcheck disable=SC2016  # perl variables
+readonly ADAPT_TREE_PL='
+my ($status_length, $path_start) = @ARGV;
+local $/ = "\0";
+while (defined(my $entry = <STDIN>)) {
+  chomp $entry;
+  my $path = substr($entry, $path_start);
+  my $hash = -f $path ? content_hash($path) : "-";
+  print substr($entry, 0, $status_length), " $path $hash\n";
+}
+'
 
 # adapt_in_base REL FILE: true when the kit-setup base commit holds REL with exactly FILE's content
 adapt_in_base() { git cat-file -e "$(st_get base):$1" 2>/dev/null && cmp -s <(git show "$(st_get base):$1") "$2"; }
@@ -2807,11 +2860,7 @@ adapt_status() {
 }
 # adapt_tree [PATH...]: one line per uncommitted path of the working tree, with its status and a hash of its content.
 adapt_tree() {
-  local line p
-  adapt_status "$@" | while IFS= read -r -d '' line; do
-    p="${line:$PORCELAIN_PATH_START}"
-    if [ -f "$p" ]; then printf '%s %s %s\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p" "$(shasum <"$p" | cut -d' ' -f1)"; else printf '%s %s -\n' "${line:0:$PORCELAIN_STATUS_LEN}" "$p"; fi
-  done
+  adapt_status "$@" | perl -e "$ADAPT_HASH_PL$ADAPT_TREE_PL" "$PORCELAIN_STATUS_LEN" "$PORCELAIN_PATH_START"
 }
 # adapt_record_installed ENTRY...: the paths whose status is none of the ENTRYs taken before the mutation tool's install
 adapt_record_installed() {

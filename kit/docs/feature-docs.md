@@ -28,12 +28,12 @@ A correction, or a restore for a reopened item, starts at step 1 with a new bran
 
 ## A spec that is only on your machine
 
-A draft in the local handoff folder is fine: planning writes one before your yes. It cannot go on to implementation. In a shared project, an item that has a `spec.md`, `plan.md` or `planning-handoff.md` there, no publication on the development branch and no `feature-docs private` mark takes nothing but docs (`docs/` and `*.md`):
+A draft in the local handoff folder is fine: planning writes one before your yes. It cannot go on to implementation. In a shared project, an item that has a `spec.md`, a `plan.md`, a `planning-handoff.md` or a plan in `item.md` there, no publication on the development branch and no `feature-docs private` mark takes nothing but docs (`docs/` and `*.md`):
 
 - no commit on a branch named for the item (`<type>/<id>-<slug>`), or for one of its slices (`12.1`, or an ID in its build order);
 - no change request from such a branch.
 
-Both name the local files, the steps to publish, and the `feature-docs private ID` way for an item that started earlier. Notes, briefs, logs and trial reports in the folder do not count. Docs branches, and branches without an item or with id 0, pass. The check fetches nothing: after the publication merges, run `git fetch`.
+Both name the local files, the steps to publish, and the `feature-docs private ID` way for an item that started earlier. An `item.md` holds a plan when its `## Done when` section has a numbered line, which is how `/planning`, `/build` and the fast track write it. With only the title, size and door it does not count. Nor do notes, briefs, logs and trial reports in the folder. Docs branches, and branches without an item or with id 0, pass. The check fetches nothing: after the publication merges, run `git fetch`.
 
 `kit-bin/stages/feature-docs check BRANCH SCOPE` is the rule. The [spec-guard hook](../README.md) asks it before an agent's commit or request, and `open-request` before it pushes.
 
