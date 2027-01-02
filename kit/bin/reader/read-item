@@ -11,7 +11,7 @@
 # Exit codes
 #   0  printed.
 #   1  the host, the tracker or the reader failed. Stop; never read the item another way.
-#   2  usage, or `--approved-spec` with no approved spec.
+#   2  usage, or `--approved-spec` with no approved spec or a publication that is not verified (`spec-approved` exit 3).
 #   3  the host has no items (passed through from code-host).
 #   4  `tracker.show` is an `agent:` line: a separate read-only agent has to read it.
 #   5  no reader without tools on this machine.
@@ -28,6 +28,9 @@ readonly KEY_SHOW=.tracker.show
 readonly AGENT_PREFIX="agent:"
 readonly ID_MARK="<N>"
 readonly TOOL_SPEC=spec-approved
+readonly SPEC_UNVERIFIED=3   # of spec-approved
+readonly UNVERIFIED_TEXT="has a publication that is not verified on this machine"
+readonly UNAPPROVED_TEXT="has no approved spec"
 readonly WRITTEN_BY_RE='^(owner|other|unknown)$'
 readonly BY_OWNER=owner
 readonly BY_UNKNOWN=unknown
@@ -57,7 +60,13 @@ done
 command -v jq >/dev/null 2>&1 || die "jq is not on PATH" "$EXIT_USAGE"
 
 if [ -n "$spec" ]; then
-  "$(kit_tool "$TOOL_SPEC")" "$n" >/dev/null 2>&1 || die "item $n has no approved spec ($TOOL_SPEC $n)" "$EXIT_USAGE"
+  rc=0
+  "$(kit_tool "$TOOL_SPEC")" "$n" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    why="$UNAPPROVED_TEXT"
+    [ "$rc" -ne "$SPEC_UNVERIFIED" ] || why="$UNVERIFIED_TEXT"
+    die "item $n $why ($TOOL_SPEC $n)" "$EXIT_USAGE"
+  fi
   jq -nc --arg t "#$n" '{source: "spec", written_by: "unknown", title: $t, goal: "", done_when: [], open_questions: [], url: "", state: ""}'
   exit 0
 fi
