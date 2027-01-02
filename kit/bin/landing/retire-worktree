@@ -15,11 +15,17 @@
 #   Success prints `removed worktree PATH (BRANCH)` (`(detached)` for a detached HEAD), and nothing about held files.
 #   A held file is found with `held list` and put back with `held restore ID`; a signal between the move and the removal
 #   leaves the entries there, each with its original path.
-#   Exit 0 removed, 1 kept, 2 usage error. On Windows it always keeps: whether a process uses a folder cannot be established.
+#   Once every check has passed, the user's own read-only folders inside the worktree are made writable, never through a link:
+#   they let no file be held, and git cannot delete what they hold, and by then it has deleted the rest. A removal that stops half way all the same says
+#   what is left and where (exit 3): git no longer lists the worktree, so nothing else finds that folder. The folder is
+#   noted in <git common dir>/agent-kit/half-removed.tsv, and every sweep names it while it is there. A worktree with a
+#   folder that cannot be read stays: git would remove it in part.
+#   Exit 0 removed, 1 kept, 2 usage error, 3 removed in part. On Windows it always keeps: whether a process uses a folder cannot be established.
 set -uo pipefail
 readonly EXIT_KEPT=1
 readonly EXIT_USAGE=2
-readonly HELP_LINES='2,18p'
+readonly EXIT_PARTIAL=3
+readonly HELP_LINES='2,21p'
 readonly DETACHED_LABEL=detached
 readonly HEADS_PREFIX=refs/heads/
 readonly HELD_TOOL=stages/held
@@ -58,6 +64,9 @@ if [ "$unused" -eq 1 ]; then
   case "$rc" in 0) kept "in use by process $user" ;; "$WT_USE_NONE") ;; *) kept "cannot tell whether a process uses it" ;; esac
 fi
 
+# git only warns of a folder it cannot read, calls the worktree clean, then drops its entry and leaves that folder.
+find "$top" -xdev -type d >/dev/null 2>&1 || kept "it has a folder that cannot be read"
+
 head="$(git -C "$top" rev-parse HEAD 2>/dev/null)"
 branch="$(git -C "$top" symbolic-ref -q HEAD 2>/dev/null)"
 label="${branch#"$HEADS_PREFIX"}"; [ -n "$branch" ] || label="$DETACHED_LABEL"
@@ -70,6 +79,9 @@ while IFS= read -r -d '' e; do
   if wt_is_generic "$e" && [ ! -e "$top/$e/.git" ]; then generic+=("$top/$e"); else entries+=("$top/$e"); fi
 done <"$listing"
 
+# Folders only, and only those `find` can already read: what it could not list was never looked at. -P, the default, follows
+# no link, and -xdev stays on this file system.
+find "$top" -xdev -type d -user "$(id -u)" -perm -u=rx ! -perm -u=w -exec chmod u+w {} + 2>/dev/null
 ids=()
 hold() {   # hold DAYS PATH...: holds each PATH for DAYS and adds its id to `ids`
   local days="$1" id; shift
@@ -89,6 +101,12 @@ if [ -n "$head" ] && [ -z "$branch" ] && ! wt_pin_head "$main" "$head" "$pin"; t
 if ! out="$(git -C "$main" worktree remove "$top" 2>&1)"; then
   put_back
   [ "$(git -C "$top" rev-parse HEAD 2>/dev/null)" != "$head" ] || git -C "$main" update-ref -d "$HELD_REF_PREFIX$pin" 2>/dev/null
+  # git drops its entry for the worktree even when it could not delete every file.
+  if [ ! -d "$admin" ] && [ -e "$top" ]; then
+    mkdir -p "$(dirname "$common/$WT_HALF_LIST")" && printf '%s\n' "$top" >>"$common/$WT_HALF_LIST"
+    echo "kept $path: git removed only part of it ($(head -n 1 <<<"$out")). What is left is in $top, which git no longer lists as a worktree, so no later clean-up finds it: delete that folder yourself when you have what you need from it"
+    exit "$EXIT_PARTIAL"
+  fi
   kept "git refused: $(head -n 1 <<<"$out")"
 fi
 echo "removed worktree $path ($label)"

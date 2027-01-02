@@ -46,6 +46,9 @@ readonly WT_USERS_PROGRAM='BEGIN { d = tolower(ENVIRON["USE_DIR"]) }
 readonly WT_GITDIR_PREFIX='gitdir: '
 readonly WHY_NO_LIST="git cannot list its worktrees"
 readonly HELD_REF_PREFIX=refs/agent-kit/held/
+# In the git common dir: one line for each folder git removed only in part. retire-worktree adds it, sweep says it.
+# shellcheck disable=SC2034  # read by the scripts that source this file
+readonly WT_HALF_LIST=agent-kit/half-removed.tsv
 readonly KEPT_REF_PATTERNS="refs/heads refs/tags refs/remotes"
 readonly WT_SESSION_SUBDIRS=".worktrees .claude/worktrees"
 readonly WT_T3_SUBDIR=.t3/worktrees

@@ -70,6 +70,7 @@
 set -uo pipefail
 readonly EXIT_FAILED=1
 readonly TOOL_RETIRE=retire-worktree
+readonly EXIT_RETIRE_PARTIAL=3
 readonly EXIT_USAGE=2
 readonly EXIT_OWNER_STOP=5
 readonly EXIT_INTERRUPT=130 EXIT_TERMINATED=143
@@ -773,7 +774,11 @@ while :; do
   if [ "$prc" -eq 0 ] && [ "$pick" = "$STAGE_READY" ]; then
     waits="$(merge_waits)"
     write_status "$STATE_READY" "" "" "${waits:+Merge waits: $waits}" || fail_driver "cannot write $status"
-    if [ -d "$wt" ]; then "$(kit_tool "$TOOL_RETIRE")" "$wt" >/dev/null 2>&1; fi
+    if [ -d "$wt" ]; then
+      rrc=0; rout="$("$(kit_tool "$TOOL_RETIRE")" "$wt" 2>/dev/null)" || rrc=$?
+      # Half removed: git no longer lists the folder, so this line is the only thing that names it.
+      [ "$rrc" -ne "$EXIT_RETIRE_PARTIAL" ] || echo "loop: $rout" >&2
+    fi
     if [ "$was_ready" -eq 0 ]; then
       if [ -n "$waits" ]; then
         notify "#$n is ready; its merge waits: $waits"
