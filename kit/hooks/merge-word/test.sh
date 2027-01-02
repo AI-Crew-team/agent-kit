@@ -723,6 +723,7 @@ noorigin="$tmp/no_origin"; git init -q "$noorigin"; seed "$noorigin"   # no orig
 denies "$noorigin" "$(says_to "merge $REQ_LINK")" "gh pr merge $REQ_NO$P_GH"
 denies "$tmp/outside" "$(says_to "$REQ_LINK")" "gh pr merge $REQ_NO"
 allows "$tmp/outside" "$(says_to "merge")" "gh pr merge $REQ_OTHER$P_GH && gh pr merge $REQ_NO$P_GH"
+denies "$tmp/outside" "$(says_to "release")" "gh pr merge $REQ_NO$P_GH"   # it opens a tag push only
 # The item of the request: its branch name, or its record. In a project, "merge #6" covers request 31 of item 6.
 allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge $CR_NO$P_GH"
 allows "$items" "$(says_to "merge #${LANDING}")" "gh pr merge https://example.invalid/o/r/pull/$CR_NO$P_GH"
@@ -1596,6 +1597,9 @@ for c in 'gh release edit v1.2.3 --draft=false' 'glab release create v1.2.3'; do
   denies "$rel" "$plain" "$c"
   allows "$rel" "$word" "$c"
   allows "$rel" "$(says_to 'release v1.2.3')" "$c"
+  # A bare "release" opens a tag push only (push-guard's test).
+  denies "$rel" "$(says_to release)" "$c"
+  reason_holds "a bare release for a host command" "$rel" "$(says_to release)" "$c" 'covers a push of one tag' 'release v1.2.3'
   denies "$rel" "$(says_to 'release v9.9.9')" "$c"
 done
 for c in 'gh release create v9.9.9' 'gh api -X POST repos/o/r/releases -f tag_name=v9.9.9' 'gh api repos/o/r/git/refs -f ref=refs/tags/v9.9.9 -f sha=abc' \

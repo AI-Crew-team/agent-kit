@@ -26,7 +26,7 @@ In Claude Code, also inside T3 Code, you approve once. When the agent asks "Can 
 
 A bare "merge" never covers more than the requests the agent named last, at the commits they had then, and leaves out what you refused since. A number without a link counts in the repository the agent asked from; from outside one, it has to give the link.
 
-A message that only names a request takes that one back ("close #9"). Other messages keep the approval: after "tests are red" the hook does not stop the merge, the agent has to. In Codex, Grok and Antigravity only your latest message counts, and it has to say "merge". Tags, releases and pushes to long-lived branches need the word in your latest message in every tool. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
+A message that only names a request takes that one back ("close #9"). Other messages keep the approval: after "tests are red" the hook does not stop the merge, the agent has to. In Codex, Grok and Antigravity only your latest message counts, and it has to say "merge". Tags, releases and pushes to long-lived branches need the word in your latest message in every tool. For a new tag that is "merge", "release v1.2.3", or only "release" when one version tag waits on the reviewed release. A typed `/auto-ship` (in Codex `$auto-ship`) is the one exception: it merges its own change while it runs.
 
 In Antigravity, Codex and Grok the session must also prove that you typed the word:
 
