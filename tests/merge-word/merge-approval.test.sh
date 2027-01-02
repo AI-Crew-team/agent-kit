@@ -3,7 +3,12 @@
 # Claude Code writes: one full run of the hook or two for each kind of decision the transcript makes. Which words approve is
 # proven in one process (merge-phrases.test.sh); commits, records and repositories in merge-commits.test.sh; the question
 # itself and the land commands in merge-ask.test.sh.
-# reads: kit/hooks/merge-word
+# The runtime inputs of merge-word (bin/hook-inputs.tsv), since every case here runs the hook whole.
+# reads: kit/hooks/merge-word kit/bin/lib.sh kit/bin/gates/reviewed kit/bin/gates/ship-plan kit/bin/gates/spec-approved
+# reads: kit/bin/landing/branch-cleanup.sh kit/bin/landing/owner-record.sh kit/bin/landing/removal-setting.sh
+# reads: kit/bin/ship/prerequisites kit/bin/ship/prerequisites.sh kit/bin/ship/related-repo kit/bin/stages/feature-docs
+# reads: kit/hooks/push-guard/alone.pl kit/hooks/push-guard/guard.sh kit/hooks/push-guard/push-options.pl
+# reads: kit/hooks/push-guard/shell-reader.pl kit/hooks/push-guard/tags.sh
 # The commands are literal text for the hook: nothing is expanded here.
 # shellcheck disable=SC2016
 source "$(dirname "$0")/../lib/lib.sh"
@@ -23,10 +28,19 @@ setup; owner "$REAL_ORDER"; pass 'a bare merge, latest' "$A"; says ok; owner 'wh
 setup; owner "merge !$A"; pass 'a named merge, latest' "$A"; held 'a named merge, latest, the others' "$B"
 says ok; owner thanks; pass 'a named merge, kept' "$A"; held 'a named merge, kept, the others' "$B"
 
+# --- A question without links asks about nothing: the latest message's names are all it approves. -----------------------
+setup 'Both are ready.'; owner "merge !$A"; pass 'no links, the named one' "$A"; held 'no links, another one' "$B"
+expect 'no links, both on one line' deny "$(merge_cmd "$A") && $(merge_cmd "$B")"
+
 # --- What ends an approval. --------------------------------------------------------------------------------------------
 setup; owner yes; says ok; owner stop; held 'a stop' "$A"; says ok; owner 'and the docs?'; held 'a stop, then a question' "$B"
 setup "$ask_ab"; owner merge; says ok; owner "close #$OTHER_NUMBER"; says ok; owner thanks
 held 'one taken back by name' "$B"; pass 'one taken back by name, the other' "$A"
+setup "$ask_ab"; owner yes; says ok; owner 'drop feat/rb'; says ok; owner merge
+held 'a branch taken back, then a bare merge' "$B"; pass 'a branch taken back, then a bare merge, the other' "$A"
+setup 'Done.'; owner "merge !$A"; says ok; owner "close #$A"; says ok; owner merge; held 'named, taken back, then a bare merge' "$A"
+setup 'Done.'; owner "merge !$A"; says ok; owner "close #$OTHER_NUMBER"; says ok; owner merge
+pass 'named, another taken back, then a bare merge' "$A"
 setup "$ask_ab"; owner yes; says ok; owner "only !$A"; held 'a pick' "$B"
 setup "$ask_ab"; owner yes; says ok; owner wait; says 'Waiting.'; owner merge; pass 'merge after a stop' "$A" "$B"
 

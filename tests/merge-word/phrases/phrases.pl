@@ -1,13 +1,13 @@
 #!/usr/bin/env perl
 # Every phrase of the merge approval, in one process: the messages of a case against the letters of the requests that may
-# merge after them (tables.pl, rule.pl). Run by ../merge-phrases.test.sh, which sets MA_KIT (the kit) and LP (request.sh's
+# merge after them (tables.pl, rule.pl). Run by ../merge-phrases.test.sh, which sets MA_HOOK (the hook folder) and LP (request.sh's
 # link pattern, for rest.pl). Prints each failing case, then the counts; exit 1 on a failure, an empty table or no case.
 use strict;
 use warnings;
 use FindBin qw($Bin);
 
-require "$ENV{MA_KIT}/hooks/merge-word/rest.pl";
-require "$ENV{MA_KIT}/hooks/merge-word/asks.pl";
+require "$ENV{MA_HOOK}/rest.pl";
+require "$ENV{MA_HOOK}/asks.pl";
 require "$Bin/rule.pl";
 require "$Bin/tables.pl";
 

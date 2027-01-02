@@ -2,7 +2,14 @@
 # `code-host ask` against a fake glab and gh, the real sequence that followed its question, the land commands an approval
 # covers, and the pushes that stay strict. These runs use the real `reviewed` records (see merge-approval.test.sh for the
 # other full runs of the hook).
-# reads: kit/hooks/merge-word
+# The runtime inputs of merge-word (bin/hook-inputs.tsv), since every case here runs the hook whole.
+# reads: kit/hooks/merge-word kit/bin/lib.sh kit/bin/gates/reviewed kit/bin/gates/ship-plan kit/bin/gates/spec-approved
+# reads: kit/bin/landing/branch-cleanup.sh kit/bin/landing/owner-record.sh kit/bin/landing/removal-setting.sh
+# reads: kit/bin/ship/prerequisites kit/bin/ship/prerequisites.sh kit/bin/ship/related-repo kit/bin/stages/feature-docs
+# reads: kit/hooks/push-guard/alone.pl kit/hooks/push-guard/guard.sh kit/hooks/push-guard/push-options.pl
+# reads: kit/hooks/push-guard/shell-reader.pl kit/hooks/push-guard/tags.sh
+# The push cases run push-guard whole.
+# reads: kit/hooks/push-guard kit/bin/open-repos.pl
 # The commands are literal text for the hook: nothing is expanded here.
 # shellcheck disable=SC2016
 source "$(dirname "$0")/../lib/lib.sh"
@@ -11,6 +18,7 @@ source "$(dirname "$0")/fixture.sh"
 readonly PUSH_GUARD="$src/kit/hooks/push-guard/run.sh" CODE_HOST="$src/kit/bin/host/code-host"
 readonly GH_HOST_URL=https://github.example.invalid
 readonly SHORT_SHA=7 REPLAY_MERGES=3
+readonly LAND='kit-bin/landing/catch-up main'
 export FAKE_HOST="$tmp/host"
 mkdir -p "$FAKE_HOST" "$HOME/bin"
 cat >"$HOME/bin/glab" <<'FAKE'
@@ -86,6 +94,18 @@ git -C "$gh" commit -q --allow-empty -m 'after the word'
 for cmd in './land.sh' 'kit-bin/landing/catch-up main' "gh pr merge $A --match-head-commit $(git -C "$gh" rev-parse HEAD)"; do
   expect 'github: a new commit' deny "$cmd" "$gh"
 done
+
+# --- A landing takes the approval of its branch's request. --------------------------------------------------------------
+setup "$ask_ab"; owner merge
+expect 'landing an asked branch' '' "$LAND" "$tmp/ra"
+expect 'landing a branch the question did not name' deny "$LAND" "$tmp/rc"
+setup "Can I merge $LA?"; owner yes; says ok; owner thanks
+expect 'landing the one yes' '' "$LAND" "$tmp/ra"
+expect 'landing another than the one yes' deny "$LAND" "$tmp/rb"
+expect 'a landing with another command before it' deny "make deploy && $LAND" "$tmp/ra"
+setup "$ask_ab"; owner yes; says ok; owner 'drop feat/rb'; says ok; owner thanks
+expect 'landing beside a branch taken back' '' "$LAND" "$tmp/ra"
+expect 'landing a branch taken back' deny "$LAND" "$tmp/rb"
 
 # --- A landing whose line moves to another branch is refused. -----------------------------------------------------------
 git -C "$tmp/rb" branch -q feat/other

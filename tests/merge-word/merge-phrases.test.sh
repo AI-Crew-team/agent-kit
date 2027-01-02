@@ -10,7 +10,7 @@ readonly A=1 B=2
 
 # rest.pl takes request.sh's pattern of a link from the environment.
 LP="$(bash -c 'source "$1" && printf %s "$LINK_PERL"' _ "$MERGE_WORD/request.sh")" || fails=$((fails + 1))
-LP="$LP" MA_KIT="$src/kit" perl "$(dirname "$0")/phrases/phrases.pl" || fails=$((fails + 1))
+LP="$LP" MA_HOOK="$MERGE_WORD" perl "$(dirname "$0")/phrases/phrases.pl" || fails=$((fails + 1))
 
 # --- The strict reader of pushes and tags: the expectations are what the reader before the wider order reader gave. ----
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT

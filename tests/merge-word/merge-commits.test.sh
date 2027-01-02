@@ -2,13 +2,18 @@
 # The merge approval against what the repositories hold: a commit made after the word, a record made late or missing, a
 # merge that pins no commit, numbers that name two things, and branches that take the typed word every time. One full run of
 # the hook or two for each kind of decision (see merge-approval.test.sh for the others).
-# reads: kit/hooks/merge-word
+# The runtime inputs of merge-word (bin/hook-inputs.tsv), since every case here runs the hook whole.
+# reads: kit/hooks/merge-word kit/bin/lib.sh kit/bin/gates/reviewed kit/bin/gates/ship-plan kit/bin/gates/spec-approved
+# reads: kit/bin/landing/branch-cleanup.sh kit/bin/landing/owner-record.sh kit/bin/landing/removal-setting.sh
+# reads: kit/bin/ship/prerequisites kit/bin/ship/prerequisites.sh kit/bin/ship/related-repo kit/bin/stages/feature-docs
+# reads: kit/hooks/push-guard/alone.pl kit/hooks/push-guard/guard.sh kit/hooks/push-guard/push-options.pl
+# reads: kit/hooks/push-guard/shell-reader.pl kit/hooks/push-guard/tags.sh
 # The commands are literal text for the hook: nothing is expanded here.
 # shellcheck disable=SC2016
 source "$(dirname "$0")/../lib/lib.sh"
 source "$(dirname "$0")/fixture.sh"
 
-readonly AUTO_LAND=kit-bin/landing/auto-land
+readonly AUTO_LAND=kit-bin/landing/auto-land LAND='kit-bin/landing/catch-up main'
 ask_two="1. Can I merge $LA?${nl}2. Can I merge $LB?"
 
 # --- A new commit needs a new approval, for that request only. ---------------------------------------------------------
@@ -30,6 +35,23 @@ held 'merge after a stop, then a new commit' "$A"; pass 'merge after a stop, the
 old_commit "$A"
 setup; owner merge; says ok; new_commit "$A"; record "$A"; owner 'how is it going?'
 expect 'kept word: auto-land takes no unapproved commit' deny "$AUTO_LAND --now $A" "$tmp/ra"
+old_commit "$A"
+
+setup "$ask_ab"; owner yes; says ok; new_commit "$A"; record "$A"; owner thanks
+expect 'a recorded commit after the yes: auto-land' deny "$AUTO_LAND --now $A" "$tmp/ra"
+expect 'a recorded commit after the yes: auto-land of the other' '' "$AUTO_LAND --now $B" "$tmp/rb"
+old_commit "$A"
+
+# --- Several merges on one line: each is judged. ------------------------------------------------------------------------
+setup "$ask_ab"; owner merge
+expect 'both asked, one line' '' "$(merge_cmd "$A") && $(merge_cmd "$B")"
+expect 'the second not asked' deny "$(merge_cmd "$A") && $(merge_cmd "$C")"
+new_commit "$B"; record "$B"
+expect 'a new commit on the second' deny "$(merge_cmd "$A") && $(merge_cmd "$B")"
+old_commit "$B"
+# The same, asked about twice: the later yes does not renew the earlier question.
+setup "Can I merge $LA?"; owner yes; says ok; new_commit "$A"; record "$A"; says "Can I merge $LB?"; owner yes; says ok; owner thanks
+held 'a commit between two questions' "$A"; pass 'the later question' "$B"
 old_commit "$A"
 
 # --- A record made late or missing. -------------------------------------------------------------------------------------
@@ -74,6 +96,10 @@ both_repos; says "Can I merge $(gl_link one "$D")?"; owner "merge !$D"
 of_repo one '' 'a number of a linked question'; of_repo two deny 'a number of a linked question'
 both_repos; says "Can I merge $(gl_link one "$D") and $(gl_link two "$D")?"; owner yes; says ok; owner "$(gl_link one "$D") is broken"
 of_repo one deny 'one link held back'; of_repo two '' 'one link held back'
+# The folder the command runs in says which repository, also with the latest "merge".
+both_repos; SESSION="$tmp/one"; says "Can I merge !$D?"; owner merge; SESSION="$tmp/session"
+expect 'a number merged from its folder' '' "glab mr merge $D --sha $(head_of one)" "$tmp/one"
+expect 'a number merged from another folder' deny "glab mr merge $D --sha $(head_of two)" "$tmp/two"
 # A number alone means the repository it was asked in.
 forget_records; record "$A"; new_session; SESSION="$tmp/rb"; says "Can I merge !$A?"; owner yes; says ok; owner hm; SESSION="$tmp/session"
 held 'a number of another repository' "$A"
@@ -92,10 +118,20 @@ done
 release_of production; owner merge; pass 'a release, the latest merge' "$A"
 says ok; owner thanks; held 'a release, a later message' "$A"
 release_of production; owner stop; says ok; owner merge; pass 'a release, merge after a stop' "$A"
+# A number alone in the question means the repository it was asked in, for a release too.
+release_of production; new_session; SESSION="$tmp/ra"; says "Can I merge !$A?"; owner merge; SESSION="$tmp/session"
+pass 'a release asked by its number' "$A"
 git -C "$tmp/ra" branch -D -q production
 forget_records; git -C "$tmp/ra" branch -f dev HEAD; record_line "$tmp/ra" dev "$(head_of ra)" ""; request_record "$tmp/ra" dev "$LA"; new_session
 says "Can I merge $LA?"; owner yes; held 'a release linked in the request record only' "$A"
 git -C "$tmp/ra" branch -D -q dev
+# Landing such a branch is the release too.
+land_of_production() {   # land_of_production ROW WANT: the land command, run on the branch itself
+  git -C "$tmp/ra" checkout -q production; expect "$1" "$2" "$LAND" "$tmp/ra"; git -C "$tmp/ra" checkout -q feat/ra
+}
+release_of production; owner yes; says ok; owner thanks; land_of_production 'landing a release, a later message' deny
+release_of production; owner merge; land_of_production 'landing a release, the latest merge' ''
+git -C "$tmp/ra" branch -D -q production
 # A long-lived branch the project names itself.
 forget_records; mk_repo qa; git -C "$tmp/qa" branch -f qa HEAD
 echo '{"environments": {"dev": {"branch": "qa"}}}' >"$tmp/qa/agent-kit.json"
