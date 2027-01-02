@@ -15,7 +15,7 @@
 #   fail (non-zero, not swallowed).
 #   Statuses: the adapter knows no status names. `statuses` prints the `status:*` labels that exist in the
 #   repository (one `gh label list --json name`), without the prefix, one per line, in the order gh lists them; `setup-labels` creates
-#   the default eight (backlog, to-do, planning, in-progress, review, dev-testing, ready-for-release, done) and a project may have
+#   the default six (backlog, to-do, in-progress, review, merged, done) and a project may have
 #   others. Labels: size:XS size:S size:M size:L size:XL, status:<status>, severity:bug, severity:critical and `slice` on every slice.
 #   show N          `gh issue view N --json ...`; prints the item, the title on the first line.
 #   size N          `gh issue view N --json labels`; prints the size (M for size:M), exit 0. No size label: nothing on stdout,
@@ -41,7 +41,7 @@
 #   check [LAST]    one `gh issue list --state all` call; prints a line for each open issue labelled status:LAST (default `done`),
 #                   each closed issue with another status label, and each `slice` whose status differs from its `Part of #P`
 #                   parent's; exit 1 when it prints any, 0 and nothing otherwise. A child item (no `slice` label) is not compared.
-#   setup-labels    `gh label create <name> --force` for each of the sixteen labels; exit 0 when they already exist.
+#   setup-labels    `gh label create <name> --force` for each of the fourteen labels; exit 0 when they already exist.
 #   gh never acts on another repository through the environment: GH_REPO is unset before any gh call.
 #   move removes each old status label exactly as named (a name with a space or a glob character stays one argument).
 #   Never: delete anything, merge or close a PR, edit a title or body, close an issue except on `move N S --close`.
@@ -71,6 +71,8 @@ readonly ISSUE_NULL_BODY=42
 readonly ISSUE_SHIPPED_CLOSED=2
 readonly ISSUE_OPEN_DONE=4
 readonly ISSUE_OPEN_OTHER=5
+readonly ISSUE_SLICE_OLD=81
+readonly WANT_LABELS=14
 readonly WANT_CHECK_LINES=2
 readonly WANT_SHIPPED_LINES=2
 readonly WANT_PROBLEM_LINES=3
@@ -283,7 +285,7 @@ is "new after setup-labels: the issue was created" "$NEW_ISSUE" "$(tail -n 1 <<<
 # --- statuses --------------------------------------------------------------------------------------------------------------------------
 reset
 runtg statuses; check "statuses" 0 "$RC"
-is "statuses: the default eight, one per line, without the prefix" $'backlog\nto-do\nplanning\nin-progress\nreview\ndev-testing\nready-for-release\ndone' "$OUT"
+is "statuses: the default six, one per line, without the prefix" $'backlog\nto-do\nin-progress\nreview\nmerged\ndone' "$OUT"
 yes "statuses: one gh label list" call_starts label list
 no  "statuses: nothing is written" call_starts label create
 reset; printf '%s\n' size:M status:ideas severity:bug status:doing slice status:shipped >"$gd/labels"
@@ -313,25 +315,25 @@ no  "move, no old: removes nothing" has_arg --remove-label
 
 reset
 printf '{"labels":[{"name":"status:review"}]}' >"$gd/issue-view.json"
-runtg move "$ISSUE" dev-testing; check "move dev-testing" 0 "$RC"
-yes "move dev-testing: adds status:dev-testing" has_pair --add-label status:dev-testing
-no  "move dev-testing: closes nothing" call_starts issue close
+runtg move "$ISSUE" merged; check "move merged" 0 "$RC"
+yes "move merged: adds status:merged" has_pair --add-label status:merged
+no  "move merged: closes nothing" call_starts issue close
 reset
-printf '{"labels":[{"name":"status:dev-testing"}]}' >"$gd/issue-view.json"
-runtg move "$ISSUE" ready-for-release; check "move ready-for-release" 0 "$RC"
-yes "move ready-for-release: removes status:dev-testing" has_pair --remove-label status:dev-testing
-no  "move ready-for-release: closes nothing" call_starts issue close
+printf '{"labels":[{"name":"status:merged"}]}' >"$gd/issue-view.json"
+runtg move "$ISSUE" review; check "move review from merged" 0 "$RC"
+yes "move review from merged: removes status:merged" has_pair --remove-label status:merged
+no  "move review from merged: closes nothing" call_starts issue close
 
 # --close closes; no flag leaves the state alone; a later move reopens, so status and state never disagree.
 reset
-printf '{"state":"OPEN","labels":[{"name":"status:ready-for-release"},{"name":"size:S"}]}' >"$gd/issue-view.json"
+printf '{"state":"OPEN","labels":[{"name":"status:merged"},{"name":"size:S"}]}' >"$gd/issue-view.json"
 runtg move "$ISSUE" "done" --close; check "move done --close" 0 "$RC"
 yes "move done --close: gh issue close $ISSUE" call_starts issue close "$ISSUE"
 yes "move done --close: adds status:done" has_pair --add-label status:done
 no  "move done --close: keeps the size label" has_pair --remove-label size:S
 no  "move done --close: reopens nothing" call_starts issue reopen
 reset
-printf '{"state":"OPEN","labels":[{"name":"status:ready-for-release"}]}' >"$gd/issue-view.json"
+printf '{"state":"OPEN","labels":[{"name":"status:merged"}]}' >"$gd/issue-view.json"
 runtg move "$ISSUE" "done"; check "move done without --close" 0 "$RC"
 yes "move done without --close: adds status:done" has_pair --add-label status:done
 no  "move done without --close: closes nothing" call_starts issue close
@@ -351,18 +353,19 @@ runtg move "$ISSUE" review; check "move to review on a closed issue" 0 "$RC"
 yes "move to review on a closed issue: reopens it" call_starts issue reopen "$ISSUE"
 reset
 printf '{"state":"OPEN","labels":[{"name":"status:review"}]}' >"$gd/issue-view.json"
-runtg move "$ISSUE" dev-testing; check "move on an open issue" 0 "$RC"
+runtg move "$ISSUE" merged; check "move on an open issue" 0 "$RC"
 no  "move on an open issue: reopens nothing" call_starts issue reopen
 
 # An unknown status: exit 2, the known ones listed, no change. The known ones are the status:* labels that exist.
 reset
 runtg move "$ISSUE" bogus; check "move: unknown status" "$EXIT_USAGE" "$RC"
-for st in backlog to-do planning in-progress review dev-testing ready-for-release "done"; do contains "move bogus: lists $st" "$st" "$OUT$ERR"; done
+for st in backlog to-do in-progress review merged "done"; do contains "move bogus: lists $st" "$st" "$OUT$ERR"; done
+for old in planning dev-testing ready-for-release; do lacks "move bogus: omits $old" "$old" "$OUT$ERR"; done
 no "move bogus: no edit" call_starts issue edit
 no "move bogus: no close" call_starts issue close
 no "move bogus: no reopen" call_starts issue reopen
 reset
-for old in todo merged; do
+for old in todo planning dev-testing ready-for-release; do
   runtg move "$ISSUE" "$old"; check "move: the old status '$old' is refused" "$EXIT_USAGE" "$RC"; no "move $old: no edit" call_starts issue edit
 done
 reset; printf '%s\n' status:ideas status:doing status:shipped size:M >"$gd/labels"
@@ -370,6 +373,11 @@ printf '{"state":"OPEN","labels":[{"name":"status:ideas"}]}' >"$gd/issue-view.js
 runtg move "$ISSUE" doing; check "move to a status of this repository" 0 "$RC"
 yes "move doing: adds status:doing" has_pair --add-label status:doing
 yes "move doing: removes status:ideas" has_pair --remove-label status:ideas
+reset; printf '%s\n' status:backlog status:review status:dev-testing status:done size:M >"$gd/labels"
+printf '{"state":"OPEN","labels":[{"name":"status:review"}]}' >"$gd/issue-view.json"
+runtg move "$ISSUE" dev-testing; check "move to old status name when repository has its label" 0 "$RC"
+yes "move custom dev-testing: adds status:dev-testing" has_pair --add-label status:dev-testing
+yes "move custom dev-testing: removes status:review" has_pair --remove-label status:review
 reset; printf '%s\n' status:ideas status:doing status:shipped size:M >"$gd/labels"
 runtg move "$ISSUE" in-progress; check "move: a default name this repository has no label for" "$EXIT_USAGE" "$RC"
 contains "move: the refusal lists ideas" "ideas" "$OUT$ERR"; contains "move: the refusal lists shipped" "shipped" "$OUT$ERR"
@@ -378,7 +386,7 @@ reset; FAKE_GH_FAIL=1 runtg move "$ISSUE" review; holds "move: a failing gh is n
 
 # A parent cannot be closed while a child (an open issue with the line `Part of #N`) is open; nothing is changed.
 reset
-printf '{"state":"OPEN","labels":[{"name":"status:ready-for-release"}]}' >"$gd/issue-view.json"
+printf '{"state":"OPEN","labels":[{"name":"status:merged"}]}' >"$gd/issue-view.json"
 printf '%s' '[{"number":'"$CHILD_A"',"body":"brief\n\nPart of '"$HASH"''"$ISSUE"'"},{"number":'"$CHILD_B"',"body":"Part of '"$HASH"''"$ISSUE"'\r"},{"number":'"$CHILD_LONGER"',"body":"Part of '"$HASH"''"$ISSUE_LONGER"'"},{"number":'"$CHILD_PROSE"',"body":"see Part of '"$HASH"''"$ISSUE"' there"}]' >"$gd/issue-list.json"
 runtg move "$ISSUE" "done" --close; check "close with open children" 1 "$RC"
 contains "names the open children" "#$CHILD_A, ${HASH}$CHILD_B" "$ERR"; lacks "a longer number is not a child" "#$CHILD_LONGER" "$ERR"; lacks "prose is not the line" "#$CHILD_PROSE" "$ERR"
@@ -386,9 +394,9 @@ no  "close with open children: no edit" call_starts issue edit
 no  "close with open children: no close" call_starts issue close
 yes "close with open children: lists open issues only" has_pair --state open
 reset
-printf '{"state":"OPEN","labels":[{"name":"status:dev-testing"}]}' >"$gd/issue-view.json"
+printf '{"state":"OPEN","labels":[{"name":"status:merged"}]}' >"$gd/issue-view.json"
 printf '%s' '[{"number":'"$CHILD_A"',"body":"Part of '"$HASH"''"$ISSUE"'"}]' >"$gd/issue-list.json"
-runtg move "$ISSUE" dev-testing; check "another status ignores open children" 0 "$RC"
+runtg move "$ISSUE" merged; check "another status ignores open children" 0 "$RC"
 no  "another status lists no children" call_starts issue list
 
 # a status label is removed exactly as named: no word splitting, no globbing of the name
@@ -410,7 +418,7 @@ runtg move "$ISSUE" review; check "move: two old status labels, one is the new o
 yes "move: removes the other old label" has_pair --remove-label status:to-do
 no  "move: keeps the label it adds" has_pair --remove-label status:review
 
-for st in backlog to-do planning in-progress review dev-testing ready-for-release "done"; do
+for st in backlog to-do in-progress review merged "done"; do
   reset; printf '{"labels":[{"name":"size:M"}]}' >"$gd/issue-view.json"
   runtg move "$ISSUE" "$st"; check "move $st" 0 "$RC"
   yes "move $st: adds status:$st" has_pair --add-label "status:$st"
@@ -418,7 +426,7 @@ done
 
 # The parent is the last `Part of #P` line (create-slice appends it); an earlier one in the brief is text.
 reset
-printf '{"state":"OPEN","labels":[{"name":"status:ready-for-release"}]}' >"$gd/issue-view.json"
+printf '{"state":"OPEN","labels":[{"name":"status:merged"}]}' >"$gd/issue-view.json"
 printf '%s' '[{"number":'"$CHILD_QUOTING"',"body":"Part of '"$HASH"''"$ISSUE"' is quoted here\nPart of '"$HASH"''"$ISSUE"'\n\nPart of '"$HASH"''"$OTHER_PARENT"'"}]' >"$gd/issue-list.json"
 runtg move "$ISSUE" "done" --close; check "a child of ${HASH}40 that quotes ${HASH}$ISSUE does not block ${HASH}$ISSUE" 0 "$RC"
 
@@ -440,10 +448,10 @@ cat >"$gd/issue-list.json" <<'J'
  {"number":2,"state":"CLOSED","body":"","labels":[{"name":"status:in-progress"}]},
  {"number":3,"state":"CLOSED","body":"","labels":[{"name":"status:done"}]},
  {"number":4,"state":"CLOSED","body":"old, never labelled","labels":[]},
- {"number":10,"state":"OPEN","body":"","labels":[{"name":"status:dev-testing"}]},
+ {"number":10,"state":"OPEN","body":"","labels":[{"name":"status:merged"}]},
  {"number":11,"state":"OPEN","body":"brief\n\nPart of #10","labels":[{"name":"slice"},{"name":"status:in-progress"}]},
- {"number":12,"state":"OPEN","body":"Part of #10","labels":[{"name":"slice"},{"name":"status:dev-testing"}]},
- {"number":13,"state":"OPEN","body":"Part of #10","labels":[{"name":"status:planning"}]}]
+ {"number":12,"state":"OPEN","body":"Part of #10","labels":[{"name":"slice"},{"name":"status:merged"}]},
+ {"number":13,"state":"OPEN","body":"Part of #10","labels":[{"name":"status:to-do"}]}]
 J
 runtg check; check "check with drift" 1 "$RC"
 contains "open in done" "#1 is open but its status is done" "$OUT"
@@ -453,23 +461,35 @@ lacks "closed and done is fine" "#$ISSUE_CLOSED_DONE " "$OUT"; lacks "closed wit
 lacks "slice in step" "#$ISSUE " "$OUT"; lacks "a child item has its own status" "#$ISSUE_CHILD_ITEM " "$OUT"
 is "check: one line per problem" "$WANT_PROBLEM_LINES" "$(printf '%s\n' "$OUT" | grep -c .)"
 yes "check: lists every state" has_pair --state all
-# Not judged: a slice while its parent is before review (/build sent it back), an issue closed as not planned.
+# Slice drift applies once the parent is in review, merged or done; not in in-progress or old dropped names.
 reset
 cat >"$gd/issue-list.json" <<'J'
 [{"number":20,"state":"OPEN","body":"","labels":[{"name":"status:in-progress"}]},
  {"number":21,"state":"OPEN","body":"Part of #20","labels":[{"name":"slice"},{"name":"status:review"}]},
  {"number":30,"state":"CLOSED","stateReason":"NOT_PLANNED","body":"","labels":[{"name":"status:backlog"}]},
- {"number":31,"state":"CLOSED","stateReason":"COMPLETED","body":"","labels":[{"name":"status:backlog"}]}]
+ {"number":31,"state":"CLOSED","stateReason":"COMPLETED","body":"","labels":[{"name":"status:backlog"}]},
+ {"number":50,"state":"OPEN","body":"","labels":[{"name":"status:review"}]},
+ {"number":51,"state":"OPEN","body":"Part of #50","labels":[{"name":"slice"},{"name":"status:in-progress"}]},
+ {"number":60,"state":"OPEN","body":"","labels":[{"name":"status:merged"}]},
+ {"number":61,"state":"OPEN","body":"Part of #60","labels":[{"name":"slice"},{"name":"status:in-progress"}]},
+ {"number":70,"state":"OPEN","body":"","labels":[{"name":"status:done"}]},
+ {"number":71,"state":"OPEN","body":"Part of #70","labels":[{"name":"slice"},{"name":"status:merged"}]},
+ {"number":80,"state":"OPEN","body":"","labels":[{"name":"status:dev-testing"}]},
+ {"number":81,"state":"OPEN","body":"Part of #80","labels":[{"name":"slice"},{"name":"status:in-progress"}]}]
 J
-runtg check; check "check: only the completed one" 1 "$RC"
+runtg check; check "check: review, merged and done parents are compared" 1 "$RC"
 lacks "a parent before review is not compared" "#$ISSUE_PARENT_BEFORE_REVIEW " "$OUT"; lacks "closed as not planned is fine" "#$ISSUE_NOT_PLANNED " "$OUT"
 contains "closed as completed is judged" "#31 is closed but its status is backlog" "$OUT"
+contains "parent in review: slice reported" "#51 is a slice of ${HASH}50" "$OUT"
+contains "parent in merged: slice reported" "#61 is a slice of ${HASH}60" "$OUT"
+contains "parent in done: slice reported" "#71 is a slice of ${HASH}70" "$OUT"
+lacks "parent in dropped dev-testing is not compared" "#$ISSUE_SLICE_OLD " "$OUT"
 # An open child under a closed parent (the incident), with or without a status; the parent is the last Part of line.
 reset
 cat >"$gd/issue-list.json" <<'J'
 [{"number":10,"state":"CLOSED","body":"","labels":[{"name":"status:done"}]},
  {"number":11,"state":"OPEN","body":"Part of #10","labels":[{"name":"slice"}]},
- {"number":12,"state":"OPEN","body":"Part of #10","labels":[{"name":"status:planning"}]},
+ {"number":12,"state":"OPEN","body":"Part of #10","labels":[{"name":"status:to-do"}]},
  {"number":40,"state":"OPEN","body":"","labels":[{"name":"status:review"}]},
  {"number":41,"state":"OPEN","body":"Part of #10\n\nPart of #40","labels":[{"name":"slice"},{"name":"status:review"}]},
  {"number":42,"state":"OPEN","body":null,"labels":[{"name":"status:to-do"}]}]
@@ -537,12 +557,16 @@ holds "GH_REPO exported, check: gh was called" [ -s "$gd/gh-repo" ]
 # --- setup-labels ----------------------------------------------------------------------------------------------------------------------
 reset
 runtg setup-labels; check "setup-labels" 0 "$RC"
-for l in size:XS size:S size:M size:L size:XL status:backlog status:to-do status:planning status:in-progress status:review status:dev-testing \
-         status:ready-for-release status:done severity:bug severity:critical slice; do
+for l in size:XS size:S size:M size:L size:XL status:backlog status:to-do status:in-progress status:review status:merged \
+         status:done severity:bug severity:critical slice; do
   yes "setup-labels: creates $l" call_starts label create "$l"
+done
+for old in status:planning status:dev-testing status:ready-for-release; do
+  no "setup-labels: does not create $old" call_starts label create "$old"
 done
 creates="$(awk -v sep="$SEP" 'index($0, "label" sep "create" sep) == 1' "$calls" | wc -l | tr -d ' ')"
 forced="$(awk -v sep="$SEP" 'index($0, "label" sep "create" sep) == 1 && index(sep $0, sep "--force" sep)' "$calls" | wc -l | tr -d ' ')"
+is "setup-labels: creates fourteen labels" "$WANT_LABELS" "$creates"
 is "setup-labels: every create is --force (safe to rerun)" "$creates" "$forced"
 reset; FAKE_GH_LABELS_EXIST=1 runtg setup-labels; check "setup-labels: labels already exist" 0 "$RC"
 
@@ -584,7 +608,7 @@ printf '[{"number":'"$ISSUE"',"title":"T"}]' >"$gd/issue-list.json"
 runtg show "$ISSUE"; runtg size "$ISSUE"
 STDIN="$tmp/slice.in" runtg create-slice "$ISSUE"; STDIN="$tmp/slice.in" runtg file-bug Bug
 STDIN="$tmp/slice.in" runtg new S
-runtg move "$ISSUE" in-progress; runtg move "$ISSUE" dev-testing; runtg move "$ISSUE" "done" --close
+runtg move "$ISSUE" in-progress; runtg move "$ISSUE" merged; runtg move "$ISSUE" "done" --close
 runtg statuses; runtg check
 STDIN="$tmp/slice.in" runtg file-bug Critical
 runtg setup-labels

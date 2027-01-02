@@ -2,10 +2,10 @@
 # kit/templates/project/trackers/file.sh: the default tracker, files in <private_dir>/tracker/ of the main worktree.
 # Items are items/<id>.md (title, header lines, body); statuses are lines `<id> <status>` in status.md, the last wins.
 # The contract commands: new, show, size, create-slice, file-bug, move, statuses, search (the adapter takes a
-# `move N STATUS` and a `statuses` command, and no longer knows the eight status names or release-items). Fixture repo is made up.
+# `move N STATUS` and a `statuses` command, and no longer knows fixed status names or release-items). Fixture repo is made up.
 #
 # Interface this file fixes beyond the brief (test author's reading, so a builder may dispute it):
-#   - `statuses.txt` lives in the store (<private_dir>/tracker/statuses.txt), one status per line, created with the eight default
+#   - `statuses.txt` lives in the store (<private_dir>/tracker/statuses.txt), one status per line, created with the six default
 #     names, in stages.md's order, by the first `statuses` or `move`; a project edits it afterwards and the adapter reads it every call.
 #   - `statuses` prints the file's lines, one per line, and nothing else.
 #   - `move N STATUS [--close]`: an unknown STATUS is exit 2 with every known status in the message and nothing written;
@@ -44,18 +44,17 @@ run() { ( cd "${DIR:-$repo}" && bash "$tr_sh" "$@" 2>&1 ); }
 same() { [ "$2" = "$3" ] || { echo "  $1: want [$2], got [$3]"; fails=$((fails+1)); }; }
 defaults="backlog
 to-do
-planning
 in-progress
 review
-dev-testing
-ready-for-release
+merged
 done"
 
-# --- statuses.txt is made with the eight default names on first use ---------------------------------------------------------
+# --- statuses.txt is made with the six default names on first use -----------------------------------------------------------
 out="$(run statuses)"; rc=$?; check "statuses on a fresh store" 0 "$rc"
-same "statuses prints the eight defaults, one per line, in the order of stages.md" "$defaults" "$out"
+same "statuses prints the six defaults, one per line, in the order of stages.md" "$defaults" "$out"
+for old in planning dev-testing ready-for-release; do lacks "statuses omits dropped default $old" "$old" "$out"; done
 [ -f "$store/statuses.txt" ] || { echo "  statuses.txt was not created by the first statuses"; fails=$((fails+1)); }
-same "statuses.txt holds the eight defaults, one per line" "$defaults" "$(cat "$store/statuses.txt" 2>/dev/null)"
+same "statuses.txt holds the six defaults, one per line" "$defaults" "$(cat "$store/statuses.txt" 2>/dev/null)"
 repo2="$tmp/repo2"; git init -q -b main "$repo2"; git -C "$repo2" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m first
 printf 'Seed\n' | DIR="$repo2" run new >/dev/null
 check "move on a fresh store" 0 "$(DIR="$repo2" run move 1 in-progress >/dev/null; echo $?)"
@@ -92,15 +91,19 @@ grep -qx 'Child of: 1' "$store/items/$ITEM_CHILD.md" || { echo "  the child name
 out="$(printf 'x\n' | run create-slice "$ITEM_NO_PARENT")"; rc=$?; check "create-slice under a missing item" 1 "$rc"
 
 # --- move ---------------------------------------------------------------------------------------------------------------
-check "move" 0 "$(run move 1 dev-testing >/dev/null; echo $?)"
-grep -qx '1 dev-testing' "$store/status.md" || { echo "  status.md lacks '1 dev-testing' after move"; fails=$((fails+1)); }
-check "move of a slice" 0 "$(run move "$SLICE_FIRST" dev-testing >/dev/null; echo $?)"
-check "move of the child" 0 "$(run move "$ITEM_CHILD" ready-for-release >/dev/null; echo $?)"
+check "move" 0 "$(run move 1 merged >/dev/null; echo $?)"
+grep -qx '1 merged' "$store/status.md" || { echo "  status.md lacks '1 merged' after move"; fails=$((fails+1)); }
+check "move of a slice" 0 "$(run move "$SLICE_FIRST" merged >/dev/null; echo $?)"
+check "move of the child" 0 "$(run move "$ITEM_CHILD" review >/dev/null; echo $?)"
 check "move with in-progress" 0 "$(run move 1 "in-progress" >/dev/null; echo $?)"
 grep -qx '1 in-progress' "$store/status.md" || { echo "  status.md lacks '1 in-progress' after move"; fails=$((fails+1)); }
 before="$(wc -l <"$store/status.md" | tr -d ' ')"
 out="$(run move 1 shipped)"; rc=$?; check "move refuses an unknown status" "$EXIT_USAGE" "$rc"
-for s in backlog to-do planning in-progress review dev-testing ready-for-release "done"; do contains "move's refusal lists $s" "$s" "$out"; done
+for s in backlog to-do in-progress review merged "done"; do contains "move's refusal lists $s" "$s" "$out"; done
+for old in planning dev-testing ready-for-release; do
+  lacks "move's refusal omits $old" "$old" "$out"
+  check "move refuses dropped default $old" "$EXIT_USAGE" "$(run move 1 "$old" >/dev/null; echo $?)"
+done
 same "a refused move writes nothing" "$before" "$(wc -l <"$store/status.md" | tr -d ' ')"
 check "move refuses a missing item" 1 "$(run move "$ITEM_ABSENT" review >/dev/null; echo $?)"
 check "move refuses an id with a path in it" "$EXIT_USAGE" "$(run move ../x review >/dev/null; echo $?)"
@@ -115,7 +118,7 @@ grep -qx "$ITEM_CHILD in-progress" "$store/status.md" || { echo "  status.md lac
 # an item the file tracker moved to a status, the last line wins (nothing reads it back but search)
 # the old name set-status is gone: an unknown command, and it writes nothing
 before="$(cat "$store/status.md")"
-for s in backlog to-do planning in-progress review dev-testing ready-for-release "done"; do
+for s in backlog to-do in-progress review merged "done"; do
   out="$(run set-status 1 "$s")"; rc=$?; check "set-status $s: unknown command" "$EXIT_USAGE" "$rc"
   case "$out" in *nknown*) ;; *) echo "  set-status $s: the message does not say unknown command: $out"; fails=$((fails+1)) ;; esac
 done
@@ -123,14 +126,17 @@ done
 check "set-status with a missing item: still unknown" "$EXIT_USAGE" "$(run set-status "$ITEM_ABSENT" "done" >/dev/null; echo $?)"
 run move 1 review >/dev/null   # back out of the last status for the search cases
 
-# --- statuses.txt is the project's: edit it and the adapter follows -----------------------------------------------------
+# --- statuses.txt is the project's: edit it and the adapter follows (including old status names like dev-testing) ---------
 printf 'ideas\ndoing\nshipped\n' >"$store/statuses.txt"
 same "statuses follows an edited statuses.txt" "$(printf 'ideas\ndoing\nshipped')" "$(run statuses)"
 check "move to a status of the edited list" 0 "$(run move "$ITEM_NO_SIZE" doing >/dev/null; echo $?)"
 grep -qx "$ITEM_NO_SIZE doing" "$store/status.md" || { echo "  status.md lacks '$ITEM_NO_SIZE doing'"; fails=$((fails+1)); }
 out="$(run move "$ITEM_NO_SIZE" in-progress)"; rc=$?; check "move refuses a default name the list no longer has" "$EXIT_USAGE" "$rc"
 contains "the refusal lists ideas" "ideas" "$out"; contains "the refusal lists shipped" "shipped" "$out"
-printf '%s\n' backlog to-do planning in-progress review dev-testing ready-for-release "done" >"$store/statuses.txt"   # back to the defaults
+printf '%s\n' backlog to-do in-progress review dev-testing "done" >"$store/statuses.txt"
+check "move to dev-testing when statuses.txt lists it" 0 "$(run move "$ITEM_NO_SIZE" dev-testing >/dev/null; echo $?)"
+grep -qx "$ITEM_NO_SIZE dev-testing" "$store/status.md" || { echo "  status.md lacks '$ITEM_NO_SIZE dev-testing'"; fails=$((fails+1)); }
+printf '%s\n' backlog to-do in-progress review merged "done" >"$store/statuses.txt"   # back to the defaults
 
 # --- search -------------------------------------------------------------------------------------------------------------
 printf 'Dark mode toggle\nA switch in the header turns the dark theme on.\n' | run new >/dev/null   # id 4
@@ -146,7 +152,7 @@ printf 'ideas\ndoing\nshipped\n' >"$store/statuses.txt"
 run move "$ITEM_DARK" shipped >/dev/null
 out="$(run search "dark theme")"; same "the last status is the last line of an edited statuses.txt" "" "$out"
 out="$(run search "Crash")"; same "an item in done is no longer last once the list changes" "$ITEM_CRASH Crash on import" "$out"
-printf '%s\n' backlog to-do planning in-progress review dev-testing ready-for-release "done" >"$store/statuses.txt"
+printf '%s\n' backlog to-do in-progress review merged "done" >"$store/statuses.txt"
 out="$(run search 'a$(touch '"$tmp"'/pwned)')"
 [ ! -e "$tmp/pwned" ] || { echo "  search ran text from its argument"; fails=$((fails+1)); }
 check "search with no text" "$EXIT_USAGE" "$(run search >/dev/null; echo $?)"
